@@ -235,6 +235,13 @@ config WZ_CAP_SESSION_MEMORY
 	  Report the most memory a session holds, part by part, read off the layout its open reserved by: its state, its tables, its links' buffers and the places of its objects (zext_session_get_memory, zext_session_get_memory_row, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_COMMIT_ROWS
+	bool "commit-rows"
+	default n
+	help
+	  Commit the memory of a session's tables, and of the pools of the objects a program holds, past a guaranteed number of rows each (WZ_LIMIT_OPEN_COMMITTED_ROWS, WZ_LIMIT_HELD_COMMITTED_SLOTS) as the rows are first used, in chunks (wz-own). The addresses are reserved whole either way. A row past the guaranteed ones is refused with an out-of-memory error where the system has no page left for it, and one a peer asks for as at capacity. Off, the whole reservation is committed at once.
+	  Exported by: pico.
+
 config WZ_CAP_PANIC_REPORT_FORMATTED
 	bool "panic-report-formatted"
 	default n

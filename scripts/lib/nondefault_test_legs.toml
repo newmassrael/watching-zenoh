@@ -801,9 +801,11 @@
 # It rejoins each link's fragmented messages in the link's own buffers, without
 # `reassembly-router`, as the zenoh-pico preset does (`tests::face_rejoin::`). It reports its
 # sessions' memory (`memory-rows`), whose rows are the parts of the block its open took
-# (`tests::region::the_memory_rows_are_the_parts_of_the_block_the_open_took`).
+# (`tests::region::the_memory_rows_are_the_parts_of_the_block_the_open_took`), and commits the rows
+# past its tables' guaranteed counts as they are first used (`commit-rows`, `tests::late_rows::`).
 "wz-capi-coop:*:8dc7a778" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:8dc7a778 -default" = ""
+"wz-capi-coop:*:8dc7a778 commit-rows" = ""
 "wz-capi-coop:*:8dc7a778 connectivity" = ""
 "wz-capi-coop:*:8dc7a778 key-matching-listener" = ""
 "wz-capi-coop:*:8dc7a778 listen" = ""
@@ -835,8 +837,10 @@
 # place's first face (`once_rows`), and a listener's link past its faces
 # (`tests::on_use_listen::`). It reports its sessions' memory (`memory-rows`), the block its open
 # asked for the state's row and a table's the most it takes
-# (`tests::on_use::an_on_use_open_asks_its_memory_for_its_state_alone`).
+# (`tests::on_use::an_on_use_open_asks_its_memory_for_its_state_alone`), and with `commit-rows`,
+# which leaves a session whose open places no table as it is.
 "wz-capi-coop:*:aaf27c13" = "wz-capi-coop|hook||"
+"wz-capi-coop:*:aaf27c13 commit-rows" = ""
 "wz-capi-coop:*:aaf27c13 listen" = ""
 "wz-capi-coop:*:aaf27c13 liveliness" = ""
 "wz-capi-coop:*:aaf27c13 memory-rows" = ""
@@ -2939,6 +2943,7 @@
 "wz-capi-pico:*:24b1f6a5 advanced-time-grammar" = ""
 "wz-capi-pico:*:24b1f6a5 app-transport" = ""
 "wz-capi-pico:*:24b1f6a5 callbacks-refused" = ""
+"wz-capi-pico:*:24b1f6a5 commit-rows" = ""
 "wz-capi-pico:*:24b1f6a5 concurrent-reads" = ""
 "wz-capi-pico:*:24b1f6a5 config-drive" = ""
 "wz-capi-pico:*:24b1f6a5 config-limits" = ""
@@ -3114,6 +3119,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 advanced-time-grammar" = ""
 "wz-capi-pico:--test-target=it:80ccec16 app-transport" = ""
 "wz-capi-pico:--test-target=it:80ccec16 callbacks-refused" = ""
+"wz-capi-pico:--test-target=it:80ccec16 commit-rows" = ""
 "wz-capi-pico:--test-target=it:80ccec16 concurrent-reads" = ""
 "wz-capi-pico:--test-target=it:80ccec16 config-drive" = ""
 "wz-capi-pico:--test-target=it:80ccec16 config-limits" = ""
@@ -5148,6 +5154,11 @@
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
 
+# The host's pages in the form that reserves a block's addresses and commits its pages apart
+# (`wz-host-sync`'s `commit-rows`), beside the pages reserved whole.
+"wz-host-sync:pages:::0e9d155a" = "wz-host-sync|hook|pages::|"
+"wz-host-sync:pages:::0e9d155a commit-rows" = ""
+
 # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
 # second take on its holder failing a debug build, a condition variable no notification
 # reaches and whose timed wait sleeps out its deadline, and a spawn refused: the module that
@@ -6520,6 +6531,7 @@
 "wz-session-core:*:991a4e99 codec-response" = ""
 "wz-session-core:*:991a4e99 codec-response-final" = ""
 "wz-session-core:*:991a4e99 codec-scout" = ""
+"wz-session-core:*:991a4e99 commit-rows" = ""
 "wz-session-core:*:991a4e99 declare-final" = ""
 "wz-session-core:*:991a4e99 declare-interest" = ""
 "wz-session-core:*:991a4e99 declare-keyexpr" = ""

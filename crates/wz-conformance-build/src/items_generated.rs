@@ -48,6 +48,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("resource-snapshot", &["core", "pico", "c"]),
     ("pool-monitor", &["core"]),
     ("session-memory", &["core", "pico"]),
+    ("commit-rows", &["core", "pico"]),
     ("panic-report-formatted", &["core", "pico"]),
     ("declarations-synced-event", &["core", "pico"]),
     ("remote-declaration-watch", &["core", "pico"]),
@@ -202,6 +203,11 @@ pub const ARM: &[(&str, &[&str])] = &[
 pub const LIMITS: &[(&str, &str, u64)] = &[
     ("MAX_KEYEXPR_BYTES", "WZ_LIMIT_MAX_KEYEXPR_BYTES", 256),
     ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 11984),
+    (
+        "OPEN_COMMITTED_ROWS",
+        "WZ_LIMIT_OPEN_COMMITTED_ROWS",
+        4294967295,
+    ),
     ("MAX_SUBSCRIPTIONS", "WZ_LIMIT_MAX_SUBSCRIPTIONS", 100),
     ("MATCH_MEMO_SLOTS", "WZ_LIMIT_MATCH_MEMO_SLOTS", 8),
     (
@@ -259,6 +265,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
     ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
+    (
+        "HELD_COMMITTED_SLOTS",
+        "WZ_LIMIT_HELD_COMMITTED_SLOTS",
+        4294967295,
+    ),
     ("HELD_SAMPLES", "WZ_LIMIT_HELD_SAMPLES", 18),
     ("HELD_REPLIES", "WZ_LIMIT_HELD_REPLIES", 18),
     ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 18),

@@ -1010,6 +1010,25 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
+            "OPEN_COMMITTED_ROWS": {
+              "description": "The rows of each table of a session whose memory is committed at its open (commit-rows): a declaration or a get that takes one of them never finds the system out of memory.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
             "MAX_SUBSCRIPTIONS": {
               "description": "The subscribers a session holds at once.",
               "oneOf": [

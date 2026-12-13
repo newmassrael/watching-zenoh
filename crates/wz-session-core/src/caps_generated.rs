@@ -32,6 +32,14 @@ const fn no_os_or(no_os: usize, own: usize) -> usize {
 
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
 pub(super) const KEY_ARENA_BYTES: usize = limit(option_env!("WZ_LIMIT_KEY_ARENA_BYTES"), 11984);
+pub(super) const OPEN_COMMITTED_ROWS: usize =
+    limit(option_env!("WZ_LIMIT_OPEN_COMMITTED_ROWS"), 4294967295);
+// Read by commit-rows alone: a build without it states no value but the default.
+#[cfg(not(feature = "commit-rows"))]
+const _: () = assert!(
+    OPEN_COMMITTED_ROWS == 4294967295,
+    "OPEN_COMMITTED_ROWS is stated for a build without commit-rows, which reads it nowhere"
+);
 pub(super) const MAX_SUBSCRIPTIONS: usize = limit(option_env!("WZ_LIMIT_MAX_SUBSCRIPTIONS"), 100);
 pub(super) const MATCH_MEMO_SLOTS: usize = limit(option_env!("WZ_LIMIT_MATCH_MEMO_SLOTS"), 8);
 pub(super) const MATCH_MEMO_FIXED_SLOTS: usize =
@@ -70,6 +78,8 @@ pub(super) const MAX_DECLARED_KEYEXPRS: usize =
 pub(super) const HELD_SESSIONS: usize = limit(option_env!("WZ_LIMIT_HELD_SESSIONS"), 4);
 pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_THREADS"), 8);
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
+pub(super) const HELD_COMMITTED_SLOTS: usize =
+    limit(option_env!("WZ_LIMIT_HELD_COMMITTED_SLOTS"), 4294967295);
 pub(super) const HELD_SAMPLES: usize = limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), 18);
 pub(super) const HELD_REPLIES: usize = limit(option_env!("WZ_LIMIT_HELD_REPLIES"), 18);
 pub(super) const HELD_QUERIES: usize = limit(option_env!("WZ_LIMIT_HELD_QUERIES"), 18);
