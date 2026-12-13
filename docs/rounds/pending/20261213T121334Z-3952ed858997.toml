@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Share the built wz-verify between the slots of a machine, written whole under a name of its writer's own.
+'''
+changes = '''
+- fix(wz-verify): Share the gates binary's store between slots.
+'''
+verification = '''
+- the script's selftest on the merge; shellcheck; 16 static gates
+'''
+carry = '''
+- whether slots share it is read from the round chain's time after this landing
+'''

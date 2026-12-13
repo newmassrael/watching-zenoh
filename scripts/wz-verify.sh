@@ -49,10 +49,13 @@
 # architecture and its C library, which the binary links. That is every input of the release
 # binary (its dep-info lists no file outside tools/wz-verify), so a kept binary is never older
 # than its sources. One key is built by one caller at a time (a lock of the key, where `flock`
-# is on the machine; another caller of the key waits and runs what the first kept). The store
-# keeps the 32 entries used last, and of those only what was used within
-# seven days. Two arguments serve a caller that carries the store between machines and
-# run no gate:
+# is on the machine; another caller of the key waits and runs what the first kept). An entry is
+# written beside its place under a name no other writer has and renamed in, so a caller finds it
+# whole or not at all, with or without the lock: the slots of a build machine share the store
+# (`[view] shared` in bx.toml), and two of them can hold one process number. Keeping an entry
+# prunes the store: it keeps the 32 entries used last, of those only what was used within seven
+# days, and past the 32 what was used within the hour. Two arguments serve a caller that carries
+# the store between machines and run no gate:
 #   --entry <file>  append `path=<entry>` and `name=<key>` to <file> (a workflow step's output
 #                   file); build nothing
 #   --build         make the binary this checkout's calls run
@@ -129,6 +132,9 @@ source "$root/scripts/lib/artifact-root.sh"
 #: the keys of 100 minutes of one machine's landings (2026-12-11), each 32 MB.
 STORE_KEEP=32
 STORE_DAYS=7
+#: An entry used within these minutes is kept whatever the count: a call marks the entry it found
+#: as used and then starts it, and another slot's pruning must not take it in between.
+STORE_FRESH_MIN=60
 
 # The package a call runs and the inputs its build is keyed by, set by its name.
 select_package() {
@@ -201,22 +207,53 @@ prune_store() {
     mapfile -t names < <(cd -- "$store" && ls -1t -- 2>/dev/null)
     for name in "${names[@]}"; do
         # A lock or a copy left by a caller that ended before it renamed it in.
-        if [[ "$name" =~ ^[0-9a-f]{64}\.(lock|[0-9]+)$ ]]; then
+        if [[ "$name" =~ ^[0-9a-f]{64}\.(lock|[0-9A-Za-z]+)$ ]]; then
             [[ -e "$store/${name%.*}" || -z "$(find "$store/$name" -maxdepth 0 -mtime +"$STORE_DAYS" 2>/dev/null)" ]] \
                 || rm -f -- "$store/$name"
             continue
         fi
         [[ "$name" =~ ^[0-9a-f]{64}$ ]] || continue
         kept=$((kept + 1))
-        if ((kept > STORE_KEEP)) || [[ -n "$(find "$store/$name" -maxdepth 0 -mtime +"$STORE_DAYS" 2>/dev/null)" ]]; then
+        if [[ -n "$(find "$store/$name" -maxdepth 0 -mtime +"$STORE_DAYS" 2>/dev/null)" ]] ||
+            { ((kept > STORE_KEEP)) &&
+                [[ -n "$(find "$store/$name" -maxdepth 0 -mmin +"$STORE_FRESH_MIN" 2>/dev/null)" ]]; }; then
             rm -f -- "$store/$name" "$store/$name.lock"
         fi
     done
 }
 
-# The store's key and its pruning, on a repository made for it: no build, no gate.
+# Put <binary> in the store as <entry>, whole or not at all. The name written first is this
+# writer's alone (mktemp), not its process number: two slots have process numbers of their own.
+keep_entry() {
+    local from="$1" to="$2" part
+    part="$(mktemp -- "$to.XXXXXXXX")"
+    cp -- "$from" "$part" || { rm -f -- "$part"; return 1; }
+    # mktemp's file is its owner's to read; a kept binary is run.
+    chmod 755 -- "$part"
+    mv -f -- "$part" "$to"
+}
+
+# Make <entry> when the store lacks it: one caller of a key makes it (`make_binary`, which leaves
+# what it made at $binary) and the others wait. The build runs without the lock's descriptor, so a
+# process it leaves behind does not hold the key.
+make_entry() {
+    local to="$1"
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$to.lock"
+        flock 9
+    fi
+    # Another caller of the key may have kept it while this one waited.
+    if [[ ! -x "$to" ]]; then
+        make_binary 9>&-
+        keep_entry "$binary" "$to"
+        prune_store "${to%/*}"
+    fi
+    exec 9>&-
+}
+
+# The store's key, its writers and its pruning, on a repository made for it: no build, no gate.
 store_selftest() {
-    local fixture failed=0 a b c d e p q names
+    local fixture failed=0 a b c d e p q names whole other
     fixture="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-selftest.XXXXXX")"
     expect() { # <what> <command that holds>...
         local what="$1"
@@ -269,6 +306,59 @@ store_selftest() {
     expect "CONTROL: the committed content keys as it did" test "$(store_entry)" = "$a"
 
     local store="$fixture/store" i now
+    # What a slow writer has written so far is read off the store: its file holds the first half.
+    half_written() {
+        until [[ -n "$(find "$store" -type f ! -name '*.lock' -size +0)" ]]; do sleep 0.02; done
+    }
+    whole=$'#!/bin/sh\necho first half\necho second half\n'
+    other=$'#!/bin/sh\necho another build\n'
+    rm -rf -- "$store"
+    mkdir -p "$store"
+    mkfifo "$fixture/slow"
+    printf '%s' "$other" >"$fixture/other"
+    # The build two callers of a key ask for: the copy into the store reads the first one from a
+    # pipe, so it stops half way until the rest is written. A second one, which the lock should
+    # keep from running, is a plain file: the arm then fails and waits on no pipe.
+    make_binary() {
+        binary="$fixture/other"
+        [[ -e "$fixture/builds" ]] || binary="$fixture/slow"
+        echo built >>"$fixture/builds"
+    }
+    make_entry "$store/$(printf '%064x' 1)" &
+    local first=$! second
+    exec 8>"$fixture/slow"
+    printf '%s' "${whole%echo second*}" >&8
+    half_written
+    # Red when an entry can be seen before all of it is written.
+    expect "an entry half written is not in the store" test ! -e "$store/$(printf '%064x' 1)"
+    make_entry "$store/$(printf '%064x' 1)" 8>&- &
+    second=$!
+    printf '%s' "echo second${whole##*echo second}" >&8
+    exec 8>&-
+    wait "$first"
+    wait "$second"
+    expect "two callers of one key build it once" test "$(cat "$fixture/builds")" = built
+    expect "and what is kept is whole and runs" test "$("$store/$(printf '%064x' 1)" | tr '\n' ' ')" = "first half second half "
+
+    # Two writers of one key at once, as on a host with no flock: both are this shell's, so a name
+    # made of the process number would be one name. Red when one writes into the other's copy.
+    rm -rf -- "$store"
+    mkdir -p "$store"
+    keep_entry "$fixture/slow" "$store/$(printf '%064x' 2)" &
+    first=$!
+    exec 8>"$fixture/slow"
+    printf '%s' "${whole%echo second*}" >&8
+    half_written
+    keep_entry "$fixture/other" "$store/$(printf '%064x' 2)"
+    expect "a second writer's entry is whole beside a half written one" \
+        cmp -s "$fixture/other" "$store/$(printf '%064x' 2)"
+    printf '%s' "echo second${whole##*echo second}" >&8
+    exec 8>&-
+    expect "the first writer ends well" wait "$first"
+    expect "and its entry is whole when it takes the place" \
+        cmp -s <(printf '%s' "$whole") "$store/$(printf '%064x' 2)"
+    expect "no writer leaves its copy behind" test "$(ls -- "$store")" = "$(printf '%064x' 2)"
+
     rm -rf -- "$store"
     mkdir -p "$store"
     now="$(date +%s)"
@@ -280,8 +370,8 @@ store_selftest() {
     : >"$store/$(printf '%064x' 9).lock"
     touch -d "@$((now - 86400 * 9))" "$store/$(printf '%064x' 9).lock"
     : >"$store/$(printf '%064x' 8).lock"
-    : >"$store/$(printf '%064x' 7).4242"
-    touch -d "@$((now - 86400 * 9))" "$store/$(printf '%064x' 7).4242"
+    : >"$store/$(printf '%064x' 7).aZ4242xY"
+    touch -d "@$((now - 86400 * 9))" "$store/$(printf '%064x' 7).aZ4242xY"
     : >"$store/another-file"
     STORE_KEEP=3 prune_store "$store"
     names="$(find "$store" -mindepth 1 -printf '%f\n' | sed -E 's/^0+//' | LC_ALL=C sort | tr '\n' ' ')"
@@ -289,6 +379,12 @@ store_selftest() {
     # a lock beside nothing outlives the days kept, or a file not of the store is touched.
     expect "the store keeps what was used last and within the days kept: $names" \
         test "$names" = "3 4 5 8.lock another-file "
+    touch -d "@$((now - 7200))" "$store/$(printf '%064x' 3)" "$store/$(printf '%064x' 4)"
+    STORE_KEEP=0 prune_store "$store"
+    names="$(find "$store" -mindepth 1 -printf '%f\n' | sed -E 's/^0+//' | LC_ALL=C sort | tr '\n' ' ')"
+    # Red when pruning takes an entry a call has just found, or the count keeps one it has not.
+    expect "past the count only what was used within the hour stays: $names" \
+        test "$names" = "5 8.lock another-file "
     rm -rf -- "$fixture"
     echo "wz-verify.sh selftest: $failed failure(s)"
     ((failed == 0))
@@ -416,35 +512,24 @@ if [[ "$mode" == product ]]; then
     cp -- "$binary" "$product_out"
     exit 0
 fi
+# Marked as used before it is looked for, so no pruning takes it between the look and the start.
+[[ -z "$entry" ]] || touch -c -- "$entry"
 if [[ -z "$entry" ]]; then
     build_here
 elif [[ ! -x "$entry" ]]; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.
     [[ "$package" != wz-verify ]] || how="$(tool_build)"
-    lock_fd=""
-    if command -v flock >/dev/null 2>&1; then
-        exec {lock_fd}>"$entry.lock"
-        flock "$lock_fd"
-    fi
-    # Another caller of the key may have kept it while this one waited.
-    if [[ ! -x "$entry" ]]; then
+    make_binary() {
         if [[ "$how" == bx ]]; then
             build_by_bx
         else
             build_here
         fi
-        # Whole or absent: a call beside this one runs the entry only once it is renamed in.
-        cp -- "$binary" "$entry.$$"
-        mv -f -- "$entry.$$" "$entry"
-        prune_store "${entry%/*}"
-    fi
-    [[ -z "$lock_fd" ]] || exec {lock_fd}>&-
+    }
+    make_entry "$entry"
 fi
-if [[ -n "$entry" ]]; then
-    touch -c -- "$entry"
-    binary="$entry"
-fi
+[[ -z "$entry" ]] || binary="$entry"
 [[ "$mode" == gate ]] || exit 0
 [[ "$package" == wz-verify ]] || exec "$binary" "$@"
 exec "$binary" --root "$tree" "$@"
