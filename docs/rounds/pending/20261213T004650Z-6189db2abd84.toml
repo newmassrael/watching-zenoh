@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold a group get's member count at its write, with tests where a member leaves or joins between the plan and the write.
+'''
+changes = '''
+- test(capi-coop): Hold a group get's member count at its write.
+'''
+verification = '''
+- two tests 2 of 2; a mutation that keeps only finals > 0 fails both (no replies; no end in 5 s); clippy
+'''
+carry = '''
+- none
+'''
