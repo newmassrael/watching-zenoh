@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Walk the faces of a promised put in one body.
+'''
+changes = '''
+- test(capi-coop): Make a put between promises on the world's thread.
+- refactor(capi-coop): Name a lent leg where a promised put walks.
+- docs(size): File the release DLL's fourth capability step.
+- refactor(capi-coop): Walk the faces of a promised put in one body.
+'''
+verification = '''
+- put_targets and every_face 22 green with the red control; ship -812, RAM 0 against 5abf7e6941; put 3353.9 as before it.
+'''
+carry = '''
+- C and F of the ship capabilities follow on ship-caps-cf-1217.
+'''
