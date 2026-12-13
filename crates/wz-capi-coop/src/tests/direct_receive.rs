@@ -2287,7 +2287,7 @@ fn each_of_a_clients_reads_waits_on_its_link() {
 /// arena elsewhere, or made in an allocation of its own where the tables take their memory on use,
 /// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
 /// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
-/// the engine beside the rows past it (`direct::lend_face_rows` laying the rows past it alone).
+/// the engine beside the rows past it (`direct::with_dial_row` leaving the table's first row unmade).
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {
     each_seed(|seed| {

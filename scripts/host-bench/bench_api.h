@@ -45,6 +45,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "bench_window.h"
+
 #define BENCH_MATCHED 1
 #define BENCH_UNMATCHED 0
 #define BENCH_LISTENER_REFUSED (-1)
@@ -141,6 +143,26 @@ static inline int bench_wait_members(const z_loaned_session_t *session, unsigned
         if (listed ? members > 0 : members == 0) return 1;
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec >= until) return 0;
+        bench_member_look(session);
+    }
+}
+
+// On a group, waits for a member heard, the process at the other end of the run, and says so:
+//
+//   <program>: heard a member of the group <ms> ms after the start of the program
+//
+// or, should standard input give a line first (the other process ended unheard), stops waiting and leaves that line
+// for the one who reads the end. The script bounds the wait: it stops a run whose other end it did not start.
+__attribute__((unused)) static void bench_await_member(const char *program, const z_loaned_session_t *session,
+                                                       uint64_t begin_ns) {
+    for (;;) {
+        if (bench_members(session) > 0) {
+            printf("%s: heard a member of the group %llu ms after the start of the program\n", program,
+                   (unsigned long long)((bench_now_ns() - begin_ns) / 1000000ULL));
+            fflush(stdout);
+            return;
+        }
+        if (bench_end_line_due()) return;
         bench_member_look(session);
     }
 }

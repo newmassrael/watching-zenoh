@@ -78,7 +78,7 @@
 
 use core::fmt;
 use core::marker::PhantomData;
-use core::mem::{align_of, needs_drop, size_of};
+use core::mem::{align_of, needs_drop, size_of, MaybeUninit};
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow, ARENA_ALIGN};
@@ -421,6 +421,60 @@ impl RawRows {
         let space = lent_raw_space(keys, slot, shape);
         // SAFETY: the caller's.
         unsafe { self.find_id(space, shape, id) }.map(|(_, row)| row)
+    }
+
+    /// [`Self::bind_place`] in the space the session's directory names for `slot` through `keys`:
+    /// the read of the space and the bind's walk in one body, so a bind through a peer's table is
+    /// one call where it is made, with no space handed back to it between two.
+    ///
+    /// # Safety
+    /// As [`Self::bind_place`]'s, and `keys` and `slot` name the space this table's rows lie in.
+    #[inline(never)]
+    unsafe fn bind_lent_place(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+        shape: &RowShape,
+        bound: usize,
+        id: u64,
+    ) -> Option<(NonNull<u8>, bool)> {
+        let space = lent_raw_space(keys, slot, shape);
+        // SAFETY: the caller's.
+        unsafe { self.bind_place(space, shape, bound, id) }
+    }
+
+    /// Move the item of `id` out to `out` and give its row back, in the space the session's
+    /// directory names for `slot` through `keys`: the read of the space, the find and the
+    /// detach in one body, so an unbind through a peer's table is one call where it is made.
+    /// `false`, with nothing written, where the table holds no `id`.
+    ///
+    /// # Safety
+    /// As [`Self::find_lent_id`]'s, and `out` is writable for the bytes of one row of `shape`,
+    /// which the caller then owns as that row's item.
+    #[inline(never)]
+    unsafe fn take_lent_id(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+        shape: &RowShape,
+        id: u64,
+        out: NonNull<u8>,
+    ) -> bool {
+        if self.len == 0 {
+            return false;
+        }
+        let space = lent_raw_space(keys, slot, shape);
+        // SAFETY: the caller's.
+        let Some((place, row)) = (unsafe { self.find_id(space, shape, id) }) else {
+            return false;
+        };
+        // SAFETY: the row holds an item, moved out once as its bytes, as a read of it moves it;
+        // the row, holding none after, leaves the table.
+        unsafe {
+            ptr::copy_nonoverlapping(row.as_ptr(), out.as_ptr(), shape.slot_bytes);
+            self.detach(space, shape, place, false);
+        }
+        true
     }
 
     /// Take the row at `place` out of the table, the order of the rest kept, and where the walk
@@ -909,6 +963,84 @@ impl<V, const N: usize> PooledRows<Keyed<V>, N> {
         // `'a`, so the row is not written or given back meanwhile.
         Some(unsafe { <Keyed<V> as RowKind>::get(row) }.1)
     }
+
+    /// Bind `id` to `value` as [`LentRows::bind_within`] of the table lent the space `keys`
+    /// names for `slot` binds it, in one call.
+    ///
+    /// # Safety
+    /// As [`Self::get_lent_id`]'s.
+    #[inline]
+    pub(crate) unsafe fn bind_lent_id(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+        id: u64,
+        value: V,
+        bound: usize,
+    ) -> Result<Option<V>, CapacityFull<V>> {
+        // SAFETY: the caller's contract; the shape is a keyed kind's.
+        let found = unsafe {
+            self.raw
+                .bind_lent_place(keys, slot, <Keyed<V> as RowKind>::SHAPE, bound.min(N), id)
+        };
+        // SAFETY: what the bind's walk handed back over this table, borrowed mutably.
+        unsafe { bound_in(found, id, value) }
+    }
+
+    /// Take the row of `id` out of the table lent the space `keys` names for `slot` and hand
+    /// back its value, as [`LentRows::remove_id`] of that table does, in one call.
+    ///
+    /// # Safety
+    /// As [`Self::get_lent_id`]'s.
+    #[inline]
+    pub(crate) unsafe fn remove_lent_id(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+        id: u64,
+    ) -> Option<V> {
+        let mut item = MaybeUninit::<KeyedSlot<V>>::uninit();
+        // SAFETY: the caller's contract; the shape is a keyed kind's, whose rows are a
+        // `KeyedSlot<V>`, the bytes `item` has room for.
+        let taken = unsafe {
+            self.raw.take_lent_id(
+                keys,
+                slot,
+                <Keyed<V> as RowKind>::SHAPE,
+                id,
+                NonNull::from(&mut item).cast(),
+            )
+        };
+        // SAFETY: a taken row's item was moved into `item` whole, and is read out of it once.
+        taken.then(|| unsafe { item.assume_init() }.value)
+    }
+}
+
+/// What a keyed bind's walk handed back, made the bind's answer: the value `id` held, replaced by
+/// `value` in its row; `value` written into a row just taken; or `value` back.
+///
+/// # Safety
+/// `found` is what [`RawRows::bind_place`] of a table of `Keyed<V>` rows handed back, the
+/// table borrowed mutably meanwhile.
+#[inline]
+unsafe fn bound_in<V>(
+    found: Option<(NonNull<u8>, bool)>,
+    id: u64,
+    value: V,
+) -> Result<Option<V>, CapacityFull<V>> {
+    match found {
+        // SAFETY: a row the table holds, holding an item, borrowed mutably with the table.
+        Some((row, true)) => Ok(Some(core::mem::replace(
+            unsafe { <Keyed<V> as RowKind>::get_mut(row) }.1,
+            value,
+        ))),
+        Some((row, false)) => {
+            // SAFETY: a row just taken holds no item; it is written once.
+            unsafe { <Keyed<V> as RowKind>::put(row, (id, value)) };
+            Ok(None)
+        }
+        None => Err(CapacityFull(value)),
+    }
 }
 
 impl<K: RowKind, const N: usize> Default for PooledRows<K, N> {
@@ -1082,22 +1214,12 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
     ) -> Result<Option<V>, CapacityFull<V>> {
         // SAFETY: the space is the table's (`PooledRows::lend`'s contract), the shape a keyed
         // kind's, and a new row is written at once, before anything else reaches the table.
-        match unsafe {
+        let found = unsafe {
             self.raw
                 .bind_place(self.space, <Keyed<V> as RowKind>::SHAPE, bound.min(N), id)
-        } {
-            // SAFETY: a row the table holds, holding an item, borrowed mutably with the table.
-            Some((row, true)) => Ok(Some(core::mem::replace(
-                unsafe { <Keyed<V> as RowKind>::get_mut(row) }.1,
-                value,
-            ))),
-            Some((row, false)) => {
-                // SAFETY: a row just taken holds no item; it is written once.
-                unsafe { <Keyed<V> as RowKind>::put(row, (id, value)) };
-                Ok(None)
-            }
-            None => Err(CapacityFull(value)),
-        }
+        };
+        // SAFETY: what the bind's walk handed back over this table, borrowed mutably.
+        unsafe { bound_in(found, id, value) }
     }
 
     /// Take the row of `id` out of the table, its row given back, and hand back its value.

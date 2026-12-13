@@ -193,9 +193,11 @@ default = [
     "face-send-places",
     "push-runs",
     "window-joins",
+    "prepared-group-puts",
     "concurrent-reads",
     "reassembly-router",
     "engine-rows",
+    "thread-names",
     "multicast-beside-unicast",
     "push",
 ]
@@ -247,6 +249,13 @@ driven-reader = ["threads"]
 # same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
 # with a read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
+# `thread-names`: the threads the engine starts (its read task, a team's owners) named by their
+# role and their count (`wz-platform`'s `thread-names`), as zenoh names each thread of its
+# runtimes. On in this crate's own build and named by the C ABIs' capability of the same name
+# (deploy/wz-config.toml), which the zenoh-pico preset leaves off: without it a thread keeps the
+# name of the thread that started it, as zenoh-pico's tasks do, and the library links no name of a
+# role. Only a build with threads beside the program's calls starts any, so it asks for `threads`.
+thread-names = ["threads", "wz-platform/thread-names"]
 # `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
 # chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
 # fragment left unread while no chain buffer is free), lent to the link's receive for each step.
@@ -905,6 +914,13 @@ push-runs = []
 # Under the send lock it also asks for a put its plan prepared before the put's way is read, as the
 # form of each face's own place always does (`Session::put_on_links`).
 window-joins = []
+# A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
+# of the session taken but the place it is sent under: each group row's own where each face has its
+# place (`face-send-places`), or the session's send lock where every face shares it and the
+# session's transport is its groups (`build.rs`, `wz_prepared_group_puts`). Without it each put to
+# the groups is decided by a take of the session, and the keep, its facts and the send from them are
+# not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
+prepared-group-puts = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's

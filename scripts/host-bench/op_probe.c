@@ -36,7 +36,9 @@
 // undeclared after, waits for its matching status (bench_api.h, bench_wait_matching) up to -r SECONDS, so
 // no declaration of the peer lands in the count and no put goes to a session that knows no subscriber. On a
 // multicast group, whose members the default build's write filter never learns, it waits for a member's
-// JOIN heard instead.
+// JOIN heard instead, and so does a get there: a get goes to every member of the group, known for a queryable or
+// not. A group's queryable says it heard a member of it, the querier, as count_sub does (bench_api.h,
+// bench_await_member): the queryable takes no query of a member whose JOIN it did not hear.
 //
 // declare-recv measures what a session does with a declaration it is told, the side of a declaration the others
 // do not reach: its peer (count_sub -N 0 -D COUNT) declares COUNT subscribers on KEY at START, each undeclared at
@@ -45,7 +47,11 @@
 // listener's call, which comes once the session has read the last declaration and so every one before it on the
 // link, and then sleeps to the end of SECONDS as the paced operations do, so that two runs of different counts
 // take the same time. done= is COUNT once the call came (0 and failed=COUNT when it did not), and read_ms= how
-// long after START it came. It needs -a.
+// long after START it came. It needs -a. On a multicast group the peer spreads the declarations over SECONDS and
+// ends them with a put on KEY/done (count_sub.c): the program is ready once it declared a subscriber on that key
+// beside the publisher and heard a member, the peer, and the call it waits for is the subscriber's. A group promises
+// no delivery, so that call says the peer is done and not that every declaration came, which the one who counts
+// them says (pico-compare.sh, THE DECLARATIONS).
 //
 // The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT (for put-batched every
 // put of a window at its first put's start, the puts of a window following one another as a program that
@@ -113,6 +119,7 @@ static size_t size = 8;
 static z_owned_session_t session;
 static z_view_keyexpr_t key;
 static z_owned_publisher_t publisher;
+static z_owned_subscriber_t last_sub;
 static z_owned_querier_t querier;
 static z_owned_bytes_t payload;
 static uint8_t *reply_data;
@@ -123,6 +130,7 @@ static pthread_cond_t final_seen = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t match_seen;
 static int final_done;
 static int matched;
+static int ended;
 static _Atomic unsigned long replies;
 static _Atomic unsigned long answered;
 static _Atomic unsigned long refused;
@@ -151,7 +159,7 @@ static const char *const PHASE_TEXT[] = {
     "keeping the session past the span",
     "answering queries",
     "waiting for its end line on standard input",
-    "waiting for the last declaration of the peer's burst",
+    "waiting for the end of the peer's declarations",
 };
 static volatile sig_atomic_t phase = PHASE_OPENING;
 static _Atomic unsigned long begun;
@@ -240,6 +248,16 @@ static void on_matching(const z_matching_status_t *status, void *context) {
     if (!status->matching) return;
     pthread_mutex_lock(&lock);
     matched = 1;
+    pthread_cond_signal(&match_seen);
+    pthread_mutex_unlock(&lock);
+}
+
+// The put that ends a group peer's declarations (declare-recv).
+static void on_last_put(z_loaned_sample_t *sample, void *context) {
+    (void)sample;
+    (void)context;
+    pthread_mutex_lock(&lock);
+    ended = 1;
     pthread_cond_signal(&match_seen);
     pthread_mutex_unlock(&lock);
 }
@@ -422,9 +440,17 @@ static int await_subscriber(int puts, unsigned bound_s) {
     return -1;
 }
 
+// A member of the group heard, the process at the other end: 0, or -1 with the reason printed when none was in
+// bound_s.
+static int await_member(unsigned bound_s) {
+    if (bench_wait_members(z_loan(session), bound_s, 1)) return 0;
+    printf("op_probe: no member of the group was heard in %u s\n", bound_s);
+    return -1;
+}
+
 // The queryable: answers for -d SECONDS from its declaration, and with -a counts the window around START.
 static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsigned seconds, unsigned margin_ms,
-                 uint64_t begin_ns) {
+                 int on_group, uint64_t begin_ns) {
     reply_data = (uint8_t *)malloc(size);
     if (reply_data == NULL) {
         printf("op_probe: no memory for a reply of %zu bytes\n", size);
@@ -445,7 +471,9 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
         printf("op_probe: the queryable declared %llu ms after the start of the program\n",
                (unsigned long long)ms_since(begin_ns));
         phase = PHASE_AWAITING_START;
-        start_ns = bench_await_start("op_probe", begin_ns);
+        bench_say_ready("op_probe", begin_ns);
+        if (on_group) bench_await_member("op_probe", z_loan(session), begin_ns);
+        start_ns = bench_read_start("op_probe", NULL);
         if (start_ns == 0) return 1;
     }
     phase = PHASE_SERVING;
@@ -488,9 +516,10 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
 }
 
 // declare-recv (see the header): ready once the publisher on KEY/done and its matching listener are declared and
-// nothing matches it, then the wait from START for the declaration that ends the peer's burst.
+// nothing matches it, on a group with the subscriber beside it declared and the peer heard too, then the wait from
+// START for what ends the peer's declarations.
 static int receive(unsigned long count, uint64_t start_ns, int start_on_input, unsigned seconds, unsigned margin_ms,
-                   uint64_t begin_ns) {
+                   unsigned ready_s, int on_group, uint64_t begin_ns) {
     char last[256];
     z_view_keyexpr_t last_key;
     if (snprintf(last, sizeof last, "%s/done", keyexpr) >= (int)sizeof last ||
@@ -522,10 +551,21 @@ static int receive(unsigned long count, uint64_t start_ns, int start_on_input, u
     pthread_mutex_lock(&lock);
     const int early = matched || status.matching;
     pthread_mutex_unlock(&lock);
-    if (early) {
+    // On a group the status ends nothing, and a library may count every member as one to write to.
+    if (early && !on_group) {
         printf("op_probe: a subscriber on %s matched before the start, so the burst it ends is not the one counted\n",
                last);
         return 1;
+    }
+    if (on_group) {
+        z_owned_closure_sample_t ending;
+        z_closure(&ending, on_last_put, NULL, NULL);
+        rc = z_declare_subscriber(z_loan(session), &last_sub, z_loan(last_key), z_move(ending), NULL);
+        if (rc < 0) {
+            printf("op_probe: unable to declare the subscriber on %s (%d)\n", last, (int)rc);
+            return 1;
+        }
+        if (await_member(ready_s) < 0) return 1;
     }
     if (start_on_input) {
         phase = PHASE_AWAITING_START;
@@ -542,10 +582,12 @@ static int receive(unsigned long count, uint64_t start_ns, int start_on_input, u
     phase = PHASE_RECEIVING;
     const uint64_t end_ns = start_ns + (uint64_t)seconds * 1000000000ULL;
     const struct timespec deadline = {(time_t)(end_ns / 1000000000ULL), (long)(end_ns % 1000000000ULL)};
+    // Read apart from the matching status, which the program's own subscriber on the key may answer.
+    const int *const end = on_group ? &ended : &matched;
     pthread_mutex_lock(&lock);
     int waited = 0;
-    while (!matched && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&match_seen, &lock, &deadline);
-    const int seen = matched;
+    while (!*end && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&match_seen, &lock, &deadline);
+    const int seen = *end;
     pthread_mutex_unlock(&lock);
     const uint64_t seen_ns = bench_now_ns();
     bench_sleep_until_ns(end_ns);
@@ -554,6 +596,7 @@ static int receive(unsigned long count, uint64_t start_ns, int start_on_input, u
            seen ? 0UL : count, seen ? (unsigned long long)((seen_ns - start_ns) / 1000000ULL) : 0ULL);
     fflush(stdout);
     bench_sleep_until_ns(end_ns + (uint64_t)margin_ms * 1000000ULL);
+    if (on_group) z_drop(z_move(last_sub));
     z_drop(z_move(publisher));
     z_drop(z_move(session));
     return 0;
@@ -675,10 +718,11 @@ int main(int argc, char **argv) {
         }
         opened_ns = bench_now_ns();
     }
-    if (serves) return serve(listen_s, start_ns, start_on_input, seconds, margin_ms, begin_ns);
+    const int on_group = bench_endpoint_is_group(connect_to) || bench_endpoint_is_group(listen_on);
+    if (serves) return serve(listen_s, start_ns, start_on_input, seconds, margin_ms, on_group, begin_ns);
     if (receives) {
         phase = PHASE_DECLARING;
-        return receive(count, start_ns, start_on_input, seconds, margin_ms, begin_ns);
+        return receive(count, start_ns, start_on_input, seconds, margin_ms, ready_s, on_group, begin_ns);
     }
     // Without an instant the peer's declarations get -w SECONDS; with one, the time until START.
     if (!opens && start_ns == 0 && !start_on_input) sleep(settle);
@@ -699,7 +743,10 @@ int main(int argc, char **argv) {
         memset(value, 1, size);
         z_bytes_from_buf(&payload, value, size, free_with_context, NULL);
     }
-    if (run == op_get) {
+    if (run == op_get && on_group) {
+        phase = PHASE_AWAITING_QUERYABLE;
+        if (await_member(ready_s) < 0) return 1;
+    } else if (run == op_get) {
         phase = PHASE_AWAITING_QUERYABLE;
         if (await_queryable(ready_s) < 0) return 1;
         z_drop(z_move(querier));

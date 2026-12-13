@@ -4799,7 +4799,10 @@ fn push_segment<W: DocOut>(
 /// "transfer_message":{"protocol":"handover-a",
 ///                     "matched_rule":{"index":2,"pattern":"demo/ctl/part"},
 ///                     "channel":"pieces","class":"piece",
+///                     "id_count":N,"id_sender":N,
 ///                     "roles":[{"role":"id","value":N,"called":null}, ...],
+///                     "answered_as":null,"offer_seen":true,
+///                     "target_keyexpr":"demo/pose","target_cause":null,
 ///                     "fault":null,"place":"continuing",
 ///                     "missing_ranges":[[from,to], ...],
 ///                     "out_of_order":false,"overlap":false,
@@ -4810,6 +4813,16 @@ fn push_segment<W: DocOut>(
 /// * `class` is what the message is (`null` for a payload that is none of the
 ///   channel's), and `roles` its numbers by what they mean; `called` is the name
 ///   the protocol gives the number (a result, a reason, a target's key).
+/// * `id_count` and `id_sender` are the two halves of its `id`: what its
+///   counting bits hold, and what the others do, which are the sender's own
+///   (`null` where the protocol leaves the sender none).
+/// * `answered_as` is what a message that answers an offer or an end comes to
+///   ([`crate::transfer_protocol::Answered`]), whatever the protocol calls its
+///   result.
+/// * `offer_seen` is whether an offer of its transfer was seen, by this row
+///   (`null` where the protocol has none), and `target_keyexpr` the key its
+///   transfer's message is read under as far as the rows before it say, or why
+///   not (both `null` where the protocol names no targets).
 /// * `fault` is what is wrong with it ([`crate::transfer_ledger::Fault`]). A
 ///   piece with a fault is joined to nothing.
 /// * `place` to `ended_transfers` read as in a `segment` block, and say nothing
@@ -4842,7 +4855,29 @@ fn push_transfer<W: DocOut>(
     out.text(protocol.channels()[binding.channel].name());
     out.key("class");
     out.opt_text(message.class.map(|class| class.word()));
+    let halves = message
+        .role(crate::transfer_protocol::Role::Id)
+        .and_then(|id| protocol.id_halves(id));
+    out.key("id_count");
+    match halves {
+        Some((count, _)) => integer(count, out),
+        None => out.null(),
+    }
+    out.key("id_sender");
+    match halves.and_then(|(_, own)| own) {
+        Some(own) => integer(own, out),
+        None => out.null(),
+    }
     push_roles(binding, &message.roles, out);
+    out.key("answered_as");
+    out.opt_text(message.answered(protocol).map(|answered| answered.word()));
+    out.key("offer_seen");
+    out.opt_bool(message.offer_seen);
+    let read_under = message.read_under(binding);
+    out.key("target_keyexpr");
+    out.opt_text(read_under.and_then(Result::ok));
+    out.key("target_cause");
+    out.opt_text(read_under.and_then(Result::err).map(|why| why.word()));
     out.key("fault");
     out.opt_text(message.fault.map(|fault| fault.word()));
     let taken = &message.taken;
@@ -13841,7 +13876,7 @@ pub(crate) mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 130] = [
+        let live: [(&str, &str, Vec<&'static str>); 132] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -14055,6 +14090,14 @@ pub(crate) mod tests {
                 crate::transfer_protocol::Class::ALL
                     .iter()
                     .map(|c| c.word())
+                    .collect(),
+            ),
+            (
+                rev::FIELDS,
+                "answered_as",
+                crate::transfer_protocol::Answered::ALL
+                    .iter()
+                    .map(|a| a.word())
                     .collect(),
             ),
             (
@@ -14466,6 +14509,14 @@ pub(crate) mod tests {
                 rev::TRANSFERS,
                 "given_up_by",
                 crate::transfer_ledger::Side::ALL
+                    .iter()
+                    .map(|w| w.word())
+                    .collect(),
+            ),
+            (
+                rev::TRANSFERS,
+                "ended_as",
+                crate::transfer_part::EndedAs::ALL
                     .iter()
                     .map(|w| w.word())
                     .collect(),

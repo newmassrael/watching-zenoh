@@ -22,19 +22,24 @@
 //! the same startup is read with is `wz_storage_host_plugins_section_pico`, in
 //! the same lane.
 //!
-//! The first accepted session applies the section (a storage is declared on a
-//! session), and the storage it starts captures what that session carries, so the
-//! PUBLISHER is the first session here. The host serves its sessions in turn,
-//! which is why the reader comes after the publisher has gone.
+//! On the tokio host the first accepted session applies the section (a storage is
+//! declared on a session), and the storage it starts captures what that session
+//! carries, so the PUBLISHER is the first session here. The host serves its sessions
+//! in turn, which is why the reader comes after the publisher has gone.
+//!
+//! The leg stands on both engines. On the cooperative one (`--coop-engine`, every demo
+//! of the leg given it) the node starts the storage manager with the file's section
+//! before it is ready, as upstream's node starts its plugins, and names the endpoint
+//! it listens on as its accept lines do.
 
 use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
-    ChildGuard, PortReservation,
+    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, ChildGuard, DemoRun,
+    PortReservation, COOP_ENGINE, COOP_RUN, TOKIO_RUN,
 };
 
 /// How long the publisher holds its put after the session opens: the demo
@@ -49,7 +54,21 @@ const PUBLISH_HOLD_MS: &str = "1500";
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features adminspace-config-hotreload,zenoh-config); Layer E6h runs via --ignored"]
 fn wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint() {
-    let demo = wz_ap_demo_binary();
+    a_config_file_alone_hosts_its_storage(TOKIO_RUN);
+}
+
+/// The same file, the same clients, on the cooperative engine's storage host.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,zenoh-config); Layer E6h runs via --ignored"]
+fn wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine(
+) {
+    a_config_file_alone_hosts_its_storage(COOP_RUN);
+}
+
+/// The leg's script on `run`'s engine, the host and both clients alike.
+fn a_config_file_alone_hosts_its_storage(run: DemoRun) {
+    let coop = run.args.contains(&COOP_ENGINE);
+    let demo = (run.demo)();
     assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
@@ -76,7 +95,7 @@ fn wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_li
     let mut h_reader = h_stderr;
     let mut host = ChildGuard::wrap(
         "wz-ap-demo --config <file> (nothing else)",
-        Command::new(&demo)
+        run.command(&demo)
             .arg("--config")
             .arg(file.path())
             .env("RUST_LOG", "info")
@@ -96,16 +115,21 @@ fn wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_li
             let _ = host.child_mut().wait_bounded();
             panic!(
                 "the file alone never started a storage host within 10s (is the demo built \
-                 with --features adminspace-config-hotreload,zenoh-config?)\n--- host ---\n{captured}"
+                 with the features this leg's ignore names?)\n--- host ---\n{captured}"
             );
         }
     };
     drop(port_res);
 
     // The endpoint came out of the file and nowhere else: the host says it is
-    // listening on THIS port.
+    // listening on THIS port, in the words of its engine.
+    let listening = if coop {
+        format!("wz accept: listening on {addr} (tcp)")
+    } else {
+        format!("storage-host: listening on {addr}")
+    };
     assert!(
-        ready.contains(&format!("storage-host: listening on {addr}")),
+        ready.contains(&listening),
         "the host is not listening where the file said\n--- host ---\n{ready}"
     );
     // And the node's own account agrees: the two keys were applied, and the
@@ -126,12 +150,19 @@ fn wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_li
             "plugins is still reported unapplied\n{line}"
         );
     }
+    // The cooperative node starts the storage the file declares before it is ready.
+    if coop {
+        assert!(
+            ready.contains("spawned live storage 'boot' — storage_manager Started"),
+            "the node was ready before it hosted the file's storage\n--- host ---\n{ready}"
+        );
+    }
 
-    // The first session is the publisher's: the section is applied on it, and the
-    // storage it starts captures the put that session carries.
+    // The first session is the publisher's: on the tokio host the section is applied
+    // on it, and the storage it starts captures the put that session carries.
     let mut publisher = ChildGuard::wrap(
         "wz-ap-demo publisher",
-        Command::new(&demo)
+        run.command(&demo)
             .args(["--connect", &addr])
             .args(["--publish", "boot/a", "--value", "stored-at-boot"])
             .args(["--publish-after-ms", PUBLISH_HOLD_MS])
@@ -141,17 +172,19 @@ fn wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_li
             .spawn()
             .expect("spawn the publisher"),
     );
-    if let Err(captured) = wait_for_substring(
-        &mut h_reader,
-        "plugins config key plugins written from --plugins — storage_manager plugin running",
-        Duration::from_secs(15),
-    ) {
-        let _ = host.child_mut().kill();
-        let _ = host.child_mut().wait_bounded();
-        panic!("the host never applied the file's storage section\n--- host ---\n{captured}");
+    if !coop {
+        if let Err(captured) = wait_for_substring(
+            &mut h_reader,
+            "plugins config key plugins written from --plugins — storage_manager plugin running",
+            Duration::from_secs(15),
+        ) {
+            let _ = host.child_mut().kill();
+            let _ = host.child_mut().wait_bounded();
+            panic!("the host never applied the file's storage section\n--- host ---\n{captured}");
+        }
     }
     // Let the held put leave and the session end before the reader dials: the
-    // host serves its sessions in turn.
+    // tokio host serves its sessions in turn.
     std::thread::sleep(Duration::from_millis(3500));
     let _ = publisher.child_mut().kill();
     let _ = publisher.child_mut().wait_bounded();
@@ -168,7 +201,7 @@ fn wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_li
         let mut r_reader = r_stderr;
         let mut reader = ChildGuard::wrap(
             "wz-ap-demo reader",
-            Command::new(&demo)
+            run.command(&demo)
                 .args(["--connect", &addr])
                 .args(["--query", "boot/a", "--on-query-reply-log"])
                 .env("RUST_LOG", "info")

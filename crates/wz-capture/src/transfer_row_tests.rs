@@ -420,7 +420,7 @@ fn pin_capture() -> (Wire, String) {
         r#""abort_answer":{"when":{"kind":6},"roles":{"id":"id","result":"word"}}}},"#,
         r#""pieces":{"layout":"chunk","classes":{"piece":{"roles":{"id":"id","index":"at","#,
         r#""last":"end","chunk_bytes":"len"}}}}},"#,
-        r#""pieces":{"size":"first"},"results":{"accepted":1},"reasons":{"late":4},"#,
+        r#""pieces":{"size":"first"},"results":{"accepted":1,"busy":2},"reasons":{"late":4},"#,
         r#""target":{"keys":"keys-e"},"version":1,"total_max":64}}"#
     );
     const PLAIN: &str = concat!(
@@ -447,6 +447,9 @@ fn pin_capture() -> (Wire, String) {
     // The first offer states which instance it moves and the protocol's version.
     say(true, &[1, 1, 3, 4, 5, 11, 4, 100, 0, 0, 0, 2, 1]);
     say(false, &[2, 1, 0, 0, 0, 64, 0, 0, 1, 0]);
+    // A busy receiver, and one whose result the protocol does not name.
+    say(false, &[2, 7, 0, 0, 0, 0, 0, 0, 2, 9]);
+    say(false, &[2, 8, 0, 0, 0, 0, 0, 0, 3, 0]);
     say(true, &[3, 1, 0, 0, 0, 11]);
     say(false, &[4, 1, 0, 0, 0, 0, 0, 0, 1]);
     say(true, &[5, 2, 0, 0, 0, 0, 0, 0, 4, 0, 1]);
@@ -487,6 +490,130 @@ fn pin_capture() -> (Wire, String) {
     (wire, text)
 }
 
+/// What `key` says in `block`, a boolean by its word.
+fn says(block: &Json5Value, key: &str) -> String {
+    match member(block, key) {
+        Some(Json5Value::Bool(said)) => format!("{said}"),
+        said => String::from(word(said)),
+    }
+}
+
+/// The two halves of an id stand apart, and each message says whether its
+/// transfer's offer came before it and which key its message is read under.
+#[test]
+fn a_message_says_the_halves_of_its_id_and_whether_its_offer_was_seen() {
+    let counted = r#""id":{"lsb":0,"width":24},"pieces":{"size""#;
+    let text = declarations().replace(r#""pieces":{"size""#, counted);
+    for link in LINKS {
+        let mut wire = Wire::new(link, true);
+        let id = 0x0A00_0007;
+        let accepted = message(
+            Class::Answer,
+            &[(Role::Id, id), (Role::Receiver, 4), (Role::Result, 20)],
+        );
+        // The first piece and the first answer come before any offer is seen.
+        wire.put(true, None, "demo/ctl/part", &piece(id, 0, false, b"{\"te"));
+        wire.put(false, None, "demo/ctl/open", &accepted);
+        wire.put(
+            true,
+            None,
+            "demo/ctl/stop",
+            &message(Class::End, &[(Role::Id, 9)]),
+        );
+        wire.put(true, None, "demo/ctl/open", &offer(id + 1, 257, 11));
+        wire.put(
+            true,
+            None,
+            "demo/ctl/part",
+            &piece(id + 1, 0, false, b"{\"te"),
+        );
+        wire.put(true, None, "demo/ctl/open", &offer(id + 2, 999, 11));
+        let doc = document(&mut wire, &text);
+        let blocks = all(&doc, "transfer_message");
+        let said = |key: &str| -> Vec<String> { blocks.iter().map(|b| says(b, key)).collect() };
+        assert_eq!(said("id_count"), ["7", "7", "9", "8", "8", "9"], "{doc}");
+        assert_eq!(
+            said("id_sender"),
+            ["10", "10", "0", "10", "10", "10"],
+            "{link:?}: {doc}"
+        );
+        assert_eq!(
+            said("offer_seen"),
+            ["false", "false", "false", "true", "true", "true"]
+        );
+        assert_eq!(
+            said("target_keyexpr"),
+            ["null", "null", "null", "demo/pose", "demo/pose", "null"]
+        );
+        assert_eq!(
+            said("target_cause"),
+            [
+                "unannounced",
+                "unannounced",
+                "unannounced",
+                "null",
+                "null",
+                "target_unknown"
+            ]
+        );
+    }
+}
+
+/// An id the protocol counts whole leaves its sender no bits, a protocol with
+/// no offer has none to see, and one with no table of targets no key to name.
+#[test]
+fn what_a_protocol_does_not_have_is_null() {
+    let flat = concat!(
+        r##"#flat={"name":"flat","transfer":{"layouts":{"chunk":{"record":["##,
+        r#"{"name":"id","bytes":1},{"name":"at","bytes":1},{"name":"size","bytes":1}]}},"#,
+        r#""channels":{"pieces":{"layout":"chunk","classes":{"piece":{"roles":{"id":"id","#,
+        r#""offset":"at","total":"size"}}}}},"total_max":16}}"#,
+        "\ndemo/flat=flat@pieces"
+    );
+    let mut wire = Wire::new(Link::Tcp, true);
+    wire.put(true, None, "demo/flat", &[5, 0, 2, b'a']);
+    wire.put(true, None, "demo/flat", &[5]);
+    let doc = document(&mut wire, flat);
+    let blocks = all(&doc, "transfer_message");
+    let keys = [
+        "class",
+        "id_count",
+        "id_sender",
+        "offer_seen",
+        "answered_as",
+        "target_keyexpr",
+        "target_cause",
+    ];
+    let first = keys.map(|key| says(&blocks[0], key));
+    assert_eq!(
+        first,
+        ["piece", "5", "null", "null", "null", "null", "null"],
+        "{doc}"
+    );
+    // A payload that is no message of its channel says none of it.
+    assert_eq!(keys.map(|key| says(&blocks[1], key)), ["null"; 7], "{doc}");
+}
+
+/// A receiver's word comes to one of three, whatever the protocol calls it: a
+/// result it has no name for takes nothing.
+#[test]
+fn an_answer_comes_to_one_of_three_words() {
+    let mut wire = Wire::new(Link::Tcp, true);
+    wire.put(true, None, "demo/ctl/open", &offer(7, 257, 11));
+    for result in [20, 30, 40] {
+        let answer = message(
+            Class::Answer,
+            &[(Role::Id, 7), (Role::Receiver, 4), (Role::Result, result)],
+        );
+        wire.put(false, None, "demo/ctl/open", &answer);
+    }
+    let doc = document(&mut wire, &declarations());
+    let blocks = all(&doc, "transfer_message");
+    let words: Vec<String> = blocks.iter().map(|b| says(b, "answered_as")).collect();
+    assert_eq!(words, ["null", "accepted", "busy", "refused"], "{doc}");
+    assert_eq!(roles(&blocks[3])[2], ("result", "40", "null"));
+}
+
 #[test]
 fn the_pin_document_reaches_every_word() {
     let doc = &pin_documents()[0];
@@ -508,6 +635,11 @@ fn the_pin_document_reaches_every_word() {
     assert_eq!(
         reached("class"),
         sorted(&Class::ALL.map(Class::word)),
+        "{doc}"
+    );
+    assert_eq!(
+        reached("answered_as"),
+        sorted(&crate::transfer_protocol::Answered::ALL.map(|answered| answered.word())),
         "{doc}"
     );
     assert_eq!(

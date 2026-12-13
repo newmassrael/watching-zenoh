@@ -24,6 +24,8 @@
 
 use crate::peer_target::MAX_PEER_ID_BYTES;
 
+pub mod publishers;
+
 /// A node's identity as a gate keys it: zero-padded to [`MAX_PEER_ID_BYTES`].
 pub type GatePeer = [u8; MAX_PEER_ID_BYTES];
 

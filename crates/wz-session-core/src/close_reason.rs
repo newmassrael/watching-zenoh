@@ -60,6 +60,7 @@ pub enum CloseReason {
 
 impl CloseReason {
     /// Every reason, at its wire value.
+    #[cfg(test)]
     const ALL: [CloseReason; 8] = [
         CloseReason::Generic,
         CloseReason::Unsupported,
@@ -105,10 +106,21 @@ impl CloseReason {
     }
 
     /// The reason `word` names ([`Self::word_of`]): none for `0` and for a word no reason is.
+    // A match, as `word_of` is: each reason's word is its wire value and one, so the reading is
+    // the word less one, which needs no table of the reasons to read it through.
     #[inline]
-    pub fn of_word(word: u64) -> Option<CloseReason> {
-        let code = usize::try_from(word.checked_sub(1)?).ok()?;
-        Self::ALL.get(code).copied()
+    pub const fn of_word(word: u64) -> Option<CloseReason> {
+        Some(match word {
+            1 => CloseReason::Generic,
+            2 => CloseReason::Unsupported,
+            3 => CloseReason::Invalid,
+            4 => CloseReason::MaxSessions,
+            5 => CloseReason::MaxLinks,
+            6 => CloseReason::Expired,
+            7 => CloseReason::Unresponsive,
+            8 => CloseReason::ConnectionToSelf,
+            _ => return None,
+        })
     }
 }
 

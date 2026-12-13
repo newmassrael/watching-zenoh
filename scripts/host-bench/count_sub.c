@@ -19,6 +19,11 @@
 // read every one before it; KEY is declared as a key expression before it says it is ready, so each subscriber
 // names its key by that declaration's id and adds no key expression declaration of its own.
 //
+// On a multicast group the COUNT subscribers are spread evenly over the -t SECONDS and what ends them is a put on
+// KEY/done, not a subscriber: a group holds its sender back by nothing, so a burst could outrun the socket buffer of a
+// slow receiver, and a put reaches a member whatever its write filters are told of the group (bench_api.h). Neither
+// library declares a key expression to a group at its default, so each subscriber there names KEY whole.
+//
 // It says it is ready once its subscribers are declared (bench_window.h, the start on readiness): its listener is
 // bound by then, so a script starts the publisher that dials it on that line and on no lead of time. On a
 // multicast group it says a second line once it heard a member, the publisher:
@@ -64,10 +69,48 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
 
 static void drop_context(void *context) { (void)context; }
 
-// The burst of -D (see the header): 0, or -1 with the reason printed when the library refused a declaration.
+// Sleeps until the instant, or, on a library of one thread, whose link nothing else reads meanwhile, spins.
+static void wait_until(const z_loaned_session_t *session, uint64_t target_ns) {
+#if Z_FEATURE_MULTI_THREAD == 1
+    (void)session;
+    bench_sleep_until_ns(target_ns);
+#else
+    while (bench_now_ns() < target_ns) (void)zp_spin_once(session);
+#endif
+}
+
+// The put that ends a group's declarations (see the header), sent whatever holds the link meanwhile: 0, or -1 with
+// the reason printed.
+static int put_last(const z_loaned_session_t *session, const z_loaned_keyexpr_t *last) {
+#if Z_FEATURE_PUBLICATION == 1
+    z_owned_bytes_t payload;
+    z_result_t rc = z_bytes_copy_from_str(&payload, "done");
+    if (rc == 0) {
+        z_put_options_t options;
+        z_put_options_default(&options);
+        options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+        rc = z_put(session, last, z_move(payload), &options);
+    }
+    if (rc < 0) {
+        printf("count_sub: unable to put the sample that ends the declarations (%d)\n", (int)rc);
+        return -1;
+    }
+    return 0;
+#else
+    (void)session;
+    (void)last;
+    printf("count_sub: a library without publication has no put to end a group's declarations with\n");
+    return -1;
+#endif
+}
+
+// The declarations of -D (see the header), each step_ns after the one before it from start_ns on a group, at once
+// where step_ns is 0: 0, or -1 with the reason printed when the library refused one.
 static int declare_burst(const z_loaned_session_t *session, const z_loaned_keyexpr_t *declared,
-                         const z_loaned_keyexpr_t *last, unsigned long count, z_owned_subscriber_t *kept) {
+                         const z_loaned_keyexpr_t *last, unsigned long count, uint64_t start_ns, uint64_t step_ns,
+                         z_owned_subscriber_t *kept) {
     for (unsigned long i = 0; i < count; i++) {
+        if (step_ns != 0) wait_until(session, start_ns + step_ns * i);
         z_owned_closure_sample_t callback;
         z_closure(&callback, on_sample, drop_context, NULL);
         z_owned_subscriber_t sub;
@@ -82,6 +125,10 @@ static int declare_burst(const z_loaned_session_t *session, const z_loaned_keyex
             return -1;
         }
     }
+    if (step_ns != 0) {
+        wait_until(session, start_ns + step_ns * count);
+        return put_last(session, last);
+    }
     z_owned_closure_sample_t callback;
     z_closure(&callback, on_sample, drop_context, NULL);
     const z_result_t rc = z_declare_subscriber(session, kept, last, z_move(callback), NULL);
@@ -90,22 +137,6 @@ static int declare_burst(const z_loaned_session_t *session, const z_loaned_keyex
         return -1;
     }
     return 0;
-}
-
-// On a group, waits for a member heard, the publisher, and says so; or, should the input give a line first (the
-// publisher ended unheard), stops waiting and leaves that line for the end. The script bounds the wait: it stops
-// a run whose publisher it did not start.
-static void await_member(const z_loaned_session_t *session, uint64_t begin_ns) {
-    for (;;) {
-        if (bench_members(session) > 0) {
-            printf("count_sub: heard a member of the group %llu ms after the start of the program\n",
-                   (unsigned long long)((bench_now_ns() - begin_ns) / 1000000ULL));
-            fflush(stdout);
-            return;
-        }
-        if (bench_end_line_due()) return;
-        bench_member_look(session);
-    }
 }
 
 static int usage(void) {
@@ -211,12 +242,14 @@ int main(int argc, char **argv) {
         }
     }
     bench_say_ready("count_sub", begin_ns);
-    if (on_group) await_member(z_loan(s), begin_ns);
+    if (on_group) bench_await_member("count_sub", z_loan(s), begin_ns);
     if (start_on_input) {
         start_ns = bench_read_start("count_sub", NULL);
         if (start_ns == 0) return 1;
     }
 
+    // One step past the last declaration is left to the put that ends them, inside the window.
+    const uint64_t step_ns = on_group ? (uint64_t)window_s * 1000000000ULL / (burst + 1) : 0;
     uint64_t open_ns = 0, close_ns = 0;
     if (start_ns != 0) {
         const uint64_t guard_ns = (uint64_t)guard_ms * 1000000ULL;
@@ -235,7 +268,9 @@ int main(int argc, char **argv) {
         bench_window_open();
         if (burst != 0) {
             bench_sleep_until_ns(start_ns);
-            if (declare_burst(z_loan(s), z_loan(declared), z_loan(last_ke), burst, &kept) < 0) return 1;
+            if (declare_burst(z_loan(s), z_loan(declared), z_loan(last_ke), burst, start_ns, step_ns, &kept) < 0) {
+                return 1;
+            }
         }
         bench_sleep_until_ns(close_ns);
         bench_window_close();
@@ -251,7 +286,9 @@ int main(int argc, char **argv) {
         if (window == 2 && bench_end_line_due()) break;
         if (window == 1 && burst_due && now >= start_ns) {
             burst_due = 0;
-            if (declare_burst(z_loan(s), z_loan(declared), z_loan(last_ke), burst, &kept) < 0) return 1;
+            if (declare_burst(z_loan(s), z_loan(declared), z_loan(last_ke), burst, start_ns, step_ns, &kept) < 0) {
+                return 1;
+            }
         }
         if (window == 0 && now >= open_ns) {
             before = atomic_load_explicit(&received, memory_order_relaxed);

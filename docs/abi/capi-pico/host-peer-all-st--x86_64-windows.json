@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 81,
+ "revision": 82,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -30,7 +30,7 @@
   {
    "major": 1,
    "revision": 38,
-   "reason": "host-peer-all-capacities: A break, approved by the owner's delegate, 2026-12-08: 6605fe6922 states the host program capacities on host-peer-all and host-peer-all-st, deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535",
+   "reason": "host-peer-all-capacities: A break, approved by the owner's delegate, 2026-12-08: the host program capacities of host-peer-all and host-peer-all-st are deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535",
    "breaks": [
     "macro Z_BATCH_UNICAST_SIZE: = 2048 -> = 65535",
     "macro Z_FRAG_MAX_SIZE: = 4096 -> = 300000"
@@ -2794,7 +2794,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 81",
+  "ZEXT_ABI_REVISION": "= 82",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2894,6 +2894,7 @@
   "ZEXT_CAP_PEER": "= 3",
   "ZEXT_CAP_PEER_SLOTS": "= 127",
   "ZEXT_CAP_PLACED_CHANNELS": "= 63",
+  "ZEXT_CAP_PREPARED_GROUP_PUTS": "= 147",
   "ZEXT_CAP_PROTO_TEXT": "= 58",
   "ZEXT_CAP_PUBLICATION_OPTIONS": "= 45",
   "ZEXT_CAP_PUBLICATION_TARGETS": "= 136",
@@ -2926,6 +2927,7 @@
   "ZEXT_CAP_SUPERVISION": "= 20",
   "ZEXT_CAP_SWITCH_DOORS": "= 66",
   "ZEXT_CAP_TESTING_DOORS": "= 104",
+  "ZEXT_CAP_THREAD_NAMES": "= 148",
   "ZEXT_CAP_TIME_BASE": "= 60",
   "ZEXT_CAP_TLS_EMPTY_ROOTS_REFUSED": "= 120",
   "ZEXT_CAP_TLS_MATERIAL_AT_LINK": "= 119",
@@ -3157,6 +3159,7 @@
   "ZEXT_FEATURE_PANIC_REPORT_FORMATTED": "= 1",
   "ZEXT_FEATURE_PEER_SLOTS": "= 1",
   "ZEXT_FEATURE_PLACED_CHANNELS": "= 1",
+  "ZEXT_FEATURE_PREPARED_GROUP_PUTS": "= 1",
   "ZEXT_FEATURE_PROTO_TEXT": "= 1",
   "ZEXT_FEATURE_PUBLICATION_OPTIONS": "= 1",
   "ZEXT_FEATURE_PUBLICATION_TARGETS": "= 1",
@@ -3186,6 +3189,7 @@
   "ZEXT_FEATURE_SUPERVISION": "= 1",
   "ZEXT_FEATURE_SWITCH_DOORS": "= 1",
   "ZEXT_FEATURE_TESTING_DOORS": "= 0",
+  "ZEXT_FEATURE_THREAD_NAMES": "= 0",
   "ZEXT_FEATURE_TIME_BASE": "= 1",
   "ZEXT_FEATURE_TLS_EMPTY_ROOTS_REFUSED": "= 1",
   "ZEXT_FEATURE_TLS_MATERIAL_AT_LINK": "= 1",

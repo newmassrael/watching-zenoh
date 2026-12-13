@@ -1840,6 +1840,26 @@ abis = ["core", "pico"]
 implies = []
 help = "How many callbacks the library did not run, none in every build as no mark of the threads inside callbacks has a room to fill (zext_callbacks_get_refused, wz-own door)."
 
+# Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico starts each of its
+# tasks with no name (`vendor/zenoh-pico/src/system/unix/system.c` @
+# `_Z_CHECK_SYS_ERR(pthread_create(task, attr, fun, arg));`), so a task keeps the name of the thread
+# that started it. On in a core and a c build that names nothing, as zenoh names each thread of its
+# runtimes by the runtime and a count (`commons/zenoh-runtime/src/lib.rs` @
+# `format!("{zrt}-{id}")`), and zenoh-c's session is zenoh's. A behaviour of the host's threads
+# (wz-host-sync's feature of the same name, through wz-platform's and wz-capi-coop's), not a door:
+# off, a thread the library starts is given no name and the library links no name of a role. It
+# implies the threads it names, which a single-threaded build does not start.
+[[capability]]
+id = "thread-names"
+kconfig = "WZ_CAP_THREAD_NAMES"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = ["multi-thread"]
+help = "Each thread the library starts named by what it is for and how many of its kind were started before it (wz-read-00, wz-owner-00), so the system's tools and a reader of the process's threads tell it apart, as zenoh names each thread of its runtimes (wz-own). Off, as zenoh-pico starts its tasks with no name, a thread keeps the name of the thread that started it, and the library links no name of a role."
+
 # zenoh-pico's two predicates of a locality (whether it admits the session's own traffic, and the
 # traffic of others), which its library keeps in an internal header, exported as doors
 # (zext_locality_allows_local, zext_locality_allows_remote), and whether a value is a locality
@@ -3337,6 +3357,22 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies."
+
+[[capability]]
+id = "prepared-group-puts"
+kconfig = "WZ_CAP_PREPARED_GROUP_PUTS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset, which keeps no put for a later one.
+# A choice of the build, which buys time per put to the groups at a cost in code: no image that
+# holds its size against zenoh-pico's carries it, and a profile that measures its time turns it on.
+# A behaviour of the cooperative engine (wz-capi-coop's feature of the same name), which sends each
+# put to the same groups, named and stated as a take sends it, with it or without it. The tokio
+# engine's runtime keeps its own send path whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library where the session's transport is its groups (wz-own). Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it."
 
 [[capability]]
 id = "rx-key-plans"

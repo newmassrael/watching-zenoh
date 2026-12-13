@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use super::SESSION_TX_SLOTS;
 use super::{TxLent, TxSlot, TxSlotGrant};
-use crate::bounded::TableLender;
+use crate::bounded::Placer;
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use crate::qos::Priority;
 use crate::tx_ring::{Clear, Reservation, Through, TxRing};
@@ -973,9 +973,9 @@ pub struct LinkRows {
 }
 
 impl LinkRows {
-    /// The links' records, lent by `lend`: the receive pool, a ring for each link, then the cells
-    /// of their drivers.
-    pub fn lent_from<F: CellFlag>(&self, lend: &mut TableLender<'_>) -> LinkRecords<F> {
+    /// The links' records, placed by `lend` as the session's plan counted them: the receive pool,
+    /// a ring for each link, then the cells of their drivers.
+    pub fn lent_from<F: CellFlag>(&self, lend: &mut Placer<'_>) -> LinkRecords<F> {
         let rx = lend.counted_cells_of::<F>(self.rx_len, self.rx_buffers);
         let tx = lend.byte_cells_of::<F>(self.slot_len, self.links);
         LinkRecords {
@@ -1330,9 +1330,9 @@ mod tests {
             .expect("a test's tables fit");
         let cells = Arena::byte_cells_bytes(32, 3).expect("a test's cells fit");
         let mut arena = arena_of(buffers + cells);
-        let mut lend = TableLender::new(&mut arena);
+        let mut lend = Placer::over(&mut arena);
         let records: LinkRecords = rows.lent_from(&mut lend);
-        lend.finish().expect("every table fits the spans it counts");
+        lend.whole().expect("every table fits the spans it counts");
         assert_eq!((records.tables.links(), records.tables.rx_len()), (2, 16));
         assert_eq!(records.tables.rx().capacity(), 1);
         let lent = records.cells.expect("a table of cells");
@@ -1341,13 +1341,13 @@ mod tests {
         assert_eq!((tx.slots(), tx.slot_len()), (1, 8));
 
         let mut arena = arena_of(buffers);
-        let mut lend = TableLender::new(&mut arena);
+        let mut lend = Placer::over(&mut arena);
         let none = LinkRows {
             cell_bytes: 0,
             ..rows
         };
         let records: LinkRecords = none.lent_from(&mut lend);
-        lend.finish().expect("no cell is asked of the arena");
+        lend.whole().expect("no cell is asked of the arena");
         assert!(records.cells.is_none());
     }
 
