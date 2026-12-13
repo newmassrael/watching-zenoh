@@ -274,6 +274,7 @@ SECTIONS
     *(.text._RNvM*NtNtCs*_12wz_capi_coop6engine4planNtB*_5Draft3leg .text.unlikely._RNvM*NtNtCs*_12wz_capi_coop6engine4planNtB*_5Draft3leg)
     *(.text._RNvM*NtNtCs*_12wz_capi_coop6engine5groupINtB*_7GroupTx*E10close_link* .text.unlikely._RNvM*NtNtCs*_12wz_capi_coop6engine5groupINtB*_7GroupTx*E10close_link*)
     *(.text._RNvM*NtNtCs*_12wz_capi_coop6engine5groupINtB*_9GroupFace*E6due_us* .text.unlikely._RNvM*NtNtCs*_12wz_capi_coop6engine5groupINtB*_9GroupFace*E6due_us*)
+    *(.text._RNvM*NtNtCs*_12wz_capi_coop6engine5groupNtB*_7GapLost6row_of .text.unlikely._RNvM*NtNtCs*_12wz_capi_coop6engine5groupNtB*_7GapLost6row_of)
     *(.text._RNvM*NtNtCs*_12wz_capi_coop6engine5groupNtB*_8RowCells12note_members .text.unlikely._RNvM*NtNtCs*_12wz_capi_coop6engine5groupNtB*_8RowCells12note_members)
     *(.text._RNvM*NtNtCs*_12wz_capi_coop6engine6directINtB*_10DirectFace*E14place_group_tx* .text.unlikely._RNvM*NtNtCs*_12wz_capi_coop6engine6directINtB*_10DirectFace*E14place_group_tx*)
     *(.text._RNvM*NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E10group_look* .text.unlikely._RNvM*NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E10group_look*)
