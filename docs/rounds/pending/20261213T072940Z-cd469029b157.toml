@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let the driver that waits bound the wait, and read a link's due by one body.
+'''
+changes = '''
+- test(wz-capi-coop): Name the wait as what reads a due word anew.
+- fix(wz-capi-coop): Read a face's due in place before a quiet wait.
+- refactor(wz-runtime-coop): Let the driver that waits bound the wait.
+- test(wz-runtime-coop): Keep the runtime's timers out of a session's due.
+- test(wz-capi-coop): Spend no quiet wait on a due word only to read it.
+- refactor(wz-session-core): Read a link's due by one body, turn or wait.
+- fix(wz-session-core): Read the due in place before a wait.
+- test(wz-session-core): Wait for the first deadline, not for a turn.
+'''
+verification = '''
+- runtime-coop wake_budget 15, session-core unicast_transport 19 and due_word 7, tokio face_pump 7, capi-coop listen_host 35, keep_alive 3, lease 7; nine clippy forms; size-verdict -1112/-896/-800, RAM 0
+'''
+carry = '''
+- the tests of the group form, wz-session-mcu, lwip and zephyr were not run on it
+'''
