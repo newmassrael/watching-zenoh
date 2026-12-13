@@ -214,10 +214,10 @@ impl HandshakeDeadlineTracker {
         now_ms: u64,
         actions: &crate::session_actions::SessionLinkActions<R, T>,
     ) -> Option<(u64, SessionFsmUnicastEvent)> {
-        if state == SessionFsmUnicastState::Closing && actions.ends_establishment_silently() {
-            return Some((now_ms, SessionFsmUnicastEvent::ClosingTimeout));
-        }
-        self.poll(state, now_ms)
+        let (deadline_ms, event) = self.poll(state, now_ms)?;
+        let unheld =
+            state == SessionFsmUnicastState::Closing && actions.ends_establishment_silently();
+        Some((if unheld { now_ms } else { deadline_ms }, event))
     }
 
     /// Return the in-flight handshake deadline for `state` as an absolute
