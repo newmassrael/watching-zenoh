@@ -4709,7 +4709,7 @@ mod kept_query_tests {
                 "a closed session refuses the reply"
             );
             assert!(
-                !z_internal_bytes_check(&late),
+                !crate::bytes::z_internal_bytes_check(&late),
                 "the refused reply's payload is consumed"
             );
             let dropping = allocations(|| z_query_drop(z_query_move(&mut copy)));
