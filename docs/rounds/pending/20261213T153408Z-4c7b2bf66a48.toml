@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Look for a lock's key, not the word, in a package row.
+'''
+changes = '''
+- test(pico-package): Look for a lock's key, not the word, in a row.
+'''
+verification = '''
+- pico_windows_package.py --selftest rc 0; it was red on main
+'''
+carry = '''
+- none
+'''
