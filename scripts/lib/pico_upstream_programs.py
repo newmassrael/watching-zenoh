@@ -2138,12 +2138,21 @@ class Record:
     # The datagrams the kernel dropped at the last start's UDP sockets, full when they arrived
     # (`read_drops`); None where the host keeps no table of them.
     drops: int | None = None
+    # Seconds from the play's start to the read that last found more of them (None: none, or not timed).
+    dropped_s: float | None = None
 
 
-def dropped_at(rec: Record) -> str:
-    """What the kernel dropped at a process's UDP sockets, as a clause of why it failed; empty where it
-    dropped none or was not read."""
-    return f", the kernel dropping {rec.drops} datagram(s) at its UDP sockets" if rec.drops else ""
+def dropped_at(rec: Record, fed: bool = False) -> str:
+    """What the kernel dropped at a process's UDP sockets, as a clause of why it failed, with when it was
+    last seen to; empty where it dropped none or was not read, but for a process that another's messages
+    alone end (`fed`): a lost message is the first cause it can have, so that too is said."""
+    if rec.drops:
+        when = "" if rec.dropped_s is None else f", the last by {rec.dropped_s:.1f} s"
+        return f", the kernel dropping {rec.drops} datagram(s) at its UDP sockets{when}"
+    if not fed:
+        return ""
+    return (", what the kernel dropped at its UDP sockets not read on this host" if rec.drops is None
+            else ", the kernel dropping no datagram at its UDP sockets")
 
 
 # The kernel's UDP tables of the network a play stands on. Each row is a socket, its inode in the
@@ -2212,10 +2221,12 @@ def judge(sc: Scenario, records: list[Record], bound_s: float, port: int | None 
         if marker is not None:
             why.append(f"the {rec.role} compiled to its stub main (it printed '{marker}')")
         if rec.proc.ends and rec.status is None:
-            fed = sc.fed_by is not None and any(r.role == sc.fed_by and r.status is not None for r in records)
-            limit = (f"{FED_GRACE_S:.0f} s of the end of the {sc.fed_by}, whose messages alone it ends on" if fed
-                     else f"{bound_s:.0f} s")
-            why.append(f"the {rec.role} did not end within {limit}{dropped_at(rec)}")
+            feeder = next((r for r in records if r.role == sc.fed_by and r.status is not None), None)
+            limit = f"{bound_s:.0f} s"
+            if feeder is not None:
+                at = "" if feeder.ended_s is None else f" at {feeder.ended_s:.1f} s"
+                limit = f"{FED_GRACE_S:.0f} s of the end of the {sc.fed_by}{at}, whose messages alone it ends on"
+            why.append(f"the {rec.role} did not end within {limit}{dropped_at(rec, feeder is not None)}")
         elif rec.proc.ends and rec.status != 0:
             why.append(f"the {rec.role} exited {rec.status}")
         elif not rec.proc.ends and rec.status is not None:
@@ -3953,6 +3964,8 @@ class Running:
         # The last count of each UDP socket of this start (`read_drops`), kept once the socket closes;
         # None until a table was read.
         self.dropped: dict[int, int] | None = None
+        # When a read last found more dropped than the one before it.
+        self.dropped_at: float | None = None
 
     def read_drops(self, table: dict[int, int] | None) -> None:
         """Keep what `table` (`udp_drop_table`) counts dropped at this start's UDP sockets while it
@@ -3960,9 +3973,12 @@ class Running:
         if table is None or self.poll() is not None:
             return
         held = self.dropped if self.dropped is not None else {}
+        before = sum(held.values())
         for inode in socket_inodes(self.popen.pid):
             if inode in table:
                 held[inode] = table[inode]
+        if sum(held.values()) > before:
+            self.dropped_at = time.monotonic()
         self.dropped = held
 
     def text(self) -> str:
@@ -3988,8 +4004,9 @@ class Running:
         """What this start did; `begun` is when the play started (monotonic), which its end is timed from."""
         ended = None if self.stopped or self.ended_at is None or begun is None else self.ended_at - begun
         drops = None if self.dropped is None else sum(self.dropped.values())
+        dropped = None if self.dropped_at is None or begun is None else self.dropped_at - begun
         return Record(self.role, self.proc, None if self.stopped else self.popen.returncode, self.text(), starts,
-                      ended_s=ended, drops=drops)
+                      ended_s=ended, drops=drops, dropped_s=dropped)
 
 
 def wait_ready(run: Running, ready: str | None, deadline: float, listen_port: int | None = None) -> None:
@@ -4088,13 +4105,15 @@ class PlayResult:
                 "findings": self.findings,
                 "records": [{"role": r.role, "program": r.proc.program, "args": list(r.proc.args),
                              "ends": r.proc.ends, "ready": r.proc.ready, "status": r.status, "text": r.text,
-                             "starts": r.starts, "err": r.err, "ended_s": r.ended_s, "drops": r.drops}
+                             "starts": r.starts, "err": r.err, "ended_s": r.ended_s, "drops": r.drops,
+                             "dropped_s": r.dropped_s}
                             for r in self.records]}
 
     @staticmethod
     def from_json(doc: dict) -> PlayResult:
         records = [Record(r["role"], Proc(r["program"], tuple(r["args"]), r["ends"], r["ready"]), r["status"],
-                          r["text"], r["starts"], r["err"], r.get("ended_s"), r.get("drops")) for r in doc["records"]]
+                          r["text"], r["starts"], r["err"], r.get("ended_s"), r.get("drops"), r.get("dropped_s"))
+                   for r in doc["records"]]
         return PlayResult(doc["unmeasured"], records, doc["port"], doc["router_log"], list(doc["findings"]))
 
 
@@ -7315,6 +7334,20 @@ def selftest() -> int:
                   " 3: a row cut short\n")
     expect("a UDP table is read as each socket's inode and the datagrams it dropped",
            udp_drops_of(table_text) == {4242: 7, 4343: 0}, udp_drops_of(table_text))
+    # Red if a process that ends on another's messages alone, and did not, leaves the one cause it has
+    # unsaid: that the kernel dropped there, when it last did beside the other's end, that it dropped
+    # nothing, or that the host does not say.
+    lost = [Record("subject", perf.subject, 0, "Sending end pkt\n", ended_s=190.04),
+            Record("peer", perf.peer, None, "Start listening.\n", drops=5, dropped_s=190.02)]
+    expect("a process fed by another that did not end says when the other ended and the kernel last dropped at it",
+           judge(perf, lost, 300.0)[0] == (
+               "the peer did not end within 10 s of the end of the subject at 190.0 s, whose messages alone it ends "
+               "on, the kernel dropping 5 datagram(s) at its UDP sockets, the last by 190.0 s"), judge(perf, lost, 300.0))
+    for drops, said in ((0, ", the kernel dropping no datagram at its UDP sockets"),
+                        (None, ", what the kernel dropped at its UDP sockets not read on this host")):
+        got = judge(perf, [lost[0], replace(lost[1], drops=drops, dropped_s=None)], 300.0)[0]
+        expect(f"a process fed by another that did not end, the kernel's count there {drops}, says so",
+               got.endswith(f"it ends on{said}"), got)
     stalled_rx = Record("peer", perf.peer, None, "Start listening.\n", drops=5)
     expect("a process that did not end says what the kernel dropped at its sockets, and one that dropped none "
            "says nothing of it",
@@ -7322,9 +7355,26 @@ def selftest() -> int:
                                                    "datagram(s) at its UDP sockets")
            and all(judge(perf, [replace(stalled_rx, drops=n)], 300.0)[0] == "the peer did not end within 300 s"
                    for n in (0, None)), judge(perf, [stalled_rx], 300.0))
-    dropped_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult("", [stalled_rx], None, None).to_json())))
-    expect("a sandboxed play hands back what the kernel dropped at each process's sockets",
-           [rec.drops for rec in dropped_trip.records] == [5], dropped_trip.records)
+    dropped_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult("", lost, None, None).to_json())))
+    expect("a sandboxed play hands back what the kernel dropped at each process's sockets, and when it last did",
+           [(rec.drops, rec.dropped_s) for rec in dropped_trip.records] == [(None, None), (5, 190.02)],
+           dropped_trip.records)
+    timed = Running.__new__(Running)
+    timed.role, timed.proc, timed.stopped, timed.ended_at = "peer", perf.peer, True, None
+    timed.dropped, timed.dropped_at = None, None
+    timed.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: None, returncode=None)
+    timed.text = lambda: ""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as at:
+        own = os.fstat(at.fileno()).st_ino
+        stamps = []
+        for count in (0, 3, 3):
+            timed.read_drops({own: count})
+            stamps.append(timed.dropped_at)
+    if sys.platform.startswith("linux"):
+        # Red if the time is that of a read that found no more dropped than the one before it.
+        expect("the time a start's sockets last dropped is that of the read its count grew at",
+               stamps[0] is None and stamps[1] is not None and stamps[2] == stamps[1]
+               and timed.record(1, stamps[1] - 7.0).dropped_s == 7.0, stamps)
     if udp_drop_table() is not None:
         # The kernel's own count, read as a play reads it: a socket left unread with a small buffer
         # drops what does not fit, and the count stays with a start once the socket closes.
@@ -7337,7 +7387,8 @@ def selftest() -> int:
                 sender.sendto(b"x" * 512, full.getsockname())
             inode = os.fstat(full.fileno()).st_ino
             here = Running.__new__(Running)
-            here.role, here.proc, here.stopped, here.ended_at, here.dropped = "peer", perf.peer, False, None, None
+            here.role, here.proc, here.stopped, here.ended_at = "peer", perf.peer, False, None
+            here.dropped, here.dropped_at = None, None
             here.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: None, returncode=None)
             here.log = pathlib.Path(kept) / "peer-1.log"
             here.log.write_bytes(b"")
