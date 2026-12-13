@@ -93,7 +93,7 @@ type Settled = (Option<(u8, u8)>, Option<(u8, u8)>);
 /// The priorities the links of a client of `offers` and of the listener it dialled serve, as each
 /// end's row reads them back (`SaidLink::priorities`), the client dialling the listener's
 /// endpoint with `tail` after it.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 fn priorities_over(sim: &Sim, offers: fn() -> CoopConfig, tail: &str) -> Settled {
     use super::transport_mode::{dialler, listener};
     let (listener, endpoint) = listener(sim, offers());
@@ -114,7 +114,7 @@ fn priorities_over(sim: &Sim, offers: fn() -> CoopConfig, tail: &str) -> Settled
 /// states (`prio=6-7`) at both ends, the listener taking the band the client's link offered.
 /// Turned red by a record that keeps no priorities of its link, one that answers a session of no
 /// QoS, or a band read from one end's offer alone.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_link_reads_back_the_priorities_its_handshake_settled() {
     each_seed(|seed| {

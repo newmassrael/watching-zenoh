@@ -6161,6 +6161,158 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5587": {
+      "decision_summary": "Keep receive key plans behind rx-key-plans, off by default, so the images carry no plan where none is kept.",
+      "changes_bullets": [
+        "build(config): Regenerate vectors and fixtures with rx-key-plans.",
+        "refactor: Read a row's origin and alias rows the way main now keeps them.",
+        "refactor(session-core): Hold no plan lookup or count where none is kept.",
+        "refactor(session-core): Carry no plan where the build keeps none.",
+        "test(session-core): Hold the no-match tests to a build with key plans.",
+        "build(capi-pico): Register rx-key-plans, off, on in the perf profiles.",
+        "feat(session-core): Keep receive key plans behind rx-key-plans.",
+        "refactor(session-core): Compile a plan and forget plans in one body.",
+        "test(session-core): Show a face forgets the plan of each alias it holds.",
+        "fix(session-core): Forget every face's plans as the count of moves turns.",
+        "test(session-core): Count both compiles of a message at the last count.",
+        "refactor(session-core): Keep a key's delivery plan in its alias's row."
+      ],
+      "verification_bullets": [
+        "named tests in six forms 30/30; clippy in five forms; static gates; size-verdict -16/-496/-192 against origin/main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Ir gain read in the host-peer-all profiles next"
+      ]
+    },
+    "Round 5588": {
+      "decision_summary": "Judge a listener's turns of its faces by reads in a sim, not by wall-clock silences, and compile the library form's lib tests.",
+      "changes_bullets": [
+        "fix(capi-coop): Gate test-only engine hooks on std like their tests.",
+        "test(capi-pico): Print the overlap run's put waits, not judge them.",
+        "fix(capi-coop): Take the scout window's test types from core and alloc.",
+        "test(capi-pico): Print the overlap run's silences rather than judge them.",
+        "test(capi-coop): Judge a listener's turns of its faces in reads."
+      ],
+      "verification_bullets": [
+        "sim read-turn test red on a probe that drops room_end; stress test TSan and native 1 core; library form scout_datagram 3 passed, 227 lib tests compile; clippy four forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "test code and cfg(test) only; no image change"
+      ]
+    },
+    "Round 5589": {
+      "decision_summary": "Import OnceLock only where the local-subscriber model test reads it.",
+      "changes_bullets": [
+        "test(capi-coop): Import OnceLock where a model test reads it."
+      ],
+      "verification_bullets": [
+        "red first on origin/main with --features model; green 1/1 and with local-subscriber 1/1; clippy model -D warnings"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "test code and cfg(test) only; no image change"
+      ]
+    },
+    "Round 5590": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(session-core): Lay a lent reply out once as its record.",
+        "refactor(session-core): Find a held reply's key once."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-528/-640; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5591": {
+      "decision_summary": "Keep each heap cache sample as one boxed record with the chunk cache's header, so both caches answer from the same fields.",
+      "changes_bullets": [
+        "docs(u456): Mark the heap cache's one record form done.",
+        "refactor(ext-pubsub): Keep each heap cache sample as one boxed record."
+      ],
+      "verification_bullets": [
+        "new test: heap and chunk caches give the same answers to four queries; ext-pubsub 10 in two forms, tokio 12, coop 3; clippy four forms; size-verdict 0/-16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz-capi-c publication cache keeps its own CachedSample; out of scope"
+      ]
+    },
+    "Round 5592": {
+      "decision_summary": "Cut the Push out of a coop build without push, so each push-off form compiles and refuses a publish by name.",
+      "changes_bullets": [
+        "test(coop): Send a Push by alias only where the build has the Push.",
+        "fix(coop): Gate what only the Push reads in each push-off form.",
+        "test(coop): Write out the plain put a push-off build cannot read.",
+        "test(coop): Gate main's stand-in link aliases with the listener.",
+        "feat(coop): Cut the Push out of a build without push."
+      ],
+      "verification_bullets": [
+        "red test first; coop S refuses each publish 1/1; pico held conduit 1/1; check seven coop forms; clippy per form; size-verdict nostd +8 api +8 pdef 0 on 6e6de330f3, the +8 being input-section layout after the crate hash moved (rodata dumps compared)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "layout lane opened to make images independent of crate hashes"
+      ]
+    },
+    "Round 5593": {
+      "decision_summary": "Run the router group tests in the simulated world, so a member subscriber reaches the client through the group walk and the router push.",
+      "changes_bullets": [
+        "test(capi-coop): Step a node's group tests in the simulated world.",
+        "docs(capi-coop): A node's NIC rules read its faces' link subjects.",
+        "test(capi-coop): A node's rule narrowed to a NIC governs over it alone.",
+        "fix(capi-coop): Build the router's group peaks only for their test.",
+        "fix(router-core): Tell a client that asked of the group's subscribers.",
+        "test(router-core): A group's subscriber reaches a client that asked.",
+        "test(capi-coop): Read the router's group keys before the client's.",
+        "feat(capi-coop): A node tells its router its group's members.",
+        "test(capi-coop): A node tells its router its group's subscribers.",
+        "test(capi-core): Run the router node's group link test in its leg.",
+        "fix(capi-core): Tell a node's forwarder the link its group is on.",
+        "test(capi-core): Publish through the forwarder's own entry point."
+      ],
+      "verification_bullets": [
+        "router_group 5 passed in the group form; clippy -D warnings; deterministic test layer gate passes; each fix observed red when removed (group walk, router push); size 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5594": {
+      "decision_summary": "Take the prelude into the advanced cache only where the heap record reads it, so the api image builds again.",
+      "changes_bullets": [
+        "fix(ext-pubsub): Take the prelude only where a heap cache needs it."
+      ],
+      "verification_bullets": [
+        "nostd and pdef +0; api: both main and the main before U4-13 fail on this unused import, so no base builds; clippy -D warnings in the advanced form (lib, all targets) and the default form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "api head build is read on the next size verdict"
+      ]
     }
   },
   "inventory_entries": {

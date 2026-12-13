@@ -118,17 +118,27 @@ fn denying_secret_puts_on(interfaces: Vec<String>) -> AclPolicy {
     })
 }
 
-/// The keys a listener on `tcp/127.0.0.1:0` that states `policy` hears of a client that dials
-/// it and puts on `lab/secret/a` and then on `lab/open/a`: read once the second is heard, which
-/// the link carries after the first, in its order.
-fn keys_heard_under(policy: AclPolicy) -> Vec<String> {
-    let listener = Stepped::new(open_with(CoopConfig {
+/// The configuration of a peer that listens on `tcp/127.0.0.1:0` and states `policy`.
+fn listening_under(policy: AclPolicy) -> CoopConfig {
+    CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
         listen: vec!["tcp/127.0.0.1:0".to_owned()],
         traffic_policy: Some(InterceptorConfig::default().with_acl(policy)),
         ..client_config()
-    }));
+    }
+}
+
+/// The keys a listener on `tcp/127.0.0.1:0` that states `policy` hears of a client that dials
+/// it and puts on `lab/secret/a` and then on `lab/open/a`: read once the second is heard, which
+/// the link carries after the first, in its order.
+fn keys_heard_under(policy: AclPolicy) -> Vec<String> {
+    keys_heard_by(listening_under(policy))
+}
+
+/// [`keys_heard_under`] of the listener `config` states.
+fn keys_heard_by(config: CoopConfig) -> Vec<String> {
+    let listener = Stepped::new(open_with(config));
     let endpoint = listener.listening().pop().expect("one port is bound");
     let heard = hear(&listener, "lab/**");
     let client = Stepped::new(open_with(CoopConfig {
@@ -172,5 +182,41 @@ fn a_rule_narrowed_to_the_loopback_nic_governs_a_face_over_loopback_alone() {
     assert!(
         keys_heard_under(denying_secret_puts_on(loopback)).is_empty(),
         "a rule narrowed to the loopback NIC refuses the put over loopback"
+    );
+}
+
+/// The router node's twin: a node's traffic policy is its router's, which judges a face by the
+/// subject of the face's link (`CoopFace::with_link_subject`), so a rule narrowed to the loopback
+/// NIC refuses a client's put over loopback before the node's own subscriber hears it, and one
+/// narrowed to a NIC the host does not have leaves the face ungoverned. Turned red by a router
+/// face that reads no subject of its link (every narrowed rule then applies, the second deny
+/// among them).
+#[cfg(feature = "router")]
+#[test]
+fn a_nodes_rule_narrowed_to_the_loopback_nic_governs_a_face_over_loopback_alone() {
+    let on_node = |interfaces: Vec<String>| CoopConfig {
+        whatami: WhatAmI::Router,
+        lease_ms: 60_000,
+        node: Some(crate::NodeAsk {
+            south: wz_session_core::region_partition::SouthPartition::Auto,
+            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+            drop_future_timestamp: false,
+        }),
+        ..listening_under(denying_secret_puts_on(interfaces))
+    };
+    let loopback = loopback_nics();
+    assert!(
+        !loopback.is_empty(),
+        "CONTROL: the host names a NIC for its loopback address"
+    );
+    assert_eq!(
+        keys_heard_by(on_node(vec!["wz-no-such-nic".to_owned()])),
+        ["lab/secret/a"],
+        "a node's rule narrowed to another NIC is not applied"
+    );
+    assert!(
+        keys_heard_by(on_node(loopback)).is_empty(),
+        "a node's rule narrowed to the loopback NIC refuses the put over loopback"
     );
 }

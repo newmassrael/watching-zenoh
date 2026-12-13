@@ -164,6 +164,26 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
+    println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
+    println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
+    println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_blocking_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_face_set_lends)");
+    println!("cargo:rustc-check-cfg=cfg(wz_face_set_reads)");
+    println!("cargo:rustc-check-cfg=cfg(wz_room_asks)");
+    println!("cargo:rustc-check-cfg=cfg(wz_session_tries)");
+    println!("cargo:rustc-check-cfg=cfg(wz_program_writes)");
+    println!("cargo:rustc-check-cfg=cfg(wz_filter_matches)");
+    println!("cargo:rustc-check-cfg=cfg(wz_row_reaches)");
+    println!("cargo:rustc-check-cfg=cfg(wz_hands_samples)");
+    println!("cargo:rustc-check-cfg=cfg(wz_live_sends)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reached_faces)");
+    println!("cargo:rustc-check-cfg=cfg(wz_alone_sends)");
+    println!("cargo:rustc-check-cfg=cfg(wz_fans_out)");
+    println!("cargo:rustc-check-cfg=cfg(wz_walks_face_sets)");
+    println!("cargo:rustc-check-cfg=cfg(wz_face_sets)");
+    println!("cargo:rustc-check-cfg=cfg(wz_hands_news)");
+    println!("cargo:rustc-check-cfg=cfg(wz_walks_records)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
@@ -224,6 +244,8 @@ fn main() {
     let withheld = withheld();
     let face_locks = face_locks() && !withheld;
     let threads = set("CARGO_FEATURE_THREADS");
+    // The Push (`push`): every form of a put, and what only a put asks of the faces.
+    let pushes = set("CARGO_FEATURE_PUSH");
     // A second link to a peer a face is up to joins that face where the session holds faces beside
     // the dial role's: the rows of the link and of the face share the face's kernel.
     let face_joins = set("CARGO_FEATURE_TRANSPORT_MULTILINK") && set("CARGO_FEATURE_LISTEN");
@@ -284,6 +306,7 @@ fn main() {
     // with nothing of the session held instead, and a build whose faces join a second link keeps
     // none, its peer naming keys over a link another read reads.
     if set("CARGO_FEATURE_PUSH_RUNS")
+        && pushes
         && threads
         && !one_lock
         && takes_faces
@@ -295,14 +318,14 @@ fn main() {
     // A bare put sent as the take of its plan prepared it, with nothing of the session taken but
     // the place it is sent under: each face's own, or the session's send lock, which a thread
     // holds beside the session's lock as zenoh-pico's transmit lock.
-    if face_places || send_lock {
+    if pushes && (face_places || send_lock) {
         println!("cargo:rustc-cfg=wz_prepared_puts");
     }
     // A put sent after its take while the program's batch window is open is appended to the frame
     // its face's link holds open, with nothing asked of the link, where `window-joins` is named:
     // under each face's own place, or under the session's send lock, which a send holds as it
     // writes the window's frame either way.
-    if (face_places || send_lock) && set("CARGO_FEATURE_WINDOW_JOINS") {
+    if pushes && (face_places || send_lock) && set("CARGO_FEATURE_WINDOW_JOINS") {
         println!("cargo:rustc-cfg=wz_window_joins");
     }
     // A publish to all of its faces or none promises each face's room under the hold every send on
@@ -317,7 +340,8 @@ fn main() {
     // send under it: what the all-or-none form is sent by, and a publish to a set of nodes too,
     // which goes to the face of every node of the set or to none whatever room their links have.
     // Only a session that takes faces on its ports has more than one face to be partial over.
-    if (set("CARGO_FEATURE_ATOMIC_TX") || set("CARGO_FEATURE_PUBLISH_TARGETS"))
+    if pushes
+        && (set("CARGO_FEATURE_ATOMIC_TX") || set("CARGO_FEATURE_PUBLISH_TARGETS"))
         && set("CARGO_FEATURE_LISTEN")
     {
         println!("cargo:rustc-cfg=wz_promises");
@@ -329,7 +353,8 @@ fn main() {
     // one face's place at a time, none held across faces: one thread has no one behind the lock,
     // so a plan buys nothing there and would cost its room in every session of an image without
     // a heap; in the one-lock form the write is made under that lock.
-    if threads && !one_lock && !send_lock {
+    let plans = threads && !one_lock && !send_lock;
+    if plans {
         println!("cargo:rustc-cfg=wz_plans");
     }
     // The dial role's one face, stepped by the read under its own place (on one thread too): a
@@ -340,22 +365,147 @@ fn main() {
     }
     // One thread sends on that one face: nothing runs beside a send that waits for its room, so
     // the send waits on the face's link and asks it again.
-    if !threads && !takes_faces {
+    let one_link = !threads && !takes_faces;
+    if one_link {
         println!("cargo:rustc-cfg=wz_one_link");
     }
     // A blocking send that waits for a face's room with nothing held marks the face, and a
     // droppable send that reaches a marked face is dropped there, where another thread's sends
     // can take the room the wait is for: a read task beside the program's calls, in every form of
     // its locks.
-    if threads {
+    if pushes && threads {
         println!("cargo:rustc-cfg=wz_behind_waiters");
     }
     // Where a droppable send dropped behind another sender on one of a session's faces may be
     // dropped on every face instead, as the `held-publish-drop` policy says, each face is judged
     // before any is sent: only where another thread's send can hold a face, and more than one face
     // can be up.
-    if threads && takes_faces {
+    if pushes && threads && takes_faces {
         println!("cargo:rustc-cfg=wz_drops_whole");
+    }
+    // The names below each stand for one part of the send machinery that more than one kind of
+    // send shares: the part is built where any send that uses it is, and named by that use.
+    let queries = set("CARGO_FEATURE_QUERY");
+    let filter_links = set("CARGO_FEATURE_FILTER_LINKS");
+    // A send written face by face after the take that decided it, each leg telling what its link
+    // made of it (`LegFate`) and naming the send its link keeps a cut chain for: every put, and a
+    // get's request where its legs are written after its take, under the send lock or the one
+    // lock.
+    let send_legs = pushes || (queries && (one_lock || send_lock));
+    if send_legs {
+        println!("cargo:rustc-cfg=wz_send_legs");
+    }
+    // A send that may wait for its links' room with nothing held (`Session::until_room`), and
+    // writes the changes of the declarations its faces are owed before it: a send written face by
+    // face after its take, and every write of a plan.
+    let send_waits = send_legs || plans;
+    if send_waits {
+        println!("cargo:rustc-cfg=wz_send_waits");
+    }
+    let queryables = set("CARGO_FEATURE_QUERYABLE");
+    // Whether a send of the calling thread may wait for its links' room
+    // (`Session::waits_for_no_room`): asked by every send that waits for room with nothing held,
+    // by a queryable's reply and by a put.
+    if (send_waits && !one_link) || pushes || queryables {
+        println!("cargo:rustc-cfg=wz_room_asks");
+    }
+    // A blocking message's wait within the lease (`blocking_wait_us`): a send that waits for room
+    // with nothing held, the one link's wait in place, and the reply a queryable owes.
+    if send_waits || one_link || queryables {
+        println!("cargo:rustc-cfg=wz_blocking_waits");
+    }
+    // A try of the session's lock that waits for nothing (`Session::try_lock`): a put's take
+    // where another thread may hold the session, and the one-lock form's look at a QUIC stack.
+    if pushes || (one_lock && takes_faces && set("CARGO_FEATURE_QUIC")) {
+        println!("cargo:rustc-cfg=wz_session_tries");
+    }
+    // The program's own writes, a put and a get: each names a key of the program's (`sent_wire`)
+    // and may be made through a write filter's row (`Session::filter_row`).
+    if pushes || queries {
+        println!("cargo:rustc-cfg=wz_program_writes");
+    }
+    // A write filter's match narrowing what a write reaches (`FilterMatch`): a put's, and the
+    // links a filter's own row reaches (`filter-links`).
+    if pushes || filter_links {
+        println!("cargo:rustc-cfg=wz_filter_matches");
+    }
+    // What a row's links reach (`Reach::new`): a put's, a get's and a filter's row.
+    if pushes || queries || filter_links {
+        println!("cargo:rustc-cfg=wz_row_reaches");
+    }
+    // The session's state taken for a send under its lock (`Session::live_to_send`): a put's, each
+    // send of a form that sends under that lock (`Session::live_on_link`), and the transport's
+    // counters, read under the same hold.
+    let one_send_place = takes_faces && !face_places;
+    if pushes || one_send_place || (face_places && !plans) || set("CARGO_FEATURE_TRANSPORT_STATS") {
+        println!("cargo:rustc-cfg=wz_live_sends");
+    }
+    // The faces a reach takes, read before the legs are written apart from the take
+    // (`Session::faces_reached`): every write where each face keeps its own place, and a put's
+    // under the send lock.
+    if face_places || (send_lock && pushes) {
+        println!("cargo:rustc-cfg=wz_reached_faces");
+    }
+    // A fan-out of one write over the session's faces, whose outcome is a `FanoutError`: a send
+    // written face by face after its take, and a write where each face keeps its own place
+    // (`Session::on_face_legs`).
+    if send_legs || face_places {
+        println!("cargo:rustc-cfg=wz_fans_out");
+    }
+    // A walk of every face's set (`FaceSets::each`): a Push's subscribers' classes, a publish to
+    // one node (`publish-target`), and a matching listener's count (`key-matching-listener`).
+    if pushes || set("CARGO_FEATURE_PUBLISH_TARGET") || set("CARGO_FEATURE_KEY_MATCHING_LISTENER") {
+        println!("cargo:rustc-cfg=wz_walks_face_sets");
+    }
+    // A set of the session's faces a write names (`DroppedOn`): a send that may wait for room,
+    // and every write where each face keeps its own place.
+    if send_waits || face_places {
+        println!("cargo:rustc-cfg=wz_face_sets");
+    }
+    // The set of a face looked up for a dispatch to lend (`registry::face_set`): what a Push, a
+    // reply, a query, a token, an Interest, a member's row or an interceptor reads of the face it
+    // came over.
+    let face_set_lends = pushes
+        || queries
+        || queryables
+        || [
+            "CARGO_FEATURE_LIVELINESS",
+            "CARGO_FEATURE_LIVELINESS_GET",
+            "CARGO_FEATURE_INTEREST_ANSWER",
+            "CARGO_FEATURE_KEEPS_CLIENT_INTERESTS",
+            "CARGO_FEATURE_INTERCEPTORS",
+            "CARGO_FEATURE_GROUP",
+        ]
+        .into_iter()
+        .any(set);
+    if face_set_lends {
+        println!("cargo:rustc-cfg=wz_face_set_lends");
+    }
+    // A read of a face's set in place (`FaceSets::set`): a Push's peer, a get's legs, the tokens'
+    // history and the synced event.
+    if pushes
+        || queries
+        || set("CARGO_FEATURE_LIVELINESS")
+        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
+    {
+        println!("cargo:rustc-cfg=wz_face_set_reads");
+    }
+    // What is handed to the program's subscribers past a walk's pin: a sample, and a token's
+    // news (`liveliness`), which stop at the session's close.
+    // A sample handed to the subscribers a fan reaches (`Walk::Sample`): a Push's, and a sample a
+    // dispatch path hands (`link-dispatch`).
+    let hands_samples = pushes || set("CARGO_FEATURE_LINK_DISPATCH");
+    if hands_samples {
+        println!("cargo:rustc-cfg=wz_hands_samples");
+    }
+    let hands_news = hands_samples || set("CARGO_FEATURE_LIVELINESS");
+    if hands_news {
+        println!("cargo:rustc-cfg=wz_hands_news");
+    }
+    // A pinned walk that hands a record to each call it makes (`Walk`): a sample, a token's news
+    // or its history, and a peer's query.
+    if hands_news || set("CARGO_FEATURE_QUERYABLE") {
+        println!("cargo:rustc-cfg=wz_walks_records");
     }
     // Reads from several threads lead and follow each other on the reader's seat where the read
     // steps each face under the face's locks (`src/engine/leader_seat.rs`): the one-lock form
@@ -378,7 +528,7 @@ fn main() {
         // side by side on every message, where a lock taken for each Push makes a convoy. A
         // program's read beside one read task meets the session's lock seldom, and its build
         // keeps the one hand of a Push under the lock and no second copy of the lend.
-        if set("CARGO_FEATURE_READ_TEAM") {
+        if set("CARGO_FEATURE_READ_TEAM") && set("CARGO_FEATURE_PUSH") {
             println!("cargo:rustc-cfg=wz_pushes_apart");
         }
     }
@@ -401,7 +551,7 @@ fn main() {
     // (`src/engine/replay/at_once.rs`). Not where the program's own steps make the link's room
     // (`app-transport`), where the router speaks for the session (`router`), where the peer's
     // Interests decide what it is told (`interest-answer`), or where a refusal excludes the peer.
-    if !threads
+    let told_at_once = !threads
         && !takes_faces
         && !interest_answer
         && ![
@@ -411,9 +561,20 @@ fn main() {
             "CARGO_FEATURE_DECLARATION_REFUSAL_EXCLUDES",
         ]
         .into_iter()
-        .any(set)
-    {
+        .any(set);
+    if told_at_once {
         println!("cargo:rustc-cfg=wz_told_at_once");
+    }
+    // The dial role's one link lent alone to a send (`FaceTx::alone_wire`): a put's, and a change
+    // of the declarations told at once.
+    let alone_sends = pushes || told_at_once;
+    if alone_sends {
+        println!("cargo:rustc-cfg=wz_alone_sends");
+    }
+    // The dial role's wire a hold of its place keeps (`FaceTx::alone_wire`): read where the place
+    // is held apart from the session's lock, and by a send that holds that face alone.
+    if !takes_faces && (!one_lock || alone_sends) {
+        println!("cargo:rustc-cfg=wz_dial_wire");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");

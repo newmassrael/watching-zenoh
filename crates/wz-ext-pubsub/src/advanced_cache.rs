@@ -22,7 +22,7 @@
 //!
 //! zenoh replies the cached `Sample` whole, so each reply carries the
 //! original `SourceInfo` and a subscriber re-keys it by its sequence
-//! number. wz now mirrors this: each [`CachedSample`] stores the full
+//! number. wz now mirrors this: each sample a cache keeps stores the full
 //! [`SourceInfo`] (R311y76), and `answer_from_ring` replies it via
 //! [`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta), which threads the
 //! `(zid, eid, sn)` onto the inner Put-body source_info ext (id 0x01).
@@ -54,89 +54,14 @@ use wz_session_core::query_sink::AnswerParts;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
-use wz_session_core::sample::{
-    EncodingHint, EncodingRef, QosLevel, SampleKind, SourceInfo, TimestampHint,
-};
+use wz_session_core::sample::{EncodingRef, QosLevel, SampleKind, SourceInfo, TimestampHint};
 
+// What a record on the heap is built with; a build with no cache on the heap names none of it.
+#[cfg(any(test, feature = "cache-heap"))]
 use crate::prelude::*;
 #[cfg(any(test, feature = "cache-heap"))]
 use crate::sync::Mutex;
 use crate::time_range::{self, contains_ntp64, ntp64_to_system_time, TimeRange, WallTime};
-
-/// One sample retained in the cache ring for recovery / history replies.
-/// `source_info` carries the sample's `(zid, eid, sn)`; the `_sn` range
-/// filter reads `sn` from it (`None` for a timestamp / no-sequencing
-/// publisher, which an `_sn` query then never matches — only time/`_max`
-/// queries do), and a recovery reply re-stamps the whole identity.
-#[derive(Clone, Debug)]
-pub struct CachedSample {
-    /// The concrete keyexpr the sample was published under (each reply
-    /// carries its own key, the `reply ⊆ query` contract).
-    pub keyexpr: String,
-    /// Put payload bytes.
-    pub payload: Vec<u8>,
-    /// The sample's source identity `(zid, eid, sn)`, or `None` under
-    /// timestamp / no sequencing (a publisher that stamps no `SourceInfo`).
-    /// The `_sn` range filter reads `sn` from it, and a recovery reply
-    /// re-stamps it ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta)) so a subscriber
-    /// re-keys / reorders the retransmitted sample — zenoh caches the whole
-    /// `Sample` with its `SourceInfo`, so the cached source identity ==
-    /// the wire's. The SSOT for the sample's source: the publisher builds
-    /// ONE `SourceInfo` for both the wire publish and this cache entry.
-    pub source_info: Option<SourceInfo>,
-    /// The sample's timestamp (the publisher stamps every cached put), used
-    /// to order replies and stamp them back ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta)).
-    pub timestamp: TimestampHint,
-    /// R311y561 — whether the retained sample was a PUT or a DELETE.
-    ///
-    /// zenoh caches the whole `Sample`, and a `Sample` carries its kind, so a
-    /// cached Del replays as a Del. Before this field wz's ring was Put-only by
-    /// construction and `AdvancedPublisher::delete` therefore skipped the cache
-    /// entirely — replaying a Del as a Put would RESURRECT a deleted key on a
-    /// recovering subscriber, which is strictly worse than losing the
-    /// retraction. With the kind stored, `answer_from_ring` dispatches the
-    /// reply arm ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta) vs
-    /// [`AnswerParts::keyed_del_meta`](wz_session_core::query_sink::AnswerParts::keyed_del_meta)) and deletes are retained like any
-    /// other sample.
-    pub kind: SampleKind,
-    /// R311y562 — the sample's value ENCODING, replayed on recovery.
-    ///
-    /// zenoh caches the whole `Sample`, and a `Sample` carries its encoding, so
-    /// a recovered sample renders exactly as the live one did. Before this
-    /// field the ring retained no encoding and `answer_from_ring` passed a
-    /// hard-coded `None`, so every recovered sample arrived with the peer's
-    /// DEFAULT encoding regardless of what was published — a silent content-type
-    /// corruption on exactly the samples a subscriber could not compare against
-    /// the original, because it never received the original.
-    ///
-    /// `None` is the honest absence (a publish that set no encoding), which is
-    /// distinct from "we forgot to keep it" only because this field exists.
-    pub encoding: Option<EncodingHint>,
-    /// R311y562 — the sample's ATTACHMENT side-band, replayed on recovery.
-    ///
-    /// Put-only, like the wire (`_z_push_body_encode` gates `has_attachment` on
-    /// `_is_put`, `vendor/zenoh-pico/src/protocol/codec/message.c:263`), so a
-    /// cached Del carries `None` by construction rather than by accident. The
-    /// same reasoning as [`Self::encoding`]: an application that puts its
-    /// routing metadata in the attachment lost all of it on every recovered
-    /// sample.
-    pub attachment: Option<Vec<u8>>,
-    /// Whatever the sample keeps alive for as long as the ring holds it — see
-    /// [`Retained`].
-    pub retained: Option<Retained>,
-    /// R3063 -- the sample's payload when it is a buffer of shared memory, KEPT AS THE BUFFER.
-    ///
-    /// zenoh caches the whole `Sample`, and a `Sample` whose payload lies in shared memory
-    /// holds a reference to that buffer, so the chunk stays allocated while the ring holds the
-    /// sample and a recovery reply sends the descriptor again
-    /// (`zenoh-ext/src/advanced_cache.rs` @ `SampleBuilder::from(sample.clone())` replies the
-    /// cached sample as it is). A copy of the bytes would be a recovered sample the
-    /// real library would have delivered as shared memory arriving as bytes, and a second copy of
-    /// what the buffer exists to avoid copying. When this is `Some`, [`Self::payload`] is EMPTY
-    /// and the bytes are read through [`Self::bytes`].
-    #[cfg(feature = "transport-shm")]
-    pub shared: Option<wz_session_core::extshm::ShmSendHandle>,
-}
 
 /// What a cached sample keeps alive, dropped when the sample leaves the ring.
 ///
@@ -146,8 +71,8 @@ pub struct CachedSample {
 /// the publisher declared stays declared until its last cached sample is
 /// evicted or the cache is freed, and that is observable: the peer is told the
 /// key is gone only then. The ring is runtime-neutral and knows nothing of a
-/// declaration, so it holds the reference as an opaque owner and a host that has
-/// something to keep passes it in through [`CachedSample::keeping`].
+/// declaration, so the reference is held as an opaque owner, which a host that has something
+/// to keep holds beside the cache in chunks it keeps it for.
 #[derive(Clone)]
 pub struct Retained {
     /// Held for its drop alone, which is why it is never read.
@@ -164,75 +89,6 @@ impl Retained {
 impl core::fmt::Debug for Retained {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Retained")
-    }
-}
-
-impl CachedSample {
-    /// R311y562 — a cached sample carrying no value metadata.
-    ///
-    /// Exists so that adding a retained field is a change to THIS function
-    /// rather than to every construction site. The two fields this round added
-    /// (`encoding`, `attachment`) broke ten struct literals, all of them test
-    /// fixtures that never cared about the new fields — which is the signal
-    /// that spelling every field at every site was the wrong shape. Callers
-    /// that DO care chain [`Self::with_encoding`] / [`Self::with_attachment`].
-    pub fn new(
-        keyexpr: impl Into<String>,
-        payload: Vec<u8>,
-        source_info: Option<SourceInfo>,
-        timestamp: TimestampHint,
-        kind: SampleKind,
-    ) -> Self {
-        Self {
-            keyexpr: keyexpr.into(),
-            payload,
-            source_info,
-            timestamp,
-            kind,
-            encoding: None,
-            attachment: None,
-            retained: None,
-            #[cfg(feature = "transport-shm")]
-            shared: None,
-        }
-    }
-
-    /// R3063 -- keep the sample's payload as the buffer of shared memory it is (see
-    /// [`Self::shared`]). The `payload` given to [`Self::new`] is then not kept: pass an empty
-    /// vector there, and read the bytes through [`Self::bytes`].
-    #[cfg(feature = "transport-shm")]
-    pub fn with_shared(mut self, shared: Option<wz_session_core::extshm::ShmSendHandle>) -> Self {
-        self.shared = shared;
-        self
-    }
-
-    /// The sample's payload bytes: the buffer's when it is one, the vector's otherwise.
-    pub fn bytes(&self) -> &[u8] {
-        #[cfg(feature = "transport-shm")]
-        if let Some(shared) = &self.shared {
-            return shared.bytes();
-        }
-        &self.payload
-    }
-
-    /// Keep `owner` alive for as long as the ring holds this sample — see
-    /// [`Retained`].
-    pub fn keeping(mut self, owner: Option<Retained>) -> Self {
-        self.retained = owner;
-        self
-    }
-
-    /// Retain the sample's value encoding, replayed on recovery.
-    pub fn with_encoding(mut self, encoding: Option<EncodingHint>) -> Self {
-        self.encoding = encoding;
-        self
-    }
-
-    /// Retain the sample's attachment side-band, replayed on recovery.
-    /// Put-only on the wire; a Del keeps `None`.
-    pub fn with_attachment(mut self, attachment: Option<Vec<u8>>) -> Self {
-        self.attachment = attachment;
-        self
     }
 }
 
@@ -313,8 +169,8 @@ use wz_session_core::byte_run::RunRef;
 use wz_session_core::reply_stage::ReplyEncoding;
 
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in chunks
-/// copies it into the chain it was admitted to ([`CacheIn`]), a cache on the heap into a
-/// [`CachedSample`]. The stamps a put takes only once the sample is known to fit go to
+/// copies it into the chain it was admitted to ([`CacheIn`]), a cache on the heap into a record
+/// of its own ([`CacheStore`]). The stamps a put takes only once the sample is known to fit go to
 /// `CacheStore::retain` beside it.
 pub struct SampleBody<'a> {
     /// The key the sample was published on.
@@ -327,39 +183,26 @@ pub struct SampleBody<'a> {
     pub encoding: Option<EncodingRef<'a>>,
     /// The attachment, a Put's.
     pub attachment: Option<&'a [u8]>,
-    /// The payload when it is a buffer of shared memory, kept as the buffer
-    /// ([`CachedSample::shared`]).
+    /// The payload when it is a buffer of shared memory, kept as the buffer, so the chunk stays
+    /// allocated while the cache holds the sample and a recovery reply sends the descriptor
+    /// again, as upstream's cache replies the sample it holds.
     #[cfg(feature = "transport-shm")]
     pub shared: Option<wz_session_core::extshm::ShmSendHandle>,
 }
 
-#[cfg(any(test, feature = "cache-heap"))]
-impl SampleBody<'_> {
-    /// A sample of its own on the heap, these parts copied.
-    fn to_cached(&self, source_info: Option<SourceInfo>, timestamp: TimestampHint) -> CachedSample {
-        self.keeping_shared(
-            CachedSample::new(
-                self.keyexpr,
-                self.payload.to_vec(),
-                source_info,
-                timestamp,
-                self.kind,
-            )
-            .with_encoding(self.encoding.map(EncodingRef::to_hint))
-            .with_attachment(self.attachment.map(<[u8]>::to_vec)),
-        )
-    }
-
-    /// `sample`, holding the buffer of shared memory this sample's payload is.
-    #[cfg(feature = "transport-shm")]
-    fn keeping_shared(&self, sample: CachedSample) -> CachedSample {
-        sample.with_shared(self.shared.clone())
-    }
-
-    /// `sample`: a build without shared memory has no buffer to hold.
-    #[cfg(not(feature = "transport-shm"))]
-    fn keeping_shared(&self, sample: CachedSample) -> CachedSample {
-        sample
+impl<'a> SampleBody<'a> {
+    /// A sample of `kind` on `keyexpr` whose value is `payload` alone: no encoding, no attachment
+    /// and no buffer of shared memory.
+    pub const fn of(keyexpr: &'a str, payload: &'a [u8], kind: SampleKind) -> Self {
+        Self {
+            keyexpr,
+            payload,
+            kind,
+            encoding: None,
+            attachment: None,
+            #[cfg(feature = "transport-shm")]
+            shared: None,
+        }
     }
 }
 
@@ -391,38 +234,10 @@ struct Held<'a> {
     shared: Option<&'a wz_session_core::extshm::ShmSendHandle>,
 }
 
-#[cfg(any(test, feature = "cache-heap"))]
-impl<'a> Held<'a> {
-    /// `sample`, read where it lies.
-    fn of(sample: &'a CachedSample) -> Self {
-        Self {
-            keyexpr: &sample.keyexpr,
-            payload: RunRef::of(sample.bytes()),
-            source_info: sample.source_info.as_ref(),
-            timestamp: Some(&sample.timestamp),
-            kind: sample.kind,
-            encoding: sample
-                .encoding
-                .as_ref()
-                .map(|encoding| ReplyEncoding::of(encoding.view())),
-            attachment: sample.attachment.as_deref().map(RunRef::of),
-            #[cfg(feature = "transport-shm")]
-            shared: sample.shared.as_ref(),
-        }
-    }
-}
-
 /// The samples a cache holds, oldest first, as an answer walks them.
 trait HeldSamples {
     /// Call `each` with every sample held, oldest first.
     fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>));
-}
-
-#[cfg(any(test, feature = "cache-heap"))]
-impl HeldSamples for VecDeque<CachedSample> {
-    fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>)) {
-        self.iter().for_each(|sample| each(Held::of(sample)));
-    }
 }
 
 /// One cache's samples in its table, as an answer walks them under the table's lock, every one
@@ -460,10 +275,102 @@ impl HeldSamples for QueuedSamples<'_> {
     }
 }
 
+/// One sample a cache on the heap keeps: the record a cache in chunks writes across its chain, its
+/// header ([`chunks::head_in`]) then its parts, laid in one box of its own, with its key after the
+/// header, the parts after the key.
+#[cfg(any(test, feature = "cache-heap"))]
+struct HeapRecord {
+    bytes: alloc::boxed::Box<[u8]>,
+    /// The bytes of the key, which a record in chunks does not keep.
+    key: usize,
+    /// The payload when it is a buffer of shared memory, held as the buffer.
+    #[cfg(feature = "transport-shm")]
+    shared: Option<wz_session_core::extshm::ShmSendHandle>,
+}
+
+#[cfg(any(test, feature = "cache-heap"))]
+impl HeapRecord {
+    /// The record of `body`, sent with `source_info` and `timestamp`.
+    fn of(
+        body: &SampleBody<'_>,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
+    ) -> Self {
+        let mut head = [0; crate::sample_head::HEAD_BYTES];
+        crate::sample_head::write_head(&mut head, &chunks::head_in(body, source_info, timestamp));
+        let parts = [
+            body.keyexpr.as_bytes(),
+            body.encoding
+                .and_then(|encoding| encoding.schema)
+                .unwrap_or_default(),
+            body.payload,
+            body.attachment.unwrap_or_default(),
+        ];
+        let len = parts.iter().map(|part| part.len()).sum::<usize>();
+        let mut bytes = Vec::with_capacity(head.len().saturating_add(len));
+        bytes.extend_from_slice(&head);
+        parts.iter().for_each(|part| bytes.extend_from_slice(part));
+        Self {
+            bytes: bytes.into_boxed_slice(),
+            key: body.keyexpr.len(),
+            #[cfg(feature = "transport-shm")]
+            shared: body.shared.clone(),
+        }
+    }
+
+    /// Call `each` with the sample, read where it lies, as a record in chunks is read.
+    fn held(&self, each: &mut dyn FnMut(Held<'_>)) {
+        let Some((head, mut stream)) = self
+            .bytes
+            .split_first_chunk::<{ crate::sample_head::HEAD_BYTES }>()
+        else {
+            return;
+        };
+        let head = crate::sample_head::read_head(head);
+        let mut part = |len: usize| {
+            let (part, rest) = stream.split_at_checked(len).unwrap_or((stream, &[]));
+            stream = rest;
+            part
+        };
+        let keyexpr = core::str::from_utf8(part(self.key)).unwrap_or_default();
+        let schema = part(head.schema.unwrap_or(0));
+        let payload = part(head.payload);
+        let attachment = part(head.attachment.unwrap_or(0));
+        // The bytes beside a buffer of shared memory are the buffer's own, for a sink that cannot
+        // stage the buffer.
+        #[cfg(feature = "transport-shm")]
+        let payload = self
+            .shared
+            .as_ref()
+            .map_or(payload, wz_session_core::extshm::ShmSendHandle::bytes);
+        each(Held {
+            keyexpr,
+            payload: RunRef::of(payload),
+            #[cfg(feature = "transport-shm")]
+            shared: self.shared.as_ref(),
+            source_info: head.source_info.as_ref(),
+            timestamp: head.timestamp.as_ref(),
+            kind: head.kind,
+            encoding: head.encoding.map(|packed_id| ReplyEncoding {
+                packed_id,
+                schema: head.schema.map(|_| RunRef::of(schema)),
+            }),
+            attachment: head.attachment.map(|_| RunRef::of(attachment)),
+        });
+    }
+}
+
+#[cfg(any(test, feature = "cache-heap"))]
+impl HeldSamples for VecDeque<HeapRecord> {
+    fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>)) {
+        self.iter().for_each(|record| record.held(each));
+    }
+}
+
 /// A cache's samples on the heap, at most `max_samples` of them.
 #[cfg(any(test, feature = "cache-heap"))]
 struct HeapSamples {
-    samples: VecDeque<CachedSample>,
+    samples: VecDeque<HeapRecord>,
     max_samples: usize,
 }
 
@@ -471,7 +378,7 @@ struct HeapSamples {
 impl HeapSamples {
     /// Push `sample` as the newest, and hand back what was let go of to make room for it, to be
     /// dropped once the lock is let go of.
-    fn push(&mut self, sample: CachedSample) -> Option<CachedSample> {
+    fn push(&mut self, sample: HeapRecord) -> Option<HeapRecord> {
         let evicted = evict_for_one(&mut self.samples, self.max_samples);
         self.samples.push_back(sample);
         evicted
@@ -488,7 +395,7 @@ impl HeapSamples {
 /// ring never reduces `len`), hanging the thread WITH the ring mutex held.
 /// `if` matches zenoh and bounds a 0-depth cache at one retained sample.
 #[cfg(any(test, feature = "cache-heap"))]
-fn evict_for_one(samples: &mut VecDeque<CachedSample>, max_samples: usize) -> Option<CachedSample> {
+fn evict_for_one<T>(samples: &mut VecDeque<T>, max_samples: usize) -> Option<T> {
     if samples.len() >= max_samples {
         samples.pop_front()
     } else {
@@ -507,7 +414,7 @@ fn evict_for_one(samples: &mut VecDeque<CachedSample>, max_samples: usize) -> Op
 /// the same on both, so they are one type and the host brings only the
 /// declaration (the cache's queryable each host declares on its own session).
 ///
-/// The samples lie on the heap, each a [`CachedSample`] of its own, under a lock of the store's:
+/// The samples lie on the heap, each a record in a box of its own, under a lock of the store's:
 /// the store of a host that keeps no memory of chunks for them (`cache-heap`). A host that keeps
 /// one ([`CacheMemory`]) keeps each cache as a queue of its own there ([`CacheIn`]), and has no
 /// store.
@@ -604,23 +511,17 @@ impl CacheStore {
     /// Keep a sample a put published, with the stamps it went out with, letting the oldest go
     /// when the cache is full.
     ///
-    /// What the heap let go of is dropped AFTER the heap's lock is released: what it
-    /// [retains](Retained) may re-enter the session as it goes (a key's retraction does), and this
-    /// mutex is not reentrant.
+    /// The record is made before the heap's lock is taken, and what the heap let go of is dropped
+    /// after it is released (zenoh advanced_cache.rs:368-377), so neither the copy nor a buffer of
+    /// shared memory given back runs under it.
     pub fn retain(
         &self,
         body: SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
-        self.cache_sample(body.to_cached(source_info.cloned(), timestamp.clone()));
-    }
-
-    /// Push a sample made on the heap into the cache, letting the oldest go when it is full
-    /// (zenoh advanced_cache.rs:368-377). What was let go of is dropped after the lock is
-    /// released, as [`Self::retain`] drops it.
-    pub fn cache_sample(&self, sample: CachedSample) {
-        let evicted = self.samples.lock_called().push(sample);
+        let record = HeapRecord::of(&body, source_info, timestamp);
+        let evicted = self.samples.lock_called().push(record);
         drop(evicted);
     }
 

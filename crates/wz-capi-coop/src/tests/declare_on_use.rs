@@ -128,6 +128,7 @@ fn on_use_order(used: u64) -> Vec<(&'static str, u64)> {
 /// declaration or with a declaration again (`named_on_use`), or by a retraction of a declaration
 /// the link was never told (`send_undeclare_kexpr`).
 #[test]
+#[cfg(feature = "push")]
 fn an_on_use_session_declares_a_key_just_before_its_first_put() {
     each_seed(|seed| {
         let (wire, _, used) = wire_under(seed, policy_of(KeyWireForm::OnUse), None);
@@ -138,6 +139,7 @@ fn an_on_use_session_declares_a_key_just_before_its_first_put() {
 /// CONTROL: under `declared` both declarations reach the router as the session makes them,
 /// before any put, and both are retracted.
 #[test]
+#[cfg(feature = "push")]
 fn a_declared_session_declares_every_key_as_it_is_made() {
     each_seed(|seed| {
         let (wire, unused, used) = wire_under(seed, policy_of(KeyWireForm::Declared), None);
@@ -161,6 +163,7 @@ fn a_declared_session_declares_every_key_as_it_is_made() {
 /// session's form. Turned red by forms that read the session's form for a link stated apart
 /// (`LinkKeyForms::form_of`), or a stated endpoint that reaches every link.
 #[test]
+#[cfg(feature = "push")]
 fn an_endpoint_stated_on_use_apart_from_the_session_declares_on_use() {
     each_seed(|seed| {
         let (wire, _, used) = wire_under(

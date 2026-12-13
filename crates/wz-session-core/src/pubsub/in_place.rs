@@ -10,7 +10,7 @@
 //! instead of projecting it into
 //! a boxed owned message. This module is the subscriber side of that: the
 //! keyexpr is resolved without a `String`
-//! ([`resolve_viewed_parts_held_over`]), the payload, attachment and every
+//! ([`crate::wireexpr_resolve::resolve_viewed_parts_held_over`]), the payload, attachment and every
 //! extension are read where they lie (the Push is read as its view, a few words
 //! and the bytes its chains occupy), and the subscribers are handed a
 //! sample over those bytes ([`SampleRef`]) through the same matcher
@@ -53,7 +53,7 @@ use crate::sample::{QosLevel, SourceInfo};
 use crate::sample_kind::SampleKind;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
-    resolve_viewed_parts_copied, resolve_viewed_parts_held_over, ComposeRoom, KeyAt,
+    resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, ComposeRoom, KeyAt,
     KeyexprPastBound, KeyexprRow, ViewedParts,
 };
 
@@ -451,17 +451,20 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
     /// the frame: the sample borrows the frame, `room` and `key` alone, so whoever hands it out
     /// with the tables let go holds nothing of this side, which a holder of the tables may reach
     /// exclusively meanwhile. A key read out of a row of the key arena is copied too: the sample
-    /// names no such key ([`SampleRef::held`]).
+    /// names no such key ([`SampleRef::held`]). `plan` is written what the delivery plan of a key the
+    /// peer declared and the Push names by its id alone named as the Push was read
+    /// ([`LocalSubscribers::read_plan`]), and `None` for any other.
     pub fn lend_in_place_apart<'r, 'a: 'r, L: LocalSubscribers>(
         self,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
+        plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
-        table.lend_in_place_apart(keys, subs, record, room, key)
+        table.lend_in_place_apart(keys, subs, record, room, key, plan)
     }
 
     /// [`Self::lend_in_place_apart`], what the lend read of the peer's naming kept in `kept` for
@@ -473,12 +476,13 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
+        plan: &mut Option<crate::session_tables::Planned>,
         kept: &mut KeptNaming,
     ) -> LentPush<'r> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
         let own_zid = table.naming.own_zid;
-        let lent = table.lend_in_place_apart(keys, subs, record, room, key);
+        let lent = table.lend_in_place_apart(keys, subs, record, room, key, plan);
         kept.keep(own_zid, record, &lent);
         lent
     }
@@ -593,7 +597,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             OwedToProjection
         })
         // A payload of a shared frame is named as its range, which a keeper takes a share of.
-        .map(|lent| lent.map(|sample| record.place_in_frame(sample)))
+        .map(|lent| lent.map(|(sample, _)| record.place_in_frame(sample)))
     }
 
     /// [`Self::lend_in_place`], the sample's key written into `key` wherever it does not lie in
@@ -605,6 +609,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
+        plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         // A lent Request or Response is the queryables' or the pending gets'.
         let Some(push) = record.push_read() else {
@@ -627,7 +632,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 OwedToProjection
             })
             // A payload of a shared frame is named as its range, which a keeper takes a share of.
-            .map(|lent| lent.map(|sample| record.place_in_frame(sample)))
+            .map(|lent| {
+                lent.map(|(sample, planned)| {
+                    *plan = planned;
+                    record.place_in_frame(sample)
+                })
+            })
     }
 
     /// The owned projection of the Push `record` lends, which the lent form does not represent
@@ -671,20 +681,18 @@ impl<Q: Storage> SubscriberPeer<Q> {
         push: &PushRead<'_>,
         origin: PushOrigin,
     ) -> Result<bool, Fallback> {
-        let sender = origin.sender;
         let SubscriberPeer {
             naming,
             compose,
             class,
             face,
-            matches,
             ..
         } = self;
         let mut room = LentRoom::default();
-        // The wireexpr is read once: for the key the sample names, and for the memory of what it
-        // reached, which a key the peer declared and names by its id alone is kept under.
         let parts = ViewedParts::of(&push.view.keyexpr.body);
-        let Some(sample) = Self::lend_sample(
+        // The key and, for a key the peer declared and names by its id alone, its delivery plan,
+        // found by the one lookup of the peer's table.
+        let Some((sample, plan)) = Self::lend_sample(
             crate::table_view::TableView::new(naming, keys),
             compose,
             &*subs,
@@ -700,15 +708,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // a message from a peer, as the copying receive takes it. The rows it reaches are handed
         // it in one fan-out, each told its turn.
         let mut turn = FanOut::begin();
-        // A key the peer declared and names by its id alone reaches what it reached last time
-        // while nothing that decides it changed: its answer is kept in the side's memory.
-        let mark = match parts.declared_by(sender) {
-            Some(wire) => matches.entry(wire, naming.names),
-            None => None,
-        };
-        let reached = match mark {
-            Some(mark) => {
-                subs.deliver_from_peer_marked(sample.keyexpr, *class, *face, mark, |id, row| {
+        let reached = match plan {
+            Some(plan) => {
+                subs.deliver_from_peer_planned(sample.keyexpr, *class, *face, plan, |id, row| {
                     cx.deliver(id, row, &sample, turn);
                     turn = FanOut::later();
                 })
@@ -731,7 +733,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     }
 
     /// The sample of `push`, over the frame, the peer's table (`naming`, lent its set's keys)
-    /// and `room`; `None`
+    /// and `room`, and the delivery plan of its key where the peer declared the key and the Push
+    /// names it by its id alone; `None`
     /// for a Push the owned path drops too, or the session's own sample echoed back. A keyexpr
     /// that has to be composed is composed in the side's room (`compose`, [`Storage::Compose`]):
     /// on the lent policy the row lent at open, which refuses one past it; elsewhere `room`'s
@@ -744,7 +747,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         parts: &ViewedParts<'s>,
         origin: PushOrigin,
         room: &'s mut LentRoom<Q>,
-    ) -> Result<Option<SampleRef<'s>>, Fallback> {
+    ) -> Result<Option<(SampleRef<'s>, Option<crate::session_tables::Planned>)>, Fallback> {
         let (naming, keys) = naming.parts();
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
@@ -756,7 +759,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let LentRoom { frame, source_info } = room;
         // Our own space is the table set the sample is delivered to: an `M=0` key is copied out
         // of it into the room before the delivery writes it.
-        let (keyexpr, held) = match resolve_viewed_parts_held_over(
+        let (keyexpr, held, plan) = match resolve_viewed_parts_held_planned(
             parts,
             naming.spaces(keys).from_sender(origin.sender),
             subs.own_space().as_ref(),
@@ -769,6 +772,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
+        let plan = plan.and_then(|plan| subs.read_plan(keyexpr, plan));
         Ok(sample_of(
             body,
             keyexpr,
@@ -777,12 +781,16 @@ impl<Q: Storage> SubscriberPeer<Q> {
             push,
             source_info,
             naming.own_zid.held(),
-        ))
+        )
+        .map(|sample| (sample, plan)))
     }
 
     /// [`Self::lend_sample`], its key written into `key` wherever it does not lie in the frame
-    /// ([`resolve_viewed_parts_copied`]): the sample borrows the frame, `room` and `key` and
-    /// nothing of the peer's table, and names no key of the key arena ([`SampleRef::held`]).
+    /// ([`crate::wireexpr_resolve::resolve_viewed_parts_copied`]): the sample borrows the frame,
+    /// `room` and `key` and
+    /// nothing of the peer's table, and names no key of the key arena ([`SampleRef::held`]); with
+    /// it, the key's plan, where the lookup that found the key found one
+    /// ([`resolve_viewed_parts_planned`]).
     fn lend_sample_apart<'r, L: LocalSubscribers>(
         naming: &PeerNaming<Q>,
         keys: &Q::Keys,
@@ -791,26 +799,27 @@ impl<Q: Storage> SubscriberPeer<Q> {
         origin: PushOrigin,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
-    ) -> Result<Option<SampleRef<'r>>, Fallback> {
+    ) -> Result<Option<(SampleRef<'r>, Option<crate::session_tables::Planned>)>, Fallback> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
         let parts = ViewedParts::of(&push.view.keyexpr.body);
-        let keyexpr: &'r str = match resolve_viewed_parts_copied(
+        let (keyexpr, plan): (&'r str, _) = match resolve_viewed_parts_planned(
             &parts,
             naming.spaces(keys).from_sender(origin.sender),
             subs.own_space().as_ref(),
             &mut *key,
         ) {
-            Ok(Some(KeyAt::Frame(text))) => text,
-            Ok(Some(KeyAt::Out)) => {
+            Ok(Some((KeyAt::Frame(text), plan))) => (text, plan),
+            Ok(Some((KeyAt::Out, plan))) => {
                 let key: &'r KeyexprRow = key;
-                key.as_str()
+                (key.as_str(), plan)
             }
             // Dropped, as `Self::lend_sample` drops it.
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
+        let plan = plan.and_then(|plan| subs.read_plan(keyexpr, plan));
         Ok(sample_of(
             body,
             keyexpr,
@@ -819,7 +828,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
             push,
             &mut room.source_info,
             naming.own_zid.held(),
-        ))
+        )
+        .map(|sample| (sample, plan)))
     }
 
     /// The fallback: the owned projection of `push`, the Push `record` lends, delivered by the
@@ -1270,7 +1280,11 @@ mod tests {
     fn a_peer_alias_resolves_as_the_owned_path_resolves_it() {
         let peer = |r: &mut SubscriberRegistry| {
             let literal = crate::id_map::key_text("demo/a").expect("fits");
-            let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(&r.keys), 5, literal);
+            let _ = crate::id_map::IdMap::bind(
+                &mut r.peer.naming.aliases_mut(&r.keys),
+                5,
+                crate::id_map::AliasRow::new(literal),
+            );
         };
         for (suffix, key) in [(None, "demo/a"), (Some("/b"), "demo/a/b")] {
             let built = crate::push_build::build_push_aliased(5, suffix, b"v").expect("build");
@@ -1419,7 +1433,11 @@ mod tests {
         let base = alloc::format!("{long_base}/");
         let peer = |r: &mut SubscriberRegistry| {
             let literal = crate::id_map::key_text(&base).expect("the alias fits the table");
-            let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(&r.keys), 9, literal);
+            let _ = crate::id_map::IdMap::bind(
+                &mut r.peer.naming.aliases_mut(&r.keys),
+                9,
+                crate::id_map::AliasRow::new(literal),
+            );
         };
         let built = crate::push_build::build_push_aliased(9, Some("tail"), b"v").expect("build");
         let wire = wire_of(&built);
@@ -1718,7 +1736,7 @@ mod tests {
             let _ = crate::id_map::IdMap::bind(
                 &mut registry.peer.naming.aliases_mut(&registry.keys),
                 5,
-                text,
+                crate::id_map::AliasRow::new(text),
             );
             with_own_space(&mut registry);
             let over_side = {
@@ -1733,7 +1751,7 @@ mod tests {
             let mut room = LentRoom::default();
             let mut key = KeyexprRow::new_static();
             let (lent_at, held) =
-                match side.lend_in_place_apart(&*table, &record, &mut room, &mut key) {
+                match side.lend_in_place_apart(&*table, &record, &mut room, &mut key, &mut None) {
                     Ok(Some(sample)) => {
                         assert_eq!(sample.keyexpr, expected);
                         assert_eq!(sample.keyexpr, over_side, "{expected}: another key");
@@ -1778,7 +1796,7 @@ mod tests {
             let _ = crate::id_map::IdMap::bind(
                 &mut registry.peer.naming.aliases_mut(&registry.keys),
                 id,
-                text,
+                crate::id_map::AliasRow::new(text),
             );
         }
         with_own_space(&mut registry);
@@ -1806,7 +1824,7 @@ mod tests {
             let (table, side) = registry.split_mut();
             let mut room = LentRoom::default();
             let mut key = KeyexprRow::new_static();
-            match side.lend_in_place_kept(&*table, &record, &mut room, &mut key, kept) {
+            match side.lend_in_place_kept(&*table, &record, &mut room, &mut key, &mut None, kept) {
                 Ok(Some(sample)) => sample.keyexpr.to_string(),
                 _ => panic!("the lend with the side held lent nothing"),
             }
@@ -1847,44 +1865,19 @@ mod tests {
         }
     }
 
-    /// Each change of a side's aliases is counted, and an answer its memory kept under one count
-    /// is not read under another; a new class forgets them too.
+    /// Each change of a side's aliases is counted: a binding moves the count, and a read of the
+    /// naming under the count before it does not hold.
     #[test]
-    fn a_change_of_the_peers_aliases_or_class_forgets_what_its_side_kept() {
+    fn a_change_of_the_peers_aliases_is_counted() {
         let mut r = SubscriberRegistry::new();
-        let wire = crate::wire_id::sender_peer_key(0, 5);
-        let set = crate::match_set::SubscriberSet::EMPTY;
         let names = r.peer.naming.names;
-        r.peer.matches.entry(wire, names).unwrap().keep(1, set);
-        assert!(r
-            .peer
-            .matches
-            .entry(wire, names)
-            .unwrap()
-            .answer(1)
-            .is_some());
-
         let literal = crate::id_map::key_text("demo/a").expect("fits");
-        let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(&r.keys), 5, literal);
+        let _ = crate::id_map::IdMap::bind(
+            &mut r.peer.naming.aliases_mut(&r.keys),
+            5,
+            crate::id_map::AliasRow::new(literal),
+        );
         assert_ne!(r.peer.naming.names, names, "a binding is a change");
-        let names = r.peer.naming.names;
-        assert!(r
-            .peer
-            .matches
-            .entry(wire, names)
-            .unwrap()
-            .answer(1)
-            .is_none());
-
-        r.peer.matches.entry(wire, names).unwrap().keep(1, set);
-        r.peer.set_class(None);
-        assert!(r
-            .peer
-            .matches
-            .entry(wire, names)
-            .unwrap()
-            .answer(1)
-            .is_none());
     }
 
     /// The session's one table set with callbacks told apart by number.
@@ -1979,7 +1972,7 @@ mod tests {
             let _ = crate::id_map::IdMap::bind(
                 &mut peer.naming.aliases_mut(&crate::bounded::InlineKeys),
                 5,
-                literal,
+                crate::id_map::AliasRow::new(literal),
             );
         };
         bind(&mut peer, "demo/a");

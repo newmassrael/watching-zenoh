@@ -9,12 +9,16 @@
 //! without the feature, with nothing made. A retry of a publish, the all-or-none form and a
 //! query's one node are refused by name in every build, the engine carrying none of them out.
 
+#[cfg(feature = "push")]
+use wz_capi_port::FanoutError;
 #[cfg(feature = "link-sets")]
 use wz_capi_port::SessionApi;
-use wz_capi_port::{FanoutError, Refusal, StatementNotHonoured, SubscriberSink, WireKey};
+use wz_capi_port::{Refusal, StatementNotHonoured, SubscriberSink, WireKey};
+#[cfg(feature = "push")]
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
@@ -289,7 +293,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
 /// be sent at all. Turned red by a request whose set is dropped on
 /// the way (`declare_request::declare_filtered`), a record that keeps none
 /// (`SessionTables::declare_entity_on`) or a write that does not read it (`link_sets::of_put`).
-#[cfg(feature = "link-sets")]
+#[cfg(all(feature = "push", feature = "link-sets"))]
 #[test]
 fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
     use super::Command;
@@ -660,7 +664,7 @@ fn a_build_without_filter_links_answers_no_filter_by_link() {
 /// the publish on every link, which reaches the router after the one on slot 1 was sent, so the
 /// one on slot 1 would have reached it first. Turned red by a fan-out that reads no set
 /// (`FaceWires::up_wires_on`, `Session::faces_reached`).
-#[cfg(feature = "link-sets")]
+#[cfg(all(feature = "push", feature = "link-sets"))]
 #[test]
 fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() {
     each_seed(|seed| {
@@ -764,7 +768,7 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
 /// it (`a_limited_subscriber_is_refused_by_name_and_declares_nothing`), and still refuses a retry,
 /// its `publisher-admission-retry` off, and the all-or-none form by name. Turned red by a refusal that reads the build alone and not the
 /// session's policy (`Session::refuses_links`).
-#[cfg(feature = "link-sets")]
+#[cfg(all(feature = "push", feature = "link-sets"))]
 #[test]
 fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
     each_seed(|seed| {
@@ -827,7 +831,9 @@ mod world {
     use wz_session_core::WhatAmI;
 
     use super::super::get::remote_get;
-    use super::super::listen::{host, world_client, world_listening};
+    use super::super::listen::world_client;
+    #[cfg(feature = "push")]
+    use super::super::listen::{host, world_listening};
     use super::super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
     use super::super::{client_config, config_zid};
     use super::{sets_policy, slots};
@@ -923,6 +929,7 @@ mod world {
     /// under each seed of `SEEDS`. Turned red by a fan-out that reads no set, or a face numbered by
     /// its place among the faces rather than by its port's row (`link_sets::taken`).
     #[test]
+    #[cfg(feature = "push")]
     fn a_publish_on_one_ports_slot_reaches_the_peer_behind_that_port_alone() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -964,6 +971,7 @@ mod world {
     /// `SEEDS`. Turned red by a face not named by its peer as it comes up (`bring_up_with`), or
     /// an admission that reads the slot of the face's making alone (`RowLinks::admits`).
     #[test]
+    #[cfg(feature = "push")]
     fn a_subscriber_on_a_peers_slot_hears_that_peer_alone() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -1031,6 +1039,7 @@ mod world {
     /// which hears both. Run under each seed of `SEEDS`. Turned red by a receive that hands a
     /// row a sample from a face its set does not admit (`PinnedFanOut::through`).
     #[test]
+    #[cfg(feature = "push")]
     fn a_subscriber_on_the_dialled_slot_hears_that_link_alone() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -1408,6 +1417,7 @@ fn a_listening_build_carries_the_all_or_none_form_and_a_retry_in_either_form_of_
 /// all-or-none form is refused by name and sends nothing; the same publish stating none of them
 /// reaches the router, and is the only one that does.
 #[test]
+#[cfg(feature = "push")]
 fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
