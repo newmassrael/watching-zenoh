@@ -15,7 +15,7 @@
 //! WZ_PICO_LISTENER_BIN=$PWD/target/release/examples/hold_a_listener \
 //!     cargo test --release -p wz-capi-pico --no-default-features \
 //!     --features os-host,link-udp,link-tcp,query,queryable,liveliness-get,object-pool \
-//!     --test it files::client_only_dials_a_listener::
+//!     --test wz_capi_pico_it files::client_only_dials_a_listener::
 //! ```
 //!
 //! and again without `queryable`, and with the advanced plane. Layer C1co runs the three
