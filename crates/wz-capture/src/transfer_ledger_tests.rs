@@ -79,6 +79,7 @@ impl Bench {
                 from_low,
                 keyexpr,
                 payload,
+                round_trip_ns: None,
                 at: crate::transfer_ledger::At {
                     produced: 0,
                     record: 0,

@@ -1451,10 +1451,10 @@ mod tests {
         #[cfg(feature = "rx-lent-only")]
         assert_eq!(
             lent.len(),
-            usize::from(!crate::bounded::ENFORCES_CAPACITY),
+            usize::from(!crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED),
             "{lent:?}"
         );
-        let refused = u32::from(crate::bounded::ENFORCES_CAPACITY);
+        let refused = u32::from(crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED);
         assert_eq!(
             fallbacks,
             InPlaceFallbacks {

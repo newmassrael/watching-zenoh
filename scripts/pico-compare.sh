@@ -591,8 +591,8 @@ build_package_arm() {
     mkdir -p "$package_dir"
     # pico's headers as perf_matrix.py's reference lays them out, which package-include reads: the source tree's,
     # with the config.h its build generated on top.
-    cp -R "$root/vendor/zenoh-pico/include" "$package_dir/include-P" \
-        && cp -R "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/." "$package_dir/include-P/" \
+    { cp -R "$root/vendor/zenoh-pico/include" "$package_dir/include-P" \
+        && cp -R "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/." "$package_dir/include-P/"; } \
         || { echo "pico-compare: NOT-MEASURED, pico's headers did not copy to $package_dir/include-P"; exit 2; }
     python3 -I "$root/scripts/host-bench/perf_matrix.py" package-include --out "$package_dir" \
         --profile "$package_profile" >"$package_dir/package-include.log" 2>&1 \
@@ -638,7 +638,7 @@ case "${1:-}" in
         ;;
 esac
 
-include=(
+pico_include=(
     -I"$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include"
     -I"$root/vendor/zenoh-pico/include"
     -I"$WZ_ARTIFACTS/target/mbedtls/include"
@@ -656,7 +656,7 @@ build_example() {
         name=wz_capi_pico
         own=(${wz_include[@]+"${wz_include[@]}"})
     fi
-    cc -O2 "$examples/$example.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${include[@]}" \
+    cc -O2 "$examples/$example.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${pico_include[@]}" \
         -o "$out/bin/${example}_$variant" \
         -L"$lib" "-l$name" "-Wl,-rpath,$lib" -lpthread 2>"$out/build-${example}_$variant.log" \
         || { echo "pico-compare: NOT-MEASURED, $example against $variant did not build"; exit 2; }
@@ -675,7 +675,7 @@ build_bench() {
         libname=wz_capi_pico
         own=(${wz_include[@]+"${wz_include[@]}"})
     fi
-    cc -O2 "$root/scripts/host-bench/$name.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${include[@]}" \
+    cc -O2 "$root/scripts/host-bench/$name.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${pico_include[@]}" \
         -o "$out/bin/${name}_$variant" \
         -L"$lib" "-l$libname" "-Wl,-rpath,$lib" -lpthread 2>"$out/build-${name}_$variant.log" \
         || { echo "pico-compare: NOT-MEASURED, $name against $variant did not build (see $out/build-${name}_$variant.log)"; exit 2; }
@@ -3647,7 +3647,7 @@ perf_src_arms() {
     resolve_wz_stdlib
     work="$(mktemp -d "${TMPDIR:-/tmp}/perf-arms.XXXXXX")" || perf_fail "no directory for the copy of $src"
     stage="$work/arms"
-    mkdir -p "$work/tree" && cp -R "$src/." "$work/tree/" 2>"$dir/copy.log" \
+    { mkdir -p "$work/tree" && cp -R "$src/." "$work/tree/" 2>"$dir/copy.log"; } \
         || perf_fail "the tree at $src did not copy (see $dir/copy.log)"
     chmod -R u+w "$work/tree" || perf_fail "the copy of $src cannot be written"
     (cd "$work/tree" && python3 -I scripts/host-bench/perf_matrix.py reference --out "$stage" --engine "$wz_engine" \
@@ -3666,7 +3666,7 @@ perf_src_arms() {
             >"$dir/build-wz-$to.log" 2>&1 \
             || perf_fail "arm $to of $commit did not build (see $dir/build-wz-$to.log)"
         rm -rf "$dir/lib-$to" "$dir/include-$to"
-        mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to" \
+        { mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to"; } \
             || perf_fail "arm $to did not move into $dir"
     done
     perf_wz_probes "$dir" "$as" "$work/tree/crates/wz-capi-core/include"
@@ -3674,7 +3674,7 @@ perf_src_arms() {
     perf_src_own "$work/tree" "$stage" "$dir" "$as"
     if [ "$as" = W ]; then
         rm -rf "$dir/lib-P" "$dir/include-P"
-        mv "$stage/lib-P" "$dir/lib-P" && mv "$stage/include-P" "$dir/include-P" \
+        { mv "$stage/lib-P" "$dir/lib-P" && mv "$stage/include-P" "$dir/include-P"; } \
             || perf_fail "arm P did not move into $dir"
         perf_probe_build "$dir" P zenohpico
     fi
@@ -3730,8 +3730,8 @@ perf_src_own() {
             --run-text "$stage/run-text-$from.ld") >"$dir/build-laid-$to.log" 2>&1 \
             || perf_fail "arm $to was not linked by its own list (see $dir/build-laid-$to.log)"
         mkdir -p "$dir/own/lib-$to"
-        cp "$stage/lib-$from/libwz_capi_pico.so" "$dir/own/lib-$to/" && cp "$stage/run-text-$from.ld" "$dir/own/" \
-            && cp "$dir/bin/perf_probe_$to" "$dir/own/bin/" \
+        { cp "$stage/lib-$from/libwz_capi_pico.so" "$dir/own/lib-$to/" && cp "$stage/run-text-$from.ld" "$dir/own/" \
+            && cp "$dir/bin/perf_probe_$to" "$dir/own/bin/"; } \
             || perf_fail "the laid-out arm $to did not copy into $dir/own"
     done
     cp "$stage/run-text.json" "$dir/run-text.json" || perf_fail "the record of the own layout did not copy"

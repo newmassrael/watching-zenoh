@@ -40,19 +40,18 @@
 //! 4. A failing `expect` of the selftest prints its values in Rust's `Debug` form, where the
 //!    script prints Python's `repr`; a passing one prints the same line.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::ast::{Ctx, Id, Span, Tree, C, K};
+use wz_corpus::jobs::par_map;
 use wz_corpus::py::{splitlines, strip};
 use wz_corpus::pyparse::parse;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -305,6 +304,8 @@ struct Script {
     /// A name the top level binds to a reference (`is_reference`), with each value it is given.
     bound: BTreeMap<String, Vec<Id>>,
     branch: Vec<(Id, BTreeSet<String>)>,
+    /// The first name of each module it imports from.
+    heads: BTreeSet<String>,
     local_mods: Vec<usize>,
 }
 
@@ -420,6 +421,11 @@ impl Script {
                     .map(|node| (node, BTreeSet::new())),
             );
         }
+        let mut heads: BTreeSet<String> = aliases
+            .values()
+            .map(|q| q.split('.').next().unwrap_or("").to_string())
+            .collect();
+        heads.extend(star.iter().cloned());
         Script {
             path: path.to_string(),
             dir: path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
@@ -434,8 +440,15 @@ impl Script {
             top,
             bound,
             branch,
+            heads,
             local_mods: Vec::new(),
         }
+    }
+
+    /// Where an import of `head` is looked for: the importing file's directory first, then
+    /// scripts/lib.
+    fn places(&self, head: &str) -> [String; 2] {
+        [self.dir.as_str(), LIB].map(|directory| format!("{directory}/{head}.py"))
     }
 
     /// The selftest entries of the file; none for a file outside the population.
@@ -500,19 +513,40 @@ impl UnitScan {
 struct World {
     scripts: Vec<Script>,
     index: HashMap<String, usize>,
-    units: RefCell<HashMap<Unit, Rc<UnitScan>>>,
+    units: Mutex<HashMap<Unit, Arc<UnitScan>>>,
 }
 
 impl World {
+    /// The scripts of a fixture, each a path and its text.
     fn new(files: &[(String, String)]) -> World {
+        World::of(
+            files
+                .iter()
+                .map(|(path, text)| Script::new(path, text))
+                .collect(),
+        )
+    }
+
+    /// Every tracked `.py` file under scripts/.
+    fn tracked(corpus: &Corpus) -> World {
+        let files: Vec<&SourceFile> = corpus
+            .files()
+            .iter()
+            .filter(|f| is_script(f.path()))
+            .collect();
+        let scripts = corpus.par_map(&files, |f| Some(Script::new(f.path(), f.text().ok()?)));
+        World::of(scripts.into_iter().flatten().collect())
+    }
+
+    /// The scripts `read`, the last of a path where one is given twice.
+    fn of(read: Vec<Script>) -> World {
         let mut scripts: Vec<Script> = Vec::new();
         let mut index: HashMap<String, usize> = HashMap::new();
-        for (path, text) in files {
-            let script = Script::new(path, text);
-            match index.get(path) {
+        for script in read {
+            match index.get(&script.path) {
                 Some(&at) => scripts[at] = script,
                 None => {
-                    index.insert(path.clone(), scripts.len());
+                    index.insert(script.path.clone(), scripts.len());
                     scripts.push(script);
                 }
             }
@@ -520,19 +554,12 @@ impl World {
         let mut world = World {
             scripts,
             index,
-            units: RefCell::new(HashMap::new()),
+            units: Mutex::new(HashMap::new()),
         };
         for at in 0..world.scripts.len() {
-            let script = &world.scripts[at];
-            let mut heads: BTreeSet<String> = script
-                .aliases
-                .values()
-                .map(|q| q.split('.').next().unwrap_or("").to_string())
-                .collect();
-            heads.extend(script.star.iter().cloned());
             let mut found = Vec::new();
-            for head in heads {
-                if let Some(other) = world.module(at, &head) {
+            for head in &world.scripts[at].heads {
+                if let Some(other) = world.module(at, head) {
                     if !found.contains(&other) {
                         found.push(other);
                     }
@@ -543,13 +570,37 @@ impl World {
         world
     }
 
-    /// The file an import of a name finds: the importing file's directory first, then
-    /// scripts/lib.
+    /// The file an import of a name finds ([`Script::places`]).
     fn module(&self, at: usize, name: &str) -> Option<usize> {
-        let dir = &self.scripts[at].dir;
-        [dir.as_str(), LIB]
+        self.scripts[at]
+            .places(name)
             .iter()
-            .find_map(|directory| self.index.get(&format!("{directory}/{name}.py")).copied())
+            .find_map(|place| self.index.get(place).copied())
+    }
+
+    /// The paths `moved` and every script whose imports lead to one of them, through any number
+    /// of scripts: the only ones whose reach the move can change. An import is followed to where
+    /// it would be found, so a module that is gone is followed too.
+    fn touched(&self, moved: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut out = moved.clone();
+        loop {
+            let more: Vec<String> = self
+                .scripts
+                .iter()
+                .filter(|script| {
+                    !out.contains(&script.path)
+                        && script
+                            .heads
+                            .iter()
+                            .any(|head| script.places(head).iter().any(|p| out.contains(p)))
+                })
+                .map(|script| script.path.clone())
+                .collect();
+            if more.is_empty() {
+                return out;
+            }
+            out.extend(more);
+        }
     }
 
     fn population(&self) -> Vec<usize> {
@@ -682,10 +733,16 @@ impl World {
         }
     }
 
-    /// The sources a unit calls itself and the units it names, scanned once.
-    fn unit(&self, key: &Unit) -> Rc<UnitScan> {
-        if let Some(done) = self.units.borrow().get(key) {
-            return Rc::clone(done);
+    /// The units scanned so far, by any worker.
+    fn scanned(&self) -> MutexGuard<'_, HashMap<Unit, Arc<UnitScan>>> {
+        self.units.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The sources a unit calls itself and the units it names, scanned once but for two workers
+    /// that reach it together.
+    fn unit(&self, key: &Unit) -> Arc<UnitScan> {
+        if let Some(done) = self.scanned().get(key) {
+            return Arc::clone(done);
         }
         let (path, label) = key;
         let s = self.index[path];
@@ -749,8 +806,8 @@ impl World {
                 _ => {}
             }
         }
-        let out = Rc::new(out);
-        self.units.borrow_mut().insert(key.clone(), Rc::clone(&out));
+        let out = Arc::new(out);
+        self.scanned().insert(key.clone(), Arc::clone(&out));
         out
     }
 
@@ -827,12 +884,16 @@ impl World {
                     found.insert(*source, format!("{trail} -> {qual}"));
                 }
             }
-            let mut next = scan.edges.clone();
-            next.insert((u.0.clone(), TOP.to_string()));
+            // The unit's edges and its file's top level, in their order.
+            let top = (u.0.clone(), TOP.to_string());
+            let mut next: Vec<&Unit> = scan.edges.iter().collect();
+            if let Err(at) = next.binary_search(&&top) {
+                next.insert(at, &top);
+            }
             for v in next {
-                if !parent.contains_key(&v) {
+                if !parent.contains_key(v) {
                     parent.insert(v.clone(), Some(u.clone()));
-                    queue.push_back(v);
+                    queue.push_back(v.clone());
                 }
             }
         }
@@ -923,11 +984,16 @@ struct Counts {
     system: usize,
 }
 
-/// Every finding of the scripts against the table's text, and the counts; the error is a
-/// population or a table that reads as empty.
-fn judge(files: &[(String, String)], table_text: &str) -> Result<(Vec<String>, Counts), String> {
-    let (rows, mut found) = parse_table(table_text);
-    let world = World::new(files);
+/// Every finding of the scripts against the table's text, and the counts, both of the scripts
+/// and rows of the paths `asked` names where it names any; the error is a population or a table
+/// that reads as empty.
+fn judge(
+    world: &World,
+    table_text: &str,
+    asked: Option<&BTreeSet<String>>,
+) -> Result<(Vec<String>, Counts), String> {
+    let asks = |path: &str| asked.is_none_or(|paths| paths.contains(path));
+    let (mut rows, mut found) = parse_table(table_text);
     let population = world.population();
     if population.is_empty() || rows.is_empty() {
         return Err(format!(
@@ -937,15 +1003,21 @@ fn judge(files: &[(String, String)], table_text: &str) -> Result<(Vec<String>, C
             rows.len()
         ));
     }
+    rows.retain(|row| asks(&row.0));
     for (path, error) in world.unreadable() {
         found.push(format!(
             "`{path}` does not parse ({error}): its selftest's reach cannot be read"
         ));
     }
-    let reach: BTreeMap<String, Vec<(&'static str, String)>> = population
-        .iter()
-        .map(|&s| (world.scripts[s].path.clone(), world.reach(s)))
+    let asked_of: Vec<usize> = population
+        .into_iter()
+        .filter(|&s| asks(&world.scripts[s].path))
         .collect();
+    let reach: BTreeMap<String, Vec<(&'static str, String)>> = par_map(&asked_of, |&s| {
+        (world.scripts[s].path.clone(), world.reach(s))
+    })
+    .into_iter()
+    .collect();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for (path, _, _, _) in &rows {
         *seen.entry(path.as_str()).or_default() += 1;
@@ -1041,26 +1113,40 @@ fn judge(files: &[(String, String)], table_text: &str) -> Result<(Vec<String>, C
     Ok((found, counts))
 }
 
-/// Every tracked `.py` file under scripts/, by path, with its text.
-fn tracked_scripts(corpus: &Corpus) -> Vec<(String, String)> {
-    let prefix = format!("{SCOPE}/");
-    corpus
-        .files()
-        .iter()
-        .filter(|f| f.path().starts_with(&prefix) && f.path().ends_with(".py"))
-        .filter_map(|f| Some((f.path().to_string(), f.text().ok()?.to_string())))
-        .collect()
+/// Whether `path` is a `.py` file under scripts/.
+fn is_script(path: &str) -> bool {
+    path.strip_prefix(SCOPE)
+        .is_some_and(|rest| rest.starts_with('/') && rest.ends_with(".py"))
+}
+
+/// The text of the table; the error says why there is none.
+fn table_of(corpus: &Corpus) -> Result<&str, String> {
+    match corpus.text(TABLE) {
+        Ok(Some(text)) => Ok(text),
+        Ok(None) => Err(format!("{TABLE} is missing")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// What the scripts `moved` reach say against the table; the whole table's where it moved itself.
+fn changed(corpus: &Corpus, moved: &BTreeSet<String>) -> Result<Vec<Found>, String> {
+    let table = table_of(corpus)?;
+    let world = World::tracked(corpus);
+    let touched = (!moved.contains(TABLE)).then(|| world.touched(moved));
+    let (found, _) = judge(&world, table, touched.as_ref())?;
+    Ok(found
+        .into_iter()
+        .map(|text| Found {
+            // A finding ends in the trails of its reach or a parser's words, in brackets.
+            key: text.split(" (").next().unwrap_or(&text).to_string(),
+            text,
+        })
+        .collect())
 }
 
 fn check(corpus: &Corpus) -> Report {
-    let table = match corpus.text(TABLE) {
-        Ok(Some(text)) => text,
-        Ok(None) => {
-            return Report::refused(format!("python-selftest-layer: FAIL -- {TABLE} is missing"))
-        }
-        Err(e) => return Report::refused(format!("python-selftest-layer: FAIL -- {e}")),
-    };
-    let (found, counts) = match judge(&tracked_scripts(corpus), table) {
+    let judged = table_of(corpus).and_then(|table| judge(&World::tracked(corpus), table, None));
+    let (found, counts) = match judged {
         Ok(judged) => judged,
         Err(lost) => return Report::refused(format!("python-selftest-layer: FAIL -- {lost}")),
     };
@@ -1107,7 +1193,7 @@ fn rows(corpus: &Corpus) -> Report {
             BTreeSet::new()
         }
     };
-    let world = World::new(&tracked_scripts(corpus));
+    let world = World::tracked(corpus);
     for (path, error) in world.unreadable() {
         report.err(format!(
             "python-selftest-layer: `{path}` does not parse ({error}); no row for it"
@@ -1568,7 +1654,8 @@ fn table(change: &[(&str, Option<&str>)], head: &str) -> String {
 }
 
 fn has(text: &str, fragment: &str, files: &[(String, String)]) -> bool {
-    judge(files, text).is_ok_and(|(found, _)| found.iter().any(|f| f.contains(fragment)))
+    judge(&World::new(files), text, None)
+        .is_ok_and(|(found, _)| found.iter().any(|f| f.contains(fragment)))
 }
 
 /// The table arms: each rule over the fixture tree.
@@ -1576,7 +1663,7 @@ fn table_expects() -> Vec<Expect> {
     let header = HEADER.join("\t");
     let files = fixtures();
     let t = |change: &[(&str, Option<&str>)]| table(change, &header);
-    let green = judge(&files, &t(&[]))
+    let green = judge(&World::new(&files), &t(&[]), None)
         .map(|(found, _)| found)
         .unwrap_or_else(|lost| vec![lost]);
     let mut broken = files.clone();
@@ -1586,10 +1673,10 @@ fn table_expects() -> Vec<Expect> {
     ));
     let mut lost = Vec::new();
     let helper_only = vec![("scripts/lib/fx_helper.py".to_string(), HELPER.to_string())];
-    if judge(&helper_only, &t(&[])).is_err() {
+    if judge(&World::new(&helper_only), &t(&[]), None).is_err() {
         lost.push("an empty population");
     }
-    if judge(&files, &format!("{header}\n")).is_err() {
+    if judge(&World::new(&files), &format!("{header}\n"), None).is_err() {
         lost.push("a table of no row");
     }
     vec![
@@ -1792,6 +1879,11 @@ impl Gate for PythonSelftestLayerGate {
         selftest()
     }
 
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved.paths.iter().any(|p| is_script(p) || p == TABLE);
+        asked.then(|| changed(tree, &moved.paths))
+    }
+
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
         let args = match CLI.parse(prog, argv) {
@@ -1856,7 +1948,7 @@ mod tests {
     #[test]
     fn python_selftest_layer_gate_counts_what_it_places() {
         let header = HEADER.join("\t");
-        let (found, counts) = judge(&fixtures(), &table(&[], &header)).unwrap();
+        let (found, counts) = judge(&World::new(&fixtures()), &table(&[], &header), None).unwrap();
         assert!(found.is_empty(), "{found:?}");
         assert_eq!(
             counts,

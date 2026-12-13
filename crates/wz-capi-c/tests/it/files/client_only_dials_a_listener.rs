@@ -15,7 +15,7 @@
 //!     --example hold_a_listener
 //! WZ_CAPI_C_LISTENER_BIN=target/debug/examples/hold_a_listener \
 //!     cargo test -p wz-capi-c --no-default-features --features os-host \
-//!     --test it files::client_only_dials_a_listener::
+//!     --test wz_capi_c_it files::client_only_dials_a_listener::
 //! ```
 //!
 //! The file asks for no engine: a build without `peer` on either one has the same client to show.

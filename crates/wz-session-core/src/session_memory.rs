@@ -360,32 +360,27 @@ pub fn session_tables(limits: &SessionLimits, captures: &Captures) -> SessionMem
 mod tests {
     use super::*;
     use crate::caps;
+    use crate::limit_binding::OutsideLimitDomain;
 
-    /// Every table this build has held to a quota of `n`.
+    /// Every table this build has held to a quota of `n`, or to the build's own count where the
+    /// build keeps that alone.
     fn stated(n: usize) -> SessionLimits {
+        let held = |selected: Result<(), OutsideLimitDomain>| {
+            if let Err(refused) = selected {
+                assert!(refused.domain.is_singleton(), "{refused:?}");
+            }
+        };
         let mut limits = SessionLimits::defaults();
-        limits
-            .select_max_subscriptions(Quota::at_most(n))
-            .expect("a host build's domain holds a small quota");
-        limits
-            .select_max_pending_queries(Quota::at_most(n))
-            .expect("a host build's domain holds a small quota");
+        held(limits.select_max_subscriptions(Quota::at_most(n)));
+        held(limits.select_max_pending_queries(Quota::at_most(n)));
         #[cfg(feature = "query-queryable")]
-        limits
-            .select_max_queryables(Quota::at_most(n))
-            .expect("a host build's domain holds a small quota");
+        held(limits.select_max_queryables(Quota::at_most(n)));
         #[cfg(feature = "liveliness-token")]
-        limits
-            .select_max_local_tokens(Quota::at_most(n))
-            .expect("a host build's domain holds a small quota");
+        held(limits.select_max_local_tokens(Quota::at_most(n)));
         #[cfg(feature = "liveliness-subscriber")]
-        limits
-            .select_max_liveliness_subscriptions(Quota::at_most(n))
-            .expect("a host build's domain holds a small quota");
+        held(limits.select_max_liveliness_subscriptions(Quota::at_most(n)));
         #[cfg(feature = "liveliness-get")]
-        limits
-            .select_max_pending_liveliness_gets(Quota::at_most(n))
-            .expect("a host build's domain holds a small quota");
+        held(limits.select_max_pending_liveliness_gets(Quota::at_most(n)));
         limits
     }
 
@@ -415,15 +410,17 @@ mod tests {
 
     /// A quota stated one higher moves the total on a growable table by the storage of the rows a
     /// doubling vector reaches and one more entry's key and callback; a fixed table's storage is
-    /// laid out for its capacity, so the total does not move there.
+    /// laid out for its capacity, so the total does not move there. A build that keeps its own
+    /// count alone refuses the statement.
     #[test]
     fn a_stated_quota_moves_the_total_on_a_growable_table_only() {
         let captures = Captures::default();
         let two = stated(2);
         let mut three = two;
-        three
-            .select_max_subscriptions(Quota::at_most(3))
-            .expect("a host build's domain holds a small quota");
+        if let Err(refused) = three.select_max_subscriptions(Quota::at_most(3)) {
+            assert!(refused.domain.is_singleton(), "{refused:?}");
+            return;
+        }
         let at_two = session_tables(&two, &captures).total().expect("bounded");
         let at_three = session_tables(&three, &captures).total().expect("bounded");
         if ENFORCES_CAPACITY {

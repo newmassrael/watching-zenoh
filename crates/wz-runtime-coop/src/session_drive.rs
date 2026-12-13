@@ -2032,6 +2032,12 @@ pub trait SharedPump<N: crate::link_cells::CountKind = crate::link_cells::OneTas
     fn share(self) -> crate::link_cells::CellRef<Self::Link, N>;
 }
 
+/// The storage of the rows of a session's links over a program's transport and the count of the
+/// memory it lies in, as the session lends them to its stack ([`SessionLinks::lend_program_queues`]):
+/// what the stack keeps of them keeps the memory.
+#[cfg(all(feature = "app-link", not(feature = "session-slot")))]
+pub type LentRows = wz_session_core::app_link_table::KeptQueues<crate::kept::KeptHold>;
+
 /// What a network stack gives a session shell that is written once for all of
 /// them: the means to open the two ends of a UDP session link.
 ///
@@ -2162,7 +2168,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// takes a row of it, and one that finds every row held is [`LinkOpenError::Exhausted`],
     /// never one that allocates. The default ignores it, as a stack that keeps no such table does.
     #[cfg(feature = "app-link")]
-    fn lend_program_queues(&mut self, queues: wz_session_core::app_link_table::LentQueues) {
+    fn lend_program_queues(&mut self, queues: LentRows) {
         let _ = queues;
     }
 

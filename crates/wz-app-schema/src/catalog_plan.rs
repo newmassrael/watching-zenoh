@@ -200,6 +200,8 @@ pub struct Refusal {
     pub reason: String,
 }
 
+wz_session_core::nested_pieces!(Refusal);
+
 impl Pieces for Refusal {
     fn put_to(&self, out: &mut dyn PieceOut) {
         out.put(self.kind.word());

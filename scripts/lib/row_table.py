@@ -840,6 +840,10 @@ def selftest() -> int:
         Leg("wz-a:mod:::0", "wz-a", "hook", ("-default", "f1", "f2"), "mod::", "x::y"),
         Leg("wz-b:*:1", "wz-b", "lane", ("@env:WZ_K=v", "g"), "", "")], got)
     expect("a leg's row is the gate's", got[0].row == "wz-a|hook|-default,f1,f2|mod::|x::y", got[0].row)
+    # Red if a package in its own default form, which names no token, is refused or loses the field.
+    default_form = legs(parse(legs_text(["wz-a|lane|||"])))
+    expect("a leg of no token keeps its feature field, empty", [leg.row for leg in default_form] == [
+        "wz-a|lane|||"], default_form)
     twice = legs(parse(legs_text(["wz-a|hook|f2,f1|mod::|", "wz-a|lane|f1,f2|mod::|", "wz-a|hook|f1|mod::|",
                                   "wz-a|hook|f1,f2|mod::|x::"])))
     # Red if a leg named another way but running the same tests passes, or if a leg that differs in

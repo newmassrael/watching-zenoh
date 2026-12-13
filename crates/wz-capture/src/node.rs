@@ -281,6 +281,9 @@ pub struct ListContext<'a> {
     /// The produced-index of the frame being walked in its list, where the
     /// walk was placed: what a selector's `row` term looks the row up by.
     produced: Option<u64>,
+    /// How long a message takes from the capture to each end of the flow and
+    /// one back, `A` then `B`, where the flow's opening says.
+    round_trips_ns: [Option<u64>; 2],
 }
 
 impl<'a> ListContext<'a> {
@@ -343,6 +346,13 @@ impl<'a> ListContext<'a> {
         self.interfaces?[crate::agg::dir_index(direction)].at(packet as u64)
     }
 
+    /// How long a message takes from the capture to the end that sends in
+    /// `direction` and one back, where the flow's opening says: a message of
+    /// that end's that follows another's sooner was sent before it heard it.
+    pub fn round_trip_ns(self, direction: wz_session_core::passive::Direction) -> Option<u64> {
+        self.round_trips_ns[crate::agg::dir_index(direction)]
+    }
+
     /// The facts a selector's row terms read about a record of this list that
     /// travelled in `direction` inside the messages `messages`, or `None` for a
     /// context that was not [`Self::placed`].
@@ -387,6 +397,7 @@ impl<'a> ListContext<'a> {
             interfaces: None,
             message: None,
             produced: None,
+            round_trips_ns: [None, None],
         }
     }
 }
@@ -502,6 +513,9 @@ pub struct NodeCensus {
     /// The names the capture's interface descriptions give the interfaces
     /// [`Self::interfaces`] hold, set with them.
     interface_names: crate::filter::InterfaceNames,
+    /// Per message list, in the same order, how long a message takes from the
+    /// capture to each end and one back. Set and dropped as the words are.
+    round_trips_ns: Vec<Option<[Option<u64>; 2]>>,
 }
 
 impl NodeCensus {
@@ -536,6 +550,7 @@ impl NodeCensus {
         self.words = dissection.list_zenoh_words();
         self.interfaces = dissection.list_interfaces();
         self.interface_names = crate::filter::InterfaceNames::of(dissection.interface_names());
+        self.round_trips_ns = dissection.list_round_trips_ns();
     }
 
     /// Every node this capture named, in first-appearance order.
@@ -1698,6 +1713,9 @@ pub struct SessionGrouping {
     /// The names the capture gives its interfaces: what a selector's `iface`
     /// terms are read against ([`Self::resolve`]).
     interface_names: crate::filter::InterfaceNames,
+    /// Per list index, how long a message takes from the capture to each end and
+    /// one back, as the census held it, indexed as [`Self::words`] is.
+    round_trips_ns: alloc::vec::Vec<Option<[Option<u64>; 2]>>,
     /// How many distinct sessions the links named.
     sessions: usize,
 }
@@ -1755,6 +1773,7 @@ impl SessionGrouping {
             words: census.words().to_vec(),
             interfaces: census.interfaces().to_vec(),
             interface_names: census.interface_names().clone(),
+            round_trips_ns: census.round_trips_ns.clone(),
         }
     }
 
@@ -1795,7 +1814,8 @@ impl SessionGrouping {
     /// Ordinary equality would restart every fold each time a flow appeared, and
     /// again when its first Init did, for a selector that never asked. The
     /// interfaces only grow with the packets, and the rows already judged keep
-    /// theirs.
+    /// theirs. A flow's round trips are said by its opening, which no message of
+    /// it comes before.
     ///
     /// Destructured, so a field this type gains is a compile error here until
     /// someone decides which of the two kinds it is.
@@ -1807,6 +1827,7 @@ impl SessionGrouping {
             words: _,
             interfaces: _,
             interface_names: _,
+            round_trips_ns: _,
             sessions,
         } = self;
         by_list == &later.by_list
@@ -1844,6 +1865,7 @@ impl SessionGrouping {
             words: _,
             interfaces: _,
             interface_names: _,
+            round_trips_ns: _,
             sessions: _,
         } = self;
         by_list
@@ -1921,6 +1943,12 @@ impl SessionGrouping {
             interfaces: self.interfaces.get(list).and_then(|runs| runs.as_deref()),
             message: None,
             produced: None,
+            round_trips_ns: self
+                .round_trips_ns
+                .get(list)
+                .copied()
+                .flatten()
+                .unwrap_or_default(),
         }
     }
 
