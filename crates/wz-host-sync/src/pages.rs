@@ -31,6 +31,30 @@ pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
     sys::map_pages(bytes)
 }
 
+/// The addresses of a block of `bytes` bytes, aligned to [`ALIGN`], none of its pages committed:
+/// each part of it is memory once [`commit`] answers for it, every byte zero. `None` as
+/// [`reserve`] answers it. Given back whole by [`release`], whatever was committed.
+///
+/// On Windows the block takes nothing of the system's commit limit until it is committed. A POSIX
+/// host has no such charge of a private mapping to put off: the block is mapped as [`reserve`]
+/// maps it, and [`commit`] has nothing to ask.
+#[cfg(feature = "commit-rows")]
+pub fn reserve_addresses(bytes: usize) -> Option<NonNull<u8>> {
+    sys::map_addresses(bytes)
+}
+
+/// Commit the pages the `bytes` at `at` lie in, of a block [`reserve_addresses`] gave: `true`,
+/// and they are memory from here on, zero where nothing was written; `false`, with nothing
+/// changed, when the system has none to give. Pages committed before stay as they are.
+///
+/// # Safety
+/// The bytes lie in a block [`reserve_addresses`] gave, not given back.
+#[cfg(feature = "commit-rows")]
+pub unsafe fn commit(at: NonNull<u8>, bytes: usize) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { sys::commit_pages(at, bytes) }
+}
+
 /// The bytes of the host's page: what a block is made resident by, one at a time.
 pub fn page_bytes() -> usize {
     sys::page_bytes()
@@ -82,6 +106,59 @@ mod tests {
             "the block holds what is written"
         );
         // SAFETY: given back once, and `block` is not used after.
+        unsafe { release(base, bytes) };
+    }
+
+    /// A block reserved by its addresses is memory part by part as each is committed: each reads zero
+    /// and holds what is written in it, a part committed again keeps what it holds, and the whole
+    /// goes back at once. On Windows the part not committed is reserved alone, as the system states
+    /// it. Turned red by a commit of other pages than those asked, by one that writes over what they
+    /// hold, or by a reservation that commits the block.
+    #[cfg(feature = "commit-rows")]
+    #[test]
+    fn a_block_of_addresses_is_memory_where_it_is_committed() {
+        const PAGES: usize = 64;
+        let bytes = PAGES * ALIGN;
+        let base = reserve_addresses(bytes).expect("the system has the addresses");
+        assert_eq!(base.as_ptr() as usize % ALIGN, 0);
+        let part = |first: usize, pages: usize| {
+            // SAFETY: the pages lie in the block, which is this test's alone.
+            unsafe {
+                let at = base.add(first * ALIGN);
+                assert!(commit(at, pages * ALIGN), "the system has the pages");
+                core::slice::from_raw_parts_mut(at.as_ptr(), pages * ALIGN)
+            }
+        };
+        let last = part(PAGES - 2, 2);
+        assert!(last.iter().all(|byte| *byte == 0));
+        last.fill(0xa5);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Memory::{
+                VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_RESERVE,
+            };
+            let state = |page: usize| {
+                // SAFETY: the call writes the record it is handed, a live local any bytes of which
+                // are one, for an address it does not read.
+                unsafe {
+                    let mut info: MEMORY_BASIC_INFORMATION = core::mem::zeroed();
+                    let at = base.as_ptr().add(page * ALIGN).cast();
+                    let told = VirtualQuery(at, &mut info, core::mem::size_of_val(&info)) != 0;
+                    assert!(told, "the system states the page");
+                    info.State
+                }
+            };
+            assert_eq!(state(0), MEM_RESERVE);
+            assert_eq!(state(PAGES - 3), MEM_RESERVE);
+            assert_eq!(state(PAGES - 1), MEM_COMMIT, "CONTROL: the part committed");
+        }
+        let first = part(0, 3);
+        assert!(first.iter().all(|byte| *byte == 0));
+        assert!(
+            part(PAGES - 2, 2).iter().all(|byte| *byte == 0xa5),
+            "committed again, the part keeps what it holds"
+        );
+        // SAFETY: given back once, and nothing reads it after.
         unsafe { release(base, bytes) };
     }
 

@@ -5981,9 +5981,12 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
 /// A build without the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset) holds
 /// each accept itself and mints no cookie, so it draws no cookie key for a dial: a session whose
 /// config states its zid and whose source gives nothing opens to the router, as zenoh-pico's
-/// acceptor draws nothing for its empty cookie. Twin of
+/// acceptor draws nothing for its empty cookie. A build whose open draws the keys of a table a
+/// remote's keys index (a router's, a growing group's member index) asks the source at its open
+/// and is refused there with the entropy refusal, before anything is dialled. Twin of
 /// `an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal`. Turned red by
-/// a key drawn for each attempt in a build that signs nothing with it (`CookieKey::draw`).
+/// a key drawn for each attempt in a build that signs nothing with it (`CookieKey::draw`), or
+/// by an open that draws a table's keys where no table hashes under them.
 #[cfg(not(feature = "accept-cookie"))]
 #[test]
 fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
@@ -6003,11 +6006,22 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
         Dry,
         config(&router),
     );
-    assert!(
-        opened.is_ok(),
-        "a dial that draws no cookie key opens: {:?}",
-        opened.err()
-    );
+    if cfg!(any(
+        feature = "router",
+        all(feature = "group", feature = "grow-with-peers")
+    )) {
+        assert_eq!(
+            opened.err(),
+            Some(crate::OpenError::EntropyUnavailable),
+            "an open that draws its tables' keys is refused by a source that gives none"
+        );
+    } else {
+        assert!(
+            opened.is_ok(),
+            "a dial that draws no cookie key opens: {:?}",
+            opened.err()
+        );
+    }
 }
 
 /// Bytes the open makes a zid of (drawn or derived) are refused when they are no zid: all zero
@@ -7257,6 +7271,10 @@ mod redial_wait;
 // and one whose tables take their memory on use holds a state of its own instead (`on_use`).
 #[cfg(not(wz_on_use))]
 mod region;
+// The rows of a session's tables committed as they are first used, over a memory that faults where
+// they were not.
+#[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
+mod late_rows;
 mod replay;
 #[cfg(all(
     feature = "shared-key-ids",
@@ -7381,6 +7399,25 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
     assert_eq!(cfg!(wz_send_lock), send_lock);
     assert!(!(send_lock && cfg!(wz_face_places)));
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
+}
+
+/// The Pushes of one publisher are handed as runs (`wz_push_runs`) by exactly the builds that name
+/// `push-runs` and whose read task steps a host's faces with the session's lock let go of, whether
+/// its faces share one send place (the send-lock form) or each keep one, but for a read team's and
+/// those whose faces join a second link. Turned red by a script that asks for each face's own send
+/// place, or that keeps the runs in a build without the switch.
+#[test]
+fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_the_session() {
+    let steps_beside = cfg!(any(wz_send_lock, wz_face_places));
+    assert_eq!(
+        cfg!(wz_push_runs),
+        cfg!(all(
+            feature = "push",
+            feature = "push-runs",
+            not(feature = "read-team"),
+            not(wz_face_joins)
+        )) && steps_beside
+    );
 }
 
 /// How many threads step the faces at once is asked of every build: a build whose read task makes

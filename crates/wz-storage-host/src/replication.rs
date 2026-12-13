@@ -23,6 +23,7 @@ use zenoh::pubsub::Subscriber;
 use zenoh::sample::{Locality, Sample};
 use zenoh::{Session, Wait};
 
+use wz_host_sync::ThreadRole;
 use wz_node_time::timestamp_source::{wall_clock_ntp64, wall_clock_unix_ms};
 use wz_storage::replica_exchange::{
     digest_frame, digest_keyexpr_zid_hex, digest_subscribe_keyexpr, peer_divergence,
@@ -62,7 +63,8 @@ impl DigestPublisher {
         let zid = session_zid(&session);
         let storage = Arc::downgrade(&state);
         drop(state);
-        let cycles = Periodic::spawn("wz-digest-pub", move |sleeper| {
+        static CYCLES: ThreadRole = ThreadRole::new("zext-digest");
+        let cycles = Periodic::spawn(&CYCLES, move |sleeper| {
             if !sleeper.sleep(config.alignment_delay_ms(wall_clock_unix_ms())) {
                 return;
             }

@@ -553,6 +553,8 @@ zenoh-sync = { path = "../wz-zenoh-sync" }
 # The tracing span a session's work and its close carry across threads (`caller_span`), the one
 # carrier both engines cross with, so it is taken whichever engine the build selects.
 wz-platform = { path = "../wz-platform" }
+# The roles its threads are named by (`ThreadRole`), the one place a thread of a library is named.
+wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
 zenoh-util = { path = "../wz-zenoh-util" }
 
 # The cooperative engine's read made by tasks of the receive and transmit runtimes (`engine-coop`):

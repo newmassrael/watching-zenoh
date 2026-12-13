@@ -1073,14 +1073,15 @@ pub fn hosted_runs(workflows: &[Y]) -> Result<IndexMap<String, Hosted>, String> 
 /// artifact directory holds the copy's build of its gates (`scripts/wz-verify.sh`).
 pub const BUILD_CHECKOUT: &str = "WZ_VERIFY_BUILD_CHECKOUT";
 
-/// `read_parts`: the parts `argv` lists, run from `cwd`; `build_checkout`, when `cwd` is a copy of
-/// the tree, is the checkout named to it as [`BUILD_CHECKOUT`].
-pub fn read_parts(
+/// `_part_lines`: the words of each line `argv` lists a part on, the part's name first, run from
+/// `cwd`; `build_checkout`, when `cwd` is a copy of the tree, is the checkout named to it as
+/// [`BUILD_CHECKOUT`].
+fn part_lines(
     lane: &str,
     argv: &[String],
     cwd: &Path,
     build_checkout: Option<&Path>,
-) -> Result<Vec<String>, PlanError> {
+) -> Result<Vec<Vec<String>>, PlanError> {
     use PlanError::Refused;
     let shown = argv.join(" ");
     let mut command = Command::new(&argv[0]);
@@ -1107,11 +1108,12 @@ pub fn read_parts(
             "lane {lane}: `{shown}` failed (rc={rc}): {said}"
         )));
     }
-    let names: Vec<String> = py::splitlines(&stdout)
+    let lines: Vec<Vec<String>> = py::splitlines(&stdout)
         .into_iter()
         .filter(|l| !py::strip(l).is_empty())
-        .map(|l| py::split_ws(l)[0].to_string())
+        .map(|l| py::split_ws(l).into_iter().map(str::to_string).collect())
         .collect();
+    let names: Vec<&String> = lines.iter().map(|words| &words[0]).collect();
     if names.is_empty() {
         return Err(Refused(format!(
             "lane {lane}: `{shown}` lists no part, and a lane with none is not planned"
@@ -1120,6 +1122,7 @@ pub fn read_parts(
     let twice: std::collections::BTreeSet<&String> = names
         .iter()
         .filter(|n| names.iter().filter(|m| m == n).count() > 1)
+        .copied()
         .collect();
     if !twice.is_empty() {
         return Err(Refused(format!(
@@ -1132,6 +1135,7 @@ pub fn read_parts(
     let bad: Vec<&String> = names
         .iter()
         .filter(|n| part_re.match_(n).is_none())
+        .copied()
         .collect();
     if !bad.is_empty() {
         return Err(Refused(format!(
@@ -1139,7 +1143,57 @@ pub fn read_parts(
             bad.into_iter().cloned().collect::<Vec<_>>().join(", ")
         )));
     }
-    Ok(names)
+    Ok(lines)
+}
+
+/// `read_parts`: the names of the parts `argv` lists, in its order, run as [`part_lines`] runs it.
+pub fn read_parts(
+    lane: &str,
+    argv: &[String],
+    cwd: &Path,
+    build_checkout: Option<&Path>,
+) -> Result<Vec<String>, PlanError> {
+    let lines = part_lines(lane, argv, cwd, build_checkout)?;
+    Ok(lines
+        .into_iter()
+        .filter_map(|words| words.into_iter().next())
+        .collect())
+}
+
+/// The parts of a lane of [`PRODUCT_PARTED`], and the GB of each that its line names.
+type SizedParts = (Vec<String>, IndexMap<String, i64>);
+
+/// `read_sized_parts`: the parts of a lane of [`PRODUCT_PARTED`] in its lister's order, and the GB
+/// of each that the second word of its line names; refused for one that is no whole GB.
+fn read_sized_parts(
+    lane: &str,
+    argv: &[String],
+    cwd: &Path,
+    build_checkout: Option<&Path>,
+) -> Result<SizedParts, PlanError> {
+    let mut names = vec![];
+    let mut mem = IndexMap::new();
+    for words in part_lines(lane, argv, cwd, build_checkout)? {
+        if let Some(word) = words.get(1) {
+            let whole = !word.starts_with('0') && word.bytes().all(|b| b.is_ascii_digit());
+            let Some(gb) = word.parse::<i64>().ok().filter(|_| whole) else {
+                return Err(PlanError::Refused(format!(
+                    "lane {lane}: `{}` gives part {} the memory '{word}', which is no whole GB",
+                    argv.join(" "),
+                    words[0]
+                )));
+            };
+            mem.insert(words[0].clone(), gb);
+        }
+        names.push(words[0].clone());
+    }
+    Ok((names, mem))
+}
+
+/// `part_resources`: what a part is granted of its lane's declared (parallelism, mem_gb): its own
+/// `mem_gb` where its product says one, and nothing where the lane declares nothing.
+pub fn part_resources(declared: Option<(i64, i64)>, mem_gb: Option<i64>) -> Option<(i64, i64)> {
+    declared.map(|(parallelism, lane_gb)| (parallelism, mem_gb.unwrap_or(lane_gb)))
 }
 
 /// `unit(lane, asks, part, resources, image)`: one plan line, its keys in the Python's order;
@@ -1217,6 +1271,9 @@ pub struct LaneTables {
     /// `parts`: the parts a caller already read for a lane of `parted`, whose lister is then not
     /// run (a lane of [`PRODUCT_PARTED`], listed from its product).
     pub listed: IndexMap<String, Vec<String>>,
+    /// `mem_by_part`: the GB of the parts of each lane of `listed` whose product says them, which
+    /// take the place of the lane's ([`part_resources`]).
+    pub mem_by_part: IndexMap<String, IndexMap<String, i64>>,
     /// `image`: the tree's ([`tree_image`]), which the unit of a lane whose hosted job runs in the
     /// build image names; none in the planner's own tables, which read no bx.toml.
     pub image: Option<J>,
@@ -1233,6 +1290,7 @@ impl LaneTables {
             parted: parted_lanes(),
             resources: IndexMap::new(),
             listed: IndexMap::new(),
+            mem_by_part: IndexMap::new(),
             image: None,
         }
     }
@@ -1257,6 +1315,7 @@ pub fn plan(
         parted,
         resources,
         listed,
+        mem_by_part,
         image,
     } = tables;
     let ids = lanes(text).map_err(Refused)?;
@@ -1310,11 +1369,16 @@ pub fn plan(
         let named = image.as_ref().filter(|_| hosted[i].image);
         let sized = resources.get(i).copied();
         if let Some((_, argv)) = parted.get(i) {
-            let parts = match listed.get(i) {
-                Some(parts) => parts.clone(),
-                None => read_parts(i, argv, cwd, build_checkout)?,
+            let (parts, mem) = match listed.get(i) {
+                Some(parts) => (
+                    parts.clone(),
+                    mem_by_part.get(i).cloned().unwrap_or_default(),
+                ),
+                None if product_of(i).is_some() => read_sized_parts(i, argv, cwd, build_checkout)?,
+                None => (read_parts(i, argv, cwd, build_checkout)?, IndexMap::new()),
             };
             for part in parts {
+                let sized = part_resources(sized, mem.get(&part).copied());
                 let name = format!("{i}:{part}");
                 if !is_unit_name(&name) {
                     unnamed.push(name);
@@ -1341,8 +1405,8 @@ pub fn plan(
 mod tests {
     use super::{
         doors_in, hosted_runs, is_unit_name, lane_asks, leg_parts, leg_slice, network_lane,
-        parse_runci, plan, read_parts, tree_image, unit, Asks, Hosted, LaneTables, NetworkDoor,
-        PlanError, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY, UNIT_NAME_MAX,
+        parse_runci, plan, read_parts, read_sized_parts, tree_image, unit, Asks, Hosted,
+        LaneTables, NetworkDoor, PlanError, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY, UNIT_NAME_MAX,
     };
     use indexmap::IndexMap;
     use std::path::Path;
@@ -1488,6 +1552,68 @@ mod tests {
                 ("C".to_string(), None, None),
             ]
         );
+    }
+
+    /// Red if a part whose product says its memory is given the lane's, the part beside it is given
+    /// that part's, a part of a lane that declares no resources is given a memory alone, the memory
+    /// a lister names is dropped or read as a name, or a second word that is no whole GB is taken.
+    #[test]
+    fn runci_plan_a_part_asks_the_memory_its_product_says() {
+        let text = "layer_a() {\n    local part=\"${WZ_A_PART:-}\"\n}\nrun_layer FM layer_a || overall=1\n";
+        let hosted: IndexMap<String, Hosted> =
+            IndexMap::from([("FM".to_string(), Hosted::default())]);
+        let lister = |printed: &str| vec!["printf".to_string(), "%b".into(), printed.to_string()];
+        let said = lister("api-trace\\nroot.M.m-cfg\\t2\\n");
+        let listed_here = LaneTables {
+            parted: IndexMap::from([("FM".to_string(), ("WZ_A_PART".to_string(), said.clone()))]),
+            resources: IndexMap::from([("FM".to_string(), (8, 4))]),
+            ..LaneTables::default()
+        };
+        let listed_before = LaneTables {
+            parted: IndexMap::from([(
+                "FM".to_string(),
+                ("WZ_A_PART".to_string(), vec!["false".to_string()]),
+            )]),
+            listed: IndexMap::from([(
+                "FM".to_string(),
+                vec!["api-trace".to_string(), "root.M.m-cfg".to_string()],
+            )]),
+            mem_by_part: IndexMap::from([(
+                "FM".to_string(),
+                IndexMap::from([("root.M.m-cfg".to_string(), 2)]),
+            )]),
+            ..listed_here.clone()
+        };
+        let undeclared = LaneTables {
+            resources: IndexMap::new(),
+            ..listed_before.clone()
+        };
+        let sizes = |tables: &LaneTables| -> Vec<(Option<J>, Option<J>)> {
+            plan(text, &hosted, tables, Path::new("."), None, &[])
+                .expect("the plan")
+                .iter()
+                .map(|u| (u.get("parallelism").cloned(), u.get("mem_gb").cloned()))
+                .collect()
+        };
+        let want = vec![
+            (Some(J::Int(8)), Some(J::Int(4))),
+            (Some(J::Int(8)), Some(J::Int(2))),
+        ];
+        assert_eq!(sizes(&listed_here), want);
+        assert_eq!(sizes(&listed_before), want);
+        assert_eq!(sizes(&undeclared), vec![(None, None), (None, None)]);
+        assert_eq!(
+            read_parts("FM", &said, Path::new("."), None).expect("the names"),
+            ["api-trace", "root.M.m-cfg"]
+        );
+        for word in ["0", "2.5", "x", "-1"] {
+            let argv = lister(&format!("p {word}\\n"));
+            let got = read_sized_parts("FM", &argv, Path::new("."), None);
+            assert!(
+                matches!(&got, Err(PlanError::Refused(m)) if m.contains("is no whole GB")),
+                "{word}: {got:?}"
+            );
+        }
     }
 
     const IMAGE_JOBS: &str = "jobs:\n  cost:\n    needs: image\n    container: ${{ needs.image.outputs.container }}\n    steps:\n      - run: bash scripts/run-ci.sh --layer A\n  other:\n    container: ubuntu:24.04\n    steps:\n      - run: bash scripts/run-ci.sh --layer C\n";

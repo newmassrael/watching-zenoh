@@ -255,6 +255,7 @@ os-host = [
     "wz-capi-coop/multicast-send-hold",
     "wz-capi-coop/accept-cookie",
     "wz-capi-coop/face-send-places",
+    "wz-capi-coop/push-runs",
     "wz-capi-coop/engine-rows",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
@@ -953,7 +954,11 @@ wz-node-time = { path = "../wz-node-time" }
 # ABI's do: a failed system call answers a value there, where `std`'s clocks and sleep panic. Already
 # in the graph through `wz-node-time`'s `std`. A task is a thread of the host's, its record in the
 # task's own block (`src/task.rs`).
-wz-host-sync = { path = "../wz-host-sync" }
+# `std-thread`: the roles the threads of this crate's own are named by (`ThreadRole`).
+wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
+# The platform's file door, which the config file door reads through. Already in the graph through
+# `wz-capi-port`, at the defaults it has there.
+wz-platform = { path = "../wz-platform" }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }
 # The configuration doors' own reading of a document, which no engine owns: the identity a config

@@ -666,14 +666,25 @@ pub(crate) fn open_router_blocking(
         ..
     } = stance;
     // The prefix as the forwarder takes it. The plan validated the text, so one that does not
-    // convert came from a caller that built its stance by hand, and the open fails with it.
+    // convert came from a caller that built its stance by hand, and the open fails with it. Its
+    // keys are drawn here, of the source the node's sessions draw of; a source that gives none
+    // fails the open.
     #[cfg(feature = "routing-namespace")]
     let namespace = match namespace
         .as_deref()
         .map(wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new)
     {
         None => None,
-        Some(Ok(prefix)) => Some(prefix),
+        Some(Ok(prefix)) => match wz_session_core::namespace::Namespace::draw(
+            prefix,
+            &mut wz_runtime_tokio::session_glue::OsEntropy,
+        ) {
+            Ok(namespace) => Some(namespace),
+            Err(error) => {
+                log_open_failure("namespace", &error);
+                return Err(OpenError::DriveFailed);
+            }
+        },
         Some(Err(error)) => {
             log_open_failure("namespace", &error);
             return Err(OpenError::DriveFailed);
@@ -723,7 +734,7 @@ pub(crate) fn open_router_blocking(
     refuse_a_refused_clock(&forwarder.node_hlc())?;
     #[cfg(feature = "routing-namespace")]
     let forwarder = match namespace {
-        Some(prefix) => forwarder.with_local_namespace(prefix),
+        Some(namespace) => forwarder.with_local_namespace(namespace),
         None => forwarder,
     };
     // How the node keeps its south apart: a remote is placed in the first subregion whose
@@ -812,8 +823,10 @@ pub(crate) fn open_router_blocking(
     let face_drive = session_policy.routing_face_drive();
     // Taken on the opener's thread: the node's thread runs the whole node inside it.
     let opener = CallerSpan::current();
-    let handle = std::thread::Builder::new()
-        .name("wz-capi-router".to_owned())
+    static ROUTER: ThreadRole = ThreadRole::new("zext-router");
+    static WORKERS: ThreadRole = ThreadRole::new("zext-faces");
+    let handle = ROUTER
+        .builder()
         .stack_size(DRIVE_THREAD_STACK_BYTES)
         .spawn(move || {
             // Under the `routing-face-drive` policy's upstream value each face is a task of its
@@ -828,7 +841,7 @@ pub(crate) fn open_router_blocking(
                     .worker_threads(drive_workers())
                     .thread_stack_size(DRIVE_THREAD_STACK_BYTES)
                     .enable_all()
-                    .thread_name("wz-capi-router-rt")
+                    .thread_name_fn(|| WORKERS.next_name())
                     .build(),
                 RoutingFaceDrive::OneTask => tokio::runtime::Builder::new_current_thread()
                     .enable_all()

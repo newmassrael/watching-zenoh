@@ -26,7 +26,9 @@ with `, by WZ_JOBS` after the count where the caller asked, the derived count fo
 
 What a pool finds does not depend on the count; each pool's module holds that in its selftest,
 with a `SerialPool` in the pool's place: a pool function takes the pool it runs on
-(`thread_pool`, `process_pool`), so the selftest of what it finds starts no thread or process.
+(`thread_pool`, `process_pool`, `program_pool` for calls that each wait on a program, whose memory is
+the program's and not this tool's: `programs`), so the selftest of what it finds starts no thread or
+process.
 `forked` is the pool of work that starts from what this process holds (a tree read, caches filled):
 its workers are forks of it, and share no lock a killed one could leave held.
 
@@ -292,19 +294,33 @@ def cores(env: Mapping[str, str] | None = None, given: Limits | None = None) -> 
     return n
 
 
+def programs(env: Mapping[str, str] | None = None, given: Callable[..., Limits] = limits) -> int:
+    """How many programs a tool runs at once (compilers, the jobs of a build it starts): `jobs`, with
+    what the tool holds itself to left out of the memory. That budget counts no program the tool runs
+    (`tool_memory.hold`), and a tool of a small one ran its builds one compiler at a time whatever the
+    run was given. What the run was given bounds them as it bounds a pool's workers: its cgroups, its
+    grant, or the machine's memory nothing reserves."""
+    return jobs(env, given(env, room=lambda: None))
+
+
 def workers(items: int, env: Mapping[str, str] | None = None) -> int:
     """The workers of a pool over `items` items: `jobs`, no more than the items, at least one."""
     return max(1, min(items, jobs(env)))
 
 
 #: How a pool function is given the pool it runs on, from its count of calls: `thread_pool` or
-#: `process_pool` for a run, `SerialPool` for a selftest.
+#: `process_pool` or `program_pool` for a run, `SerialPool` for a selftest.
 PoolOf = Callable[[int], Any]
 
 
 def thread_pool(items: int) -> concurrent.futures.ThreadPoolExecutor:
     """A pool of threads for `items` calls, `workers(items)` at a time."""
     return concurrent.futures.ThreadPoolExecutor(max_workers=workers(items))
+
+
+def program_pool(items: int) -> concurrent.futures.ThreadPoolExecutor:
+    """A pool of threads for `items` calls that each wait on a program they run, `programs()` at a time."""
+    return concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(items, programs())))
 
 
 def process_pool(items: int) -> concurrent.futures.ProcessPoolExecutor:
@@ -565,6 +581,26 @@ def selftest() -> int:
     # Red if `jobs` reads other variables, puts the grant before the ask, does not hold to this
     # process's CPU mask, or does not read the limits where none are given.
     expect("jobs reads WZ_JOBS, the grant and the limits", seen == [mask, mask, mask, 1, mask, 1], (seen, mask))
+    with tempfile.TemporaryDirectory(prefix="wz-jobs-selftest-") as tmp:
+        # A tool held to a budget it fills itself, on a machine whose memory nothing else reserves.
+        plenty = Path(tmp) / "meminfo"
+        plenty.write_text("MemAvailable:   32768000 kB\n", encoding="ascii")
+
+        def held_to(budget_mb: int | None) -> Callable[..., Limits]:
+            return lambda env=None, room=lambda: budget_mb: limits(
+                env, Path(tmp) / "none", Path(tmp) / "none", plenty, room, lambda: 0)
+
+        ran_by = [(jobs({}, held_to(mb)({})), programs({}, held_to(mb))) for mb in (None, 0, WORKER_MB)]
+        asked_for = [programs({JOBS_ENV: "1"}, held_to(0)), programs({GRANT_ENV: "1"}, held_to(0)),
+                     programs({MEM_GRANT_ENV: "1"}, held_to(None))]
+    few_mb = min(mask, UNRESERVED_MB // WORKER_MB)
+    # Red if the programs a tool runs are counted against its own budget, which counts none of them, or
+    # escape a bound of the run: the ask, the cores granted or the memory granted.
+    expect("the programs a held tool runs are bound by what the run was given and not by the tool's own budget",
+           ran_by == [(few_mb, few_mb), (1, few_mb), (1, few_mb)] and asked_for == [1, 1, 1], (ran_by, asked_for))
+    with fixed(1), program_pool(9) as of_programs:
+        at_once = of_programs._max_workers  # noqa: SLF001 -- the pool states its width nowhere else
+    expect("a pool of programs takes a fixed count as every pool does", at_once == 1, at_once)
     widths = [workers(0, {JOBS_ENV: "4"}), workers(2, {JOBS_ENV: str(mask + 7)}), workers(9, {JOBS_ENV: "1"})]
     expect("a pool has no more workers than items, and at least one",
            widths == [1, min(2, mask), 1], widths)

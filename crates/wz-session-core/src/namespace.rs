@@ -61,14 +61,15 @@
 
 use alloc::string::{String, ToString as _};
 
-use hashbrown::{HashMap, HashSet};
 use sce_forge_runtime::codec::{CodecError, Maybe, Text};
 
+use crate::entropy::{EntropySource, EntropyUnavailable};
 use crate::interest_build::{interest_body, interest_body_mut};
 use crate::keyexpr_prefix::{strip_nonwild_prefix, OwnedNonWildKeyExpr};
 use crate::limit_binding::Quota;
 use crate::limits::SessionLimits;
 use crate::network_message::NetworkMessage;
+use crate::table_hasher::{TableHasher, TableMap, TableSet};
 use wz_codecs::wireexpr::{WireexprFrom, WireexprOwned, WireexprOwnedVariant, WireexprStorage};
 #[cfg(feature = "codec-frame")]
 use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
@@ -355,6 +356,47 @@ pub fn apply_egress_declare(
 
 // ───────────────────────── Ingress (ENamespace) ──────────────────────────
 
+/// A session's routing namespace: the prefix its keys carry on the wire, and the keys the tables
+/// of its ingress ([`NamespaceIngress`]) hash the ids a remote chooses under, drawn once of the
+/// session's entropy source, so that a remote cannot choose ids that share a hash and no table of
+/// the session is seeded by anything but that source.
+#[derive(Debug, Clone)]
+pub struct Namespace {
+    prefix: OwnedNonWildKeyExpr,
+    keys: TableHasher,
+}
+
+impl Namespace {
+    /// `prefix` with keys drawn of `entropy`, the session's source: a source that gives nothing
+    /// makes no namespace, so a session that states one does not open without it.
+    pub fn draw<E: EntropySource + ?Sized>(
+        prefix: OwnedNonWildKeyExpr,
+        entropy: &mut E,
+    ) -> Result<Self, EntropyUnavailable> {
+        Ok(Self::with_keys(prefix, TableHasher::draw(entropy)?))
+    }
+
+    /// `prefix` with `keys` a caller drew already.
+    pub fn with_keys(prefix: OwnedNonWildKeyExpr, keys: TableHasher) -> Self {
+        Self { prefix, keys }
+    }
+
+    /// The prefix the session's keys carry on the wire.
+    pub fn prefix(&self) -> &OwnedNonWildKeyExpr {
+        &self.prefix
+    }
+
+    /// The keys the ingress's tables hash a remote's ids under.
+    pub fn keys(&self) -> &TableHasher {
+        &self.keys
+    }
+
+    /// The prefix, the keys let go of.
+    pub fn into_prefix(self) -> OwnedNonWildKeyExpr {
+        self.prefix
+    }
+}
+
 /// Stateful per-participant namespace INGRESS decorator — the `ENamespace`
 /// mirror. Strips the namespace from inbound keyexprs and drops messages not
 /// under the namespace, correlating id-only undeclares against the declares it
@@ -367,20 +409,20 @@ pub struct NamespaceIngress {
     // they are `codec-declare`-gated — a namespace build without the declare
     // plane (e.g. a pure-pubsub data path) carries no dead correlation state.
     #[cfg(feature = "codec-declare")]
-    blocked_subscribers: HashSet<u64>,
+    blocked_subscribers: TableSet<u64>,
     #[cfg(feature = "codec-declare")]
-    blocked_queryables: HashSet<u64>,
+    blocked_queryables: TableSet<u64>,
     #[cfg(feature = "codec-declare")]
-    blocked_tokens: HashSet<u64>,
+    blocked_tokens: TableSet<u64>,
     // Interest correlation is always compiled (Interest is the unconditional
     // `NetworkMessage` variant).
-    blocked_interests: HashSet<u64>,
+    blocked_interests: TableSet<u64>,
     /// keyexpr-id → the unmatched literal of a `DeclareKeyExpr` whose definition
     /// did not match the namespace (zenoh `incomplete_ingress_keyexpr_declarations`).
     /// Read by the aliased-reference reconstruction path in [`Self::strip`]
     /// (always compiled); populated only by a `DeclareKeyExpr` definition
     /// (`codec-declare`).
-    incomplete: HashMap<crate::wire_id::ExprId, String>,
+    incomplete: TableMap<crate::wire_id::ExprId, String>,
     /// `MAX_REMOTE_DECLS` as the session's creator stated it: how many dropped declarations
     /// each `blocked_*` set of a declaration kind remembers, as many as the peer may hold open of
     /// one kind.
@@ -400,7 +442,7 @@ pub struct NamespaceIngress {
 /// as a declaration the session's own table refuses at its quota is withdrawn into nothing.
 /// zenoh keeps these sets with no bound (`net/routing/namespace.rs`), and zenoh-pico has no
 /// namespace to compare with.
-fn remember(set: &mut HashSet<u64>, id: u64, quota: Quota) {
+fn remember(set: &mut TableSet<u64>, id: u64, quota: Quota) {
     if set.contains(&id) || quota.admits(set.len().saturating_add(1)) {
         set.insert(id);
     }
@@ -408,28 +450,30 @@ fn remember(set: &mut HashSet<u64>, id: u64, quota: Quota) {
 
 impl NamespaceIngress {
     /// Build the ingress decorator for `namespace`, its correlation held to the build's limits.
-    pub fn new(namespace: OwnedNonWildKeyExpr) -> Self {
+    pub fn new(namespace: Namespace) -> Self {
         Self::with_limits(namespace, &SessionLimits::BUILD)
     }
 
     /// Build the ingress decorator for `namespace`, its correlation held to `limits`: the
     /// `blocked_*` sets of declarations to `MAX_REMOTE_DECLS` each, `blocked_interests` to
     /// `MAX_INBOUND_SUB_INTERESTS` and `incomplete` to `MAX_PEER_KEYEXPR_ALIASES`.
-    pub fn with_limits(namespace: OwnedNonWildKeyExpr, limits: &SessionLimits) -> Self {
+    /// The sets and the map hash the ids a remote chooses under the namespace's keys.
+    pub fn with_limits(namespace: Namespace, limits: &SessionLimits) -> Self {
+        let Namespace { prefix, keys } = namespace;
         Self {
             #[cfg(feature = "codec-declare")]
             remote_decls: limits.max_remote_decls(),
             remote_interests: limits.max_inbound_sub_interests(),
             aliases: limits.max_peer_keyexpr_aliases(),
-            namespace,
+            namespace: prefix,
             #[cfg(feature = "codec-declare")]
-            blocked_subscribers: HashSet::new(),
+            blocked_subscribers: TableSet::with_hasher(keys.clone()),
             #[cfg(feature = "codec-declare")]
-            blocked_queryables: HashSet::new(),
+            blocked_queryables: TableSet::with_hasher(keys.clone()),
             #[cfg(feature = "codec-declare")]
-            blocked_tokens: HashSet::new(),
-            blocked_interests: HashSet::new(),
-            incomplete: HashMap::new(),
+            blocked_tokens: TableSet::with_hasher(keys.clone()),
+            blocked_interests: TableSet::with_hasher(keys.clone()),
+            incomplete: TableMap::with_hasher(keys),
         }
     }
 
@@ -904,6 +948,72 @@ mod tests {
         OwnedNonWildKeyExpr::new(s).unwrap()
     }
 
+    /// The namespace `s` under keys of the tests' own, as a session's source would draw them.
+    fn keyed(s: &str) -> Namespace {
+        Namespace::with_keys(ns(s), TableHasher::from_seeds(0x6e5_0001, 0x6e5_0002))
+    }
+
+    /// A namespace's keys are two words of the session's source, and the ingress built of it
+    /// hashes the ids a remote chooses under them, in every table it keeps: two ingresses of one
+    /// namespace hash an id alike, whatever the process. Turned red by a set or the map made with
+    /// a hasher of its own (`TableSet::default`), or a draw that asks other than two words.
+    #[test]
+    fn a_namespace_is_keyed_by_the_sessions_source_and_its_ingress_hashes_under_it() {
+        use core::hash::BuildHasher as _;
+        struct Counting(usize);
+        impl EntropySource for Counting {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                self.0 += buf.len();
+                buf.fill(0x5a);
+                Ok(())
+            }
+        }
+        let mut source = Counting(0);
+        let drawn = Namespace::draw(ns("myns"), &mut source).expect("the source gives");
+        assert_eq!(source.0, 16, "two words of the source");
+        assert_eq!(drawn.prefix(), &ns("myns"));
+        let words = TableHasher::from_seeds(0x5a5a_5a5a_5a5a_5a5a, 0x5a5a_5a5a_5a5a_5a5a);
+        assert_eq!(drawn.keys().hash_one(7u64), words.hash_one(7u64));
+
+        let namespace = keyed("myns");
+        let keys = TableHasher::from_seeds(0x6e5_0001, 0x6e5_0002);
+        let ing = NamespaceIngress::new(namespace.clone());
+        let id = 0x1234_u64;
+        assert_eq!(
+            ing.blocked_interests.hasher().hash_one(id),
+            keys.hash_one(id)
+        );
+        #[cfg(feature = "codec-declare")]
+        {
+            assert_eq!(
+                ing.blocked_subscribers.hasher().hash_one(id),
+                keys.hash_one(id)
+            );
+            assert_eq!(
+                ing.blocked_queryables.hasher().hash_one(id),
+                keys.hash_one(id)
+            );
+            assert_eq!(ing.blocked_tokens.hasher().hash_one(id), keys.hash_one(id));
+        }
+        let expr: crate::wire_id::ExprId = 7;
+        assert_eq!(ing.incomplete.hasher().hash_one(expr), keys.hash_one(expr));
+        assert_eq!(namespace.into_prefix(), ns("myns"));
+    }
+
+    /// A source that gives nothing makes no namespace, so a session that states one is refused
+    /// rather than run on a hasher it did not draw. Turned red by a draw that falls back to keys
+    /// of its own.
+    #[test]
+    fn a_source_that_gives_nothing_makes_no_namespace() {
+        struct Dry;
+        impl EntropySource for Dry {
+            fn try_fill_bytes(&mut self, _buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                Err(EntropyUnavailable)
+            }
+        }
+        assert!(Namespace::draw(ns("myns"), &mut Dry).is_err());
+    }
+
     fn literal(s: &str) -> WireexprOwned {
         literal_wireexpr(s).unwrap()
     }
@@ -949,7 +1059,7 @@ mod tests {
 
     #[test]
     fn ingress_strip_literal() {
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut we = literal("myns/foo/bar");
         assert!(ing.strip(&mut we, None));
         assert_eq!(suffix_of(&we), Some("foo/bar".to_string()));
@@ -957,7 +1067,7 @@ mod tests {
 
     #[test]
     fn ingress_drop_out_of_namespace() {
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut we = literal("other/foo");
         assert!(!ing.strip(&mut we, None)); // dropped
     }
@@ -965,7 +1075,7 @@ mod tests {
     #[test]
     fn ingress_strip_wild_target() {
         // A peer's wild subscription declaration under the namespace.
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut we = literal("myns/**");
         assert!(ing.strip(&mut we, None));
         assert_eq!(suffix_of(&we), Some("**".to_string()));
@@ -974,7 +1084,7 @@ mod tests {
     #[test]
     fn ingress_receiver_alias_passes_through() {
         // id!=0 Receiver(Nonlocal): our own already-relative alias -> untouched.
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut we = aliased_receiver(7, Some("x"));
         assert!(ing.strip(&mut we, None));
         assert_eq!(id_suffix(&we), (7, Some("x")));
@@ -984,7 +1094,7 @@ mod tests {
     fn ingress_sender_alias_not_parked_passes() {
         // id!=0 Sender(Local) with no incomplete entry: it was stripped at its
         // (matching) DeclareKeyExpr definition, so the relative form passes.
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut we = aliased_sender(9, Some("x"));
         assert!(ing.strip(&mut we, None));
     }
@@ -994,7 +1104,7 @@ mod tests {
     fn ingress_blocked_undeclare_correlation() {
         use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
         use alloc::boxed::Box;
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let decl_sub = |id, ke| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
@@ -1044,7 +1154,7 @@ mod tests {
     fn reset_clears_blocked_ids_keeps_namespace() {
         use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
         use alloc::boxed::Box;
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let decl_sub = |id, ke| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
@@ -1121,7 +1231,7 @@ mod tests {
         let Some(limits) = one_of_each() else {
             return;
         };
-        let mut ing = NamespaceIngress::with_limits(ns("myns"), &limits);
+        let mut ing = NamespaceIngress::with_limits(keyed("myns"), &limits);
         assert!(!ing.apply(&mut interest(INTEREST_C, 8, Some("other/x"))));
         assert!(
             !ing.apply(&mut interest(INTEREST_C, 9, Some("other/y"))),
@@ -1198,7 +1308,7 @@ mod tests {
                 },
             ))
         };
-        let mut ing = NamespaceIngress::with_limits(ns("myns"), &limits);
+        let mut ing = NamespaceIngress::with_limits(keyed("myns"), &limits);
         assert!(!ing.apply(&mut decl_sub(3, "other/a")));
         assert!(
             !ing.apply(&mut decl_sub(4, "other/b")),
@@ -1227,7 +1337,7 @@ mod tests {
         // -> parked. A later Sender alias (id=5, suffix="ns/zenoh/pub")
         // reconstructs "my"+"ns/zenoh/pub" = "myns/zenoh/pub" -> strip ->
         // "zenoh/pub".
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut defn = literal("my");
         assert!(!ing.strip(&mut defn, Some(5))); // parked (doesn't match yet)
         assert_eq!(ing.incomplete.get(&5).map(String::as_str), Some("my"));
@@ -1239,7 +1349,7 @@ mod tests {
     #[test]
     fn egress_ingress_roundtrip() {
         let n = ns("myns");
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         for ke in ["foo/bar", "a/b/c"] {
             let mut we = literal(ke);
             let new = literal_prefix(&n, &we).unwrap();
@@ -1363,7 +1473,7 @@ mod tests {
 
     #[test]
     fn ingress_interest_final_correlates_blocked() {
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         // non-final interest with an out-of-namespace keyexpr -> drop + block id.
         assert!(!ing.apply(&mut interest(INTEREST_C, 8, Some("other/x"))));
         assert!(ing.blocked_interests.contains(&8));
@@ -1374,7 +1484,7 @@ mod tests {
 
     #[test]
     fn ingress_interest_nonfinal_strip_and_passthrough() {
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         // non-final with in-namespace keyexpr -> strip + pass.
         let mut ok = interest(INTEREST_C, 1, Some("myns/foo"));
         assert!(ing.apply(&mut ok));
@@ -1391,7 +1501,7 @@ mod tests {
     fn ingress_empty_tail_dropped_not_parked() {
         // "myns/" (trailing slash, non-canonical) strips to "" -> dropped, and
         // because it is a malformed match (not a namespace MISS) it is NOT parked.
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut we = literal("myns/");
         assert!(!ing.strip(&mut we, Some(5)));
         assert!(ing.incomplete.is_empty());
@@ -1401,7 +1511,7 @@ mod tests {
     fn ingress_empty_suffix_aliased_drop() {
         // A parked alias referenced with an EMPTY suffix cannot be reconstructed
         // -> drop (zenoh namespace.rs:160).
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut defn = literal("my");
         assert!(!ing.strip(&mut defn, Some(5))); // parked
         assert!(!ing.strip(&mut aliased_sender(5, None), None));
@@ -1412,7 +1522,7 @@ mod tests {
     fn ingress_undecl_kexpr_correlation() {
         use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
         use alloc::boxed::Box;
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         // park id=5 via a non-matching DeclareKeyExpr definition ("my" < "myns").
         assert!(!ing.strip(&mut literal("my"), Some(5)));
         let undecl = |id| {
@@ -1439,7 +1549,7 @@ mod tests {
     fn ingress_queryable_token_block_correlation() {
         use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
         use alloc::boxed::Box;
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let wrap = |body| {
             NetworkMessage::Declare(Box::new(DeclareOwned {
                 header: 0,
@@ -1599,7 +1709,7 @@ mod tests {
         }
 
         // Receiver-mapped (M = 0): passed through, and the keyexpr is UNCHANGED.
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut defn = literal("my");
         assert!(!ing.strip(&mut defn, Some(7)), "the definition is parked");
         let mut recv = interest_with(0, aliased_receiver(7, Some("ns/x")));
@@ -1615,7 +1725,7 @@ mod tests {
 
         // Sender-mapped (M = 1): the parked head is prepended and stripped, so
         // the SAME id on the SAME parked declaration comes out as "x".
-        let mut ing = NamespaceIngress::new(ns("myns"));
+        let mut ing = NamespaceIngress::new(keyed("myns"));
         let mut defn = literal("my");
         assert!(!ing.strip(&mut defn, Some(7)));
         let mut send = interest_with(INTEREST_BODY_M, aliased_sender(7, Some("ns/x")));
@@ -1661,7 +1771,7 @@ mod tests {
         /// leaves the namespace on it.
         #[test]
         fn a_key_under_the_namespace_names_the_range_of_its_bytes_past_it() {
-            let mut ing = NamespaceIngress::new(ns("myns"));
+            let mut ing = NamespaceIngress::new(keyed("myns"));
             let wire = String::from("myns/foo/bar");
             let mut key = lent_key(0, Some(&wire), true);
             assert!(ing.push(&mut key), "kept");
@@ -1677,7 +1787,7 @@ mod tests {
         /// Red on a strip that keeps a key out of the namespace.
         #[test]
         fn a_key_out_of_the_namespace_is_dropped_and_a_receiver_alias_passes() {
-            let mut ing = NamespaceIngress::new(ns("myns"));
+            let mut ing = NamespaceIngress::new(keyed("myns"));
             let wire = String::from("other/foo");
             assert!(!ing.keyed(&mut lent_key(0, Some(&wire), true)), "dropped");
             let mut ours = lent_key(7, Some("x"), false);
@@ -1693,7 +1803,7 @@ mod tests {
         fn a_reference_to_a_parked_definition_names_the_range_of_its_suffix() {
             use wz_codecs::decl_kexpr::DeclKexprView;
             use wz_codecs::declare::{DeclareView, DeclareViewVariant};
-            let mut ing = NamespaceIngress::new(ns("myns"));
+            let mut ing = NamespaceIngress::new(keyed("myns"));
             let head = String::from("my");
             let mut define = DeclareView {
                 body: DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
@@ -1726,7 +1836,7 @@ mod tests {
             use wz_codecs::decl_subscriber::DeclSubscriberView;
             use wz_codecs::declare::{DeclareView, DeclareViewVariant};
             use wz_codecs::undecl_subscriber::UndeclSubscriberView;
-            let mut ing = NamespaceIngress::new(ns("myns"));
+            let mut ing = NamespaceIngress::new(keyed("myns"));
             let wire = String::from("other/x");
             let mut declare = DeclareView {
                 body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {

@@ -5704,7 +5704,39 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
-        Self::build(node_mode, self_zid, clock, timestamping, policy, limits)
+        Self::for_node_with_clock_keyed(
+            node_mode,
+            self_zid,
+            clock,
+            timestamping,
+            policy,
+            limits,
+            Self::draw_table_keys(),
+        )
+    }
+
+    /// [`Self::for_node_with_clock`] whose tables hash the keys a remote chooses under `keys`,
+    /// which the engine drew of its session's one source ([`RemoteKeyHasher::draw`]), and not of
+    /// the OS's entropy: an engine that runs on its program's source alone holds a router that
+    /// reads no other.
+    pub fn for_node_with_clock_keyed(
+        node_mode: WhatAmI,
+        self_zid: Zid,
+        clock: RouterClock,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
+        policy: &wz_session_core::policy::SessionPolicy,
+        limits: &wz_session_core::limits::RuntimeLimits,
+        keys: RemoteKeyHasher,
+    ) -> Self {
+        Self::build(
+            node_mode,
+            self_zid,
+            clock,
+            timestamping,
+            policy,
+            limits,
+            keys,
+        )
     }
 
     /// The snapshot a forwarder made by [`with_clock`](Self::with_clock), which is handed none,
@@ -5796,16 +5828,19 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// declares, publishes and asks through it are put under `prefix`, and the samples, queries,
     /// replies and tokens it is handed are stripped of it. Call it before the program does
     /// anything; what the router hosts for itself (its admin space) is not under it.
+    ///
+    /// What the ingress remembers is hashed under the namespace's keys, which the caller drew of
+    /// the session's source ([`wz_session_core::namespace::Namespace::draw`]).
     #[cfg(feature = "routing-namespace")]
     pub fn with_local_namespace(
         mut self,
-        prefix: wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
+        namespace: wz_session_core::namespace::Namespace,
     ) -> Self {
         self.local_namespace = Some(LocalNamespace {
             ingress: L::mutex(wz_session_core::namespace::NamespaceIngress::new(
-                prefix.clone(),
+                namespace.clone(),
             )),
-            prefix,
+            prefix: namespace.into_prefix(),
         });
         self
     }
@@ -6026,6 +6061,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// Self is a `WhatAmI::Router` in BOTH meshes, so both nets are constructed with
     /// [`WhatAmI::Router`].
     pub fn with_clock(self_zid: Zid, clock: RouterClock) -> Self {
+        Self::with_clock_keyed(self_zid, clock, Self::draw_table_keys())
+    }
+
+    /// [`Self::with_clock`] whose tables hash the keys a remote chooses under `keys`, as
+    /// [`Self::for_node_with_clock_keyed`] takes them.
+    pub fn with_clock_keyed(self_zid: Zid, clock: RouterClock, keys: RemoteKeyHasher) -> Self {
         Self::build(
             WhatAmI::Router,
             self_zid,
@@ -6033,6 +6074,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
+            keys,
         )
     }
 
@@ -6065,12 +6107,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
+            Self::draw_table_keys(),
         )
     }
 
     /// The keys the router's tables hash a remote's key under, from the OS's entropy as the
-    /// standard library draws a `HashMap`'s: a node whose OS gives none fails here as such a map
-    /// would, rather than run with keys a remote could guess.
+    /// standard library draws a `HashMap`'s, for a router whose engine hands it none (the OS is
+    /// that engine's source): a node whose OS gives none fails here as such a map would, rather
+    /// than run with keys a remote could guess.
     fn draw_table_keys() -> RemoteKeyHasher {
         let mut bytes = [0u8; 16];
         getrandom::getrandom(&mut bytes).expect("the OS gives the router's table keys");
@@ -6091,8 +6135,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
+        keys: RemoteKeyHasher,
     ) -> Self {
-        let keys = Self::draw_table_keys();
         let epoch_us = clock();
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
@@ -25898,15 +25942,19 @@ mod tests {
         resolve_wireexpr(&wireexpr.body, &hashbrown::HashMap::new()).expect("a literal key")
     }
 
-    /// A node whose own session has a namespace: the session names its keys relative to it. What
-    /// it declares, publishes and asks is put under it on the way in, and a sample, a query, a
-    /// reply it is handed is stripped of it, a message about a key outside it is not the
-    /// session's, and what the router hosts for itself is not under it at all.
-    #[cfg(feature = "routing-namespace")]
+    /// A node whose own session has a namespace reads and puts its samples relative to it: a
+    /// subscriber of the session is handed the key without the namespace and a Put outside it is
+    /// not its, and a Put of the session goes out under it. A build that reads no Put hands the
+    /// session no sample, so this half holds where the build reads one.
+    #[cfg(all(feature = "routing-namespace", feature = "pubsub-put"))]
     #[test]
-    fn the_nodes_own_session_names_its_keys_relative_to_its_namespace() {
+    fn the_nodes_own_session_reads_and_puts_its_samples_relative_to_its_namespace() {
         let fwd = RouterForwarder::new(zid(0x01)).with_local_namespace(
-            wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns").expect("a prefix"),
+            wz_session_core::namespace::Namespace::with_keys(
+                wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns")
+                    .expect("a prefix"),
+                wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+            ),
         );
         let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
@@ -25939,6 +25987,25 @@ mod tests {
             literal_key(&forwarded_push(&sink.frame_bytes(0)).keyexpr),
             "ext/ns/zenoh/out"
         );
+    }
+
+    /// A node whose own session has a namespace asks and answers relative to it: a query it is
+    /// handed and a reply it is told are stripped of it, what it asks is put under it, a query
+    /// about a key outside it is not the session's, and what the router hosts for itself is not
+    /// under it at all.
+    #[cfg(feature = "routing-namespace")]
+    #[test]
+    fn the_nodes_own_session_names_its_keys_relative_to_its_namespace() {
+        let fwd = RouterForwarder::new(zid(0x01)).with_local_namespace(
+            wz_session_core::namespace::Namespace::with_keys(
+                wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns")
+                    .expect("a prefix"),
+                wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+            ),
+        );
+        let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        fwd.tick();
 
         // A queryable of the session is handed the key without the namespace and answers under
         // it; a query outside the namespace is not its.
@@ -26022,7 +26089,11 @@ mod tests {
     #[test]
     fn the_nodes_own_session_is_told_the_tokens_under_its_namespace() {
         let fwd = RouterForwarder::new(zid(0x01)).with_local_namespace(
-            wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns").expect("a prefix"),
+            wz_session_core::namespace::Namespace::with_keys(
+                wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns")
+                    .expect("a prefix"),
+                wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+            ),
         );
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
@@ -35100,6 +35171,31 @@ mod tests {
             a.tables.keys.hash_one(key),
             "a store hashes under its router's keys"
         );
+    }
+
+    /// A router whose engine hands it its keys, a node's as a session's, hashes every remote's
+    /// key under them and its stores under the same, so it reads no source but its engine's.
+    /// Turned red by a keyed constructor that draws keys of the OS's anyway (`draw_table_keys`).
+    #[test]
+    fn a_router_handed_its_keys_hashes_under_them() {
+        use std::hash::BuildHasher;
+        let key = "demo/**";
+        let keys = RemoteKeyHasher::new(0x6b65_7930, 0x6b65_7931);
+        let session = RouterForwarder::with_clock_keyed(zid(0x01), test_engine::host_clock(), keys);
+        let node = RouterForwarder::for_node_with_clock_keyed(
+            WhatAmI::Router,
+            zid(0x02),
+            test_engine::host_clock(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+            keys,
+        );
+        for router in [&session, &node] {
+            let held = router.on_tables();
+            assert_eq!(held.tables.keys.hash_one(key), keys.hash_one(key));
+            assert_eq!(held.tables.mesh_ids.keys.hash_one(key), keys.hash_one(key));
+        }
     }
 
     #[test]
