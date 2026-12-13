@@ -75,7 +75,10 @@ use wz_session_core::query_sink::ReplyOut;
 /// What this engine names to run the router over the host's family: its sessions' runtime, a send
 /// run where it is asked (no thread of the engine's waits for a link's room on the router's
 /// behalf), and the bound of a message its sessions rejoin.
-pub(super) struct CoopHost<L, C, Abi>(Infallible, core::marker::PhantomData<fn() -> (L, C, Abi)>);
+pub(super) struct CoopHost<L, C, Abi>(Infallible, HostNames<L, C, Abi>);
+
+/// The engine's types a host names, held by no value of them.
+type HostNames<L, C, Abi> = core::marker::PhantomData<fn() -> (L, C, Abi)>;
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> HostSide
     for CoopHost<L, C, Abi>
