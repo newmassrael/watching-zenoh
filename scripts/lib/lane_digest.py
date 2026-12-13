@@ -5678,7 +5678,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
     shaped = not plus if by_member else bool(plus and feature)
     tree = ctx.tree
     memo = (tree.commit, lane, canon, crate)
-    found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if shaped and crate else []
+    found = lane_graph.product_package(ctx.spaces, crate) if shaped and crate else []
     if len(found) != 1:
         shape = "<crate>" if by_member else "<crate>.<feature>"
         raise DigestError(f"lane {lane} at {tree.commit[:12]}: part {part} is no {shape} "
@@ -5801,7 +5801,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     if leg is None:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no leg of {table or 'its table'} "
                           "(row_table.leg_part)")
-    found = lane_graph.resolve(ctx.spaces, f"crates:{leg.package}")
+    found = lane_graph.product_package(ctx.spaces, leg.package)
     if len(found) != 1:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
                           "which is no one member of crates/")
@@ -11787,9 +11787,10 @@ def selftest() -> int:
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
               for lane, tier in (("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit"))}
-    got = tier_findings(tiered, ["P", "Q", "Z"])
-    expect("an opaque lane is refused presubmit, and only that lane",
-           len(got) == 1 and got[0].startswith("lane P is presubmit and opaque"), got)
+    got = tier_findings(tiered, {"P": ["no package a", "no package b"], "Q": ["w"], "Z": ["w"]})
+    expect("an opaque lane is refused presubmit, and only that lane, with why it is opaque",
+           len(got) == 1 and got[0].startswith("lane P is presubmit and opaque")
+           and got[0].endswith("; no package a; no package b"), got)
     # Red if `--check` reads a lane of legs whole beside the legs, or leaves a lane or a leg unread.
     units_asked = _asked_of_lanes(["C0", "C7", "C1bnl", "C1mc"],
                                   [("C0", "a"), ("C0", "b"), ("C7", None), ("C1bnl", "core.x"), ("C1mc", None)])
@@ -12766,13 +12767,13 @@ def _keep_in_a_new_process(root: Path, base: str, head: str, lanes: list[str], s
                              f"{done.stderr.decode(errors='replace')}")
 
 
-def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: list[str]) -> list[str]:
-    """Rule 2 of the presubmit tier (docs/design/two-tier-verification.md, section 4). An opaque
+def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: dict[str, list[str]]) -> list[str]:
+    """`opaque` is {lane: why its inputs are the whole tree}. Rule 2 of the presubmit tier (docs/design/two-tier-verification.md, section 4). An opaque
     lane's inputs are the whole tree, so every change selects it, and a gate that selects lanes by
     what a change touches cannot hold it: it would run on every landing."""
     return [f"lane {lane} is presubmit and opaque (its inputs are the whole tree): declare what it "
-            f"reads in {lane_decl.DECL_PATH} or make it postsubmit"
-            for lane in opaque if lane in decls and decls[lane].tier == "presubmit"]
+            f"reads in {lane_decl.DECL_PATH} or make it postsubmit; {'; '.join(why)}"
+            for lane, why in opaque.items() if lane in decls and decls[lane].tier == "presubmit"]
 
 
 def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> dict[str, list[tuple[str, str | None]]]:
@@ -12799,7 +12800,7 @@ def check(root: Path) -> int:
         print(f"lane_digest: FAIL -- {err}", file=sys.stderr)
         return 1
     failed = 0
-    opaque: list[str] = []
+    opaque: dict[str, list[str]] = {}
     began, steps = time.monotonic(), []
 
     def step(what: str) -> None:
@@ -12825,8 +12826,9 @@ def check(root: Path) -> int:
             print(f"lane_digest: FAIL -- lane {lane}: {err}", file=sys.stderr)
             failed += 1
             continue
-        if any(rec["opaque"] for rec in recs):
-            opaque.append(lane)
+        why = list(dict.fromkeys(reason for rec in recs for reason in rec["opaque"]))
+        if why:
+            opaque[lane] = why
     for finding in tier_findings(ctx.decls, opaque):
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
         failed += 1

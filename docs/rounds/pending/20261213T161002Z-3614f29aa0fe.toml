@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name the workspace root of a lane declaration where the workspace now is.
+'''
+changes = '''
+- fix(perf): Read the run-text script from the root in the bench test.
+- fix(lanes): Name the packages of the workspace at the root.
+'''
+verification = '''
+- lane_graph selftest 177, lane_decl selftest 73; all 130 declarations resolve, 42 lanes did not
+'''
+carry = '''
+- lane_digest --check and the perf_matrix selftest are run beside the landing
+'''
