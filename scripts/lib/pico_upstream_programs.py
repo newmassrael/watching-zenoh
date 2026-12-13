@@ -206,7 +206,8 @@ provided by its action and provides nothing.
 A run's builds and its plays can be split: `--build-into DIR` builds zenoh-pico as the control of the
 library (on Linux the library of the profile too; on Windows the library is the package's) and every
 program the scenarios of the sets asked in the library's arm build against either (`builds_of`), in a
-directory of their own, and copies what a play reads into DIR: the headers of the two libraries, each
+directory of their own, as many side by side as the run was given room for (`wz_jobs.programs`), and copies
+what a play reads into DIR: the headers of the two libraries, each
 program, and the libraries, at the same paths under it, each program loading them by a path from its own
 directory on Linux (`$ORIGIN`, `run_path_words`) and from beside it on Windows, so DIR plays from wherever
 it is moved. `DIR/manifest.json` names every path from DIR and records
@@ -294,6 +295,7 @@ from __future__ import annotations
 import argparse
 import ast
 import base64
+import concurrent.futures
 import contextlib
 import hashlib
 import io
@@ -3578,7 +3580,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
             found = [env["PKG_CONFIG_PATH"]] if env.get("PKG_CONFIG_PATH") else []
             env["PKG_CONFIG_PATH"] = os.pathsep.join([str(tls_prefix / "lib" / "pkgconfig")] + found)
         built = (subprocess.run(configure, env=env).returncode == 0
-                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.jobs())])
+                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.programs())])
                  .returncode == 0)
     if not built:
         raise Refusal("zenoh-pico did not build as the reference")
@@ -3659,7 +3661,7 @@ def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
                                                     f'cmake --build "{build}"', f'cmake --install "{build}"'])
     else:
         built = (subprocess.run(configure).returncode == 0
-                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.jobs())])
+                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.programs())])
                  .returncode == 0
                  and subprocess.run(["cmake", "--install", str(build)]).returncode == 0)
     if not built:
@@ -4947,6 +4949,14 @@ class Builder:
         self.built[key] = done
         return done
 
+    def build_all(self, keys: list[tuple[str, str]], pool: wz_jobs.PoolOf) -> None:
+        """Every build of `keys` (`builds_of`), side by side on `pool` (`wz_jobs.program_pool` for a run):
+        each is written in a directory of its own, so none reads what another makes. A refusal of one is
+        raised once those running have ended."""
+        with pool(len(keys)) as building:
+            for _ in building.map(lambda key: self.build(*key), keys):
+                pass
+
 
 class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
@@ -5192,7 +5202,8 @@ class Runner:
         """A scenario judged on pairs in its turn: pairs until it is decided or the fewest that can
         decide it are played (`deciding_pairs`), each started only where the run's deadline leaves a
         pair's plays; then its verdict, or, undecided with `opened` given and its pairs not stopped by
-        the deadline, a place on `opened` and no verdict yet (None)."""
+        the deadline, a place on `opened` and no verdict yet (None), said: the further pairs of a long
+        scenario print nothing for many minutes, and a run cut in them would not say what it was at."""
         fewest = deciding_pairs(paired.declared)
         need = self.need_s(paired.sc, False)
         while not paired.decided() and paired.pairs < fewest:
@@ -5205,6 +5216,8 @@ class Runner:
         if opened is None or paired.decided() or paired.stopped:
             return self.pairs(paired, 1)
         opened.append(paired)
+        say(f"pico-upstream on {self.host.name} {self.host.width}: {paired.sc.id}: no verdict yet, {paired.counts()}; "
+            f"further pairs play after every other scenario, up to {SEQUENTIAL_PAIRS} in all")
         return None
 
     def pairs(self, paired: Paired, share: int) -> str:
@@ -5824,6 +5837,7 @@ def cmd_build(args: argparse.Namespace, sets: list[str] | None, run: Callable[[s
     if refusal:
         raise Refusal(refusal)
     sanitizer = getattr(args, "sanitizer", None) or ""
+    began = time.monotonic()
     provisions = Provisions(None, pathlib.Path(args.mbedtls) if args.mbedtls else None, None if on_windows else run)
     provisions.configuration()
     with tempfile.TemporaryDirectory(prefix="pico-upstream-build-", ignore_cleanup_errors=True) as tmp:
@@ -5849,15 +5863,14 @@ def cmd_build(args: argparse.Namespace, sets: list[str] | None, run: Callable[[s
         reference = prepared_reference(host, subject, features, target, scratch, library_values(subject),
                                        provisions.tls, scenarios)
         builder = Builder(host, {LIBRARY: subject, REFERENCE: reference}, scratch)
-        for path, letter in builds_of(scenarios):
-            builder.build(path, letter)
+        builder.build_all(builds_of(scenarios), wz_jobs.program_pool)
         manifest = prebuilt_manifest(scratch, inputs, sets or list(HOST_SETS[host_name]), builder.libs, builder.built)
         place_prebuilt(scratch, top, manifest, builder.libs)
     unbuilt = sum(1 for doc in manifest["built"] if doc["exe"] is None)
     say(f"pico-upstream on {host.name} {host.width}: {top} holds {len(manifest['built']) - unbuilt} build(s) of the "
         f"programs of {len(scenarios)} scenario(s) of the {ARM_WORDS[subject.multi]} arm against {subject.label} "
         f"and {reference.label}, and {unbuilt} that did not build, with why (digest {manifest['digest']}); "
-        f"play them with --prebuilt {top}")
+        f"built in {time.monotonic() - began:.1f} s; play them with --prebuilt {top}")
     return 0
 
 
@@ -7145,7 +7158,11 @@ def selftest() -> int:
                (starved.played, starved.lines))
         undecided = {"control": ["the peer did not end", ""], "subject": ""}
         shared = Played(True, undecided, until=time.time() + 3.5 * pair_s)
-        first = shared.scenario(uncarried, opened)
+        with contextlib.redirect_stdout(io.StringIO()) as waiting:
+            first = shared.scenario(uncarried, opened)
+        expect("a scenario left without a verdict in its turn says that further pairs of it play after the others",
+               [line for line in waiting.getvalue().splitlines() if f": {uncarried.id}: no verdict yet, in 3 " in line
+                and "further pairs play after" in line] == waiting.getvalue().splitlines() != [], waiting.getvalue())
         expect("a declared scenario plays the three pairs that can decide it in its turn, and waits on the run's "
                "list where they do not, without a verdict yet",
                first is None and len(opened) == 1 and shared.played == pairs_of(3), shared.played)
@@ -8353,6 +8370,42 @@ def selftest() -> int:
                                    (pub_sc.peer.program, REFERENCE)})
            and script_keys == sorted({(p, letter) for p in SCRIPT_CASES[0].programs for letter in (LIBRARY, REFERENCE)}),
            (pub_keys, script_keys))
+    class Meets(Linux):
+        """Compiles nothing: a call ends once another is running beside it, and one no other joins says
+        so; `broken` raises."""
+
+        def __init__(self, broken: str = "") -> None:
+            self.beside = threading.Barrier(2, timeout=10.0)
+            self.broken = broken
+
+        def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:
+            if program.path == self.broken:
+                raise Refusal(f"{program.path} is missing")
+            try:
+                self.beside.wait()
+            except threading.BrokenBarrierError:
+                return Compiled(None, "it was built alone")
+            return Compiled(work / program.name)
+
+        def imports(self, exe: pathlib.Path, work: pathlib.Path) -> set[str] | None:
+            return {program.body for program in PROGRAMS.values() if program.body}
+
+    def two_at_once(_items: int) -> concurrent.futures.ThreadPoolExecutor:
+        return concurrent.futures.ThreadPoolExecutor(max_workers=2)
+
+    both_libs = {letter: Library(letter, letter, [], [], [], True, crypto_missing="none") for letter in (LIBRARY, REFERENCE)}
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        meeting = Builder(Meets(), both_libs, pathlib.Path(tmp))
+        meeting.build_all(pub_keys[:2], two_at_once)
+        lost = refused(lambda: Builder(Meets(pub_keys[0][0]), both_libs, pathlib.Path(tmp)).build_all(
+            pub_keys[:1], wz_jobs.SerialPool))
+    expect("the programs of a tree built once are built side by side, every one of them, and one that cannot be "
+           "asked of the compiler refuses the build",
+           sorted(meeting.built) == pub_keys[:2] and all(b.exe is not None for b in meeting.built.values()) and lost,
+           meeting.built)
+    places = [(program.set, program.name) for program in PROGRAMS.values()]
+    expect("no two programs are built in one directory", len(set(places)) == len(places),
+           sorted({place for place in places if places.count(place) > 1}))
     with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
         base = pathlib.Path(tmp)
         scratch = base / "scratch"
