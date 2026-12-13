@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read and write a package message in one body for each job.
+'''
+changes = '''
+- refactor(app-schema): Judge an endpoint's options by one look.
+- refactor(app-schema): Write every sample a transfer puts by one body.
+- refactor(app-schema): Read a transfer protocol where it stays.
+- refactor(app-schema): Hear a transfer's message by one look-up.
+- refactor(app-schema): Read a message by the classes its channel has.
+- refactor(app-schema): Join pieces by one body of arrived runs.
+'''
+verification = '''
+- ship -18332, nostd, pdef, api 0, RAM 0; join -60 percent and transfer -13 percent of the instructions, no line dearer; named tests green, 16 gates green.
+'''
+carry = '''
+- The refusal sentences, the transfer numbers and the protocol reading follow in the next item.
+'''
