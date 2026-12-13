@@ -252,6 +252,7 @@ os-host = [
     "wz-capi-coop/multicast-send-hold",
     "wz-capi-coop/accept-cookie",
     "wz-capi-coop/face-send-places",
+    "wz-capi-coop/reader-never-waits",
     "wz-capi-coop/push-runs",
     "wz-capi-coop/window-joins",
     "wz-capi-coop/engine-rows",

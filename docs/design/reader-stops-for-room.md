@@ -1,7 +1,10 @@
 # The read of a face stops for room, at the record that owes it
 
-Status: implemented, 2026-12-08. Branch `zcrash-1208`. Decided with the coordinator by message
-(direction B, rulings D1 and D2). The red test is
+Status: sections 1 to 6 are the contract of a build with the capability `reader-never-waits`
+(implemented 2026-12-08, branch `zcrash-1208`). The coordinator decided it by message (direction B,
+rulings D1 and D2) and changed on 2026-12-14 where it stands: the owner's ruling of that day makes
+zenoh-pico's behaviour the core's default, so a reader that never waits for room is a capability, off
+in the zenoh-pico preset. Section 7 is the contract of a build without it. The red test is
 `tests::queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
 (`crates/wz-capi-coop`). The stop of the read itself is replaced by section 5 (2026-12-10): the
 read of a link goes on whatever its room, and what stops is the dispatch of its Requests.
@@ -382,3 +385,74 @@ What makes `R` large is the fragment bound: a Request rejoined from its fragment
 `PICO_FRAG_MAX_BYTES`. A build that states that bound at or under its batch
 (`WZ_LIMIT_PICO_FRAG_MAX_BYTES`) has `R = 10 + 256 + B`, 2314 bytes, and a store of 4362 bytes,
 with the same two guarantees. The store follows the build's limits and needs no form of its own.
+
+## 7. The build whose sends end where they are made
+
+Decided by the coordinator, 2026-12-14, under the owner's ruling that the core's defaults are
+zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s feature,
+`deploy/wz-config.toml`'s capability). No body of sections 4 to 6 is in it.
+
+### The contract
+
+1. A send ends in the call that makes it. A message that may not be dropped (a put with
+   `CongestionControl::Block`, a get's request, a reply, a Final, a declaration, a retraction, an
+   Interest's answer) waits there for its link's room, whoever makes it: the program's thread, the
+   read task, or a callback on it. Nothing is kept for a later step to send: no reply, no Final, no
+   Request, no record of what a peer was told, no retraction.
+2. The wait has a bound: `wait_before_close`, never past the lease (`blocking_wait_us`), the bound a
+   put has in every build. A spent wait is an expiry, which the session's policy settles
+   (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted.
+3. Nothing is lost without a word. A close is the link's departure, with its cause, which the
+   program's link and connectivity events tell it; a message refused or dropped is answered to its
+   sender and counted.
+4. A droppable message waits for the transmit lock and for its link's room no longer than
+   `wait_before_drop`, and is dropped and counted.
+5. What waits with it: every send behind the transmit lock, as zenoh-pico's senders wait for
+   `_mutex_tx`, and, where the read makes the send, the read of every link of the session. No wait is
+   made while the session's lock is held where a second thread can need it: the state is read and
+   decided under that lock, the wait and the write are made under the transmit lock alone.
+6. Two sessions that fill each other's streams, each read waiting for the room only the other's read
+   makes, stop until the bound, when their links close. A session whose program needs otherwise names
+   `reader-never-waits`.
+
+### Against zenoh-pico
+
+| | zenoh-pico (the pinned version) | this build |
+|---|---|---|
+| A client's link with no room | the socket blocks and the write waits in it (`vendor/zenoh-pico/src/link/link.c` @ `size_t wb = link->_write_f(link, bs.start, n, socket);`), no send timeout being set on it; the read task waits so for a reply it makes | the same wait, in the send |
+| Its bound | none: two peers that fill each other's stream wait until another party ends the connection | `wait_before_close`, never past the lease, then the close of clause 2 |
+| A link to a peer with no room | the socket does not block (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`); the write that took a part or nothing is a failure (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`) the send to the peers does not read, so the message is lost with no word and the next batch follows a torn one on the stream | the wait of a client's link |
+| A sender behind another | a blocking one waits for the transmit lock, a droppable one tries it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) | clause 4 and clause 5 |
+
+The second and the third rows differ by decision (coordinator, 2026-12-14): a wait that never ends and
+a message lost with no word are faults of the reference, not a contract a program asks for
+(`docs/upstream-parity.md`, section 7).
+
+### The locks, form by form
+
+- The send-lock form (`wz_send_lock`: zenoh-pico's three locks) is the zenoh-pico preset's. The
+  transmit lock is taken before the session's. A sender takes it, decides under the session's lock,
+  lets go of the session's, and waits and writes under the transmit lock. The read task's step holds
+  the read slot of its face and takes the session's lock a record at a time, so it goes on while
+  another thread waits, and stops only for a send of its own.
+- The plans' form (`wz_plans`) writes after the session's lock under the face's own place already;
+  its writer waits there.
+- The one-lock form (`wz_one_lock`) has a second thread beside the sender, so it may not wait with
+  its one lock held: the read step is made under that lock and a droppable put takes it. It lets go
+  of the lock for the wait and takes it again. No callback is run with the lock held, so a callback's
+  send takes it as any thread's does.
+- With one thread nothing stands behind a wait, and the send waits with whatever it holds.
+
+### Which builds name it
+
+| Build | `reader-never-waits` |
+|---|---|
+| the zenoh-pico preset; `host-peer`, `host-peer-admin`, `host-peer-admin-st`; `host-client-tcp-query`, a client of one link | off |
+| `host-peer-raweth` | on: each face's own send place, which it names, keeps one face's wait from another's send |
+| `host-peer-ext`, `host-peer-ext-admin` (the release library), `host-peer-ext-admin-st`, `host-peer-all`, `host-peer-all-st` | on |
+| every build of the zenoh-c ABI and of wz-zenoh on the cooperative engine, the router's among them (`host-c-peer`) | on |
+
+`face-send-places` (which the router names), `app-transport` and a publish to several faces or to none
+(`atomic-tx`, `publish-targets`) turn it on: a face's own place is there so that one face's wait holds
+no other, a program's own transport makes its room in the program's own steps, and a promise of room on
+every face is asked with no face waited for.

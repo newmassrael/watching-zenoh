@@ -194,6 +194,7 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
+    "reader-never-waits",
     "window-joins",
     "prepared-group-puts",
     "push-runs",
@@ -620,7 +621,11 @@ admission-retry = ["wz-session-core/publish-statements"]
 # a session whose policy is off or that joins a group, refuses the form by name. A stream link's
 # promise is room its ring holds back from every other sender until the face's send under it
 # (`wz-runtime-coop`'s `room-promises`).
-atomic-tx = ["wz-session-core/publish-statements", "wz-runtime-coop/room-promises"]
+atomic-tx = [
+    "reader-never-waits",
+    "wz-session-core/publish-statements",
+    "wz-runtime-coop/room-promises",
+]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
 # node alone, to no group and to no subscriber of the session, and a node no face reaches is sent
@@ -649,6 +654,7 @@ publish-fallback = ["publish-target", "group", "wz-session-core/publish-fallback
 # granted past a full ring would send the set to the faces that had room and expire on the one
 # that had none. Without it the engine refuses such a publish by name; off by default.
 publish-targets = [
+    "reader-never-waits",
     "publish-target",
     "wz-capi-port/publish-targets",
     "wz-runtime-coop/room-promises",
@@ -721,6 +727,7 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # (`wz-session-core`'s `carries-interest-answer`).
 interest-answer = [
     "interest-future",
+    "reader-never-waits",
     "wz-session-control/interest-answer",
     "wz-session-core/interest-answer",
     "wz-session-core/carries-interest-answer",
@@ -929,7 +936,18 @@ handshake-sieve = [
 # read slot, the read stepping each face with neither of the others held; the plans and the
 # Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
 # its form either way. Nothing the receive does for a message changes.
-face-send-places = []
+face-send-places = ["reader-never-waits"]
+# `reader-never-waits`: the session's read waits for no link's room, and nothing waits for one link
+# while it holds another sender out (docs/design/reader-stops-for-room.md, sections 1 to 6): an
+# answer the read makes whose link has no room is held, the Requests read after it are kept, what a
+# link is owed of the declarations is written once it has room, and a blocking send that waits stands
+# in its face's line. Off, as zenoh-pico sends (section 7), every send ends in the call that makes
+# it and waits there, up to `wait_before_close`, and none of those bodies is built (`build.rs`,
+# `wz_links_wait`). On in this crate's own build and named by the pico ABI's capability of the same
+# name, which the zenoh-pico preset leaves off. A program's own transport (`app-transport`), whose
+# room the program's steps make, each face's own send place (`face-send-places`), and a publish to
+# several faces or to none (`atomic-tx`, `publish-targets`) name it.
+reader-never-waits = []
 # `window-joins`: a put sent after its take while the program's batch window is open appended to
 # the frame its face's link holds open, with nothing asked of the link (`build.rs`,
 # `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's
@@ -964,6 +982,7 @@ push-runs = ["threads"]
 # The program's sends come back for the chains their link had no room for
 # (`wz-session-core/tx-kept-chain`), as no send of such a session waits.
 app-transport = [
+    "reader-never-waits",
     "wz-runtime-coop/app-link",
     "wz-session-core/app-link",
     "wz-session-core/tx-kept-chain",

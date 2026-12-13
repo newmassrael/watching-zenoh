@@ -1,0 +1,10 @@
+summary = '''
+The session's read waiting for no link's room (the reader-never-waits capability): an answer it
+makes to a query whose link has none is held and sent once it has. Off, as in the zenoh-pico
+preset, every send ends in the call that makes it and waits there for its link's room, up to the
+session's wait before close, as zenoh-pico's sends wait in their socket's write. No door and no
+layout changes; the host-peer-ext, host-peer-ext-admin, host-peer-all and host-peer-raweth
+profiles turn it on, and face-send-places, app-transport and publication-targets imply it.
+'''
+change = "addition"
+adds = ["reader-never-waits"]
