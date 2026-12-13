@@ -198,7 +198,7 @@ impl FaceRecord {
                         Watcher::Faces(sink) => sink.tell(kind, &face),
                         Watcher::Rows(sink) => {
                             FaceLinkRow::each_of_snapshot(&face, |row, texts| {
-                                sink.tell(kind, &NumberedRow { at, row, texts })
+                                sink.tell(kind, &NumberedRow::new(at, row, texts))
                             })
                         }
                     }

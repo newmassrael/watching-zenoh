@@ -30,10 +30,10 @@ use super::{free_port, heard, put_until_heard};
 use crate::api::config::Config;
 
 /// A dictionary file of the users a listener admits, removed when it is dropped.
-struct Dictionary(std::path::PathBuf);
+pub(super) struct Dictionary(std::path::PathBuf);
 
 impl Dictionary {
-    fn of(name: &str, entries: &str) -> Self {
+    pub(super) fn of(name: &str, entries: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "wz-zenoh-coop-usrpwd-{name}-{}",
             std::process::id()
@@ -43,7 +43,7 @@ impl Dictionary {
     }
 
     /// The path as a json5 string.
-    fn quoted(&self) -> String {
+    pub(super) fn quoted(&self) -> String {
         format!("{:?}", self.0.to_str().expect("a temp path in UTF-8"))
     }
 }

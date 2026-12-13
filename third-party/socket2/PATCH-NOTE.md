@@ -1,7 +1,7 @@
 # socket2 0.6.3 as patched here
 
 This directory is `socket2` 0.6.3 from crates.io (MIT OR Apache-2.0, see `LICENSE-MIT` and
-`LICENSE-APACHE`), with one change, selected by `[patch.crates-io]` in `crates/Cargo.toml`.
+`LICENSE-APACHE`), with one change, selected by `[patch.crates-io]` in `Cargo.toml`.
 
 ## The change
 

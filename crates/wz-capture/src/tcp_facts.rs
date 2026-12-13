@@ -979,7 +979,7 @@ impl TcpFacts {
             }
         }
         // A `match`, not `is_none_or`, which is newer than this workspace's
-        // MSRV (`crates/Cargo.toml`).
+        // MSRV (`Cargo.toml`).
         let advances = match h.next_seq {
             Some(n) => seq_lt(n, end),
             None => true,

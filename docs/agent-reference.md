@@ -41,7 +41,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   home path the commit would publish and a staged shell script that does not
   parse; the lock freshness and ABI register checks left the hook on 2026-12-05
   for hosted Layers L and C0 (owner: local verification within minutes). (1) a staged
-  `crates/**/Cargo.toml` without its `crates/Cargo.lock` (R52.1);
+  `Cargo.toml` or `crates/**/Cargo.toml` without `Cargo.lock` (R52.1);
   (2) rustfmt on the staged bytes of every `.rs` that
   `scripts/lib/rust-fmt-scope.sh` holds (any Cargo workspace's) (R311au);
   (3) **schema pin (R311y418)**, via `scripts/lib/schema-pin-gate.sh` --
@@ -296,7 +296,7 @@ Set `WZ_ARTIFACT_ROOT` to an absolute directory outside the checkout and
 `install-mbedtls.sh`, `build-sce.sh`, ...) and the test helpers put every
 product there instead: cargo target directories, CMake build directories,
 installed oracles, logs, Python bytecode. The layout under the root mirrors the
-tree (`target/zenohd/zenohd`, `crates/target/debug/...`,
+tree (`target/zenohd/zenohd`, `target/debug/...`,
 `deploy/<x>/target/...`), and nothing is written into the checkout, so it can be
 mounted read-only. Unset, every path is where it always was. The rule is stated
 once in `scripts/lib/artifact-root.sh`; its Python and Rust readings are

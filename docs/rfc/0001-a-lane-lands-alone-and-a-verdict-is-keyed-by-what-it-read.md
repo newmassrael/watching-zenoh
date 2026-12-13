@@ -218,10 +218,10 @@ candidate reuse what an earlier tree proved.
   when p is tested, and including them would only widen the selection.
 - **files(closure)** are the tracked files under each local package's manifest directory, the path
   dependencies into submodules (`vendor/sce`, `vendor/zenoh-pico`, `vendor/lwip` and the others of
-  `.gitmodules`) as their gitlink commit, and for registry packages their entry in `crates/Cargo.lock`
+  `.gitmodules`) as their gitlink commit, and for registry packages their entry in `Cargo.lock`
   (name, version, checksum). Projecting the lock file onto the closure, rather than hashing the whole
   file, keeps a dependency bump from moving the digest of lanes that do not build it.
-- **workspace(L, t)** is what every cargo call of the lane reads besides packages: `crates/Cargo.toml`
+- **workspace(L, t)** is what every cargo call of the lane reads besides packages: `Cargo.toml`
   (its `[patch]`, `[profile]` and `[workspace.dependencies]`), `rust-toolchain.toml`, and the cargo
   configuration files the call loads (the default ones under `.cargo/` and `crates/.cargo/`, and those
   it names with `--config`, such as `crates/.cargo/capi-nostd.toml`).
@@ -335,7 +335,7 @@ stage, the planner and the audit call; nothing recomputes it (the rule of
 
 - A path under a cargo package's manifest directory belongs to that package (`cargo metadata`
   `packages[].manifest_path`, the deepest one containing the path; nested packages are their own).
-- `crates/Cargo.toml`, `crates/Cargo.lock`, the cargo configuration files and `rust-toolchain.toml`
+- `Cargo.toml`, `Cargo.lock`, the cargo configuration files and `rust-toolchain.toml`
   belong to the workspace; their effect is computed per closure (4.3), not as "everything".
 - A submodule gitlink belongs to the packages with a path dependency into it, and to the lanes whose
   declaration names it (the pico interop lanes build `vendor/zenoh-pico` themselves).
