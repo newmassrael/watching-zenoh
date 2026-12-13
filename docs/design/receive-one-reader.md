@@ -934,6 +934,84 @@ ordered by the waiter's count of itself, no sleep;
 `one_thread_stands_at_a_time_and_stands_down_as_its_stand_drops`. The seat's count of calls
 (`seat_calls`) counts a standing hand-out as it counted an entry.
 
+### 8.11 A session with one reader keeps its seat
+
+Design, 2026-12-14, on `c616cf4aa8`; no code. Asked for as one place that skips, with one question,
+what a received message asks of settings nobody made: the debts, the node's clock, the link's peer,
+the sample's verdict, the advanced path. For a Push that repeats one its link read before, a run
+asks none of the last four: nothing is kept while one of them has a say
+(`docs/design/one-message-paths.md`). What is left a message is the read's turn around the Push,
+and most of that is the leader's protocol run by a session that has no follower.
+
+**Read.** Callgrind of one 8 B Push a frame over TCP, the read thread, the release profile
+`host-peer-ext-admin`, instructions a message. The rows are the run of 2026-12-14 with `push-runs` on;
+the parts of a row are read by caller and by line from a run of the day before without it, whose
+`lead_read` row is 1,450. That the measured session's policy is off is read from the preset's
+default, which the profile does not state otherwise, not from the process:
+
+| where | Ir | of it |
+|---|---:|---|
+| the Push handed | 714 | one take of the session's lock, to begin the call |
+| the frame and its records read | 472 | a reading of the clock for the peer's mark, 37 |
+| the link's receive | 494 | |
+| `Session::walk` and `step_lent` beside them | 576 | the two rounds of what the face owes (K3) |
+| `lead_read` | 1,457 | the wait 361; four takes of the session's lock for the seat, 286 |
+| all | 3,728 | zenoh-pico 4,065 |
+
+The seat's four takes are its two sits and two stand-ups: the read sits to lead, stands up to step
+what it claimed, sits again to give the row back, and stands up. D6.3 made the seat's mark a field
+under the session's lock when its reader sat once a run, where a take a sit cost nothing a message;
+8.4 made the leaders sit a pass. The policy came after 8.4: a build may carry `concurrent-reads`
+and a session of it have the policy off, as every session of the zenoh-pico preset has. Such a
+session has one reader (`seat::SoleRead`, `Session::sole_reader`): no read of the program's is let
+in beside the read task, no face is given to the pool's owners, no path runs a receive task. It
+claims, lends, stands up, sits again and gives back for a follower that cannot come. 4.1 says what
+it should be: one reader that sits for its run.
+
+**The structure.** One question, asked once a run and not once a message: does this session have one
+reader, on one thread (`sole_reader`, and no team that leads and follows, `team_follows`)? Where it
+does, the reader is 4.1's plain reactor.
+
+| step | change | counted | not counted |
+|---|---|---:|---|
+| K1 | the sole reader sits once for its run, the read task's for the task's and a program's read's for that read, and steps each face its wait found in the seat, with no claim, no row lent and no give-back | 286 | the claims, the lent rows and the give-back, some 150 of `lead_read`'s and `step_lent`'s own lines |
+| K2 | the peer's mark, and a get's deadline, are read at the pass's reading, made once the wait returned, instead of at a reading each | 37 a Push | a get's, one a Response and one a Final |
+| K3 | what a face owes is one word of the face, written by who comes to owe and read once before the link's input and once after | none | under 200 of `walk`'s 445 |
+
+K1 is the pump the build without `concurrent-reads` has (`Self::pump`, `Self::turn_rows`). It is not
+a second copy of it in the build with both: `lead_read` keeps its one loop, and the seat it holds is
+let go of before the step only where a follower may come. The session whose policy is on keeps 8.4
+as it is.
+
+**What does not change.** A close from another thread finds the seat taken while a callback runs, as
+it finds it now while the reader waits, and leaves the rows to the reader
+(`Session::hand_over_close`). A callback's put asks whether its thread delivers as well as whether it
+sits, so a reader that sits while it calls answers it the same. The ranks are the pump's: the seat,
+a face's slot, the session's lock.
+
+**K2's bound.** The pass's reading is made after the wait and before the link is read. A read that
+blocks in the link itself would leave it behind, so a late answer could reach a get past its
+deadline; the reading handed on is therefore the last one made after a wait or a blocked receive
+returned, and a unit that called the program is followed by a new one.
+
+**K3's condition.** The word's writers are the sends, the declarations owed and the answers owed. Two
+of them are in the declaration lane's hands, so K3 is written after that lane's work is in, and is
+read again before it: it is worth doing only if the walk's lines still say so.
+
+**Tests, each red before its step.**
+
+- K1: the takes of the seat a message (`Session::seat_holds`) over a listener's read task with the
+  policy off are none, and four with it on (the CONTROL). Today both are four.
+- K1: a program's read beside the read task still reads nothing; a close from another thread while a
+  callback of the reader blocks still returns once the callback did, the rows let go of once.
+- K2: the clock's readings a message with no get waiting are one. An answer read after the get's
+  deadline passed while the receive blocked does not reach the get.
+- K3: each debt, made from another thread between two messages, is served by the next turn.
+
+**Order and acceptance.** K1, K2, K3, each its own landing. The three images of the size ledger do not
+carry `concurrent-reads`, so K1 moves none of them; the release library's own bytes are reported. K1
+is accepted where one Push a frame is received in no more than 3,450 instructions, measured as above.
+
 ## 9. Documents it amends, and why
 
 Brought in line at D1.8: each section named below opens with a note of what this design replaced
