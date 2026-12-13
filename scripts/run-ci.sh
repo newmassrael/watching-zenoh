@@ -5587,6 +5587,9 @@ layer_c0_test_discipline() {
     # The text of a built library by crate, which a bisection of a profile's library reads at each
     # commit it builds: its crate attribution, its difference and its plan on synthetic input.
     _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
+    # The size verdict of a tip against its base (scripts/size-verdict.sh): its verdict of
+    # synthetic receipts and its plans over synthetic stores of receipts.
+    _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed

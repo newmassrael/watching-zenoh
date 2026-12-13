@@ -1474,6 +1474,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."size_verdict.py"]
+mem_mb = 512
+where = "local"
+
+[tool."size_verdict.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."soft_job_gate.py"]
 mem_mb = 512
 where = "local"
