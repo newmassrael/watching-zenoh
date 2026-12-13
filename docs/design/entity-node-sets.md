@@ -136,6 +136,39 @@ own.
   `a_fallback_to_the_groups_is_refused_where_the_build_joins_none`,
   `the_groups_fallback_is_read_only_with_a_destination` (pico door).
 
+### 4.1 A write's group fallback
+
+A put or a delete addressed to one node takes the same fallback, `fallback =
+ZEXT_WRITE_FALLBACK_GROUP` (1) in the write's options past `targets`
+(capability `publication-fallback`, off by default, on in the release
+profiles). zenoh-pico sends a multicast session's write on its one group
+(`vendor/zenoh-pico/src/transport/common/tx.c` @
+`_z_transport_tx_send_n_msg(&zn->_tp._transport._multicast._common, z_msg, reliability, cong_ctrl, NULL);`);
+wz chooses the group by the node it holds.
+
+- One decision, under the take that decides the write
+  (`EngineState::groups_reached`, `peer_target::fallback_leg`): a face up to the
+  node on a link the write may use takes the write alone, whether or not it has
+  room; otherwise the one lowest-placed group whose member table holds the node;
+  otherwise nowhere, reported `ZEXT_SEND_NO_ROUTE` by the door.
+- No duplicate: never a face and a group, never two groups. A full face is no
+  reason to fall back, so a run of writes the node takes on its face is never
+  split with a group behind it.
+- Order: one path per write, decided with the face table and the member table
+  read under one take, and one group's reliable sequence numbers carry the run.
+  A change of path, a face going up or down, is an epoch boundary: writes on
+  either side of it are each in order on their own path.
+- The router role refuses the fallback by name (`TargetPeer`): its router
+  sends the session's writes by its own routes, and a group beside them would
+  hand the node a write twice.
+- Tests: `a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node`
+  (session core),
+  `a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_order`
+  (cooperative engine: a face up, then cut; a control with no fallback; the
+  second group's member hears nothing),
+  `a_writes_fallback_is_read_only_with_its_node_and_its_report_is_lent_for_the_call`
+  (pico door).
+
 ## 5. F5: the link report
 
 ```text
@@ -150,6 +183,15 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   in the array. Nothing is allocated.
 - Read from the column of each face's outcome the get's send already keeps
   (`GetSend::told`), and the put's per-face fan-out result.
+- A write's report (`link_report` past the fallback in the write's options,
+  `publication-fallback`): the take that decides the write notes each face it
+  goes to, by its place, as dropped; each face's leg settles its entry once its
+  link made something of the send (sent, no route, refused); a group's leg
+  notes its group. A face whose leg never reached its link stays dropped. Filled
+  where each face's leg is sent apart or under the send lock (`wz_write_reports`);
+  refused by name (`LinkReport`) in the forms whose one leg holds the session,
+  beside the all-or-none form, a retry or a set of nodes, and in the router role.
+  Test: `a_publish_to_a_node_reports_its_face_else_its_one_group`.
 
 ## 6. F6: a liveliness get's link set
 

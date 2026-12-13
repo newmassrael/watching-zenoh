@@ -241,9 +241,7 @@ pub struct Hex(pub u64);
 
 impl Pieces for Hex {
     fn put_to(&self, out: &mut dyn PieceOut) {
-        let mut nibbles = [0u8; 32];
-        out.put("0x");
-        out.put(hexadecimal(u128::from(self.0), &mut nibbles));
+        Piece::Hex(self.0).put(out);
     }
 }
 
@@ -255,20 +253,25 @@ pub struct StrDebug<'a>(pub &'a str);
 
 impl Pieces for StrDebug<'_> {
     fn put_to(&self, out: &mut dyn PieceOut) {
-        out.put("\"");
-        let mut utf8 = [0u8; 4];
-        for c in self.0.chars() {
-            if c == '\'' {
-                // `char::escape_debug` escapes a single quote, which a `str`'s `Debug` leaves.
-                out.put("'");
-            } else {
-                for e in c.escape_debug() {
-                    out.put(e.encode_utf8(&mut utf8));
-                }
+        put_str_debug(out, self.0);
+    }
+}
+
+/// `text` put to `out` as `{text:?}` prints it.
+fn put_str_debug(out: &mut dyn PieceOut, text: &str) {
+    out.put("\"");
+    let mut utf8 = [0u8; 4];
+    for c in text.chars() {
+        if c == '\'' {
+            // `char::escape_debug` escapes a single quote, which a `str`'s `Debug` leaves.
+            out.put("'");
+        } else {
+            for e in c.escape_debug() {
+                out.put(e.encode_utf8(&mut utf8));
             }
         }
-        out.put("\"");
     }
+    out.put("\"");
 }
 
 /// A character written as `{c:?}` prints it: between single quotes, escaped as `char`'s `Debug`
@@ -279,26 +282,187 @@ pub struct CharDebug(pub char);
 
 impl Pieces for CharDebug {
     fn put_to(&self, out: &mut dyn PieceOut) {
-        out.put("'");
-        if self.0 == '"' {
-            // `char::escape_debug` escapes a double quote, which a `char`'s `Debug` leaves.
-            out.put("\"");
-        } else {
-            let mut utf8 = [0u8; 4];
-            for c in self.0.escape_debug() {
-                out.put(c.encode_utf8(&mut utf8));
+        put_char_debug(out, self.0);
+    }
+}
+
+/// `c` put to `out` as `{c:?}` prints it.
+fn put_char_debug(out: &mut dyn PieceOut, c: char) {
+    out.put("'");
+    if c == '"' {
+        // `char::escape_debug` escapes a double quote, which a `char`'s `Debug` leaves.
+        out.put("\"");
+    } else {
+        let mut utf8 = [0u8; 4];
+        for e in c.escape_debug() {
+            out.put(e.encode_utf8(&mut utf8));
+        }
+    }
+    out.put("'");
+}
+
+/// One piece of a sentence ([`sentence!`], [`put_pieces!`]), as data: a text, a number, or a
+/// value that puts its own pieces. A sentence is a list of these, so a number or a text it states
+/// is held as it is and put by one body ([`Piece::put`]), and only a value with pieces of its own
+/// is reached through its table ([`Pieces`]), which a shared library's loader relocates.
+#[derive(Clone, Copy)]
+pub enum Piece<'a> {
+    /// A text, put as it is.
+    Text(&'a str),
+    /// A number, put as `{n}` prints it.
+    Unsigned(u64),
+    /// A signed number, put as `{n}` prints it.
+    Signed(i64),
+    /// A number of 128 bits, put as `{n}` prints it; by reference, so a piece is no wider than
+    /// a text.
+    Wide(&'a u128),
+    /// A signed number of 128 bits, put as `{n}` prints it.
+    WideSigned(&'a i128),
+    /// A number put as `{n:#x}` prints it ([`Hex`]).
+    Hex(u64),
+    /// A text put as `{s:?}` prints it ([`StrDebug`]).
+    StrDebug(&'a str),
+    /// A character put as `{c:?}` prints it ([`CharDebug`]).
+    CharDebug(char),
+    /// A value that puts its own pieces.
+    Nested(&'a dyn Pieces),
+}
+
+impl Piece<'_> {
+    /// Put this piece's text to `out`.
+    #[inline(never)]
+    pub fn put(&self, out: &mut dyn PieceOut) {
+        match *self {
+            Self::Text(text) => out.put(text),
+            Self::Unsigned(n) => put_number(out, n),
+            Self::Signed(n) => put_signed(out, n),
+            Self::Wide(n) => put_wide(out, *n),
+            Self::WideSigned(n) => {
+                if *n < 0 {
+                    out.put("-");
+                }
+                put_wide(out, n.unsigned_abs());
+            }
+            Self::Hex(n) => {
+                let mut nibbles = [0u8; 32];
+                out.put("0x");
+                out.put(hexadecimal(u128::from(n), &mut nibbles));
+            }
+            Self::StrDebug(text) => put_str_debug(out, text),
+            Self::CharDebug(c) => put_char_debug(out, c),
+            Self::Nested(value) => value.put_to(out),
+        }
+    }
+}
+
+/// A value a sentence can state: the [`Piece`] it is. A text and a number are the piece of their
+/// kind; a value with pieces of its own is a [`Piece::Nested`], which [`nested_pieces!`] says
+/// for a type.
+pub trait AsPiece {
+    /// This value as a piece of a sentence.
+    fn as_piece(&self) -> Piece<'_>;
+}
+
+impl AsPiece for str {
+    fn as_piece(&self) -> Piece<'_> {
+        Piece::Text(self)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl AsPiece for alloc::string::String {
+    fn as_piece(&self) -> Piece<'_> {
+        Piece::Text(self)
+    }
+}
+
+impl<T: AsPiece + ?Sized> AsPiece for &T {
+    fn as_piece(&self) -> Piece<'_> {
+        (**self).as_piece()
+    }
+}
+
+impl AsPiece for dyn Pieces + '_ {
+    fn as_piece(&self) -> Piece<'_> {
+        Piece::Nested(self)
+    }
+}
+
+macro_rules! piece_of_unsigned {
+    ($($int:ty),*) => {$(
+        impl AsPiece for $int {
+            fn as_piece(&self) -> Piece<'_> {
+                // Each of these is at most 64 bits on every target this builds for.
+                Piece::Unsigned(*self as u64)
             }
         }
-        out.put("'");
+    )*};
+}
+
+piece_of_unsigned!(u8, u16, u32, u64, usize);
+
+macro_rules! piece_of_signed {
+    ($($int:ty),*) => {$(
+        impl AsPiece for $int {
+            fn as_piece(&self) -> Piece<'_> {
+                // Each of these is at most 64 bits on every target this builds for.
+                Piece::Signed(*self as i64)
+            }
+        }
+    )*};
+}
+
+piece_of_signed!(i8, i16, i32, i64, isize);
+
+impl AsPiece for u128 {
+    fn as_piece(&self) -> Piece<'_> {
+        Piece::Wide(self)
     }
+}
+
+impl AsPiece for i128 {
+    fn as_piece(&self) -> Piece<'_> {
+        Piece::WideSigned(self)
+    }
+}
+
+impl AsPiece for Hex {
+    fn as_piece(&self) -> Piece<'_> {
+        Piece::Hex(self.0)
+    }
+}
+
+impl AsPiece for StrDebug<'_> {
+    fn as_piece(&self) -> Piece<'_> {
+        Piece::StrDebug(self.0)
+    }
+}
+
+impl AsPiece for CharDebug {
+    fn as_piece(&self) -> Piece<'_> {
+        Piece::CharDebug(self.0)
+    }
+}
+
+/// Each type named is a piece of a sentence that puts its own pieces ([`Piece::Nested`]):
+/// `nested_pieces!(Refusal, Error<'_>)`.
+#[macro_export]
+macro_rules! nested_pieces {
+    ($($ty:ty),* $(,)?) => {$(
+        impl $crate::text_out::AsPiece for $ty {
+            fn as_piece(&self) -> $crate::text_out::Piece<'_> {
+                $crate::text_out::Piece::Nested(self)
+            }
+        }
+    )*};
 }
 
 /// Put `parts` to `out` in order: the sentence they make. One body for every sentence, so a
 /// place that says one carries the list of its pieces and a call.
 #[inline(never)]
-pub fn put_all(out: &mut dyn PieceOut, parts: &[&dyn Pieces]) {
+pub fn put_all(out: &mut dyn PieceOut, parts: &[Piece<'_>]) {
     for part in parts {
-        part.put_to(out);
+        part.put(out);
     }
 }
 
@@ -314,7 +478,7 @@ pub fn piece<T>(value: T) -> T {
 /// The sentence `parts` make, on the heap: the text `format!` builds of the same pieces.
 #[cfg(feature = "alloc")]
 #[inline(never)]
-pub fn text_of(parts: &[&dyn Pieces]) -> alloc::string::String {
+pub fn text_of(parts: &[Piece<'_>]) -> alloc::string::String {
     let mut text = alloc::string::String::new();
     put_all(&mut text, parts);
     text
@@ -344,7 +508,7 @@ impl PieceOut for Shown<'_, '_> {
 }
 
 /// The sentence its pieces make, on the heap ([`crate::text_out::text_of`]): what `format!`
-/// builds of the same text, with no `core::fmt`. Each piece is a [`crate::text_out::Pieces`]:
+/// builds of the same text, with no `core::fmt`. Each piece is a [`crate::text_out::AsPiece`]:
 /// `sentence!["the key `", key, "` appears twice"]`.
 #[cfg(feature = "alloc")]
 #[macro_export]
@@ -364,7 +528,8 @@ macro_rules! put_pieces {
 }
 
 /// `$call` of the arguments in parentheses and the list of the pieces that follow, each a
-/// [`crate::text_out::Pieces`]: the body of [`sentence!`] and [`put_pieces!`].
+/// [`crate::text_out::AsPiece`] made the [`crate::text_out::Piece`] it is: the body of
+/// [`sentence!`] and [`put_pieces!`].
 ///
 /// A literal piece is handed through [`crate::text_out::piece`], so its text is addressed from the
 /// code that says the sentence: `&"..."` would make a constant that holds the text's address, which
@@ -373,18 +538,23 @@ macro_rules! put_pieces {
 #[macro_export]
 macro_rules! pieces_call {
     ($call:path, ($($head:expr),*), [$($done:expr,)*]) => {
-        $call($($head,)* &[$($done as &dyn $crate::text_out::Pieces),*])
+        $call($($head,)* &[$($done),*])
     };
     ($call:path, ($($head:expr),*), [$($done:expr,)*] $text:literal $(, $($rest:tt)*)?) => {
         $crate::pieces_call!(
             $call,
             ($($head),*),
-            [$($done,)* &$crate::text_out::piece($text),]
+            [$($done,)* $crate::text_out::AsPiece::as_piece(&$crate::text_out::piece($text)),]
             $($($rest)*)?
         )
     };
     ($call:path, ($($head:expr),*), [$($done:expr,)*] $piece:expr $(, $($rest:tt)*)?) => {
-        $crate::pieces_call!($call, ($($head),*), [$($done,)* &$piece,] $($($rest)*)?)
+        $crate::pieces_call!(
+            $call,
+            ($($head),*),
+            [$($done,)* $crate::text_out::AsPiece::as_piece(&$piece),]
+            $($($rest)*)?
+        )
     };
 }
 
@@ -1337,6 +1507,8 @@ mod tests {
         }
     }
 
+    crate::nested_pieces!(Named<'_>);
+
     impl fmt::Display for Named<'_> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             show(self, f)
@@ -1470,5 +1642,43 @@ mod tests {
             crate::sentence![StrDebug(&every)],
             std::format!("{every:?}")
         );
+    }
+
+    /// Each kind of piece is put as `format!` prints the value it holds, a value with pieces of
+    /// its own among them, borrowed or reached through its table. Turned red by a piece put as
+    /// another kind, or a number or text put with the wrong form.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_piece_is_put_as_its_kind_prints() {
+        let named = Named("id", 7);
+        let table: &dyn Pieces = &named;
+        let borrowed = &named;
+        let wide = u128::MAX;
+        let negative = i128::MIN;
+        let parts = [
+            Piece::Text("t "),
+            Piece::Unsigned(42),
+            Piece::Signed(-42),
+            Piece::Wide(&wide),
+            Piece::WideSigned(&negative),
+            Piece::Hex(0xbeef),
+            Piece::StrDebug("a\"b"),
+            Piece::CharDebug('\n'),
+            Piece::Nested(&named),
+            table.as_piece(),
+            (&borrowed).as_piece(),
+        ];
+        assert_eq!(
+            text_of(&parts),
+            std::format!(
+                "t 42-42{wide}{negative}0xbeef{:?}{:?}{named}{named}{named}",
+                "a\"b",
+                '\n'
+            )
+        );
+        assert!(matches!(7u8.as_piece(), Piece::Unsigned(7)));
+        assert!(matches!((-7i16).as_piece(), Piece::Signed(-7)));
+        assert!(matches!("x".as_piece(), Piece::Text("x")));
+        assert!(matches!(Hex(3).as_piece(), Piece::Hex(3)));
     }
 }

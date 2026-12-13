@@ -1564,6 +1564,7 @@ pub fn dispatch_multicast_inbound_kept<
     const SLOTS: usize,
     const CAP: usize,
     S,
+    F,
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
@@ -1574,12 +1575,13 @@ pub fn dispatch_multicast_inbound_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     walk_group_kept(dispatcher, reasm, params, datagram, walk, on_event, stats)
@@ -1591,6 +1593,7 @@ where
 pub(crate) fn walk_group_kept<
     const MAX_PEERS: usize,
     M: MemberChains,
+    F,
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
@@ -1600,10 +1603,11 @@ pub(crate) fn walk_group_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -1649,16 +1653,24 @@ where
 /// whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused whole ends the
 /// walk: a member has no session to tell.
 #[cfg(feature = "reassembly")]
-fn walk_kept<const MAX_PEERS: usize, M: MemberChains, R, Grow, W: crate::runtime_cell::WordCell>(
+fn walk_kept<
+    const MAX_PEERS: usize,
+    M: MemberChains,
+    F,
+    R,
+    Grow,
+    W: crate::runtime_cell::WordCell,
+>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
     Grow: TableGrowth,
 {

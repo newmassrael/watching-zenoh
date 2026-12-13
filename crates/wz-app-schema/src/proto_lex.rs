@@ -97,6 +97,8 @@ impl Punct {
     }
 }
 
+wz_session_core::nested_pieces!(Punct);
+
 impl Pieces for Punct {
     fn put_to(&self, out: &mut dyn PieceOut) {
         // An ASCII byte is the UTF-8 text of its character.
@@ -811,6 +813,8 @@ struct UpperHex {
     value: u32,
     width: usize,
 }
+
+wz_session_core::nested_pieces!(UpperHex);
 
 impl Pieces for UpperHex {
     fn put_to(&self, out: &mut dyn PieceOut) {

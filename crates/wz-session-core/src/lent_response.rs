@@ -203,7 +203,7 @@ impl<'a> ResponseWriter<'a> {
     /// stored where they go (`lent_layout::store_tx`), into the whole room of a slot with no count
     /// of them first, or into a window of the counted length of a buffer without one. A buffer that
     /// hands out no window, the fragment window, is written in turn.
-    pub fn encode_tx<B: crate::tx_buf::TxBuf<Error = CodecError> + ?Sized>(
+    pub fn encode_tx<B: crate::tx_buf::TxBuf<Error = CodecError>>(
         &self,
         sink: &mut crate::tx_buf::TxSink<'_, B>,
     ) -> Result<(), CodecError> {

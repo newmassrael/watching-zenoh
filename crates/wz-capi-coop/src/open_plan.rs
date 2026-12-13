@@ -84,10 +84,10 @@ impl EngineBuild for CoopBuild {
         // channel reads no date, and a build with it names it for its `tls/` links unless told
         // (`tls::DefaultChannel`), so such a build leaves the key unread.
         link_expiry: cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls"))),
-        // A key is answered for the build and not for the role it opens in, and a session that is no
-        // node holds its own current interests to no bound the document states: only a node's router
-        // would act on it (`NodeAsk::interest_timeout`).
-        interest_timeout: false,
+        // A session's own current interest, its liveliness get, is bound by it
+        // (`CoopConfig::interest_timeout`), and so is every one a node's router sends on
+        // (`NodeAsk::interest_timeout`). A build with neither sends none to bound.
+        interest_timeout: cfg!(any(feature = "liveliness-get", feature = "router")),
         // The weights a node's links carry in its graph of the routers (`NodeAsk::link_weights`),
         // which upstream reads where it makes such a graph and in no other role.
         link_weights: cfg!(feature = "router"),
@@ -450,6 +450,11 @@ impl PlannedOpen {
             reply_keys: choices.reply_keys,
             wire_dialect: choices.wire_dialect,
             liveliness_to_self: choices.liveliness_to_self,
+            #[cfg(feature = "liveliness-get")]
+            interest_timeout: plan.interest_timeout.map(crate::InterestTimeout::of),
+            // A session that asks no liveliness get has no current interest of its own.
+            #[cfg(not(feature = "liveliness-get"))]
+            interest_timeout: None,
             namespace,
             #[cfg(feature = "gossip")]
             gossip: plan.gossip,
@@ -984,31 +989,77 @@ mod tests {
         );
     }
 
-    /// A router's plan reports `routing/interests/timeout` among the keys it does not act on, and
-    /// hands its node no bound by it, as long as a session that is no node would leave it undone.
-    /// The CONTROL is a document that states none, which reports none. Turned red by
-    /// `CARRIES.interest_timeout` stated for a build whose sessions do not all keep it.
+    /// The key that bounds a current interest's wait.
+    #[cfg(any(feature = "router", not(feature = "liveliness-get")))]
+    const INTEREST_TIMEOUT: &str = "routing/interests/timeout";
+
+    /// A router's plan hands its node the wait of `routing/interests/timeout`, upstream's ten
+    /// seconds where the document states none (the CONTROL), and reports it as acted on. Turned red
+    /// by a factory that leaves it out of `NodeAsk`, or `CARRIES.interest_timeout` left unstated.
     #[cfg(feature = "router")]
     #[test]
-    fn a_routers_plan_reports_the_interest_timeout_it_does_not_act_on() {
-        use wz_open_plan::open_plan::{key_state, KeyState, SessionReach};
+    fn a_routers_plan_hands_its_node_the_wait_of_an_interest() {
+        use core::time::Duration;
 
-        const KEY: &str = "routing/interests/timeout";
-        let reports = |plan: &OpenPlan| plan.ignored.iter().any(|key| key == KEY);
-        let silent = plan(&alone("router", ""), Some("router"), &[]).expect("a plan");
-        assert!(!reports(&silent), "CONTROL");
-        let document = alone("router", "routing: { interests: { timeout: 2000 } }");
-        let stated = plan(&document, Some("router"), &[]).expect("a plan");
-        assert!(reports(&stated), "{:?}", stated.ignored);
+        let waits = |extra: &str| {
+            let document = alone("router", extra);
+            let read = plan(&document, Some("router"), &[]).expect("a plan");
+            assert!(
+                !read.ignored.iter().any(|key| key == INTEREST_TIMEOUT),
+                "{:?}",
+                read.ignored
+            );
+            let open = opened(&document, Some("router"), &[]);
+            open.config
+                .node
+                .expect("a router is a node")
+                .interest_timeout
+        };
+        assert_eq!(waits(""), Some(Duration::from_secs(10)), "CONTROL");
         assert_eq!(
-            key_state::<CoopBuild>(KEY, SessionReach::default()),
-            Some(KeyState::Unmapped)
+            waits("routing: { interests: { timeout: 2000 } }"),
+            Some(Duration::from_secs(2))
         );
-        let node = opened(&document, Some("router"), &[])
-            .config
-            .node
-            .expect("a router is a node");
-        assert_eq!(node.interest_timeout, None);
+    }
+
+    /// A session that is no node bounds its own current interests by the document's wait, upstream's
+    /// ten seconds where it states none (the CONTROL). Turned red by a factory that leaves
+    /// `CoopConfig::interest_timeout` unset.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_clients_plan_bounds_its_own_current_interests() {
+        use core::time::Duration;
+
+        let bound = |document: &str| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .interest_timeout
+        };
+        let of = |ms: u64| Some(crate::InterestTimeout::of(Duration::from_millis(ms)));
+        assert_eq!(bound(r#"{ mode: "client" }"#), of(10_000), "CONTROL");
+        assert_eq!(
+            bound(r#"{ mode: "client", routing: { interests: { timeout: 2000 } } }"#),
+            of(2_000)
+        );
+    }
+
+    /// A build that sends no current interest, for neither a get of its own nor a node's clients,
+    /// reports the wait a document states among the keys it does not act on. The CONTROL is a
+    /// document that states none. Turned red by `CARRIES.interest_timeout` stated for every build.
+    #[cfg(not(any(feature = "liveliness-get", feature = "router")))]
+    #[test]
+    fn a_build_with_no_current_interest_reports_the_wait_it_does_not_act_on() {
+        let reports = |document: &str| {
+            plan(document, Some("client"), ROUTER)
+                .expect("a plan")
+                .ignored
+                .iter()
+                .any(|key| key == INTEREST_TIMEOUT)
+        };
+        assert!(!reports(r#"{ mode: "client" }"#), "CONTROL");
+        assert!(reports(
+            r#"{ mode: "client", routing: { interests: { timeout: 2000 } } }"#
+        ));
     }
 
     /// A build without the router weighs no link: the weights a document states are among the keys

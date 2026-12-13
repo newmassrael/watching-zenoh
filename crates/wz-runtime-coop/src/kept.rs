@@ -100,6 +100,48 @@ impl Kept {
     }
 }
 
+/// One count of something kept ([`Kept`]), given back when this is dropped; the last gives what it
+/// keeps back: what a value that lies in counted memory, or names a place in it, holds for as long
+/// as it does.
+pub struct KeptHold(NonNull<Kept>);
+
+impl KeptHold {
+    /// The hold of a count of `kept`, the caller's, which this gives back.
+    ///
+    /// # Safety
+    /// `kept` is live and one count of it is the caller's to hand on, and what its last holder runs
+    /// may be run on any thread.
+    pub const unsafe fn of(kept: NonNull<Kept>) -> Self {
+        Self(kept)
+    }
+
+    /// The count, for a value that takes one of its own.
+    pub const fn kept(&self) -> NonNull<Kept> {
+        self.0
+    }
+}
+
+impl Clone for KeptHold {
+    fn clone(&self) -> Self {
+        // SAFETY: this hold's count keeps the place live, so another is taken of it.
+        unsafe { self.0.as_ref() }.retain();
+        Self(self.0)
+    }
+}
+
+// SAFETY: the count is atomic, and its last release may run on whichever thread lets go last
+// (`Self::of`).
+unsafe impl Send for KeptHold {}
+// SAFETY: a shared hold hands out nothing but the count's place and counts of it, as above.
+unsafe impl Sync for KeptHold {}
+
+impl Drop for KeptHold {
+    fn drop(&mut self) {
+        // SAFETY: the hold's count, given back once, here.
+        unsafe { Kept::release(self.0) }
+    }
+}
+
 /// The count of a held value's holders and the memory it is placed in: what every held value
 /// starts with whatever its type, so what is done to it is one body for every type.
 ///

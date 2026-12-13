@@ -1727,7 +1727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand `query`, which the router handed the queryable it hosts for the row the query names,
-    /// to that row's callback, with nothing held, as a link's query is handed (`run_queryable`).
+    /// to that row's callback, with nothing held (`run_queryable`).
     /// The query is answered while the call runs and while the program keeps it
     /// (`Self::keep_routed`), its replies written through the router's hold
     /// (`Self::reply_routed`). A row undeclared since answers nothing: the router's hold is let
