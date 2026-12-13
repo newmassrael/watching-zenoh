@@ -8996,6 +8996,36 @@
       "carry_forward_bullets": [
         "not run on Windows; the instruction count with all three on is being read"
       ]
+    },
+    "Round 5748": {
+      "decision_summary": "Declare the two lanes that build the demo twice.",
+      "changes_bullets": [
+        "fix(gates): Declare the two lanes that build the demo twice."
+      ],
+      "verification_bullets": [
+        "wz-verify lane_build_restore 6 and the repository judgement 1; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane C0f itself was not run"
+      ]
+    },
+    "Round 5749": {
+      "decision_summary": "Pass the namespace test the lent keys the engine now takes.",
+      "changes_bullets": [
+        "test(session-core): Give the locked walk's namespace its table keys."
+      ],
+      "verification_bullets": [
+        "session-core clippy all-features all-targets rc 0; 34 tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
