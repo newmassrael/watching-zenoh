@@ -77,21 +77,19 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use wz_session_core::sentence;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
-use wz_session_core::{put_pieces, sentence};
+
+use wz_app_schema::proto_descriptor;
+use wz_app_schema::proto_wire::{self, Raw, WIRE_I32, WIRE_I64, WIRE_LEN, WIRE_VARINT};
+pub use wz_app_schema::proto_wire::{WireError, MAX_DECODE_DEPTH};
 
 #[cfg(feature = "proto-text")]
 use crate::proto_schema::{Linker, ProtoFile};
 use crate::proto_types::{
     EnumInfo, FieldKind, FieldOption, FileOptions, Label, LinkedTypes, MapValueKind, Msg,
-    ProtoDiagnostic, ScalarKind, MAX_FIELD_NUMBER,
+    ProtoDiagnostic, ScalarKind,
 };
-
-/// How many messages deep the reader walks: a message inside a message is one
-/// level. The writer's values may nest about thirty messages
-/// (the writer's `MAX_VALUES_DEPTH` counts an array or a map as a
-/// level too), so every message it can build reads back.
-pub const MAX_DECODE_DEPTH: usize = 64;
 
 /// One field as it occurs on the wire.
 #[derive(Clone, Debug, PartialEq)]
@@ -181,38 +179,6 @@ impl Unknown {
         .iter()
         .map(Self::wire_type)
         .collect()
-    }
-}
-
-/// Why bytes are not a message of the schema, and where.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WireError {
-    /// The byte the reader stopped at, counted from the start of the bytes it
-    /// was handed.
-    pub offset: usize,
-    /// The full name of the schema field being read (`pkg.Pose.label`), when
-    /// the problem is inside one the schema knows.
-    pub field: Option<String>,
-    /// What is wrong, in a sentence.
-    pub reason: String,
-}
-
-wz_session_core::nested_pieces!(WireError);
-
-impl Pieces for WireError {
-    fn put_to(&self, out: &mut dyn PieceOut) {
-        out.put("byte ");
-        self.offset.put_to(out);
-        if let Some(field) = &self.field {
-            put_pieces!(out, " (", field, ")");
-        }
-        put_pieces!(out, ": ", self.reason);
-    }
-}
-
-impl fmt::Display for WireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        show(self, f)
     }
 }
 
@@ -347,21 +313,27 @@ impl SchemaSet {
     #[cfg(feature = "proto-text")]
     pub fn read(files: &[ProtoFile<'_>]) -> Result<Self, ProtoDiagnostic> {
         let (msgs, enums, file_options) = Linker::read_all(files)?.into_types();
-        Ok(Self::from_tables(msgs, enums, file_options))
-    }
-
-    /// The set of the tables a reader linked: the messages and the enums at the
-    /// indices their fields name them by, and each file's own options.
-    pub(crate) fn from_tables(
-        msgs: Vec<Msg>,
-        enums: Vec<EnumInfo>,
-        file_options: Vec<Vec<FieldOption>>,
-    ) -> Self {
-        Self {
+        Ok(Self {
             msgs,
             enums,
             file_options,
-        }
+        })
+    }
+
+    /// Read a `FileDescriptorSet`, the bytes `protoc --include_imports -o` writes,
+    /// into the tables the `.proto` text reader would link from the same files.
+    ///
+    /// # Errors
+    ///
+    /// The first problem found, naming the file it is in when it is in one
+    /// ([`wz_app_schema::proto_descriptor`]).
+    pub fn from_descriptor_set(bytes: &[u8]) -> Result<Self, ProtoDiagnostic> {
+        let tables = proto_descriptor::read(bytes)?;
+        Ok(Self {
+            msgs: tables.messages,
+            enums: tables.enums,
+            file_options: tables.file_options,
+        })
     }
 
     /// The message whose full name, package included, is `full_name`.
@@ -445,145 +417,6 @@ pub fn decode_message(
 }
 
 // ---- the wire ------------------------------------------------------------
-
-const WIRE_VARINT: u64 = 0;
-const WIRE_I64: u64 = 1;
-const WIRE_LEN: u64 = 2;
-const WIRE_I32: u64 = 5;
-
-/// One value as the wire carries it, before its type reads it.
-#[derive(Clone, Copy)]
-enum Raw<'b> {
-    Varint(u64),
-    Fixed64(u64),
-    /// The covered bytes, and where they start in the message being read.
-    Len(usize, &'b [u8]),
-    Fixed32(u32),
-}
-
-impl Raw<'_> {
-    const fn wire_type(self) -> u64 {
-        match self {
-            Self::Varint(_) => WIRE_VARINT,
-            Self::Fixed64(_) => WIRE_I64,
-            Self::Len(..) => WIRE_LEN,
-            Self::Fixed32(_) => WIRE_I32,
-        }
-    }
-}
-
-/// A problem at `offset` of the message being read, before the field is known.
-fn wire_error(offset: usize, reason: impl Into<String>) -> WireError {
-    WireError {
-        offset,
-        field: None,
-        reason: reason.into(),
-    }
-}
-
-/// One base-128 varint at `*at`, advancing it.
-fn varint(bytes: &[u8], at: &mut usize, base: usize, what: &str) -> Result<u64, WireError> {
-    let start = *at;
-    let mut value = 0u64;
-    for i in 0..10 {
-        let Some(&byte) = bytes.get(*at) else {
-            return Err(wire_error(
-                base + start,
-                sentence!["the bytes end inside ", what],
-            ));
-        };
-        *at += 1;
-        // The tenth byte may carry only the one bit left of a u64.
-        if i == 9 && byte > 1 {
-            return Err(wire_error(
-                base + start,
-                sentence![what, " does not fit 64 bits"],
-            ));
-        }
-        value |= u64::from(byte & 0x7f) << (7 * i);
-        if byte & 0x80 == 0 {
-            return Ok(value);
-        }
-    }
-    Err(wire_error(
-        base + start,
-        sentence![what, " is longer than ten bytes"],
-    ))
-}
-
-/// `width` bytes at `*at`, little-endian, advancing it.
-fn fixed(bytes: &[u8], at: &mut usize, width: usize, base: usize) -> Result<u64, WireError> {
-    let start = *at;
-    let Some(raw) = start
-        .checked_add(width)
-        .and_then(|end| bytes.get(start..end))
-    else {
-        return Err(wire_error(
-            base + start,
-            sentence![
-                "the bytes end inside a ",
-                width,
-                "-byte value (",
-                bytes.len() - start,
-                " left)"
-            ],
-        ));
-    };
-    *at = start + width;
-    Ok(raw
-        .iter()
-        .rev()
-        .fold(0u64, |acc, &b| (acc << 8) | u64::from(b)))
-}
-
-/// The value after a tag of wire type `wire`, at `*at`, advancing it.
-fn raw_value<'b>(
-    bytes: &'b [u8],
-    at: &mut usize,
-    wire: u64,
-    base: usize,
-) -> Result<Raw<'b>, WireError> {
-    match wire {
-        WIRE_VARINT => varint(bytes, at, base, "a varint").map(Raw::Varint),
-        WIRE_I64 => fixed(bytes, at, 8, base).map(Raw::Fixed64),
-        WIRE_I32 => fixed(bytes, at, 4, base).map(|v| Raw::Fixed32(v as u32)),
-        WIRE_LEN => {
-            let length_at = *at;
-            let len = varint(bytes, at, base, "a length")?;
-            let start = *at;
-            let rest = bytes.get(start..).unwrap_or_default();
-            match usize::try_from(len).ok().and_then(|len| rest.get(..len)) {
-                Some(run) => {
-                    *at = start + run.len();
-                    Ok(Raw::Len(start, run))
-                }
-                None => Err(wire_error(
-                    base + length_at,
-                    sentence![
-                        "a length of ",
-                        len,
-                        " byte(s) runs past the end of the message (",
-                        rest.len(),
-                        " left)"
-                    ],
-                )),
-            }
-        }
-        3 | 4 => Err(wire_error(
-            base + *at,
-            sentence![
-                "wire type ",
-                wire,
-                " is a group marker: groups are written with the deprecated group markers, \
-                 which this reader does not walk"
-            ],
-        )),
-        _ => Err(wire_error(
-            base + *at,
-            sentence!["wire type ", wire, " is not a wire type"],
-        )),
-    }
-}
 
 /// The wire type a value of this scalar kind is written with, alone.
 fn scalar_wire(kind: ScalarKind) -> u64 {
@@ -843,22 +676,8 @@ impl<'s> Reader<'s> {
         let mut at = 0usize;
         while at < bytes.len() {
             let start = at;
-            let tag = varint(bytes, &mut at, base, "a tag")?;
-            let number = tag >> 3;
-            let wire = tag & 0x07;
-            if number == 0 {
-                return Err(wire_error(
-                    base + start,
-                    "field number 0 is no field: a tag must name a field from 1",
-                ));
-            }
-            if number > MAX_FIELD_NUMBER {
-                return Err(wire_error(
-                    base + start,
-                    sentence!["field number ", number, " is above the largest, 2^29 - 1"],
-                ));
-            }
-            let raw = raw_value(bytes, &mut at, wire, base)?;
+            let (number, wire) = proto_wire::tag(bytes, &mut at, base)?;
+            let raw = proto_wire::value(bytes, &mut at, wire, base)?;
             let span = (base + start, base + at);
             match self.spec(owner, number) {
                 Some(spec) => self.field(&spec, number, raw, base, span, depth, visit)?,
@@ -882,17 +701,10 @@ impl<'s> Reader<'s> {
         depth: usize,
         visit: &mut dyn Visit<'b>,
     ) -> Result<(), WireError> {
-        let blame = |mut e: WireError| {
-            e.field.get_or_insert_with(|| spec.full_name());
-            e
-        };
+        let blame = |e: WireError| e.inside(|| spec.full_name());
         match (spec.holds, raw) {
             (Holds::Scalar(ScalarKind::String), Raw::Len(a, run)) => {
-                let text = core::str::from_utf8(run).map_err(|e| WireError {
-                    offset: base + a + e.valid_up_to(),
-                    field: Some(spec.full_name()),
-                    reason: String::from("a `string` field holds bytes that are not UTF-8"),
-                })?;
+                let text = proto_wire::text(run, base + a).map_err(blame)?;
                 visit.known(number, spec, Item::Text(text), span);
             }
             (Holds::Scalar(ScalarKind::Bytes), Raw::Len(_, run)) => {
@@ -905,9 +717,11 @@ impl<'s> Reader<'s> {
                 while at < run.len() {
                     let element = at;
                     let v = match scalar_wire(kind) {
-                        WIRE_VARINT => varint(run, &mut at, base + a, "a packed varint"),
-                        WIRE_I64 => fixed(run, &mut at, 8, base + a),
-                        _ => fixed(run, &mut at, 4, base + a),
+                        WIRE_VARINT => {
+                            proto_wire::varint(run, &mut at, base + a, "a packed varint")
+                        }
+                        WIRE_I64 => proto_wire::fixed(run, &mut at, 8, base + a),
+                        _ => proto_wire::fixed(run, &mut at, 4, base + a),
                     }
                     .map_err(blame)?;
                     visit.known(
@@ -922,7 +736,8 @@ impl<'s> Reader<'s> {
                 let mut at = 0usize;
                 while at < run.len() {
                     let element = at;
-                    let v = varint(run, &mut at, base + a, "a packed varint").map_err(blame)?;
+                    let v = proto_wire::varint(run, &mut at, base + a, "a packed varint")
+                        .map_err(blame)?;
                     visit.known(
                         number,
                         spec,
@@ -979,13 +794,8 @@ impl<'s> Reader<'s> {
         depth: usize,
         visit: &mut dyn Visit<'b>,
     ) -> Result<(), WireError> {
-        if depth + 1 >= MAX_DECODE_DEPTH {
-            return Err(wire_error(
-                base,
-                sentence!["messages nest deeper than ", MAX_DECODE_DEPTH, " levels"],
-            ));
-        }
-        self.walk(owner, bytes, base, depth + 1, visit)
+        let depth = proto_wire::deeper(depth, base)?;
+        self.walk(owner, bytes, base, depth, visit)
     }
 
     /// The value `item` of a field that holds `holds`, as a listing holds it.

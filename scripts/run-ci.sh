@@ -5413,6 +5413,9 @@ layer_c0_test_discipline() {
     # Item 861 -- its BINDGEN_FREE arm drives the same code over fixtures first.
     _runci_leg apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py --selftest
     _runci_leg apt_package_census --after apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py
+    # The workspaces whose graphs it and the prose gates read, one definition for every reader: the
+    # arm holds that the merge carries what only `xtask` has.
+    _runci_leg cargo_workspaces.selftest -- python3 scripts/lib/cargo_workspaces.py --selftest
     # The build image's census (scripts/image/, docs/build-image.md), the same SET shape held
     # against the image: every package a lane names is in the image or left out by name, every
     # package of the image has a reason, and the lock's line was written from the recipe as it is.

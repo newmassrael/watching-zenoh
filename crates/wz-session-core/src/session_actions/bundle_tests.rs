@@ -13253,9 +13253,8 @@ mod stray_init {
 
 /// A JOIN and a transport OAM, which a unicast session has no use for, as zenoh's established
 /// receive reads them (`io/zenoh-transport/src/unicast/universal/rx.rs` @
-/// `"Transport: {}. Message handling not implemented: {:?}",`): one read whole on an established
-/// session is read past, and one that does not decode, or that reaches the establishment, ends the
-/// link for a framing error.
+/// `Message handling`): one read whole on an established session is read past, and one that does not
+/// decode, or that reaches the establishment, ends the link for a framing error.
 // Asked for no handshake codec: a build that reads none reads these messages by the same rule.
 #[cfg(all(
     wz_frame_admission,

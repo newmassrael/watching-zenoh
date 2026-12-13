@@ -92,9 +92,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/message_payload.rs` | S11 | |
 | `crates/wz-app-frame/src/message_payload_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/proto_decode.rs` | S11 | |
-| `crates/wz-app-frame/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_descriptor_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-app-frame/src/proto_nanopb.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_range.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_write.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_write_tests.rs` | excluded: test | Test-only file by its name. |
@@ -103,12 +101,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/segment_chain.rs` | S11 | |
 | `crates/wz-app-frame/src/segment_profile.rs` | S10 | |
 | `crates/wz-app-frame/src/segment_sender.rs` | S10 | |
-| `crates/wz-app-frame/src/transfer_endpoint.rs` | S11 | |
-| `crates/wz-app-frame/src/transfer_endpoint/receiving.rs` | S11 | |
-| `crates/wz-app-frame/src/transfer_endpoint/runs.rs` | S11 | |
-| `crates/wz-app-frame/src/transfer_endpoint/sending.rs` | S11 | |
-| `crates/wz-app-frame/src/transfer_endpoint/tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-app-frame/src/transfer_message.rs` | S11 | |
 | `crates/wz-app-frame/src/transfer_protocol.rs` | S11 | |
 | `crates/wz-app-frame/src/transfer_protocol_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/transfer_reassembly.rs` | S11 | |
@@ -123,11 +115,21 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
 | `crates/wz-app-schema/src/message_layout.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_nanopb.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_parse.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_schema.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_types.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_wire.rs` | S11 | |
 | `crates/wz-app-schema/src/segment_profile.rs` | S10 | |
+| `crates/wz-app-schema/src/transfer_endpoint.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/parts.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/receiving.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/runs.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/sending.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-app-schema/src/transfer_message.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_options.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_protocol.rs` | S11 | |
@@ -1314,6 +1316,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/handshake_bound.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_sieve.rs` | S1 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
+| `crates/wz-session-core/src/promises.rs` | S1 | |
 | `crates/wz-session-core/src/send_place.rs` | S1 | |
 | `crates/wz-session-core/src/group_hold.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |

@@ -12,10 +12,6 @@
 //! form is wz's, and a session whose policy does not admit it refuses it by name.
 
 use alloc::boxed::Box;
-#[cfg(wz_on_use)]
-use alloc::vec::Vec;
-#[cfg(not(wz_on_use))]
-use core::mem::MaybeUninit;
 
 use wz_capi_port::FanoutError;
 #[cfg(wz_atomic_tx)]
@@ -26,10 +22,10 @@ use wz_session_core::atomic_tx::LegRoom;
 use wz_session_core::atomic_tx::{AllOrNone, Rooms};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
-use wz_session_core::session_actions::{EgressAsk, FramesRoom, PushRoom};
+use wz_session_core::session_actions::{FramesRoom, PushRoom};
 use wz_session_core::session_tables::Presence;
 
-use crate::arena::DroppedOn;
+use crate::arena::FACE_SLOT_WORDS;
 #[cfg(not(wz_on_use))]
 use crate::arena::MAX_FACE_SETS;
 
@@ -102,197 +98,20 @@ impl HeldShm {
     }
 }
 
-/// The promises a publish holds between asking its faces for room and sending to them, each at its
-/// face's place: one for every pass of the publish, emptied by each pass that sends nothing
-/// ([`Self::give_back`]).
-///
-/// A row for each face a session holds at most, on the publishing thread's stack, so a publish
-/// sent under promises takes nothing of the heap after the open. A build whose tables take their
-/// memory on use, whose bound on the faces is no size it reserves, takes the rows it uses from the
-/// allocator.
-pub(in crate::engine) struct Promises<H = Promised> {
-    /// The name the publish's promises are asked and its sends made under
-    /// (`SessionLinkActions::set_chain_sender`), zero for a publish that waits for no room: such a
-    /// one cannot come back for the rest of a chain, and is promised every frame or none.
-    sender: u64,
-    /// The places whose rows were written since the last [`Self::give_back`].
-    on: DroppedOn,
-    #[cfg(not(wz_on_use))]
-    rows: [MaybeUninit<Option<H>>; MAX_FACE_SETS],
-    #[cfg(wz_on_use)]
-    rows: Vec<(usize, H)>,
-}
+/// The promises of a publish of this engine, what each holds being [`Promised`]: a row for each face
+/// a session holds at most, on the publishing thread's stack.
+#[cfg(not(wz_on_use))]
+pub(in crate::engine) type Promises<H = Promised> = wz_session_core::promises::Promises<
+    wz_session_core::promises::PlacedRows<H, MAX_FACE_SETS, FACE_SLOT_WORDS>,
+>;
+/// See the form of a build that reserves its rows: a build whose bound on the faces is no size it
+/// reserves takes the rows it uses from the allocator.
+#[cfg(wz_on_use)]
+pub(in crate::engine) type Promises<H = Promised> =
+    wz_session_core::promises::Promises<wz_session_core::promises::RowsOnUse<H, FACE_SLOT_WORDS>>;
 
-impl<H> Promises<H> {
-    /// No promise, of a publish whose sends are named `sender`.
-    pub(in crate::engine) fn of_sender(sender: u64) -> Self {
-        Self {
-            sender,
-            on: DroppedOn::none(0),
-            #[cfg(not(wz_on_use))]
-            rows: [const { MaybeUninit::uninit() }; MAX_FACE_SETS],
-            #[cfg(wz_on_use)]
-            rows: Vec::new(),
-        }
-    }
-
-    /// The name the publish's sends are made under.
-    pub(in crate::engine) const fn sender(&self) -> u64 {
-        self.sender
-    }
-
-    /// The places of the faces that promised since the last [`Self::give_back`].
-    #[cfg(wz_face_places)]
-    pub(in crate::engine) fn places(&self) -> &DroppedOn {
-        &self.on
-    }
-
-    /// Keep `held`, the promise of the face at place `at`, in place of one kept for it before:
-    /// whether it was kept. A place past the build's faces is no face's, and its promise is given
-    /// back.
-    #[cfg(not(wz_on_use))]
-    pub(in crate::engine) fn keep(&mut self, at: usize, held: H) -> bool {
-        self.give_back_at(at);
-        let Some(row) = self.rows.get_mut(at) else {
-            return false;
-        };
-        row.write(Some(held));
-        self.on.insert(at);
-        true
-    }
-
-    /// The promise of the face at place `at`, taken out: `None` for a face that made none, or
-    /// whose promise was taken already.
-    #[cfg(not(wz_on_use))]
-    pub(in crate::engine) fn take(&mut self, at: usize) -> Option<H> {
-        if !self.on.contains(at) {
-            return None;
-        }
-        let row = self.rows.get_mut(at)?;
-        // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
-        unsafe { row.assume_init_mut() }.take()
-    }
-
-    /// See the form of a build that reserves its rows.
-    #[cfg(wz_on_use)]
-    pub(in crate::engine) fn keep(&mut self, at: usize, held: H) -> bool {
-        self.give_back_at(at);
-        self.rows.push((at, held));
-        self.on.insert(at);
-        true
-    }
-
-    /// See the form of a build that reserves its rows.
-    #[cfg(wz_on_use)]
-    pub(in crate::engine) fn take(&mut self, at: usize) -> Option<H> {
-        let row = self.rows.iter().position(|(place, _)| *place == at)?;
-        Some(self.rows.swap_remove(row).1)
-    }
-
-    /// The promise of the face at place `at`, kept as the face's Push is sent under it: `None` for
-    /// a face that made none, or whose promise was taken or given back.
-    pub(in crate::engine) fn held_mut(&mut self, at: usize) -> Option<&mut H> {
-        #[cfg(not(wz_on_use))]
-        {
-            if !self.on.contains(at) {
-                return None;
-            }
-            let row = self.rows.get_mut(at)?;
-            // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
-            unsafe { row.assume_init_mut() }.as_mut()
-        }
-        #[cfg(wz_on_use)]
-        self.rows
-            .iter_mut()
-            .find(|(place, _)| *place == at)
-            .map(|(_, held)| held)
-    }
-
-    /// Give the promise of the face at place `at` back, where one is held.
-    // Out of line: every way a promise ends drops it here, so the image holds its drop once.
-    #[inline(never)]
-    pub(in crate::engine) fn give_back_at(&mut self, at: usize) {
-        drop(self.take(at));
-    }
-
-    /// Whether the face at place `at` has a promise still held: one it made that was not taken.
-    #[cfg(any(test, not(wz_face_places)))]
-    pub(in crate::engine) fn holds(&self, at: usize) -> bool {
-        #[cfg(not(wz_on_use))]
-        {
-            // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
-            self.on.contains(at)
-                && self
-                    .rows
-                    .get(at)
-                    .is_some_and(|row| unsafe { row.assume_init_ref() }.is_some())
-        }
-        #[cfg(wz_on_use)]
-        self.rows.iter().any(|(place, _)| *place == at)
-    }
-
-    /// Give every promise still held back.
-    pub(in crate::engine) fn give_back(&mut self) {
-        #[cfg(not(wz_on_use))]
-        if let Some(last) = self.on.last() {
-            for at in 0..=last {
-                self.give_back_at(at);
-            }
-        }
-        #[cfg(wz_on_use)]
-        self.rows.clear();
-        self.on = DroppedOn::none(0);
-    }
-}
-
-impl<H> Drop for Promises<H> {
-    fn drop(&mut self) {
-        self.give_back();
-    }
-}
-
-/// What each face's egress gate answered of a publish's Push when a pass first asked it, by the
-/// face's place. A rule that keeps what it admitted (a rate limit) counts a Push each time it is
-/// asked whether it leaves, so a further pass asks a face its gate admitted for the QoS alone and
-/// does not ask one it refused: the Push is one message, however many passes offer it.
-pub(in crate::engine) struct Verdicts {
-    answered: DroppedOn,
-    /// The faces of those whose gate admitted it.
-    admitted: DroppedOn,
-}
-
-impl Verdicts {
-    /// No face asked yet.
-    pub(in crate::engine) const fn none() -> Self {
-        Self {
-            answered: DroppedOn::none(0),
-            admitted: DroppedOn::none(0),
-        }
-    }
-
-    /// How the gate of the face at `at` is asked on this pass: whole when no pass asked it yet,
-    /// its QoS alone once it admitted the Push, and not at all once it refused it (`None`).
-    pub(in crate::engine) fn ask_at(&self, at: usize) -> Option<EgressAsk> {
-        if !self.answered.contains(at) {
-            Some(EgressAsk::Admission)
-        } else if self.admitted.contains(at) {
-            Some(EgressAsk::Qos)
-        } else {
-            None
-        }
-    }
-
-    /// Keep what the gate of the face at `at` answered when it was first asked: a later answer
-    /// does not replace it.
-    pub(in crate::engine) fn note(&mut self, at: usize, admitted: bool) {
-        if !self.answered.contains(at) {
-            self.answered.insert(at);
-            if admitted {
-                self.admitted.insert(at);
-            }
-        }
-    }
-}
+/// What each face's egress gate answered of a publish's Push, over this engine's faces.
+pub(in crate::engine) type Verdicts = wz_session_core::promises::Verdicts<FACE_SLOT_WORDS>;
 
 /// The passes of a publish that reaches all of its faces or none. `ask` makes one pass of
 /// phase one, every face asked for its promise, which it keeps in `promises`; when no face had too
@@ -395,73 +214,6 @@ pub(in crate::engine) enum NodesPass {
 #[cfg(test)]
 mod promises_tests {
     use super::*;
-    use core::cell::Cell;
-
-    /// A promise that counts itself held while it lives.
-    pub(super) struct Held<'a>(&'a Cell<usize>);
-
-    impl<'a> Held<'a> {
-        pub(super) fn new(count: &'a Cell<usize>) -> Self {
-            count.set(count.get() + 1);
-            Self(count)
-        }
-    }
-
-    impl Drop for Held<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() - 1);
-        }
-    }
-
-    /// A face's promise is taken out once, at its place and no other; one kept again for a place
-    /// gives the one before it back; and every promise not taken is given back as the pass gives
-    /// its own back, or as the publish ends. Turned red by a row dropped twice or never, by a
-    /// promise handed to another face's send, or by one taken that is still told as held.
-    #[test]
-    fn a_promise_is_taken_once_at_its_place_and_the_rest_are_given_back() {
-        let count = Cell::new(0);
-        let mut promises = Promises::of_sender(0);
-        assert!(!promises.holds(0), "no face promised");
-        assert!(promises.take(0).is_none(), "no face promised");
-        assert!(promises.keep(0, Held::new(&count)));
-        assert!(promises.keep(1, Held::new(&count)));
-        assert!(promises.keep(1, Held::new(&count)), "the face asked again");
-        assert_eq!(count.get(), 2, "one promise a face");
-        assert!(promises.holds(0));
-        drop(promises.take(0).expect("the face promised"));
-        assert!(!promises.holds(0), "a promise taken is held no longer");
-        assert!(promises.take(0).is_none(), "taken once");
-        assert!(promises.holds(1), "the other face's");
-        assert_eq!(count.get(), 1, "the other face's stays held");
-        promises.give_back();
-        assert_eq!(count.get(), 0, "the pass gave it back");
-        assert!(promises.take(1).is_none(), "no promise outlives its pass");
-        assert!(promises.keep(1, Held::new(&count)));
-        drop(promises);
-        assert_eq!(count.get(), 0, "the publish ended");
-    }
-
-    /// A promise a Push is sent under is reached at its face's place and no other, stays held for
-    /// the rest of that Push, and is given back alone once the send is done with it. Turned red by
-    /// a send that uses its face's promise up, which leaves a longer chain's second send none, or
-    /// by one that gives another face's back.
-    #[test]
-    fn a_promise_stays_held_as_it_is_sent_under_until_it_is_given_back() {
-        let count = Cell::new(0);
-        let mut promises = Promises::of_sender(0);
-        assert!(promises.held_mut(0).is_none(), "no face promised");
-        assert!(promises.keep(0, Held::new(&count)));
-        assert!(promises.keep(2, Held::new(&count)));
-        assert!(promises.held_mut(0).is_some());
-        assert!(promises.held_mut(0).is_some(), "the rest of the Push");
-        assert!(promises.held_mut(1).is_none(), "a face that made none");
-        promises.give_back_at(0);
-        assert_eq!(count.get(), 1, "the other face's stays held");
-        assert!(promises.held_mut(0).is_none());
-        assert!(promises.held_mut(2).is_some());
-        promises.give_back_at(0);
-        assert_eq!(count.get(), 1, "given back once");
-    }
 
     /// A promise holds an owned message exactly where a build may send one under it: a link that
     /// may decline a put's parts, or the descriptor of a buffer of shared memory. Turned red by a
@@ -481,27 +233,30 @@ mod promises_tests {
             );
         }
     }
-
-    /// A place past the faces a session holds keeps no promise and gives it back at once. Turned
-    /// red by a promise leaked there.
-    #[cfg(not(wz_on_use))]
-    #[test]
-    fn a_place_past_the_faces_keeps_no_promise() {
-        let count = Cell::new(0);
-        let mut promises = Promises::of_sender(0);
-        assert!(promises.keep(MAX_FACE_SETS - 1, Held::new(&count)));
-        assert!(!promises.keep(MAX_FACE_SETS, Held::new(&count)));
-        assert_eq!(count.get(), 1, "the last face's alone");
-    }
 }
 
 #[cfg(all(test, wz_atomic_tx))]
 mod tests {
-    use super::promises_tests::Held;
     use super::*;
     use alloc::vec::Vec;
     use core::cell::{Cell, RefCell};
     use wz_session_core::atomic_tx::LegRoom;
+
+    /// A promise that counts itself held while it lives.
+    struct Held<'a>(&'a Cell<usize>);
+
+    impl<'a> Held<'a> {
+        fn new(count: &'a Cell<usize>) -> Self {
+            count.set(count.get() + 1);
+            Self(count)
+        }
+    }
+
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() - 1);
+        }
+    }
 
     /// A pass whose faces answer `rooms`, each that had room keeping its promise in `promises`.
     fn pass<'a>(
@@ -634,30 +389,6 @@ mod tests {
             |_| {},
         );
         assert_eq!(answer, Err(FanoutError::ExceedsCapacity));
-    }
-
-    /// A face's gate is asked whole on the first pass that reaches the face, its QoS alone on each
-    /// pass after it admitted the Push, and not at all after it refused it; each face apart, and a
-    /// later answer replaces no first one. Turned red by a pass that asks an admitting gate whole
-    /// again (`Verdicts::ask_at`), which a rate limit would count as a second message, or by a
-    /// refusal a later pass forgets (`Verdicts::note`).
-    #[test]
-    fn a_faces_gate_is_asked_whole_once_and_a_refusal_keeps_it_out() {
-        let mut verdicts = Verdicts::none();
-        assert_eq!(verdicts.ask_at(3), Some(EgressAsk::Admission), "first pass");
-        verdicts.note(3, true);
-        verdicts.note(5, false);
-        assert_eq!(verdicts.ask_at(3), Some(EgressAsk::Qos), "admitted before");
-        assert_eq!(verdicts.ask_at(5), None, "refused before");
-        assert_eq!(
-            verdicts.ask_at(4),
-            Some(EgressAsk::Admission),
-            "a face no pass reached"
-        );
-        verdicts.note(5, true);
-        verdicts.note(3, false);
-        assert_eq!(verdicts.ask_at(5), None, "the first answer stands");
-        assert_eq!(verdicts.ask_at(3), Some(EgressAsk::Qos));
     }
 
     /// A publish no face takes part in commits with nothing to be partial over. Turned red by a

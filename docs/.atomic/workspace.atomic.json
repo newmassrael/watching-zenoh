@@ -9919,6 +9919,65 @@
       "carry_forward_bullets": [
         "lanes E6i and E6j are run after the landing"
       ]
+    },
+    "Round 5803": {
+      "decision_summary": "Close the gate reds of layer C0 that had an owner in no lane.",
+      "changes_bullets": [
+        "docs(facts): Name the held memory by the file that keeps it.",
+        "fix(session-core): Gate the promises of a publish with its session.",
+        "fix(capi-pico): Build no transfer clock in a core without its doors.",
+        "fix(test-legs): Count a test whose result line another write tore.",
+        "test(capi-core): Expect no Hello of a node that names no role.",
+        "refactor(face-send): Hold the note of a gate's answer once.",
+        "test(ci): Run the workspace reader's selftest in Layer C0.",
+        "fix(oracle-provenance): Name the roots that are wz's own.",
+        "fix(citations): Lower the basename ratchet to 1001.",
+        "test(abi-register): Cite the fixture's sources under real roots.",
+        "docs(family): Name each derived file as its crate holds it.",
+        "docs(citations): Anchor the zenoh paths cited by line or bare."
+      ],
+      "verification_bullets": [
+        "16 static gates; named tests and clippy of each touched crate; size 0, 0, 0 and the release -112"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "layers C0, C0s and Z are run on main after the landing"
+      ]
+    },
+    "Round 5804": {
+      "decision_summary": "Read a schema's descriptor from its own bytes and build the C doors' rare paths once.",
+      "changes_bullets": [
+        "refactor(capi): Make a transfer node's run-once calls one body each.",
+        "refactor(app-schema): Read a description's members by one shape.",
+        "refactor(app-schema): Build a transfer node's rare paths for size.",
+        "refactor(app-schema): Read a compiled schema from its own bytes."
+      ],
+      "verification_bullets": [
+        "228 named tests of three crates; clippy of two crates on this tip; 16 static gates; the release -25,881 since 5ee7520d59 and no path's count grown"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the transfer endpoint and its protocol are read down to 35,000 bytes next"
+      ]
+    },
+    "Round 5805": {
+      "decision_summary": "Judge the role of a Hello that a scout window ignored.",
+      "changes_bullets": [
+        "fix(session-core): Judge the role of a Hello a scout window ignored."
+      ],
+      "verification_bullets": [
+        "the named tests of the branch; clippy; static gates (the item first returned for a machine's toolchain, not for its content)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
