@@ -1271,6 +1271,8 @@ static-key-ids = ["wz-session-core/static-key-ids"]
 # Neither zenoh-c nor zenoh-pico has a door of its own for transport counters: a C program reads
 # them through that leg.
 transport-stats = [
+    # With `admin-space`, the registry its metrics leg is written from.
+    "wz-admin?/adminspace-stats",
     "wz-session-core/transport-stats",
     "wz-session-mcu/transport-stats",
     "wz-router-core?/transport-stats",
