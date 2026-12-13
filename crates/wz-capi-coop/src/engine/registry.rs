@@ -1347,9 +1347,9 @@ pub(super) struct HistoryCursor {
     after: Option<u64>,
 }
 
-/// The place of the session's own gets that the session answers itself, from its own queryables or
-/// its own tokens, which no face owns: a get's leg to it outlives every link.
-#[cfg(any(feature = "local-queryable", feature = "liveliness-to-self"))]
+/// The face a history reads the session's own tokens at ([`next_history_or_own_token`]): no id the
+/// face table gives.
+#[cfg(feature = "liveliness-to-self")]
 pub(super) const LOCAL_FACE: FaceId = u64::MAX;
 
 /// The leg a liveliness subscriber is told a peer's token through
