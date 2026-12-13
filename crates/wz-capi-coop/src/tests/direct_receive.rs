@@ -732,7 +732,7 @@ fn each_lent_record_looks_its_face_up_once() {
 /// session free. The CONTROL is that one frame carried the three (the Pushes' run is drained within
 /// it before the Request). Turned red by an arm that hands a Push's sample after a later record
 /// of its frame, or that holds the session across a callback.
-#[cfg(all(feature = "queryable", feature = "std"))]
+#[cfg(all(feature = "push", feature = "queryable", feature = "std"))]
 #[test]
 fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
     use wz_capi_port::QueryableSink;
