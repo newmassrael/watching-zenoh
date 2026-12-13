@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Run the router group tests in the simulated world, so a member subscriber reaches the client through the group walk and the router push.
+'''
+changes = '''
+- test(capi-coop): Step a node's group tests in the simulated world.
+- docs(capi-coop): A node's NIC rules read its faces' link subjects.
+- test(capi-coop): A node's rule narrowed to a NIC governs over it alone.
+- fix(capi-coop): Build the router's group peaks only for their test.
+- fix(router-core): Tell a client that asked of the group's subscribers.
+- test(router-core): A group's subscriber reaches a client that asked.
+- test(capi-coop): Read the router's group keys before the client's.
+- feat(capi-coop): A node tells its router its group's members.
+- test(capi-coop): A node tells its router its group's subscribers.
+- test(capi-core): Run the router node's group link test in its leg.
+- fix(capi-core): Tell a node's forwarder the link its group is on.
+- test(capi-core): Publish through the forwarder's own entry point.
+'''
+verification = '''
+- router_group 5 passed in the group form; clippy -D warnings; deterministic test layer gate passes; each fix observed red when removed (group walk, router push); size 0/0/0
+'''
+carry = '''
+- none
+'''
