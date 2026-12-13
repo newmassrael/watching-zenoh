@@ -2240,7 +2240,7 @@ fn replies_heard(router: &super::sim::StandIn) -> Vec<u32> {
 /// it written, whether the query's callback makes it or a program that kept the query does; one
 /// keyed under a key that intersects the query's leaves. The CONTROL is the reply under the query's
 /// own key. Turned red by a reply staged with its key not judged against its query's, in its
-/// callback or by its keep (`QueryResponder::admit`).
+/// callback or by its keep (`stage_answer`).
 #[test]
 fn a_reply_keyed_outside_its_query_is_refused_in_its_callback_and_by_its_keep() {
     each_seed(|seed| {
