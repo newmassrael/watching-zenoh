@@ -4794,13 +4794,15 @@ pub(crate) fn config_keys_the_demo_drops() -> Vec<&'static str> {
     // `--router-hat` (its admin host is `adminspace-router-linkstate`, not the
     // bare `router-hat-router`), `--storage-host`
     // (`adminspace-config-hotreload`) and the single-session client
-    // (`adminspace-core`). A build with none of them has nowhere to serve the
-    // value from.
+    // (`adminspace-core`). The cooperative engine's sessions and storage host
+    // (`engine-coop`) host it in their own configuration, whatever of those is
+    // built. A build with none of them has nowhere to serve the value from.
     if !cfg!(any(
         feature = "routing-peer",
         feature = "adminspace-router-linkstate",
         feature = "adminspace-config-hotreload",
-        feature = "adminspace-core"
+        feature = "adminspace-core",
+        feature = "engine-coop"
     )) {
         out.push("metadata");
     }
@@ -5535,8 +5537,13 @@ mod stock_config_tests {
         let tokio_host = expand(
             &["--config", "z.json5", "--storage-host", "tcp/127.0.0.1:0"],
             r#"{ mode: "peer", plugins_loading: { enabled: true } }"#,
-        )
-        .expect("a valid file");
+        );
+        if !wz::runtime_tokio::zenoh_config::config_key_in_build(KEY) {
+            let refused = tokio_host.expect_err("a key whose reader the build lacks is refused");
+            assert!(refused.contains(KEY), "{refused}");
+            return;
+        }
+        let tokio_host = tokio_host.expect("a valid file");
         assert_eq!(pairs(&tokio_host), Vec::<String>::new());
         if !loads {
             return;
@@ -6666,6 +6673,14 @@ mod stock_config_tests {
             // storage manager. A file cannot select it (`mode` never maps to
             // it), so the row types it, and the role-parity sweep below skips
             // this row by MEASURING that the file supplies a different role.
+            // The build whose one storage host is the cooperative engine's types that engine too.
+            "plugins" if !cfg!(feature = "adminspace-config-hotreload") => &[
+                "--config",
+                "z.json5",
+                "--coop-engine",
+                "--storage-host",
+                "tcp/127.0.0.1:0",
+            ],
             "plugins" => &["--config", "z.json5", "--storage-host", "tcp/127.0.0.1:0"],
             // `plugins_loading/enabled` and `search_dirs` are the node's that loads the plugins
             // of a library, the `--coop-engine` storage host's.
@@ -8470,6 +8485,10 @@ mod stock_config_tests {
             return;
         }
         let one_shot = expand(&["--config", "z.json5"], file).expect("a valid file");
+        if config_keys_the_demo_drops().contains(&KEY) {
+            assert_eq!(one_shot.effect(KEY), Some(KeyEffect::NoSinkInThisBuild));
+            return;
+        }
         assert!(
             one_shot.added.iter().any(|a| a == "--connect")
                 && !one_shot.added.iter().any(|a| a == "--client-node"),
