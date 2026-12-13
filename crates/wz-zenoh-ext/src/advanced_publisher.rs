@@ -128,6 +128,8 @@ struct Asked {
     miss_config: Option<MissDetectionConfig>,
     liveliness: bool,
     history: Option<CacheConfig>,
+    #[cfg(feature = "link-history-gate")]
+    link_history: Option<Duration>,
 }
 
 impl Asked {
@@ -164,8 +166,29 @@ impl Asked {
             .map(MissDetectionConfig::host_config)
             .unwrap_or_default();
         options.publisher_detection_metadata = meta.map(|meta| meta.as_str().to_owned());
+        #[cfg(feature = "link-history-gate")]
+        {
+            options.link_history = self.link_history.map(link_wait_ms).transpose()?;
+        }
         Ok(options)
     }
+}
+
+/// The milliseconds a new link waits for the cache, as the engine counts them: refused for a wait
+/// under one millisecond, which would gate nothing, and for one past what the engine counts.
+#[cfg(feature = "link-history-gate")]
+fn link_wait_ms(wait: Duration) -> ZResult<core::num::NonZeroU32> {
+    u32::try_from(wait.as_millis())
+        .ok()
+        .and_then(core::num::NonZeroU32::new)
+        .ok_or_else(|| {
+            zerror!(
+                "a link gate's wait of {:?} is not 1 to {} milliseconds",
+                wait,
+                u32::MAX
+            )
+            .into()
+        })
 }
 
 /// The builder of AdvancedPublisher, allowing to configure it.
@@ -272,6 +295,20 @@ impl<'a, 'b, 'c> AdvancedPublisherBuilder<'a, 'b, 'c> {
     #[zenoh_macros::unstable]
     pub fn publisher_detection(mut self) -> Self {
         self.asked.liveliness = true;
+        self
+    }
+
+    /// Gate each link that comes up after the declaration on this publisher's cache.
+    ///
+    /// A link that comes up takes none of the publisher's puts until the cache has answered a
+    /// query that came over it, or `wait` has passed since it came up. The links that stand at
+    /// the declaration are not gated. wz's own: upstream gates no link. Asks the
+    /// [`cache`](crate::AdvancedPublisherBuilder::cache) and a session whose engine keeps such a
+    /// gate, and a `wait` of 1 to `u32::MAX` milliseconds; the declaration is refused otherwise.
+    #[zenoh_macros::unstable]
+    #[cfg(feature = "link-history-gate")]
+    pub fn link_history(mut self, wait: Duration) -> Self {
+        self.asked.link_history = Some(wait);
         self
     }
 
@@ -657,6 +694,20 @@ fn declaration_error(key_expr: &KeyExpr<'_>, error: AdvancedPublisherError) -> z
             "Cannot create AdvancedPublisher {}: the session's engine refused its {}",
             key_expr,
             entity,
+        )
+        .into(),
+        #[cfg(feature = "link-history-gate")]
+        AdvancedPublisherError::LinkGateWithoutCache => zerror!(
+            "Cannot create AdvancedPublisher {}: a link gate opens on the cache's answer, and no \
+             cache was asked",
+            key_expr,
+        )
+        .into(),
+        #[cfg(feature = "link-history-gate")]
+        AdvancedPublisherError::LinkGate(refusal) => zerror!(
+            "Cannot create AdvancedPublisher {}: the session's engine refused its link gate: {}",
+            key_expr,
+            refusal,
         )
         .into(),
         error => zerror!("Cannot create AdvancedPublisher {}: {:?}", key_expr, error).into(),
