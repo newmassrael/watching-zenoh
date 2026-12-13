@@ -433,8 +433,8 @@ red.)
   `verdict` (inlined into each `read_*` and `finish`) and every chain switch (`enter`, in
   `show` and `show_query`) ran over a runtime carrier. A body's chain ends as its message's does,
   since only a network message, each named, carries one, and every body's space is named; a
-  declaration's chain likewise ends admissible whatever its kind, so `declaration_verdict` walks
-  it only to find an offender. `show` and `show_query` hand the entry, as the rule reads it, to
+  declaration's chain likewise ends admissible whatever its kind, and is judged in the read's one
+  walk against the space its site names. `show` and `show_query` hand the entry, as the rule reads it, to
   one out-of-line body (`note`: the chain switch, the Put's marker and the judgement) instead of
   each inlining it. Bodies it shrinks, by the explain of `8e0b3c7fac`: `ext_admit` 4,234 B,
   of them `show` 772, `show_query` 365, and its lines in `read_declare` 487, `read_control`

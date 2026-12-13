@@ -2795,34 +2795,13 @@ fn read_declare<'f>(
     cursor: &mut SceCursor<'f>,
     declare: &mut wz_codecs::declare::DeclareView<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its own chain judged in the read's one walk and its declaration's screened
-    // there, as an Interest is: the lent record held both chains at the node's capacity, filled for
-    // every Declare, and walked both a second time to be judged.
-    use crate::ext_admit::{ChainAdmission, DeclarationKind as K};
-    use wz_codecs::declare::DeclareViewVariant as B;
-    let header = cursor
-        .peek_u8()
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    let mut hook = ChainAdmission::declare(rules, header);
+    // Read as its view, its own chain and its declaration's judged in the read's one walk, as an
+    // Interest's is.
+    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
+    let mut hook = ChainAdmission::new(rules, C::Network(N::Declare));
     wz_codecs::declare::DeclareView::decode_with(cursor, declare, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    let (kind, chain) = match &declare.body {
-        B::CodecZenohDeclKexpr(d) => (K::KeyExpr, d.extensions.as_option()),
-        B::CodecZenohUndeclKexpr(d) => (K::UndeclKeyExpr, d.extensions.as_option()),
-        B::CodecZenohDeclSubscriber(d) => (K::Subscriber, d.extensions.as_option()),
-        B::CodecZenohUndeclSubscriber(d) => (K::UndeclSubscriber, d.extensions.as_option()),
-        B::CodecZenohDeclQueryable(d) => (K::Queryable, d.extensions.as_option()),
-        B::CodecZenohUndeclQueryable(d) => (K::UndeclQueryable, d.extensions.as_option()),
-        B::CodecZenohDeclToken(d) => (K::Token, d.extensions.as_option()),
-        B::CodecZenohUndeclToken(d) => (K::UndeclToken, d.extensions.as_option()),
-        B::CodecZenohDeclFinal(d) | B::Default { body: d, .. } => {
-            (K::Final, d.extensions.as_option())
-        }
-    };
-    admit_lent(hook.declaration_verdict(
-        kind,
-        chain.map(|chain| crate::ext_view::walked(Some(chain))),
-    ))
+    admit_lent(hook.verdict())
 }
 
 #[cfg(all(
