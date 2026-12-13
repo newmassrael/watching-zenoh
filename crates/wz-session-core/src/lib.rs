@@ -1509,6 +1509,15 @@ pub mod owned_row;
 // it. Unconditional, no_std and no_alloc.
 pub mod due_word;
 
+// The word a link's promises of room are counted in, owned by the row that holds the link and lent
+// to it, so a permit outlives the link it was promised on. no_alloc.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "room-promises",
+    target_has_atomic = "ptr"
+))]
+pub mod promise_word;
+
 // The read half of a face's row: when the face is next due, and the marks a walk of many rows
 // reads, each a word written by its fact's one holder and read with no lock. Unconditional,
 // no_std and no_alloc.
@@ -2000,6 +2009,11 @@ pub mod column_log;
 // counted. Undocumented on this line for the reason above.
 #[cfg(feature = "alloc")]
 pub mod sorted_chunks;
+
+// An ordered map and set in one sorted `Vec`, for the small tables of the library's crates.
+// Undocumented on this line for the reason above.
+#[cfg(feature = "alloc")]
+pub mod sorted_vec;
 
 // Open-debt item 924, step 5 — the arithmetic a holder's memory report shares.
 // Undocumented on this line for the reason the module above gives.

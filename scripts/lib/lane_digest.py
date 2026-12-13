@@ -3798,23 +3798,33 @@ def _interpreter(word: str, shell: str) -> bool:
 _ARRAY_WORDS = re.compile(r'\$\{(\w+)\[@\]\+"\$\{\1\[@\]\}"\}|"\$\{(\w+)\[@\]\}"')
 
 
-def _array_variants(line: str, shell: str) -> list[str]:
-    """`line` once for each list of words an array it expands may hold (`_ARRAY_WORDS`), where every
-    binding of the array in `shell` is a list of literal words and none adds to it (`+=`, an
-    element assigned): the computed word is each list it can be. `line` alone where one is not."""
-    m = _ARRAY_WORDS.search(line)
-    if m is None:
-        return [line]
-    name = m.group(1) or m.group(2)
+@functools.lru_cache(maxsize=None)
+def _array_lists(shell: str, name: str) -> tuple[str, ...] | None:
+    """The lists of words the array `name` of a shell text may hold, each joined as a command takes
+    it, where every binding of it is a list of literal words and none adds to it (`+=`, an element
+    assigned); None where one is not. Read once for a text: finding an array's bindings reads the
+    whole text, and the runner's has hundreds of lines that expand one, read for each script."""
     body = executed(shell)
     bound = _bindings(body, name)
     added = re.search(rf"(?<![\w$]){re.escape(name)}(?:\[[^\]\n]*\])?\+=|(?<![\w$]){re.escape(name)}\[[^\]\n]*\]=",
                       body)
     if added or not bound or any(b is None or any("$" in w or "`" in w for w in b) for b in bound):
+        return None
+    return tuple(dict.fromkeys(" ".join(words) for words in bound if words is not None))
+
+
+def _array_variants(line: str, shell: str) -> list[str]:
+    """`line` once for each list of words an array it expands may hold (`_ARRAY_WORDS`,
+    `_array_lists`): the computed word is each list it can be. `line` alone where one is not read."""
+    m = _ARRAY_WORDS.search(line)
+    if m is None:
+        return [line]
+    lists = _array_lists(shell, m.group(1) or m.group(2))
+    if lists is None:
         return [line]
     out: list[str] = []
-    for words in bound:
-        out += _array_variants(line[:m.start()] + " ".join(words) + line[m.end():], shell)
+    for words in lists:
+        out += _array_variants(line[:m.start()] + words + line[m.end():], shell)
     return list(dict.fromkeys(out))
 
 
@@ -10308,6 +10318,15 @@ def selftest() -> int:
                        ('a=("$x")\npython3 scripts/lib/reader.py "${a[@]}"\n', None)):
         got_modes = call_modes(site, where, opts)
         expect(f"the modes of {site.strip()!r}", got_modes == want, got_modes)
+    # Red if each line that expands an array, or each script asked of the text, reads the array's
+    # bindings again: each reading is one of the whole text.
+    expanding = "a=(--audit)\n" + 'python3 scripts/lib/reader.py "${a[@]}"\n' * 3 + 'echo "${a[@]}"\n'
+    misses = _array_lists.cache_info().misses
+    got_modes = [call_modes(expanding, p, opts) for p in (where, "scripts/lib/other.py")]
+    expect("an array of a text is read once, whatever lines expand it and whatever script is asked",
+           got_modes == [frozenset({frozenset({"audit"})}), None]
+           and _array_lists.cache_info().misses == misses + 1,
+           (got_modes, _array_lists.cache_info().misses - misses))
     expect("a script whose options cannot be read runs in every mode", call_modes("python3 x.py --audit\n", "x.py", None) is None)
     # Red if an interpreter a variable holds is not read off its bindings in the whole file: a
     # function of a library that runs a script through it would read every mode of the script.

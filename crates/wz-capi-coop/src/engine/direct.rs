@@ -5034,6 +5034,12 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// ends no wait.
     #[cfg(any(feature = "listen", feature = "group"))]
     due_word: RowWord,
+    /// The word the room the row's links promise is counted in, lent to each link as it is placed
+    /// (`Session::place_link_session`, `wz_session_core::promise_word`): the row owns it, as the
+    /// table outlives each link it holds, so a permit a publish holds across the faces it asks,
+    /// with no face's place held, gives its room back here after the link it was promised on went.
+    #[cfg(wz_runtime_room_promises)]
+    promises: wz_session_core::promise_word::PromiseWord,
     /// The gate every send of the face's link resolves the link through (`FaceGate`): in the face,
     /// which stays where it lies for the engine's life. Declared last, so it is dropped after
     /// every part of the face whose drop may resolve a handle on it (the slot's, the send
@@ -5638,6 +5644,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).told_owed).write(AtomicBool::new(false));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).legs));
+            #[cfg(wz_runtime_room_promises)]
+            addr_of_mut!((*at).promises).write(wz_session_core::promise_word::PromiseWord::new());
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 addr_of_mut!((*at).due_word).write(RowWord(
@@ -5709,6 +5717,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let due_ms = wz_session_core::due_word::wait_due_ms(&self.due_word.0);
         epoch_us.saturating_add(due_ms.saturating_mul(1000))
+    }
+
+    /// Read the row's link's word where it is to be read anew, before a wait is bounded by it
+    /// (`Self::word_due_us`), so the wait is for what the link's timers hold and no pass is spent
+    /// only reading them.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn hold_word(&self) {
+        if wz_session_core::due_word::wait_due_ms(&self.due_word.0)
+            == wz_session_core::due_word::DUE_READ_ANEW
+        {
+            self.read_word();
+        }
+    }
+
+    /// The link's due read through the face's pump and held in its word (`LinkPump::due_ms`, the
+    /// one read every wait of a link makes). A slot another read holds is left to it: its step
+    /// holds the due as it ends. A group's row holds its group's due, which its step reads.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    fn read_word(&self) {
+        #[cfg(feature = "group")]
+        if self.read.marks.kind() == RowKind::Group {
+            return;
+        }
+        let Some(mut held) = self.try_slot() else {
+            return;
+        };
+        let read = &mut held.0;
+        if records_of(read).is_none() {
+            return;
+        }
+        // SAFETY: as `pump_of`'s: the records are held exactly while the pump is written in its
+        // place, and the slot, held until this call ends, lends it to this read alone.
+        let pump = unsafe { read.rx_mut().column.link_mut() };
+        let _ = pump.due_ms(pump.now_ms());
     }
 
     /// Let go of the link's receive half with the face owned whole, and leave the group whose
@@ -8186,6 +8230,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .store(core::ptr::from_ref(pool).cast_mut(), Ordering::Release);
     }
 
+    /// The rows of the session's groups a thread of the read team may hold, each as that thread
+    /// takes it, its first turn owed.
+    // Read by the host's group's tests alone (`tests::host_group`), built where they are.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "std",
+        feature = "group-host",
+        target_os = "linux"
+    ))]
+    pub(crate) fn groups_to_own(&self) -> Vec<super::owners::Owned> {
+        self.direct
+            .group_rows()
+            .filter_map(|(at, row)| {
+                let held = row.try_slot()?;
+                let on = self.group_entry(row, &held.0)?;
+                Some(super::owners::Owned {
+                    at,
+                    on,
+                    room: false,
+                    owed: true,
+                })
+            })
+            .collect()
+    }
+
     /// Where the engine lies: what the session names itself by to the pool.
     #[cfg(wz_owners)]
     fn pooled_at(&self) -> usize {
@@ -8340,9 +8410,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A face whose slot was held elsewhere is looked at again soon.
         let mut pending = false;
-        // A group whose step read to its bound may hold more: its owner waits for nothing.
-        #[cfg(feature = "group")]
-        let mut unread = false;
         let due = &self.due;
         let mut now_us = due.clock.now_us();
         let mut stepped = false;
@@ -8357,7 +8424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             };
             let marks = &face.read.marks;
-            let came = owned.fresh || came_in.contains(&base.wrapping_add(owned.at));
+            let came = owned.owed || came_in.contains(&base.wrapping_add(owned.at));
             #[cfg(feature = "group")]
             if marks.kind() == RowKind::Group {
                 if !(came || now_us >= self.row_due_us(face)) {
@@ -8370,7 +8437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !self.owners.owns(owned.at, member, run) {
                     continue;
                 }
-                owned.fresh = false;
+                owned.owed = false;
                 if stepped {
                     now_us = due.clock.now_us();
                 }
@@ -8387,14 +8454,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.owners.owns(owned.at, member, run) {
                     if self.group_entry(face, &held.0) != Some(owned.on) {
                         gone.lend(owned.at);
-                    } else if held
-                        .0
-                        .rx()
-                        .column
-                        .group()
-                        .is_some_and(super::group::GroupPump::read_to_bound)
-                    {
-                        unread = true;
+                    } else {
+                        // A group whose step read to its bound may hold more, and its receive half
+                        // a datagram it took off the socket already, which no wait finds.
+                        owned.owed = held
+                            .0
+                            .rx()
+                            .column
+                            .group()
+                            .is_some_and(super::group::GroupPump::read_to_bound);
                     }
                 }
                 drop(held);
@@ -8427,7 +8495,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !self.owners.owns(owned.at, member, run) {
                 continue;
             }
-            owned.fresh = false;
+            owned.owed = false;
             // A turn before this one may have run for long in a callback.
             if stepped {
                 now_us = due.clock.now_us();
@@ -8478,8 +8546,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let wait_ms = self.owned_wait_ms(&mine.faces, pending);
-        #[cfg(feature = "group")]
-        let wait_ms = if unread { 0 } else { wait_ms };
         #[cfg(test)]
         {
             self.takes.owner_waits.fetch_add(1, Ordering::Release);
@@ -8504,9 +8570,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && self.ownable(face)
     }
 
-    /// How long an owner's next wait may be for the faces `mine`: none where one is new or holds
-    /// input already taken from its stack, a millisecond where a face's slot was held elsewhere,
-    /// else until the earliest of its faces' dues, at most the session's idle bound.
+    /// How long an owner's next wait may be for the faces `mine`: none where one is owed a turn or
+    /// holds input already taken from its stack, a millisecond where a face's slot was held
+    /// elsewhere, else until the earliest of its faces' dues, at most the session's idle bound.
     #[cfg(wz_owners)]
     fn owned_wait_ms(&self, mine: &[super::owners::Owned], pending: bool) -> u32 {
         let due = &self.due;
@@ -8516,7 +8582,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(face) = self.direct.get(owned.at) else {
                 continue;
             };
-            if owned.fresh || face.site.facts().read().holds_input {
+            if owned.owed || face.site.facts().read().holds_input {
                 return 0;
             }
             until_us = until_us.min(self.row_due_us(face));
@@ -10650,6 +10716,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if lent.holds(face.at()) {
                 continue;
             }
+            face.hold_word();
             due_us = due_us
                 .min(face.read.due.earliest_us())
                 .min(face.word_due_us(self.epoch_us));
@@ -11430,6 +11497,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     fn walk_dues(&self) -> u64 {
+        // Before the bound is set to never: a word held there lowers it.
+        for face in self.direct.walked() {
+            face.hold_word();
+        }
         self.timers.0.walk(|| {
             self.direct.walked().fold(NEVER, |due_us, face| {
                 due_us
@@ -12970,6 +13041,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }),
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 due: None,
+                // SAFETY: the row lies where it was made for the engine's life
+                // (`DirectFace::init_at`), longer than any link it holds and than any permit of
+                // their promises, each held within a call on the engine; the word is made with the
+                // row and not made again while the row lives.
+                #[cfg(wz_runtime_room_promises)]
+                promises: Some(unsafe {
+                    wz_session_core::promise_word::PromiseLend::new(&face.promises)
+                }),
                 // Every send of the link's session resolves it through the face's gate, which the
                 // drop of the last link retired.
                 gate: &face.gate.0,
