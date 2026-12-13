@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Carry the kept group puts in the release library.
+'''
+changes = '''
+- docs(size): State what the kept group puts cost the release's DLL.
+- build(capi-pico): Carry the kept group puts in the release.
+'''
+verification = '''
+- a group put is 2946 instructions for 3585, zenoh-pico 2563; package selftest; static gates; ship +1300 flash, 0 RAM
+'''
+carry = '''
+- still 1.15 times zenoh-pico; clippy and crate tests of the turned-on profile were not run
+'''
