@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Close the group face key form: no member names a key on a group by the shared dictionary, and a test in its own leg holds it.
+'''
+changes = '''
+- test(capi-coop): Run the node's group key-id test in its own leg.
+- docs(logic-census): Place the node's group key-id test file.
+- test(capi-coop): Keep the node's group leg in the form without ids.
+- test(capi-coop): Give a node's group key-id test a module of its own.
+- docs(router): Settle that a node's group face keeps no key form.
+- test(capi-coop): A node reads a group put of a member under shared.
+'''
+verification = '''
+- key_ids test 1 passed and red when the group put goes out by dictionary id; router_group 5 passed; clippy two forms; deterministic test layer gate and test_sets --check pass; test and docs only
+'''
+carry = '''
+- none
+'''
