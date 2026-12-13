@@ -538,6 +538,14 @@ const KNOWN_DIVERGENCES: &[(u8, usize)] = &[
     (0x20, 4),
     (0x20, 9),
     (0x20, 32),
+    // T_MID_INIT whose two role bits are `0b11`, which name no role: pico reads them as a role
+    // none of its three values is (`vendor/zenoh-pico/src/protocol/codec/transport.c` @
+    // `return 1 << (b & 0x03);`) and accepts the message, and wz refuses it as zenoh's decoder
+    // does (`commons/zenoh-codec/src/transport/init.rs` @ `_ => return Err(DidntRead),`). The
+    // corpus's one Init of those bits with no cookie and no chain, at the lengths that hold its
+    // zid.
+    (0x01, 9),
+    (0x01, 32),
 ];
 
 /// ANTI-VACUITY, and it comes first because every other assertion in this file
