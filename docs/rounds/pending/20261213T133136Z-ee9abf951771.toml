@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Refuse an Init and a JOIN whose role bits name no role, through one door that reads those bits.
+'''
+changes = '''
+- fix(session-core): Judge a message's role bits for every reader.
+- test(session-core): Refuse an Init whose role bits name no role.
+- docs(wire-spec): Say a build that reads no JOIN ends the link on one.
+- fix(wz-session-core): Refuse a JOIN whose role bits name no role.
+- test(wz-session-core): Send a JOIN of no role to an open link.
+'''
+verification = '''
+- two reds seen before the fix; 26, 19 and 85 named tests; clippy in three forms; size-verdict nostd +32, pdef +96, api +96, RAM 0, the least of four shapes measured, kept as a correctness fix; 14 static gates
+'''
+carry = '''
+- whether a Hello with the same bits is refused upstream is not read yet
+'''
