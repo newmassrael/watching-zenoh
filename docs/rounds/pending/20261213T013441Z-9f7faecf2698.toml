@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Cite the mesh node's tick decisions in the logic census, so S10 names the lines that decide.
+'''
+changes = '''
+- docs(logic-census): Cite the mesh node's tick decisions in S10.
+- test(ap-demo): Judge the mesh's ticks apart from the host.
+- docs(logic-census): Place the cooperative mesh node in S10.
+- test(ap-demo): Read the mesh test's lines after its wait ends.
+- feat(ap-demo): Run the mesh node on the cooperative engine.
+- test(ap-demo): Ask the mesh modes of the cooperative engine.
+'''
+verification = '''
+- logic_census_coverage_gate 0; code same as item 1996
+'''
+carry = '''
+- none
+'''
