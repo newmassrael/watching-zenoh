@@ -21,12 +21,14 @@
   * A text with an empty chunk (the empty text, a leading or trailing `/`,
     `//`) relates to nothing, and on a build whose key buffer is fixed
     (`bounded`) neither does one of more than `chunk_bound` chunks.
-  * Two texts that part before any `*` relate in nothing, unless a wildcard
-    opens where they part: every key of the one begins with bytes no key of the
+  * Two texts that part before any `*`, at a byte of `0` or above in both,
+    relate in nothing: every key of the one begins with bytes no key of the
     other begins with. A wildcard opens at a `*`, at a `$`, which spells
-    `$*`, and at a `/` with a `*` after it, as `a/**` covers `a`. This
-    is read first, as most pairs a session asks about part here, and no pair
-    is read past the byte it parts at for it.
+    `$*`, and at a `/` with a `*` after it, as `a/**` covers `a`, all
+    below `0`; a pair that parts below it, or where one text ends, is the
+    walk's or the programme's, whatever it holds there. This is read first, as
+    most pairs a session asks about part here, and no pair is read past the
+    byte it parts at for it.
   * Two texts without a `*` are literal keys: they relate when they are the
     same text, for every relation.
   * Any other pair is the programme's, its bits over b when b has at most 63
@@ -77,24 +79,8 @@
     <sce:while cond="at &lt; len(a) &amp;&amp; at &lt; len(b) &amp;&amp; a[at] === b[at] &amp;&amp; a[at] !== 42" max-iter="key_text=4294967295">
       <sce:assign target="at" expr="at + 1"/>
     </sce:while>
-    <sce:var name="parts" type="bool" init="at &lt; len(a) || at &lt; len(b)"/>
-    <sce:if cond="at &lt; len(a)">
-      <sce:if cond="a[at] === 42 || a[at] === 36">
-        <sce:assign target="parts" expr="false"/>
-      </sce:if>
-      <sce:if cond="a[at] === 47 &amp;&amp; at + 1 &lt; len(a) &amp;&amp; a[at + 1] === 42">
-        <sce:assign target="parts" expr="false"/>
-      </sce:if>
-    </sce:if>
-    <sce:if cond="at &lt; len(b)">
-      <sce:if cond="b[at] === 42 || b[at] === 36">
-        <sce:assign target="parts" expr="false"/>
-      </sce:if>
-      <sce:if cond="b[at] === 47 &amp;&amp; at + 1 &lt; len(b) &amp;&amp; b[at + 1] === 42">
-        <sce:assign target="parts" expr="false"/>
-      </sce:if>
-    </sce:if>
-    <sce:if cond="parts">
+    <!-- Not the end of both texts nor a `*` of both, so the two bytes differ. -->
+    <sce:if cond="at &lt; len(a) &amp;&amp; at &lt; len(b) &amp;&amp; a[at] &gt;= 48 &amp;&amp; b[at] &gt;= 48">
       <sce:return expr="false"/>
     </sce:if>
     <!-- Where no chunk bound applies, the walk from a judges both texts as it
