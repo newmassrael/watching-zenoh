@@ -268,9 +268,9 @@ mod app {
     /// it, up to the links the session may hold, grows the table past that room. The CONTROL is
     /// the open listening on the port, the room taken, and each stream accepted. Turned red by an
     /// open that does not tell the links the rows it takes (`count_rows` left out of
-    /// `lend_session`): its table takes room for the links' rows alone where the tables are lent
-    /// (`AppLinkTable::provision`), which the listener's row grows past, and none where they take
-    /// their memory on use, which the accepted links grow past.
+    /// `lend_session`) where the tables take their memory on use, which the accepted links grow
+    /// past, and where the tables are lent by one that lends the program's table no row for its
+    /// listener or for a link it may accept, whose row is then the heap's.
     #[test]
     fn the_open_takes_room_for_the_rows_of_its_links_and_ports_at_once() {
         each_seed(|seed| {
@@ -305,10 +305,16 @@ mod app {
                 1,
                 "CONTROL: seed {seed:#x}: the open listens on the port"
             );
-            assert!(
-                transport.with(|table| table.room()) > 0,
-                "CONTROL: seed {seed:#x}: the open took room for rows"
-            );
+            // Where the session lends the table the rows of its arena, none of them is the heap's.
+            let room = transport.with(|table| table.room());
+            if cfg!(wz_on_use) {
+                assert!(
+                    room > 0,
+                    "CONTROL: seed {seed:#x}: the open took room for rows"
+                );
+            } else {
+                assert_eq!(room, 0, "seed {seed:#x}: the open took rows of the heap");
+            }
             let listener = listener.lock().unwrap().expect("the open listened");
             for at in 0..most {
                 let remote = format!("tcp/198.51.100.9:{}", 40_000 + at);
@@ -318,8 +324,11 @@ mod app {
                 );
             }
             assert_eq!(
-                grew.load(Ordering::Relaxed),
-                0,
+                (
+                    grew.load(Ordering::Relaxed),
+                    transport.with(|table| table.room())
+                ),
+                (0, room),
                 "seed {seed:#x}: the table grew after the open first took its room, by its \
                  listener or one of {most} links accepted"
             );

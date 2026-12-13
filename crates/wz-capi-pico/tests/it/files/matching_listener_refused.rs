@@ -20,7 +20,7 @@
 //! ```text
 //! cargo test -p wz-capi-pico \
 //!     --features app-transport,time-base,session-step,config-drive,config-document,object-pool \
-//!     --test it files::matching_listener_refused::
+//!     --test wz_capi_pico_it files::matching_listener_refused::
 //! ```
 #![cfg(all(
     feature = "peer",

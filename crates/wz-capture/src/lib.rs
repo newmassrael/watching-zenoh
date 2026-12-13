@@ -635,6 +635,10 @@ mod publisher_fields_capture_fixture;
 // that.
 #[cfg(test)]
 mod raweth_capture_fixture;
+// The check every tracked capture above is held to, and where it keeps what the encoders emit
+// for the bless command (`scripts/bless-captures.sh`): no test writes a tracked file.
+#[cfg(test)]
+mod golden;
 // What a record's time is and how finely it is kept: the stamp a record behind
 // a hole in a byte stream takes, and the nanosecond clock beside the
 // millisecond one.
@@ -15836,13 +15840,13 @@ mod datagram_tests {
     /// (296 tracked against 260 emitted — measured as exactly the `Fragment`
     /// packet record) while every default-feature lane, the pre-push capture
     /// gate included, stayed green. The sharper face of the same defect is
-    /// the REFRESHER: run in a lean build it would have silently shrunk the
-    /// shipped sample to whatever that build could name.
+    /// a bless of what a lean build emitted: it would have shrunk the shipped
+    /// sample to whatever that build could name.
     ///
     /// So the artifact draws from here and the censuses draw from below. The
     /// coupling that made the split worth keeping is untouched in both
     /// directions: a MID added to this list is demanded of all three framings
-    /// AND joins the tracked capture on the next refresh.
+    /// AND joins the tracked capture at the next bless.
     pub(crate) fn transport_vocabulary() -> Vec<(&'static str, Vec<u8>)> {
         use wz_session_core::wire_const as wc;
 

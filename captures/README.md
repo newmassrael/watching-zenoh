@@ -96,14 +96,18 @@ than standing down.
 Only when a census entry or the framing changes on purpose:
 
 ```sh
-cargo test -p wz-capture --lib refresh_the_tracked_raweth_capture -- --ignored
+cargo test -p wz-capture --lib the_tracked_raweth_capture_is_byte_identical_to_what_wz_emits
+bash scripts/bless-captures.sh
 cargo test -p wz-capture --lib raweth_capture
 ```
 
-The refresher is `#[ignore]`d so that no CI run can rewrite the artifact it is
-meant to be checking, and it asserts nothing — the second command is what
-believes it. Commit the rewritten `.pcap` in the same commit as the change that
-moved it.
+The byte-identity check of each capture here works the same way: where the file
+and what the encoders emit differ, it keeps the emitted bytes under
+`target/captures/` (below `WZ_ARTIFACT_ROOT` when that is set) and fails.
+`scripts/bless-captures.sh` is the one thing that writes a tracked capture: it
+takes each kept file whose name a capture here has, so no test run can rewrite
+the artifact it checks, and the last command is what believes the result.
+Commit the taken `.pcap` in the same commit as the change that moved it.
 
 ## `compressed-session-refused-body.pcap`
 
@@ -186,7 +190,8 @@ compression,dissect`) on every push, beside the raweth set.
 
 ```sh
 cargo test -p wz-capture --features compression,dissect --lib \
-  refresh_the_tracked_compressed_capture -- --ignored
+  the_tracked_compressed_capture_is_byte_identical_to_what_wz_emits
+bash scripts/bless-captures.sh
 cargo test -p wz-capture --features compression,dissect --lib compressed_capture
 ```
 
@@ -257,7 +262,8 @@ container is `wz_capture::pcap::write`. Three tests in
 
 ```sh
 cargo test -p wz-capture --features dissect --lib \
-  refresh_the_tracked_midsession_capture -- --ignored
+  the_tracked_midsession_capture_is_byte_identical_to_what_wz_emits
+bash scripts/bless-captures.sh
 cargo test -p wz-capture --features dissect --lib midsession_capture
 ```
 
@@ -365,7 +371,8 @@ on every push, beside the other sets.
 
 ```sh
 cargo test -p wz-capture --features dissect --lib \
-  refresh_the_tracked_discovery_capture -- --ignored
+  the_tracked_discovery_capture_is_byte_identical_to_what_wz_emits
+bash scripts/bless-captures.sh
 cargo test -p wz-capture --features dissect --lib discovery_capture
 ```
 
@@ -456,6 +463,7 @@ on every push, beside the other sets.
 
 ```sh
 cargo test -p wz-capture --features dissect --lib \
-  refresh_the_tracked_publisher_fields_capture -- --ignored
+  the_tracked_publisher_fields_capture_is_byte_identical_to_what_wz_emits
+bash scripts/bless-captures.sh
 cargo test -p wz-capture --features dissect --lib publisher_fields_capture
 ```
