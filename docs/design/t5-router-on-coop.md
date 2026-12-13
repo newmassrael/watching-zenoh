@@ -370,13 +370,13 @@ session's gossip and its routes are not answered (`successors` is empty); what a
 and routes answer is read by Z8's `adminspace` file on this engine and owed from there.
 
 A node's traffic policy is its router's, both flows (R8d's second landing). A rule that names
-`interfaces` is matched against the subject of the face's link, and the cooperative runtime states
-a link's subject by its kind alone, the interfaces its address sits on left undetermined
-(`crates/wz-runtime-coop/src/session_drive.rs`, `subject`), where the tokio engine resolves them
+`interfaces` is matched against the subject of the face's link (`CoopFace::with_link_subject`),
+which holds the NICs the link's stack names for its local address, read when the link is made
+(`link-interfaces`, `docs/design/coop-link-interfaces.md`), as the tokio engine resolves them
 as the link opens (`crates/wz-runtime-tokio/src/link_interfaces.rs`, `ip_link_subject`). So a
-router's rule conditioned on an interface matches no link on this engine until the runtime reads
-them. That repair is the runtime's and not this step's; the interface rows of Z8's `acl`,
-`interceptors` and `authentication` files on this arm depend on it.
+node's rule narrowed to the loopback NIC governs a face over loopback and one narrowed to another
+NIC does not (`tests::access_rules_host`,
+`a_nodes_rule_narrowed_to_the_loopback_nic_governs_a_face_over_loopback_alone`).
 
 **Tests**, in `api::session::coop_engine::tests`, which the legs
 `zenoh:api::session::coop_engine::` of `scripts/lib/nondefault_test_legs.toml` run by the module:

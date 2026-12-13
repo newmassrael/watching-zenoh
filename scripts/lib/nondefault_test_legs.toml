@@ -1342,6 +1342,12 @@
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 interceptors" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 listen" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 liveliness-get" = ""
+
+# The access rules narrowed by the NICs the host's stack names, over loopback
+# (`tests::access_rules_host::`): a node's, which its router holds (`router`), beside a peer's.
+"wz-capi-coop:tests::access_rules_host:::5eda4f99" = "wz-capi-coop|hook|tests::access_rules_host::|"
+"wz-capi-coop:tests::access_rules_host:::5eda4f99 interceptors" = ""
+"wz-capi-coop:tests::access_rules_host:::5eda4f99 router" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b node-clock" = ""
 
