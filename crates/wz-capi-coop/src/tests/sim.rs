@@ -1312,6 +1312,31 @@ pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     WORLD.with(World::net).addressed_to(at)
 }
 
+/// The causes the session tells of the departures of its faces, as a watcher of its rows reads
+/// them.
+#[cfg(all(
+    feature = "push",
+    feature = "connectivity",
+    any(all(wz_told_at_once, not(wz_in_place)), feature = "listen")
+))]
+pub(super) fn departure_causes(
+    engine: &EngineHold<IpEngine>,
+) -> Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> {
+    use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
+    let causes: Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> = Arc::default();
+    let into = causes.clone();
+    let sink = FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, row: &NumberedRow| {
+        if kind == FaceEventKind::Down {
+            into.lock().unwrap().push(row.row.cause);
+        }
+    }));
+    assert!(
+        wz_capi_port::SessionApi::watch_face_rows(&**engine, sink).is_ok(),
+        "an open session watches its faces' rows"
+    );
+    causes
+}
+
 /// Give the streams to `peer`, whose room is withheld (`Sim::withhold_room`), room for one write
 /// on this thread's world, where no borrow of the simulation reaches: inside what a test set beside
 /// a wait (`Sim::beside_withheld_room`). The write takes all its bytes and the room is withheld

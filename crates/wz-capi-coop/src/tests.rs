@@ -7335,7 +7335,7 @@ mod short_writes;
 mod udp_loss;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", not(wz_in_place)))]
 mod reader_room;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(all(feature = "push", feature = "threads"))]

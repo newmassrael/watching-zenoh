@@ -704,27 +704,6 @@ fn declare_silent(
         .map(|declared| declared.id)
 }
 
-/// The causes the session tells of the departures of its faces, as a watcher of its rows reads
-/// them.
-#[cfg(all(feature = "connectivity", any(wz_told_at_once, feature = "listen")))]
-pub(super) fn departure_causes(
-    engine: &EngineHold<IpEngine>,
-) -> Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> {
-    use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
-    let causes: Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> = Arc::default();
-    let into = causes.clone();
-    let sink = FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, row: &NumberedRow| {
-        if kind == FaceEventKind::Down {
-            into.lock().unwrap().push(row.row.cause);
-        }
-    }));
-    assert!(
-        wz_capi_port::SessionApi::watch_face_rows(&**engine, sink).is_ok(),
-        "an open session watches its faces' rows"
-    );
-    causes
-}
-
 /// What a callback's change of the declarations comes to where nothing is kept of what the one
 /// link was told: the session, dialling the stand-in at `STAND_IN_AT` as `zid`, has `change`
 /// made by a callback on the first sample whose put found no room, and the link is lost for it at
@@ -748,7 +727,7 @@ fn resynced<T: Send + 'static>(
         ..sim.config()
     });
     #[cfg(feature = "connectivity")]
-    let causes = departure_causes(&session);
+    let causes = super::sim::departure_causes(&session);
     let told_before = peer.seen(|seen| seen.subscribers.len());
     let refusals: Arc<Mutex<Vec<bool>>> = Arc::default();
     let made: Arc<Mutex<Option<T>>> = Arc::default();

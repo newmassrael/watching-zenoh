@@ -401,7 +401,9 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    Request, no record of what a peer was told, no retraction.
 2. The wait has a bound: `wait_before_close`, never past the lease (`blocking_wait_us`), the bound a
    put has in every build. A spent wait is an expiry, which the session's policy settles
-   (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted.
+   (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted. A
+   link so closed drains as every closed link does, within its keep-alive interval
+   (`docs/upstream-parity.md`, the row on a link's close).
 3. Nothing is lost without a word. A close is the link's departure, with its cause, which the
    program's link and connectivity events tell it; a message refused or dropped is answered to its
    sender and counted.

@@ -23,6 +23,12 @@ use crate::{CoopConfig, EngineHold};
 /// How long a message that may not be dropped waits for room, in microseconds: well inside the
 /// session's lease.
 const WAIT_US: u64 = 50_000;
+/// The most a closed link waits for its stream to take what it owes, its Close among it: the
+/// keep-alive interval of the lease the tests open with, in microseconds
+/// (`TxPipeline::close_wait_us`).
+fn drain_us() -> u64 {
+    super::client_config().lease_ms * 1_000 / 3
+}
 
 /// A client rested on its link to a stand-in, which has room still; a spent wait settled as
 /// `keeps` says.
@@ -124,8 +130,13 @@ fn a_peer_that_reads_nothing_holds_the_read_no_longer_than_a_blocking_sends_wait
             assert!(waited.get(), "CONTROL: an answer waited (seed {seed:#x})");
             assert!(spent >= WAIT_US, "CONTROL: the wait was spent: {spent} us");
             assert!(
-                spent <= WAIT_US * u64::from(2 * QUERIES + 1),
-                "each answer waits its own bound and no more: {spent} us"
+                spent
+                    <= if keeps {
+                        WAIT_US * u64::from(2 * QUERIES)
+                    } else {
+                        WAIT_US + drain_us()
+                    },
+                "each answer waits its own bound, and a link closed for one its drain: {spent} us"
             );
             if !keeps {
                 return;
@@ -263,8 +274,9 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
             "CONTROL: a callback answers"
         );
         assert!(
-            (WAIT_US..=2 * WAIT_US).contains(&spent),
-            "one wait of each session at most ends it: {spent} us (seed {seed:#x})"
+            (WAIT_US..=2 * WAIT_US + drain_us()).contains(&spent),
+            "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
+             {seed:#x})"
         );
     });
 }
