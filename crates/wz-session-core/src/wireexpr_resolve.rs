@@ -1428,7 +1428,12 @@ pub fn resolve_viewed_parts_held_planned<'k, 'f: 'k, P: Storage, O: Storage, T: 
     own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<HeldPlanned<'k>>, KeyexprPastBound> {
-    if parts.senders && parts.id != 0 && parts.suffix.is_none() {
+    // A build that keeps no plan finds none: its lookup is the one the general resolve makes.
+    if <P::PlanPresence as crate::session_tables::Presence>::KEPT
+        && parts.senders
+        && parts.id != 0
+        && parts.suffix.is_none()
+    {
         if let Some(found) = spaces.0.half.peer.declared_row(parts.id) {
             return Ok(Some(found));
         }
@@ -1494,7 +1499,12 @@ pub fn resolve_viewed_parts_planned<'f, 's, P: Storage, O: Storage, T: Storage>(
     own: Option<&OwnSpace<'_, T>>,
     out: &mut dyn KeyexprOut,
 ) -> Result<Option<KeyAtPlanned<'f, 's>>, KeyexprPastBound> {
-    if parts.senders && parts.id != 0 && parts.suffix.is_none() {
+    // A build that keeps no plan finds none: its lookup is the one the general resolve makes.
+    if <P::PlanPresence as crate::session_tables::Presence>::KEPT
+        && parts.senders
+        && parts.id != 0
+        && parts.suffix.is_none()
+    {
         if let Some((text, _, plan)) = spaces.0.half.peer.declared_row(parts.id) {
             out.clear();
             out.push_str(text).map_err(|_| KeyexprPastBound)?;

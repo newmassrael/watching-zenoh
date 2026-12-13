@@ -4814,8 +4814,9 @@ impl RowFacts {
 pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
     place: EntityPlace<'a, kind::Subscriber, Subscriber<F, P>, P>,
     facts: RowFacts,
-    /// The count of moves the delivery plans are read under ([`SessionTables::read_plan`]).
-    plan_epoch: &'a mut PlanCount<P>,
+    /// The count of moves the delivery plans are read under ([`SessionTables::read_plan`]),
+    /// where the build keeps plans: no byte where it keeps none.
+    plan_epoch: HeldPlanCount<'a, P>,
     epoch: &'a mut u64,
     declared: &'a mut u64,
     published: &'a mut F::Published<Subscriber<F, P>>,
@@ -4895,7 +4896,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             untold,
             callback: Latched::new(callback),
         });
-        move_plans::<P>(plan_epoch);
+        move_held_plans::<P>(plan_epoch);
         if kind == ListenerKind::Samples {
             *epoch = epoch.wrapping_add(1);
             if <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD {
@@ -5843,7 +5844,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(SubscriberPlace {
             place,
             facts,
-            plan_epoch: &mut self.plan_epoch,
+            plan_epoch: <P::PlanPresence as Presence>::get_mut(&mut self.plan_epoch)
+                .and_then(<P::PlanPresence as Presence>::record),
             epoch: &mut self.subscriber_epoch,
             declared: &mut self.declared_epoch,
             published: &mut self.published,
@@ -9198,6 +9200,19 @@ type PlanCount<P> = <<P as Storage>::PlanPresence as Presence>::Table<u32>;
 /// ([`SessionTables::turn_plans`]).
 fn move_plans<P: Storage>(count: &mut PlanCount<P>) {
     if let Some(count) = <P::PlanPresence as Presence>::get_mut(count) {
+        *count = count.saturating_add(1);
+    }
+}
+
+/// The count of [`PlanCount`] lent to a place a row is written at ([`SubscriberPlace`]): a
+/// reference where the policy `P` keeps plans, and none of any size where not, so a place of a
+/// build that keeps no plan holds no pointer to a count of no bytes.
+type HeldPlanCount<'a, P> = Option<<<P as Storage>::PlanPresence as Presence>::Record<&'a mut u32>>;
+
+/// [`move_plans`] of a count lent to a place ([`HeldPlanCount`]).
+fn move_held_plans<P: Storage>(count: HeldPlanCount<'_, P>) {
+    if let Some(count) = count {
+        let count = <P::PlanPresence as Presence>::take(count);
         *count = count.saturating_add(1);
     }
 }
