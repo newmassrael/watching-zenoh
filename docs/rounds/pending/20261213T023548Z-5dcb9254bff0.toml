@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+x
+'''
+changes = '''
+- refactor(wz-session-core): Lower the link's due to an earlier wake.
+- test(wz-session-core): Bring the due down to an earlier wake at once.
+- refactor(wz-session-core): Hold the application wake in the link's due.
+- test(wz-session-core): Hold the application wake in the link's due.
+'''
+verification = '''
+- size verdict nostd/pdef/api -480/-256/-272; x
+'''
+carry = '''
+- none
+'''
