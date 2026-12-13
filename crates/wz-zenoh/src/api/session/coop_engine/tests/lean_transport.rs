@@ -19,24 +19,23 @@
 // is upstream's.
 
 //! The lean transport a document turns on for a session's links on the cooperative engine
-//! (`transport/unicast/lowlatency`), as upstream's default build runs it.
+//! (`transport/unicast/lowlatency`), as upstream's default build runs it. The sessions meet in the
+//! simulated world (`crate::api::sim_world`).
 
 use zenoh_core::Wait;
 
-use super::{free_port, heard, put_until_heard};
-use crate::api::config::Config;
+use super::heard;
+use crate::api::sim_world::World;
 
-/// A peer that looks for nobody, listening on `listen` and dialling `connect`, whose links offer
-/// the lean transport and so no QoS.
-fn lean_peer(listen: &str, connect: &str) -> Config {
-    Config::from_json5(&format!(
+/// A peer listening on `listen` and dialling `connect`, each a list of the world's locators or
+/// empty, whose links offer the lean transport and so no QoS.
+fn lean_peer(listen: &str, connect: &str) -> String {
+    format!(
         r#"{{ mode: "peer",
               listen: {{ endpoints: [{listen}] }},
               connect: {{ endpoints: [{connect}] }},
-              scouting: {{ multicast: {{ enabled: false }} }},
               transport: {{ unicast: {{ lowlatency: true, qos: {{ enabled: false }} }} }} }}"#
-    ))
-    .expect("a configuration zenoh reads")
+    )
 }
 
 /// Two sessions whose documents ask for the lean transport open, and a put crosses the link
@@ -44,13 +43,10 @@ fn lean_peer(listen: &str, connect: &str) -> Config {
 /// transport, which refuses the document by the feature it lacks.
 #[test]
 fn a_put_crosses_a_link_of_the_lean_transport_each_way() {
-    let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let listener = crate::open(lean_peer(&endpoint, ""))
-        .wait()
-        .expect("the listener opens");
-    let dialler = crate::open(lean_peer("", &endpoint))
-        .wait()
-        .expect("the dialler opens");
+    let world = World::new();
+    let endpoint = format!("{:?}", World::locator(0));
+    let listener = world.opened(&lean_peer(&endpoint, ""), "the listener opens");
+    let dialler = world.opened(&lean_peer("", &endpoint), "the dialler opens");
     for (from, to, key) in [
         (&dialler, &listener, "lab/coop/lean/in"),
         (&listener, &dialler, "lab/coop/lean/out"),
@@ -61,9 +57,9 @@ fn a_put_crosses_a_link_of_the_lean_transport_each_way() {
             .callback(callback)
             .wait()
             .expect("declares");
-        assert_eq!(
-            put_until_heard(from, key, "lean", &received),
-            Some(format!("{key} Put lean"))
-        );
+        world.turns_to_rest();
+        from.put(key, "lean").wait().expect("puts");
+        world.turns_to_rest();
+        assert_eq!(received.try_recv(), Ok(format!("{key} Put lean")));
     }
 }

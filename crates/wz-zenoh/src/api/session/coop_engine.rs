@@ -1597,6 +1597,7 @@ mod tests {
     use crate::api::config::Config;
     use wz_host_test_support::free_port;
 
+    mod access_rules;
     mod auth;
     mod compression;
     // These meet in the simulated world, over the program's transport, on its time and turned by
@@ -1607,8 +1608,8 @@ mod tests {
         feature = "time-base"
     ))]
     mod gossip;
-    #[cfg(feature = "unstable")]
     #[cfg(all(
+        feature = "unstable",
         feature = "internal",
         feature = "app-transport",
         feature = "program-driver",
@@ -1616,6 +1617,11 @@ mod tests {
     ))]
     mod handshake;
     mod interceptors;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod lean_transport;
     #[cfg(all(
         feature = "unstable",
@@ -1635,11 +1641,27 @@ mod tests {
         feature = "time-base"
     ))]
     mod multilink;
-    #[cfg(feature = "unstable")]
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod node_admin;
-    #[cfg(feature = "unstable")]
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod regions;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod router_rules;
+    mod router_rules_host;
 
     /// The NICs the host names for its loopback address, as its stack answers a socket bound
     /// there: what a link over loopback keeps from its making.

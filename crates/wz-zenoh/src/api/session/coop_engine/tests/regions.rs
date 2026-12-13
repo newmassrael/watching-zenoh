@@ -18,45 +18,12 @@
 // on the cooperative engine, over the cases of upstream's file.
 
 //! Nodes a gateway places by their region's name, on the cooperative engine: each learns the others
-//! of its own region from the gateway's gossip and dials them, and none of another region.
-
-use std::time::{Duration, Instant};
+//! of its own region from the gateway's gossip and dials them, and none of another region. The nodes
+//! meet in the simulated world (`crate::api::sim_world`).
 
 use zenoh_core::Wait;
 
-use crate::api::config::Config;
-
-/// The session a node opens on the address `connect` states, stating `node` beside it. The open is
-/// made on a thread of its own, so one that never returns is named by this test and not by the
-/// bound of its whole run.
-fn opened(named: &str, node: &str, connect: Option<&crate::Session>) -> crate::Session {
-    let at = connect.map(reached_at).unwrap_or_default();
-    let config = Config::from_json5(&format!(
-        r#"{{ listen: {{ endpoints: ["tcp/127.0.0.1:0"] }}, connect: {{ endpoints: [{at}] }},
-              scouting: {{ multicast: {{ enabled: false }} }}, {node} }}"#
-    ))
-    .expect("a configuration zenoh reads");
-    let (opened, opening) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = opened.send(crate::open(config).wait());
-    });
-    opening
-        .recv_timeout(Duration::from_secs(30))
-        .unwrap_or_else(|_| panic!("the open of {named} does not end"))
-        .unwrap_or_else(|refused| panic!("{named} does not open: {refused}"))
-}
-
-/// Where `session` listens, as a configuration names it.
-fn reached_at(session: &crate::Session) -> String {
-    let at = session
-        .info()
-        .locators()
-        .wait()
-        .into_iter()
-        .next()
-        .expect("where it listens");
-    format!("{:?}", at.to_string())
-}
+use crate::api::sim_world::{Node, World};
 
 /// The zids of the nodes `session` holds a transport to, in order.
 fn reached_by(session: &crate::Session) -> Vec<String> {
@@ -78,9 +45,9 @@ fn zids_of<const N: usize>(sessions: [&crate::Session; N]) -> Vec<String> {
 }
 
 /// The peers of two regions under one router and of one under another each hold a transport to
-/// their router and to the peer of their region, and to no other node. Turned red by an open that
-/// waits for a link a gateway's regions never give it, a peer that does not announce the region its
-/// document names, or a gossip that names a node to a region it is not of.
+/// their router and to the peer of their region, and to no other node. Turned red by a peer that
+/// does not announce the region its document names, or a gossip that names a node to a region it is
+/// not of.
 #[test]
 fn the_peers_of_a_region_reach_each_other_and_none_of_another() {
     let south = |names: &[&str]| {
@@ -94,17 +61,31 @@ fn the_peers_of_a_region_reach_each_other_and_none_of_another() {
         )
     };
     let peer = |region: &str| format!(r#"mode: "peer", region_name: "{region}""#);
-    let one = opened("the first router", &south(&["region1", "region2"]), None);
-    let two = opened("the second router", &south(&["region3"]), Some(&one));
+    let world = World::new();
+    // Each node listens on a locator of its own, the `n`th of the world.
+    let opened = |named: &str, node: &str, n: u16, dials: Option<u16>| -> Node {
+        let dials = dials.map(|n| format!("{:?}", World::locator(n)));
+        world.opened(
+            &format!(
+                r#"{{ listen: {{ endpoints: [{:?}] }}, connect: {{ endpoints: [{}] }}, {node} }}"#,
+                World::locator(n),
+                dials.unwrap_or_default()
+            ),
+            named,
+        )
+    };
+    let one = opened("the first router", &south(&["region1", "region2"]), 0, None);
+    let two = opened("the second router", &south(&["region3"]), 1, Some(0));
     let peers = [
-        ("region1", &one),
-        ("region1", &one),
-        ("region2", &one),
-        ("region2", &one),
-        ("region3", &two),
-        ("region3", &two),
+        ("region1", 0, 2),
+        ("region1", 0, 3),
+        ("region2", 0, 4),
+        ("region2", 0, 5),
+        ("region3", 1, 6),
+        ("region3", 1, 7),
     ]
-    .map(|(region, router)| opened(region, &peer(region), Some(router)));
+    .map(|(region, router, n)| opened(region, &peer(region), n, Some(router)));
+    world.turns_to_rest();
     let [a, b, c, d, e, f] = &peers;
     for (peer, reaches) in [
         (a, zids_of([&one, b])),
@@ -114,10 +95,6 @@ fn the_peers_of_a_region_reach_each_other_and_none_of_another() {
         (e, zids_of([&two, f])),
         (f, zids_of([&two, e])),
     ] {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while reached_by(peer) != reaches && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
         assert_eq!(reached_by(peer), reaches);
     }
 }

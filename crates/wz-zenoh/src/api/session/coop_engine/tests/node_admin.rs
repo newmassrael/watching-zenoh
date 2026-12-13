@@ -19,36 +19,31 @@
 
 //! What a router's admin space says on the cooperative engine: the entities the node's own session
 //! declared, as it says those of its clients, and the transports and links it holds, told to a
-//! subscriber as each comes up.
-
-use std::time::Duration;
+//! subscriber as each comes up. The sessions meet in the simulated world
+//! (`crate::api::sim_world`).
 
 use zenoh_core::Wait;
 
-use super::{free_port, heard, next_heard};
-use crate::api::config::Config;
+use super::heard;
+use crate::api::sim_world::{Node, World};
 
-/// A router listening on `listen` and dialling `connect`, whose admin space may be read and whose
+/// A router listening on `listen` and dialling `connect`, each a list of locators or empty, whose admin space may be read and whose
 /// links carry priorities.
-fn router(listen: &str, connect: &str) -> crate::Session {
-    let config = Config::from_json5(&format!(
+fn router(world: &std::sync::Arc<World>, listen: &str, connect: &str) -> Node {
+    let config = format!(
         r#"{{ mode: "router",
               listen: {{ endpoints: [{listen}] }}, connect: {{ endpoints: [{connect}] }},
               adminspace: {{ enabled: true, permissions: {{ read: true, write: false }} }},
-              transport: {{ unicast: {{ qos: {{ enabled: true }} }} }},
-              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-    ))
-    .expect("a configuration zenoh reads");
-    crate::open(config).wait().expect("the router opens")
+              transport: {{ unicast: {{ qos: {{ enabled: true }} }} }} }}"#
+    );
+    world.opened(&config, "the router opens")
 }
 
-/// The keys `session`'s get of `selector` is answered on.
-fn answered_on(session: &crate::Session, selector: String) -> Vec<String> {
-    session
-        .get(selector)
-        .wait()
-        .expect("asks")
-        .iter()
+/// The keys `session`'s get of `selector` is answered on, once the world rests.
+fn answered_on(world: &World, session: &crate::Session, selector: String) -> Vec<String> {
+    let replies = session.get(selector).wait().expect("asks");
+    world.turns_to_rest();
+    std::iter::from_fn(|| replies.try_recv().ok().flatten())
         .filter_map(|reply| reply.into_result().ok())
         .map(|sample| sample.key_expr().to_string())
         .collect()
@@ -60,9 +55,10 @@ fn answered_on(session: &crate::Session, selector: String) -> Vec<String> {
 /// (`Session::ask_in_router`), or keeps them once undeclared.
 #[test]
 fn a_router_lists_its_sessions_publisher_and_querier_while_they_are_declared() {
-    let router = router("", "");
+    let world = World::new();
+    let router = router(&world, "", "");
     let zid = router.zid();
-    let listed = |kind: &str| answered_on(&router, format!("@/{zid}/router/{kind}/**"));
+    let listed = |kind: &str| answered_on(&world, &router, format!("@/{zid}/router/{kind}/**"));
     let keyed = |kind: &str| vec![format!("@/{zid}/router/{kind}/some/key")];
     let _subscriber = router
         .declare_subscriber("some/key")
@@ -89,11 +85,12 @@ fn a_router_lists_its_sessions_publisher_and_querier_while_they_are_declared() {
 /// what the link was opened with.
 #[test]
 fn a_router_tells_its_subscriber_of_the_transport_and_the_link_a_dial_made() {
-    let port = free_port();
-    let listener = router(&format!(r#""tcp/127.0.0.1:{port}""#), "");
+    let world = World::new();
+    let at = World::locator(0);
+    let listener = router(&world, &format!("{at:?}"), "");
     let zid = listener.zid();
     let under = format!("@/{zid}/session/transport/unicast");
-    assert!(answered_on(&listener, format!("{under}/**")).is_empty());
+    assert!(answered_on(&world, &listener, format!("{under}/**")).is_empty());
     let (callback, transports) = heard();
     let _transports = listener
         .declare_subscriber(format!("{under}/*"))
@@ -106,15 +103,16 @@ fn a_router_tells_its_subscriber_of_the_transport_and_the_link_a_dial_made() {
         .callback(callback)
         .wait()
         .expect("declares");
-    let dialler = router("", &format!(r#""tcp/127.0.0.1:{port}?rel=1;prio=1-7""#));
+    let dialler = router(&world, "", &format!(r#""{at}?rel=1;prio=1-7""#));
     let peer = dialler.zid();
+    world.turns_to_rest();
 
-    let transport = next_heard(&transports).expect("the transport is told");
+    let transport = transports.try_recv().expect("the transport is told");
     assert!(
         transport.starts_with(&format!("{under}/{peer} Put ")),
         "{transport}"
     );
-    let link = next_heard(&links).expect("the link is told");
+    let link = links.try_recv().expect("the link is told");
     assert!(link.starts_with(&format!("{under}/{peer}/link/")), "{link}");
     let row = link.splitn(3, ' ').nth(2).expect("the link's row");
     let row: serde_json::Value = serde_json::from_str(row).expect("the row is JSON");
@@ -124,6 +122,6 @@ fn a_router_tells_its_subscriber_of_the_transport_and_the_link_a_dial_made() {
     assert_eq!(row["is_streamed"], true, "{row}");
     assert!(row["interfaces"].is_array(), "{row}");
     for told in [&transports, &links] {
-        assert_eq!(told.recv_timeout(Duration::from_millis(500)).ok(), None);
+        assert_eq!(told.try_recv().ok(), None, "told once");
     }
 }
