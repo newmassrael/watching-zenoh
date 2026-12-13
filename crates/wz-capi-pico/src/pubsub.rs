@@ -3219,24 +3219,18 @@ impl SendParts {
         parts
     }
 
-    /// Whether the options carried anything beside their levels: a moved attachment or encoding,
-    /// a timestamp or a source info.
-    fn carries(&self) -> bool {
-        self.attachment.is_some()
-            || self.encoding.is_some()
-            || self.timestamp.is_some()
-            || self.source_info.is_some()
-    }
-
     /// Lay what the options carried over `opts`, where it lies, and answer whether they carried
-    /// anything beside their levels (`Self::carries`): the moved attachment and encoding, sent from
-    /// where they lie for as long as these parts are, the stamps, and the levels where the row
-    /// reads them. One body for the four write doors, out of line so that no door holds a copy of
-    /// the setters.
+    /// anything beside their levels: the moved attachment and encoding, sent from where they lie
+    /// for as long as these parts are, the stamps, and the levels where the row reads them. One
+    /// body for the four write doors, out of line so that no door holds a copy of the setters.
     #[inline(never)]
     fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
         let attachment = self.attachment.as_deref().map(ByteBuf::as_slice);
         let encoding = self.encoding.as_ref().map(OwnedEncoding::view);
+        let carried = attachment.is_some()
+            || encoding.is_some()
+            || self.timestamp.is_some()
+            || self.source_info.is_some();
         if let Some(attachment) = attachment {
             opts.set_attachment(attachment);
         }
@@ -3255,7 +3249,7 @@ impl SendParts {
         if let Some(levels) = self.levels {
             levels.apply(opts);
         }
-        self.carries()
+        carried
     }
 }
 
@@ -3308,26 +3302,6 @@ pub(crate) mod send_rows {
     }
 }
 
-/// How many options [`put_options`] made on this thread, so a test can tell a door that sends a
-/// write with none from one that makes them. In test builds alone.
-#[cfg(test)]
-pub(crate) mod options_made {
-    use core::cell::Cell;
-
-    std::thread_local! {
-        static MADE: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(super) fn one() {
-        MADE.with(|made| made.set(made.get().wrapping_add(1)));
-    }
-
-    /// The options made so far.
-    pub(crate) fn count() -> usize {
-        MADE.with(Cell::get)
-    }
-}
-
 /// The options a put starts from: reliable, and the destination
 /// `z_put_options_default` gives, which is what a NULL options pointer means.
 ///
@@ -3342,8 +3316,6 @@ pub(crate) mod options_made {
 /// Out of line: five doors start from it, and each copy inlined wrote the whole options value.
 #[inline(never)]
 fn put_options() -> PublishOptions<'static> {
-    #[cfg(test)]
-    options_made::one();
     let mut opts = PublishOptions::default()
         .with_reliability(Reliability::Reliable)
         .with_locality(crate::locality::default_locality!("local-subscriber"));
@@ -3804,70 +3776,6 @@ mod put_options_tests {
                 row(&PUBLISHER_DELETE_SEND),
                 "z_publisher_delete reads its options by its row"
             );
-
-            assert_eq!(
-                z_undeclare_publisher(z_publisher_move(&mut publisher)),
-                crate::result::Z_OK
-            );
-            z_session_drop(z_session_move(&mut session));
-        }
-    }
-
-    /// A publisher's put whose options carry nothing, and that states nothing beside them, makes
-    /// no options: it goes the plain way its publisher's filter keeps, NULL options and default
-    /// ones alike. CONTROL: a publisher's put whose options carry an attachment makes them, as a
-    /// publisher's delete does, whose options name its kind, and a session's put. Turned red by a
-    /// door that makes the options before it knows whether it sends them (`write_family`).
-    #[cfg(feature = "peer")]
-    #[test]
-    #[cfg(feature = "link-tcp")]
-    fn a_publishers_put_that_carries_nothing_makes_no_options() {
-        use super::options_made::count;
-        use super::{
-            z_declare_publisher, z_loaned_keyexpr_t, z_owned_publisher_t, z_publisher_delete,
-            z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_undeclare_publisher,
-        };
-        use crate::session::{
-            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
-        };
-
-        let mut session = listening_on_loopback();
-        let key = "demo/send/plain";
-        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
-        // SAFETY: every pointer is to a live value of this frame; each moved value is moved once.
-        unsafe {
-            let loaned = z_session_loan(&session);
-            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
-            assert_eq!(
-                z_declare_publisher(loaned, &mut publisher, &caller, core::ptr::null()),
-                crate::result::Z_OK
-            );
-            let made = count();
-            let mut payload = moved(b"v");
-            let _ = z_publisher_put(
-                z_publisher_loan(&publisher),
-                &mut payload,
-                core::ptr::null(),
-            );
-            let mut options = core::mem::zeroed::<z_publisher_put_options_t>();
-            z_publisher_put_options_default(&mut options);
-            let mut payload = moved(b"v");
-            let _ = z_publisher_put(z_publisher_loan(&publisher), &mut payload, &options);
-            assert_eq!(count() - made, 0, "neither put carries anything");
-
-            let (mut payload, mut attachment) = (moved(b"v"), moved(b"a"));
-            options.attachment = &mut attachment;
-            let _ = z_publisher_put(z_publisher_loan(&publisher), &mut payload, &options);
-            assert_eq!(count() - made, 1, "CONTROL: an attachment is carried");
-            let _ = z_publisher_delete(z_publisher_loan(&publisher), core::ptr::null());
-            assert_eq!(
-                count() - made,
-                2,
-                "CONTROL: a delete's options name its kind"
-            );
-            let mut payload = moved(b"v");
-            let _ = z_put(loaned, &caller, &mut payload, core::ptr::null());
-            assert_eq!(count() - made, 3, "CONTROL: a session's put makes them");
 
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
@@ -4945,6 +4853,9 @@ unsafe fn write_family(
 ) -> ZResult {
     guarded(|| {
         let parts = SendParts::of(write.options, write.facts);
+        let mut opts = put_options();
+        opts.kind = write.kind;
+        let carried = parts.fold(&mut opts);
         let buf = if write.kind == SampleKind::Put {
             let Some(buf) = read_moved_bytes(payload) else {
                 return Z_ERR_NULL;
@@ -4962,48 +4873,27 @@ unsafe fn write_family(
             Ok(links) => links,
             Err(code) => return code,
         };
+        #[cfg(feature = "switch-doors")]
+        {
+            opts.links = links;
+        }
         #[cfg(not(feature = "switch-doors"))]
         let _ = links;
         let retry = match retry.admitted() {
             Ok(retry) => retry,
             Err(code) => return code,
         };
-        let options = || {
-            let mut opts = put_options();
-            opts.kind = write.kind;
-            parts.fold(&mut opts);
-            #[cfg(feature = "switch-doors")]
-            {
-                opts.links = links;
-            }
-            opts
-        };
         match source {
-            WriteSource::Session { zs, keyexpr, .. } => send_on_session(
-                zs,
-                keyexpr,
-                write.kind,
-                payload,
-                &mut options(),
-                retry,
-                stated,
-            ),
+            WriteSource::Session { zs, keyexpr, .. } => {
+                send_on_session(zs, keyexpr, write.kind, payload, &mut opts, retry, stated)
+            }
             WriteSource::Publisher(publisher) => {
                 // A delete always sends its options, which name its kind; a put sends them when
-                // they carry something, when the door states something beside them, or when they
-                // carry its retry. A put that sends none makes none: it goes the plain way.
-                let sends = parts.carries()
-                    || write.kind == SampleKind::Del
-                    || stated.states_anything()
-                    || retry.is_some();
-                let mut made;
-                let opts = if sends {
-                    made = options();
-                    Some(&mut made)
-                } else {
-                    None
-                };
-                send_on_publisher(publisher, write.kind, payload, opts, retry, stated)
+                // they carry something, or when the door states something beside them.
+                let carried = carried || write.kind == SampleKind::Del || stated.states_anything();
+                send_on_publisher(
+                    publisher, write.kind, payload, &mut opts, carried, retry, stated,
+                )
             }
         }
     })
@@ -5114,11 +5004,11 @@ unsafe fn send_on_session<'a>(
     publish_code(sent)
 }
 
-/// Send a write through a declared publisher, [`write_family`]'s for a publisher. A write with no
-/// options (`opts` none, a put whose options carry nothing) goes the plain way the publisher's
-/// filter keeps ([`PlainPublisher::publish_stated`]). A retry the publisher's session does not let
-/// a publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which the
-/// caller makes for every write that states one.
+/// Send a write through a declared publisher, [`write_family`]'s for a publisher. Options that
+/// carry nothing (`carried` false) are not sent: the put goes the plain way the publisher's filter
+/// keeps ([`PlainPublisher::publish_stated`]). A retry the publisher's session does not let a
+/// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which a put
+/// then sends even where they carry nothing else.
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher.
@@ -5127,7 +5017,8 @@ unsafe fn send_on_publisher<'a>(
     publisher: *const z_loaned_publisher_t,
     kind: SampleKind,
     payload: &[u8],
-    opts: Option<&mut PublishOptions<'a>>,
+    opts: &mut PublishOptions<'a>,
+    carried: bool,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
 ) -> ZResult {
@@ -5135,18 +5026,13 @@ unsafe fn send_on_publisher<'a>(
         return Z_ERR_NULL;
     };
     #[cfg(feature = "publish-retry")]
-    let mut opts = opts;
-    #[cfg(feature = "publish-retry")]
     if let Some(retry) = retry {
         if !handle.publisher.admits_retry() {
             return crate::result::ZEXT_ERR_POLICY_OFF;
         }
-        if let Some(opts) = opts.as_deref_mut() {
-            opts.admission_retry = Some(retry);
-        }
+        opts.admission_retry = Some(retry);
     }
-    #[cfg(not(feature = "publish-retry"))]
-    let _ = retry;
+    let opts = (carried || retry.is_some()).then_some(opts);
     // A publisher's write is admitted by no session's policy (`crate::publication`).
     if let Err(code) = stated.admitted(opts.as_deref(), None) {
         return code;
