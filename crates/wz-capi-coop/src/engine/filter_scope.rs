@@ -27,6 +27,14 @@ use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_tables::Plane;
+#[cfg(any(
+    feature = "push",
+    feature = "publish-target",
+    feature = "get-to-peer",
+    feature = "group",
+    feature = "publish-fallback",
+    wz_reach_asks_peer
+))]
 use wz_session_core::session_zid::SessionZid;
 
 #[cfg(feature = "link-history-gate")]

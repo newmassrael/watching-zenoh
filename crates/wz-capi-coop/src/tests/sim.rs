@@ -1334,17 +1334,7 @@ pub(super) fn room_for_one_write(peer: SocketAddr) {
 /// Give back the room [`Sim::withhold_room`] withheld from the streams to `peer` on this thread's
 /// world, where no borrow of the simulation reaches: inside what a test set beside a wait
 /// (`Sim::beside_withheld_room`), as a peer that starts reading again while a sender waits.
-#[cfg(any(
-    all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "std",
-        feature = "threads",
-        wz_send_lock
-    ),
-    feature = "push"
-))]
+#[cfg(feature = "push")]
 pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
@@ -3375,20 +3365,7 @@ impl Sim {
 
     /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
     /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
-    #[cfg(all(
-        any(
-            feature = "push",
-            all(
-                feature = "listen",
-                feature = "query",
-                feature = "queryable",
-                feature = "threads",
-                feature = "std",
-                wz_send_lock
-            )
-        ),
-        feature = "listen"
-    ))]
+    #[cfg(all(feature = "push", feature = "listen"))]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
         self.net.state().dialled_from(host, to)
     }
@@ -3989,7 +3966,8 @@ impl HandedSession {
             feature = "listen",
             feature = "query",
             feature = "queryable",
-            feature = "threads"
+            feature = "threads",
+            any(feature = "push", feature = "liveliness", feature = "shared-key-ids")
         )
     ))]
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {

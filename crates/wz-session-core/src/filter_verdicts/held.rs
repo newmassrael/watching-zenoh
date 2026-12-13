@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The put each write filter's plan prepared where one lock of the session's is held by every
+//! send ([`HeldPuts`]): kept and read under that lock as plain values, beside a mark of the
+//! places that keep one, which a hold of the session's lock alone clears.
+//! [`PreparedPuts`](super::PreparedPuts) keeps the same puts for a session whose sends share no
+//! lock, word by word, each read checked against the writes beside it.
+
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+use core::ptr::{addr_of_mut, NonNull};
+
+use super::prepared::{PreparedGroupPut, PreparedPut};
+use super::*;
+use crate::handed::FaceSlots;
+use crate::lent_push::PutHead;
+use crate::publish_options::PlainPutParams;
+
+/// Where a kept put goes: to the faces its take reached, written from the head, or to the
+/// session's groups, its key named by a declaration.
+#[derive(Clone, Copy)]
+enum Goes<const WORDS: usize> {
+    Faces(PutHead, FaceSlots<WORDS>),
+    Groups(crate::wire_id::ExprId),
+}
+
+/// One row's put, as the take that kept it read it.
+#[derive(Clone, Copy)]
+struct Kept<const WORDS: usize> {
+    filter: WriteFilterHandle,
+    /// The text of the row's key, where the session's key arena keeps it.
+    key: NonNull<str>,
+    params: PlainPutParams,
+    goes: Goes<WORDS>,
+}
+
+/// The put each write filter's plan prepared, a slot a row, every one kept and read under the one
+/// lock the session's sends share, `WORDS` the words of a set of the session's faces. A hold of
+/// the session's lock that moves what a plan stands on forgets every one without that lock
+/// ([`Self::forget_all`]): a read sees the mark, which is cleared, and a read that saw it before
+/// is of a put sent as one taken before the hold was.
+///
+/// A slot is written the first time a put is kept in it, not with the puts: a session's open makes
+/// the marks alone.
+pub struct HeldPuts<const WORDS: usize> {
+    /// The places whose slot keeps a put.
+    kept: Places,
+    slots: [UnsafeCell<MaybeUninit<Kept<WORDS>>>; FILTER_ROWS],
+}
+
+// SAFETY: a slot is written and read under one lock alone (`Self::keep`, `Self::read`), so no two
+// threads reach it at once, and it is read only once its place is marked, after it was written.
+// The text a slot names is read by a caller for whom it stands, as a `&str`, which is `Sync`.
+unsafe impl<const WORDS: usize> Sync for HeldPuts<WORDS> {}
+// SAFETY: a slot names its text by where it lies and owns nothing of it.
+unsafe impl<const WORDS: usize> Send for HeldPuts<WORDS> {}
+
+impl<const WORDS: usize> Default for HeldPuts<WORDS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const WORDS: usize> HeldPuts<WORDS> {
+    /// No put kept.
+    pub const fn new() -> Self {
+        Self {
+            kept: Places::new(),
+            slots: [const { UnsafeCell::new(MaybeUninit::uninit()) }; FILTER_ROWS],
+        }
+    }
+
+    /// Make the puts at `at`, none kept, and no slot written.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and nothing reads the puts there
+    /// while they are made.
+    pub unsafe fn init_at(at: NonNull<Self>) {
+        // SAFETY: the caller's contract; the slots are left as they lie, which their type allows.
+        unsafe { addr_of_mut!((*at.as_ptr()).kept).write(Places::new()) };
+    }
+
+    /// Keep `put` at its row's place.
+    ///
+    /// # Safety
+    /// As for [`Self::keep`].
+    unsafe fn put(&self, put: Kept<WORDS>) {
+        let at = put.filter.place();
+        if let Some(slot) = self.slots.get(at) {
+            // SAFETY: the caller holds the lock every slot is reached under.
+            unsafe { slot.get().write(MaybeUninit::new(put)) };
+            self.kept.set(at, true, Ordering::Relaxed);
+        }
+    }
+
+    /// Keep the put of write filter `filter`'s plan: on `key`, the text of the filter's key in
+    /// the session's key arena, written from `head` and sent from `params`, as the take that found
+    /// the plan standing reached the faces `reached`, which it goes to.
+    ///
+    /// # Safety
+    /// The caller holds the lock the session's sends share, which every other keep and read of
+    /// these puts is made under, and the session's lock, which [`Self::forget_all`] is.
+    pub unsafe fn keep(
+        &self,
+        filter: WriteFilterHandle,
+        key: &str,
+        head: PutHead,
+        params: PlainPutParams,
+        reached: &FaceSlots<WORDS>,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe {
+            self.put(Kept {
+                filter,
+                key: NonNull::from(key),
+                params,
+                goes: Goes::Faces(head, *reached),
+            });
+        }
+    }
+
+    /// Keep the put of write filter `filter` on a session whose puts go to its groups alone: on
+    /// `key`, the text of the filter's key in the session's key arena, named for the groups by the
+    /// declaration `mapping_id` (`0` for the literal key) and sent from `params`, as a take found
+    /// it sent to every group.
+    ///
+    /// # Safety
+    /// As for [`Self::keep`].
+    pub unsafe fn keep_group(
+        &self,
+        filter: WriteFilterHandle,
+        key: &str,
+        mapping_id: crate::wire_id::ExprId,
+        params: PlainPutParams,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe {
+            self.put(Kept {
+                filter,
+                key: NonNull::from(key),
+                params,
+                goes: Goes::Groups(mapping_id),
+            });
+        }
+    }
+
+    /// Forget every put kept: what a plan stands on, a row's way or its node, or a verdict moved.
+    /// Under the session's lock, before it is let go of, and not under the sends' lock.
+    pub fn forget_all(&self) {
+        self.kept.clear();
+    }
+
+    /// The put kept for the row `filter` names, as it lies.
+    ///
+    /// # Safety
+    /// The caller holds the lock the session's sends share.
+    #[inline(always)]
+    unsafe fn kept(&self, filter: WriteFilterHandle) -> Option<&Kept<WORDS>> {
+        let at = filter.place();
+        if !self.kept.contains(at, Ordering::Relaxed) {
+            return None;
+        }
+        // SAFETY: the place is marked, so its slot was written, under the lock the caller holds.
+        let kept = unsafe { (*self.slots.get(at)?.get()).assume_init_ref() };
+        (kept.filter == filter).then_some(kept)
+    }
+
+    /// The put kept for the row `filter` names: `None` where none is kept for that row, or one was
+    /// forgotten since.
+    ///
+    /// # Safety
+    /// The caller holds the lock the session's sends share, and the row `filter` names stands for
+    /// `'k`: the text its put was kept on lies in the session's key arena, unmoved while the row
+    /// stands. A put of the row's own entity holds this, as the entity's owner, the one that lets
+    /// the row go, cannot while its put runs.
+    #[inline(always)]
+    pub unsafe fn read<'k>(&self, filter: WriteFilterHandle) -> Option<PreparedPut<'k, WORDS>> {
+        // SAFETY: the caller's contract.
+        let kept = unsafe { self.kept(filter) }?;
+        let Goes::Faces(head, reached) = kept.goes else {
+            return None;
+        };
+        // SAFETY: the caller's contract: the text stands for `'k`.
+        let key: &'k str = unsafe { kept.key.as_ref() };
+        PreparedPut::of(key, head, kept.params, reached)
+    }
+
+    /// The put of the groups kept for the row `filter` names ([`Self::keep_group`]): `None` where
+    /// none is kept for that row, the one kept is a put of the faces, or one was forgotten since.
+    ///
+    /// # Safety
+    /// As for [`Self::read`].
+    #[inline(always)]
+    pub unsafe fn read_group<'k>(&self, filter: WriteFilterHandle) -> Option<PreparedGroupPut<'k>> {
+        // SAFETY: the caller's contract.
+        let kept = unsafe { self.kept(filter) }?;
+        let Goes::Groups(mapping_id) = kept.goes else {
+            return None;
+        };
+        // SAFETY: the caller's contract: the text stands for `'k`.
+        let key: &'k str = unsafe { kept.key.as_ref() };
+        Some(PreparedGroupPut::of(key, mapping_id, kept.params))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::qos::Priority;
+    use crate::sample::QosLevel;
+    use core::num::NonZeroU32;
+
+    const WORDS: usize = 2;
+
+    /// The handle of the row at the first place, taken at `generation`.
+    fn handle(generation: u32) -> WriteFilterHandle {
+        WriteFilterHandle::from_bits(
+            NonZeroU32::new(generation.wrapping_shl(16) | 1).expect("an index of one"),
+        )
+        .expect("a handle's word")
+    }
+
+    fn params(qos: Option<QosLevel>) -> PlainPutParams {
+        PlainPutParams {
+            destination: Locality::Remote,
+            qos,
+            reliable: true,
+            express: false,
+            priority: Priority::Data,
+        }
+    }
+
+    fn head(id: crate::wire_id::ExprId) -> PutHead {
+        PutHead::new(id, QosLevel::DEFAULT).expect("a head of a declared key")
+    }
+
+    /// The faces a take read at the mark `as_of` reached: the places `at`.
+    fn reached(as_of: u64, at: &[usize]) -> FaceSlots<WORDS> {
+        let mut set = FaceSlots::none(as_of);
+        for place in at {
+            set.insert(*place);
+        }
+        set
+    }
+
+    /// A kept put is read back through its row's handle as the take kept it, its key named by the
+    /// head's declaration; a handle of the slot's other generation reads none, nor does any after
+    /// every put was forgotten, until a take keeps one again. Turned red by a read that does not
+    /// compare the row's handle (`HeldPuts::kept`) or a forget that leaves a mark.
+    #[test]
+    fn a_held_put_is_read_through_its_own_handle_until_forgotten() {
+        let puts = HeldPuts::<WORDS>::new();
+        let row = handle(3);
+        let key = "demo/held";
+        // SAFETY: one thread keeps and reads, and `key` outlives every read.
+        let read = |filter| unsafe { puts.read(filter) };
+        // SAFETY: as above.
+        let keep = |id, qos, at: &[usize]| unsafe {
+            puts.keep(row, key, head(id), params(qos), &reached(5, at));
+        };
+        assert!(read(row).is_none(), "nothing kept yet");
+
+        keep(7, None, &[0, 64 + 3]);
+        let put = read(row).expect("the put kept");
+        assert_eq!(put.key().text(), key);
+        assert!(put.head().names(put.key().wire()), "named by the head");
+        assert_eq!((put.head(), put.params()), (head(7), params(None)));
+        assert!(*put.reached() == reached(5, &[0, 64 + 3]));
+        assert!(
+            read(handle(4)).is_none(),
+            "a later row at the same place reads none"
+        );
+
+        puts.forget_all();
+        assert!(read(row).is_none(), "forgotten");
+        keep(9, Some(QosLevel::DEFAULT), &[1]);
+        let again = read(row).expect("CONTROL: kept again");
+        assert_eq!(again.head(), head(9));
+        assert!(*again.reached() == reached(5, &[1]), "the later take's");
+    }
+
+    /// A put of the groups is none of the faces and the other way round, and either is forgotten
+    /// with every other. Turned red by a read of either form that does not tell the forms apart.
+    #[test]
+    fn a_held_group_put_is_read_as_the_groups_alone_until_forgotten() {
+        let puts = HeldPuts::<WORDS>::new();
+        let row = handle(2);
+        let key = "demo/group/held";
+        // SAFETY: one thread keeps and reads, and `key` outlives every read.
+        let faces = |filter| unsafe { puts.read(filter) };
+        // SAFETY: as above.
+        let groups = |filter| unsafe { puts.read_group(filter) };
+        // SAFETY: as above.
+        unsafe { puts.keep_group(row, key, 9, params(None)) };
+        let put = groups(row).expect("the put of the groups kept");
+        assert_eq!(
+            (put.key(), put.mapping_id(), put.params()),
+            (key, 9, params(None))
+        );
+        assert!(faces(row).is_none(), "no put of the faces");
+        assert!(
+            groups(handle(3)).is_none(),
+            "a later row at the same place reads none"
+        );
+        // SAFETY: as above.
+        unsafe { puts.keep(row, key, head(7), params(None), &reached(3, &[0])) };
+        assert!(groups(row).is_none(), "none of the groups");
+        assert!(
+            faces(row).is_some(),
+            "CONTROL: the put of the faces is read"
+        );
+        // SAFETY: as above.
+        unsafe { puts.keep_group(row, key, 0, params(None)) };
+        assert_eq!(groups(row).map(|put| put.mapping_id()), Some(0));
+        puts.forget_all();
+        assert!(groups(row).is_none(), "forgotten");
+    }
+
+    /// Puts made again where others lay keep none of them, though the slots lie as they were.
+    /// Turned red by puts made again with the marks they were kept by (`HeldPuts::init_at`).
+    #[test]
+    fn held_puts_made_again_where_they_lay_read_none_of_what_was_kept() {
+        let mut lay = MaybeUninit::<HeldPuts<WORDS>>::uninit();
+        let at = NonNull::from(&mut lay).cast::<HeldPuts<WORDS>>();
+        let key = "demo/again";
+        let read = || {
+            // SAFETY: made below before each call, and read on this thread alone.
+            unsafe { at.as_ref().read(handle(3)) }.is_some()
+        };
+        // SAFETY: `at` is a place of a `HeldPuts`, which nothing reads while it is made.
+        unsafe { HeldPuts::init_at(at) };
+        assert!(!read());
+        // SAFETY: made above, and reached on this thread alone.
+        unsafe {
+            at.as_ref()
+                .keep(handle(3), key, head(7), params(None), &reached(1, &[0]));
+        }
+        assert!(read(), "CONTROL: the put kept is read");
+        // SAFETY: as above.
+        unsafe { HeldPuts::init_at(at) };
+        assert!(!read(), "the same handle, of puts made again");
+    }
+}
