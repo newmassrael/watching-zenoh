@@ -3,7 +3,8 @@
 //! The shell reader of `lane_digest`: where each top-level function of a bash text starts and ends
 //! (`parse_shell`), its executed lines (`executed`) and the functions a set of names reaches
 //! (`function_closure`). Indices are byte offsets; every place the reader cuts is an ASCII
-//! character or the end, so its pieces are the Python's.
+//! character or the end, so its pieces are the Python's. What a text defines and calls, wherever
+//! a command can stand (`shell_calls`), is this reader's alone.
 
 use crate::py;
 use crate::pyre::{self, Re};
@@ -20,6 +21,24 @@ pub struct ShellParseError(pub String);
 pub struct ShellDefs {
     pub funcs: IndexMap<String, String>,
     pub top: String,
+}
+
+/// A command of a shell text: where it starts, and its words as they are written, quotes and
+/// expansions kept, without its assignments and redirections.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellCall {
+    pub at: usize,
+    pub words: Vec<String>,
+}
+
+/// What a shell text defines and calls, at any depth: in a function's body, a compound command,
+/// a `$( )` and a `<( )`. A heredoc's body, a backtick and a string another shell runs are not
+/// read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellCalls {
+    pub defines: BTreeSet<String>,
+    /// In the order they start.
+    pub calls: Vec<ShellCall>,
 }
 
 type R<T> = Result<T, ShellParseError>;
@@ -80,6 +99,8 @@ struct Frame {
     kind: &'static str,
     name: Option<String>,
     start: usize,
+    /// of a `case`: what comes next is a pattern, whose words are no command's
+    pattern: bool,
 }
 
 struct Reader<'a> {
@@ -90,9 +111,26 @@ struct Reader<'a> {
     defs: Vec<(String, usize, usize)>,
     /// the same of every function, one defined in another's body or in a compound command too
     inner: Vec<(String, usize, usize)>,
+    /// the name of every function, one defined in a `$( )` too
+    defines: BTreeSet<String>,
+    /// the words of every command, as (start, end)
+    calls: Vec<Vec<(usize, usize)>>,
 }
 
 impl<'a> Reader<'a> {
+    fn new(text: &'a str) -> Reader<'a> {
+        Reader {
+            t: text,
+            b: text.as_bytes(),
+            n: text.len(),
+            comments: Vec::new(),
+            defs: Vec::new(),
+            inner: Vec::new(),
+            defines: BTreeSet::new(),
+            calls: Vec::new(),
+        }
+    }
+
     fn at(&self, i: usize, s: &str) -> bool {
         self.b.get(i..i + s.len()) == Some(s.as_bytes())
     }
@@ -157,6 +195,10 @@ impl<'a> Reader<'a> {
     }
 
     fn dollar(&mut self, i: usize) -> R<usize> {
+        // The shell's process id, so a quote or a brace after it opens no expansion.
+        if self.at(i, "$$") {
+            return Ok(i + 2);
+        }
         if self.at(i, "$((") {
             return self.matched(i + 3, 2, "a $((", b'(', b')', false);
         }
@@ -288,10 +330,12 @@ impl<'a> Reader<'a> {
                     j += 1;
                 }
                 if self.at(j, "{") && (j + 1 >= self.n || b" \t\r\n".contains(&self.b[j + 1])) {
+                    self.defines.insert(name.clone());
                     stack.push(Frame {
                         kind: "{",
                         name: Some(name),
                         start: i,
+                        pattern: false,
                     });
                     return Ok((j + 1, true));
                 }
@@ -314,6 +358,7 @@ impl<'a> Reader<'a> {
                     kind: "{",
                     name: None,
                     start,
+                    pattern: false,
                 });
                 return Ok((i, true));
             }
@@ -341,6 +386,7 @@ impl<'a> Reader<'a> {
                     kind,
                     name: None,
                     start,
+                    pattern: kind == "case",
                 });
                 return Ok((i, kind != "case"));
             }
@@ -366,15 +412,27 @@ impl<'a> Reader<'a> {
         Ok((i, false))
     }
 
+    /// The command whose words are in `call` ends here, where one was being read.
+    fn ended(&mut self, call: &mut Vec<(usize, usize)>) {
+        if !call.is_empty() {
+            self.calls.push(std::mem::take(call));
+        }
+    }
+
     fn run(&mut self, i: usize, nested: bool) -> R<usize> {
         let n = self.n;
         let mut i = i;
         let mut stack: Vec<Frame> = Vec::new();
         let mut command = true;
         let mut pending: Vec<(String, bool)> = Vec::new();
+        // The words of the command being read; whether a `[[` is open, whose words are no
+        // command's; whether the next word is where a redirection goes.
+        let mut call: Vec<(usize, usize)> = Vec::new();
+        let (mut condition, mut target) = (false, false);
         while i < n {
             let c = self.b[i];
             if c == b'\n' {
+                self.ended(&mut call);
                 i += 1;
                 if !pending.is_empty() {
                     i = self.bodies(i, &pending)?;
@@ -392,12 +450,20 @@ impl<'a> Reader<'a> {
                 while i < n && self.b[i] == b'>' {
                     i += 1;
                 }
+                target = true;
             } else if b";&|".contains(&c) {
+                self.ended(&mut call);
+                if self.at(i, ";;") || self.at(i, ";&") {
+                    if let Some(case) = stack.last_mut().filter(|f| f.kind == "case") {
+                        case.pattern = true;
+                    }
+                }
                 i += 1;
                 command = true;
             } else if c == b'<' || c == b'>' {
                 if self.at(i, "<<<") {
                     i += 3;
+                    target = true;
                 } else if self.at(i, "<<") {
                     i += 2;
                     let strip = self.at(i, "-");
@@ -420,14 +486,18 @@ impl<'a> Reader<'a> {
                 } else if self.at(i + 1, "(") {
                     i = self.run(i + 2, true)?;
                     command = false;
+                    target = false;
                 } else {
                     i += 1;
                     while i < n && b"<>&|-".contains(&self.b[i]) {
                         i += 1;
                     }
+                    // `>&-` closes a descriptor and names nothing.
+                    target = self.b[i - 1] != b'-';
                 }
             } else if c == b'(' {
-                if command && self.at(i + 1, "(") {
+                let counted = matches!(call[..], [(a, b)] if slice(self.t, a, b) == "for");
+                if (command || counted) && self.at(i + 1, "(") {
                     i = self.matched(i + 2, 2, "a ((", b'(', b')', false)?;
                     command = false;
                 } else {
@@ -435,11 +505,13 @@ impl<'a> Reader<'a> {
                         kind: "(",
                         name: None,
                         start: i,
+                        pattern: stack.last().is_some_and(|f| f.pattern),
                     });
                     i += 1;
                     command = true;
                 }
             } else if c == b')' {
+                self.ended(&mut call);
                 let top = stack.last().map(|f| f.kind);
                 if top == Some("(") {
                     stack.pop();
@@ -449,12 +521,38 @@ impl<'a> Reader<'a> {
                     }
                     return Err(self.fail(i, "a ) closes nothing"));
                 }
+                if let Some(case) = stack.last_mut().filter(|f| f.kind == "case") {
+                    case.pattern = false;
+                }
                 i += 1;
                 command = true;
             } else {
+                let (start, first) = (i, command);
+                let pattern = stack.last().is_some_and(|f| f.pattern);
                 (i, command) = self.word(i, command, &mut stack, nested)?;
+                let w = slice(self.t, start, i);
+                if std::mem::take(&mut target) {
+                    // Where a redirection before a command goes leaves the command to come.
+                    command = first;
+                } else if condition {
+                    condition = w != "]]";
+                } else if first && !command {
+                    if c.is_ascii_digit()
+                        && w.bytes().all(|b| b.is_ascii_digit())
+                        && i < n
+                        && b"<>".contains(&self.b[i])
+                    {
+                        command = true;
+                    } else if !pattern && w != "}" && w != "case" && closes(w).is_none() {
+                        condition = w == "[[";
+                        call.push((start, i));
+                    }
+                } else if !first && !call.is_empty() {
+                    call.push((start, i));
+                }
             }
         }
+        self.ended(&mut call);
         if nested {
             return Err(self.fail(n, "a $( or <( is not closed"));
         }
@@ -472,14 +570,7 @@ impl<'a> Reader<'a> {
 /// A redefinition keeps both texts under the name. What a caller leaves out of the code outside
 /// them besides (`run-ci.sh`'s dispatch lines) is the caller's.
 pub fn parse_shell(text: &str) -> R<ShellDefs> {
-    let mut reader = Reader {
-        t: text,
-        b: text.as_bytes(),
-        n: text.len(),
-        comments: Vec::new(),
-        defs: Vec::new(),
-        inner: Vec::new(),
-    };
+    let mut reader = Reader::new(text);
     reader.run(0, false)?;
     let bytes = text.as_bytes();
     let mut found = reader.comments.clone();
@@ -541,18 +632,33 @@ pub fn parse_shell(text: &str) -> R<ShellDefs> {
 /// in an `if`), as (name, start, the index after its closing brace) in order of start; None for a
 /// text the reader cannot split.
 pub fn inner_defs(body: &str) -> Option<Vec<(String, usize, usize)>> {
-    let mut reader = Reader {
-        t: body,
-        b: body.as_bytes(),
-        n: body.len(),
-        comments: Vec::new(),
-        defs: Vec::new(),
-        inner: Vec::new(),
-    };
+    let mut reader = Reader::new(body);
     reader.run(0, false).ok()?;
     let mut defs = reader.inner;
     defs.sort_by_key(|d| (d.1, std::cmp::Reverse(d.2)));
     Some(defs)
+}
+
+/// Every function `text` defines and every command it runs, see [`ShellCalls`].
+pub fn shell_calls(text: &str) -> R<ShellCalls> {
+    let mut reader = Reader::new(text);
+    reader.run(0, false)?;
+    let mut calls: Vec<ShellCall> = reader
+        .calls
+        .iter()
+        .map(|words| ShellCall {
+            at: words[0].0,
+            words: words
+                .iter()
+                .map(|&(a, b)| slice(text, a, b).to_string())
+                .collect(),
+        })
+        .collect();
+    calls.sort_by_key(|call| call.at);
+    Ok(ShellCalls {
+        defines: reader.defines,
+        calls,
+    })
 }
 
 /// `defined_name`: the function a text is the definition of, as [`parse_shell`] cuts one; None
@@ -719,6 +825,84 @@ mod tests {
                 "line 3: the heredoc ending in E has no end".into()
             ))
         );
+    }
+
+    /// The words of each command of `text`, joined.
+    fn commands(text: &str) -> Vec<String> {
+        shell_calls(text)
+            .unwrap()
+            .calls
+            .iter()
+            .map(|call| call.words.join(" "))
+            .collect()
+    }
+
+    #[test]
+    fn shell_reader_reads_the_process_id_as_no_expansion() {
+        // Red when the quote after `$$` opens a `$"` string: the text splits nowhere after it.
+        let defs =
+            parse_shell("f() {\n  part=\"$d/.part.$$\"\n}\ng() {\n  echo $$'x'\n}\n").unwrap();
+        assert_eq!(defs.funcs.keys().collect::<Vec<_>>(), ["f", "g"]);
+    }
+
+    #[test]
+    fn shell_calls_are_the_words_where_a_command_stands() {
+        assert_eq!(
+            commands(
+                "a_b one \"two $(c_d three)\" # e_f\nif ! g_h; then X=1 i_j || k_l; fi\n\
+                 f() {\n  m_n <(o_p) >q_r\n}\nx=\"${y:-$(s_t)}\"\n"
+            ),
+            [
+                "a_b one \"two $(c_d three)\"",
+                "c_d three",
+                "g_h",
+                "i_j",
+                "k_l",
+                "m_n",
+                "o_p",
+                "s_t"
+            ]
+        );
+        // Red when a place that runs nothing is read as a command: a case's pattern, a condition,
+        // an arithmetic for, a list, an array, a heredoc's body, where a redirection goes.
+        assert_eq!(
+            commands(
+                "case $x in\na_b | c_d) e_f ;;\n(g_h) i_j ;;\n*) : ;;\nesac\n\
+                 [[ $x =~ ^(k_l|m_n)$ && o_p == q_r ]] && s_t\n\
+                 for ((u_v = 0; u_v < 3; u_v++)); do w_x; done\n\
+                 for y in a_c b_d; do :; done\nz=(c_e\n d_f)\ncat <<EOF\ne_g\nEOF\n"
+            ),
+            [
+                "e_f",
+                "i_j",
+                ":",
+                "[[",
+                "s_t",
+                "for",
+                "w_x",
+                "for y in a_c b_d",
+                ":",
+                "cat"
+            ]
+        );
+        // Red when a redirection before a command is read as the command, or takes one after it.
+        assert_eq!(
+            commands(
+                "2>/dev/null a_b c\n>out d_e 9>&- f\n<<<\"$x\" g_h\nwhile read -r l; do i_j; done \
+                 < <(k_l) | m_n\n"
+            ),
+            ["a_b c", "d_e 9 f", "g_h", "read -r l", "i_j", "k_l", "m_n"]
+        );
+    }
+
+    #[test]
+    fn shell_calls_name_every_function_a_text_defines() {
+        let got = shell_calls(
+            "f() {\n  g() { :; }\n}\nif x; then\n  function h {\n    :\n  }\nfi\ny=\"$(i() { :; }; i)\"\n",
+        )
+        .unwrap();
+        assert_eq!(got.defines, ["f", "g", "h", "i"].map(String::from).into());
+        assert!(shell_calls("f() {\n").is_err());
     }
 
     #[test]

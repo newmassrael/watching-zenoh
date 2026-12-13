@@ -3926,6 +3926,12 @@ layer_c0_test_discipline() {
     _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
     _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
         bash scripts/wz-verify.sh tool_install_inputs_gate
+    # A FUNCTION A SCRIPT CALLS IS DEFINED WHERE IT IS CALLED FROM. Bash looks a command up when it
+    # reaches it, so a definition deleted with its calls left ends with 127 in whichever lane runs
+    # one of them first. The commit hook and the check before a landing ask the same gate.
+    _runci_leg shell_call_defined_gate.selftest -- bash scripts/wz-verify.sh shell_call_defined_gate --selftest
+    _runci_leg shell_call_defined_gate --after shell_call_defined_gate.selftest -- \
+        bash scripts/wz-verify.sh shell_call_defined_gate --check
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
@@ -4271,6 +4277,10 @@ layer_c0_test_discipline() {
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
     _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
+    # What the gate's script hands that planner for each leg, held to the same table, so a row it
+    # refuses is found here and not by the run of the legs.
+    _runci_leg nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --selftest
+    _runci_leg nondefault_records --after nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --check
     # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
     # workspace, whose build scripts rustc compiles and runs.
     _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
@@ -5299,6 +5309,10 @@ layer_c0_test_discipline() {
     # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
     # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
     _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
+    # The one reading of a library's profile, registered here or kept outside this tree: what names a
+    # build, what refuses one, and the file bx sends (its declaration in bx.toml). That one file is one
+    # build through each tool that takes it is held by wz-package.selftest.
+    _runci_leg profile_input.selftest -- python3 scripts/lib/profile_input.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # The texts a Windows package ships of its source (its headers, configuration documents, usage
     # notes, examples and the written part of its release notes), staged as the packager stages them

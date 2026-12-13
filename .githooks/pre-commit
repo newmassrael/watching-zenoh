@@ -674,9 +674,10 @@ fi
 # grades: index-content
 #
 # A Python selftest that reaches the host with no row, a table of rows kept where
-# its layer owns no fact, a new gate no lane runs, and a written-down cargo command
-# that names no package or feature of this workspace were each judged after the
-# landing only; on 2026-12-13 five landings broke the first. The gates' own rules
+# its layer owns no fact, a new gate no lane runs, a written-down cargo command
+# that names no package or feature of this workspace, and a call in a shell script
+# of a function nothing sourced with it defines were each judged after the landing
+# only or not at all; on 2026-12-13 five landings broke the first. The gates' own rules
 # are asked of the tree of the index, narrowed to what the commit moves, and only
 # what no parent of the commit has refuses it (scripts/lib/change-gates.sh). A
 # checkout with no binary of the gates kept is told so and passed to Layer C0.
