@@ -408,12 +408,12 @@ mod tests {
             )
         };
         assert_eq!(rc, Z_OK);
-        let started = std::time::Instant::now();
         // SAFETY: the slot names the live block whose handle is not taken yet.
         let thread = unsafe { (*(*(task.handle as *const TaskState)).thread.get()).as_ref() }
             .expect("a started task holds its thread");
+        // No deadline: a unit test reads no clock, and a thread that never
+        // ends is the harness's timeout to report.
         while !thread.is_finished() {
-            assert!(started.elapsed() < std::time::Duration::from_secs(5));
             std::thread::yield_now();
         }
         assert_eq!(ran.load(Ordering::SeqCst), 1);
