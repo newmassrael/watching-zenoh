@@ -25,6 +25,9 @@
 # decides and no feature does, as a policy's domain (`WZ_POLICY_*_ALLOWS_*`) is. NAME is a `WZ_`
 # word; the census lists such a leg in the same environment.
 #
+# A leg with no token row builds the package in its own default form, the build that names it
+# alone: what code under a `not(feature)` needs where the workspace's unified features turn it on.
+#
 # `filter` may be EMPTY, which means the whole crate at that feature set. An empty filter cannot
 # hide a defect -- it runs MORE, not less -- and the ran-count guard of the gate still refuses a
 # leg that ended up running nothing.
