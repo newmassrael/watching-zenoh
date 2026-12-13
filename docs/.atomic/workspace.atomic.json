@@ -10124,6 +10124,22 @@
       "carry_forward_bullets": [
         "six runs of the moved tip are still queued and are read when they end"
       ]
+    },
+    "Round 5814": {
+      "decision_summary": "Test that a lent map holds offsets by what it answers from another block.",
+      "changes_bullets": [
+        "docs(session-core): Say when a session answers that a link has no room.",
+        "test(session-core): Ask a lent slot map for another block's rows."
+      ],
+      "verification_bullets": [
+        "8 named tests green, two red controls; tests and comments only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
