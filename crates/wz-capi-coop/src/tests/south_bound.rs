@@ -42,6 +42,8 @@ fn told(seed: u64, south: SouthPartition) -> Option<Bound> {
                 timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
                 runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
                 drop_future_timestamp: false,
+                interest_timeout: None,
+                link_weights: Default::default(),
             }),
             ..client_config()
         },
