@@ -20,6 +20,8 @@ use core::ptr::NonNull;
 use crate::lent::Lent;
 use wz_capi_coop::arena::ArenaMemory;
 use wz_platform::sync::Lock;
+#[cfg(feature = "commit-rows")]
+use wz_session_core::late_commit::CommitDoor;
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_OK};
@@ -231,8 +233,14 @@ impl Area {
     }
 }
 
-impl ArenaMemory for Area {
-    fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+impl Area {
+    /// The area's next block, what `provide` gives of what a program provided or `own` of the
+    /// library's own memory, counted out.
+    fn take<B>(
+        &self,
+        provide: impl FnOnce(Provided) -> Option<B>,
+        own: impl FnOnce(&dyn ArenaMemory) -> Option<B>,
+    ) -> Option<B> {
         // Counted before it is asked for, so nothing is provided meanwhile, and asked for with the
         // lock let go of: the program's function runs there.
         let provided = self.held.with(|held| {
@@ -244,13 +252,32 @@ impl ArenaMemory for Area {
             Some(held.provided)
         })?;
         let block = match provided {
-            Some(provided) => provided.reserve(layout),
-            None => self.own.reserve(layout),
+            Some(provided) => provide(provided),
+            None => own(self.own),
         };
         if block.is_none() {
             self.taken_back();
         }
         block
+    }
+}
+
+impl ArenaMemory for Area {
+    fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+        self.take(
+            |provided| provided.reserve(layout),
+            |own| own.reserve(layout),
+        )
+    }
+
+    /// What a program provides is its own whole; the library's own memory commits its pages as it
+    /// says itself.
+    #[cfg(feature = "commit-rows")]
+    fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        self.take(
+            |provided| provided.reserve(layout).map(|block| (block, None)),
+            |own| own.reserve_late(layout),
+        )
     }
 
     fn reserves_zeroed(&self) -> bool {

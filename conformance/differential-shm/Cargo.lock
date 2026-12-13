@@ -3629,6 +3629,7 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-host-sync",
  "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
@@ -3875,6 +3876,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-host-sync",
  "wz-link-cause",
  "wz-node-time",
  "wz-open-plan",
@@ -3940,6 +3942,7 @@ name = "wz-shm-host"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
+ "wz-host-sync",
  "wz-session-core",
  "zenoh-core 1.10.2",
  "zenoh-result 1.10.2",
@@ -4015,6 +4018,7 @@ dependencies = [
  "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
+ "wz-host-sync",
  "wz-open-plan",
  "wz-platform",
  "wz-runtime-tokio",

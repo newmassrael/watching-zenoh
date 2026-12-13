@@ -7270,6 +7270,10 @@ mod redial_wait;
 // and one whose tables take their memory on use holds a state of its own instead (`on_use`).
 #[cfg(not(wz_on_use))]
 mod region;
+// The rows of a session's tables committed as they are first used, over a memory that faults where
+// they were not.
+#[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
+mod late_rows;
 mod replay;
 #[cfg(all(
     feature = "shared-key-ids",
@@ -7396,24 +7400,22 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
 }
 
-/// A link's read hands a publisher's Pushes as a run (`wz_push_runs`) in exactly the builds that
-/// name `push-runs` among the `threads` builds with the face's locks that take faces past the
-/// dial role's, whichever place their faces send under, without a read team or faces that join a
-/// second link. Turned red by a script that keeps runs to the builds whose faces each keep a send
-/// place (`face-send-places`), which leaves the send-lock form reading each Push under a take of
-/// its own, or that keeps them in a build that does not name the switch.
+/// The Pushes of one publisher are handed as runs (`wz_push_runs`) by exactly the builds that name
+/// `push-runs` and whose read task steps a host's faces with the session's lock let go of, whether
+/// its faces share one send place (the send-lock form) or each keep one, but for a read team's and
+/// those whose faces join a second link. Turned red by a script that asks for each face's own send
+/// place, or that keeps the runs in a build without the switch.
 #[test]
-fn runs_of_pushes_are_handed_in_exactly_the_threads_builds_that_name_them() {
-    let takes_faces = cfg!(any(feature = "listen", feature = "group"));
-    let threads_with_face_locks = cfg!(all(feature = "threads", not(wz_one_lock)));
-    let joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
+fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_the_session() {
+    let steps_beside = cfg!(any(wz_send_lock, wz_face_places));
     assert_eq!(
         cfg!(wz_push_runs),
-        cfg!(feature = "push-runs")
-            && threads_with_face_locks
-            && takes_faces
-            && !joins
-            && !cfg!(feature = "read-team")
+        cfg!(all(
+            feature = "push",
+            feature = "push-runs",
+            not(feature = "read-team"),
+            not(wz_face_joins)
+        )) && steps_beside
     );
 }
 

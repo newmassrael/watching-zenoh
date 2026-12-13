@@ -189,12 +189,15 @@ default = [
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
+    "group-tx-coalesce",
+    "group-rx-burst",
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
     "push-runs",
     "window-joins",
     "prepared-group-puts",
+    "push-runs",
     "concurrent-reads",
     "reassembly-router",
     "engine-rows",
@@ -866,6 +869,26 @@ multicast-send-hold = [
     "wz-session-mcu/multicast-send-hold",
     "wz-session-core/carries-multicast-send-hold",
 ]
+# `group-tx-coalesce`: a message a session sends on a group may leave its frame open for the
+# messages after it, the frame sent at the next step of a read that waits on the session's wake
+# (`engine::group::GroupTx::push`), and a droppable put that finds the group's place held by that
+# step waits for it within its wait before a drop. A behaviour of a group's sends that
+# zenoh-pico's does not have. Off, each message leaves as it is sent unless a batch window is open.
+# A session's group coalesces only while its policy of the same name is on, whose `on` this
+# feature puts in the policy's domain (`wz-session-core`'s `carries-group-tx-coalesce`); the
+# engine's part of it is built where reads wait on another thread (`threads`) and groups are
+# joined (`group`). It changes nothing in a build that joins no group.
+group-tx-coalesce = [
+    "wz-session-mcu/group-tx-coalesce",
+    "wz-session-core/carries-group-tx-coalesce",
+]
+# `group-rx-burst`: a group joined on the host's sockets read in bursts, one call of a host that
+# can (`recvmmsg` on Linux and Android) taking up to the `GROUP_RECEIVE_BURST` limit's datagrams
+# into a buffer the session lays out that many batches long (`arena::GROUP_RX_SLOTS`). A
+# behaviour of a group's reads that zenoh-pico's does not have. Off, a group's joined socket is
+# read a datagram a call into a buffer of one batch. It changes nothing in a build that joins no
+# group on the host's sockets (`group-host`).
+group-rx-burst = ["wz-runtime-posix?/group-rx-burst"]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that
@@ -937,6 +960,14 @@ window-joins = []
 # its faces is up. Without it each put to the groups is decided by a take of the session, and the
 # keep, its facts and the send from them are not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
 prepared-group-puts = []
+# The Pushes of one publisher on one link handed as a run (`build.rs`, `wz_push_runs`;
+# `docs/design/one-message-paths.md`, R1 and R2): a link's read knows a Push that repeats one of
+# the last it handed by the bytes before its payload, and hands it to that one's subscriber with no
+# key read, no row matched and no lock of the session's taken. Without it each Push is read and
+# matched, as zenoh-pico reads each, and the links' reads keep none. Named by the pico ABI's
+# capability of the same name, which the zenoh-pico preset leaves off. Only a build with a read
+# task beside the program's calls hands runs, so it asks for `threads`.
+push-runs = ["threads"]
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
@@ -1572,6 +1603,13 @@ tables-on-use = []
 # was laid out by, or the counts its tables take their rows under where they take them on use. Read
 # by a C ABI's report alone (`wz-capi-pico/session-memory`), so a build without one keeps neither.
 memory-rows = []
+# A session whose tables are placed at its open commits its block in two steps (`build.rs`,
+# `wz_rows_late`): the state, the arena and the rows of each of the application's tables the open's
+# limits guarantee (`OPEN_COMMITTED_ROWS`) at the open, the rest of each table a chunk at a time where
+# it adds a row (`wz_session_core::late_commit`). It needs a memory that reserves addresses apart from
+# pages (`ArenaMemory::reserve_late`, `HostPages`); every other memory's block is committed whole as
+# it is given, and a session whose tables take their memory on use reserves none of them.
+commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows"]
 # A session's links take their buffers of the heap as zenoh's pipeline shapes a link's, whatever the
 # tables' policy (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`
@@ -1654,7 +1692,8 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # groups among them (`publish-fallback`), which a library without them never sees. They read the
 # paths a link's units were read by (`rx-path-counts`), which no library counts. They set the count
 # of moves the delivery plans are read under (`test-doors`), to reach its turn without that many
-# moves.
+# moves. They read the warnings the engine writes (`log`) through the one sink the test binary
+# installs.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
     "test-doors",
@@ -1668,6 +1707,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "query-queryable",
     "request-put-del",
     "declare-queryable",
+    "log",
 ] }
 # The tests hand the engine their own closures as callbacks (`shared-sinks`), which the C library
 # over this engine never does, keys that keep an object of their own (`key-anchors`), as the

@@ -8,7 +8,7 @@
 use super::*;
 #[cfg(wz_promises)]
 use wz_session_core::atomic_tx::{LegRoom, Rooms};
-#[cfg(wz_prepared_group_puts)]
+#[cfg(any(wz_prepared_group_puts, wz_promises))]
 use wz_session_core::session_tables::Presence;
 
 /// Whether this build keeps a bare put a take sent to every group for the bare puts after it
@@ -778,16 +778,16 @@ impl LinkLeg<'_> {
             .wire_frames_of(&msg, reliable)
             .and_then(|frames| actions.try_reserve_wire_frames(reliable, priority, frames));
         Ok(match promised {
-            Ok(Some(room)) => kept(promises.keep(
-                at,
-                atomic::Promised::Owned(Box::new(atomic::OwnedPush {
-                    msg,
-                    express,
-                    priority,
-                    room,
-                    shm,
-                })),
-            )),
+            Ok(Some(room)) => atomic::Promised::owned(atomic::OwnedPush {
+                msg,
+                express,
+                priority,
+                room,
+                shm,
+            })
+            .map_or(LegRoom::Absent, |promised| {
+                kept(promises.keep(at, promised))
+            }),
             Ok(None) => LegRoom::NoRoom,
             // A link that cannot send at all owes the put nothing.
             Err(_) => LegRoom::Absent,
@@ -818,7 +818,7 @@ impl LinkLeg<'_> {
                     priority,
                     room,
                     shm,
-                } = *owned;
+                } = *<atomic::OwnedPushes as Presence>::take(owned);
                 let reliable = self.put.send.reliable;
                 let sent = actions
                     .send_network_message_reserved_chain(msg, reliable, express, priority, room);

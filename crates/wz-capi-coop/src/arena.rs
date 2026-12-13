@@ -185,6 +185,8 @@ use wz_session_core::app_link_table::LinkQueueMemory;
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
 use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
+#[cfg(feature = "commit-rows")]
+use wz_session_core::late_commit::CommitDoor;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_links_lent)]
@@ -1861,7 +1863,8 @@ impl TransportRows {
     }
 
     /// The groups' buffers where the tables take their memory on use: each group's own, as long
-    /// as the buffer the arena would lend it (`Self::group_rx_from`), the plan's group batch;
+    /// as the buffer the arena would lend it (`Self::group_rx_from`), a burst of the plan's group
+    /// batch;
     /// unsized for a plan that counts no group, which joins none.
     #[cfg(all(feature = "group", wz_on_use))]
     pub(crate) fn groups_sized(&self) -> HeapGroups {
@@ -2370,14 +2373,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             );
         }
         // A receive buffer for each group the session may join, lent after the links' tables
-        // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of the largest
-        // batch a group the config names sends, held to the build's multicast batch. A group's
-        // datagram longer than it is dropped and counted by its transport. A config that names no
-        // group has no table of them in its plan.
+        // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of
+        // `GROUP_RX_SLOTS` slots of the largest batch a group the config names sends, held to the
+        // build's multicast batch. A group's datagram longer than a slot is dropped and counted by
+        // its transport. A config that names no group has no table of them in its plan.
         #[cfg(feature = "group")]
         if shape.groups > 0 {
             let buffers = group_rows(shape.groups);
-            let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes());
+            let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes())
+                .saturating_mul(GROUP_RX_SLOTS);
             self.transport.group_rx = (buffers, bytes);
             // A row of the face table's peers for each member each group may hold, lent apart
             // from the table (`Self::face_peer_rows`).
@@ -3842,6 +3846,16 @@ pub(crate) const GROUP_FACES: usize = if !cfg!(feature = "group") {
     least(1, caps::MAX_TASKS)
 };
 
+/// The datagrams of a group's batch each group's receive buffer holds: a burst where the build
+/// joins its groups on the host's sockets and reads them in bursts (`group-rx-burst`), whose
+/// receive half takes as many in one call on a host that can
+/// (`wz_runtime_posix::group::GROUP_RX_SLOTS`), and one otherwise.
+#[cfg(feature = "group-host")]
+pub(crate) const GROUP_RX_SLOTS: usize = wz_runtime_posix::group::GROUP_RX_SLOTS;
+/// See the `group-host` form of this constant.
+#[cfg(all(feature = "group", not(feature = "group-host")))]
+pub(crate) const GROUP_RX_SLOTS: usize = 1;
+
 /// The groups of a session that names `groups` its plan counts and its open makes a place for
 /// (`GROUP_FACES`).
 pub(crate) const fn group_rows(groups: usize) -> usize {
@@ -4329,6 +4343,17 @@ pub trait ArenaMemory: Sync {
         false
     }
 
+    /// [`Self::reserve`] for an owner that commits a part of the block only as it uses it
+    /// (`commit-rows`): the block and the door its pages are committed by, none of them committed
+    /// yet, or no door where the memory gives its blocks whole, as every memory does that says
+    /// nothing here. A memory that hands a door out says its blocks zero
+    /// ([`Self::reserves_zeroed`]), as its pages are once they are committed. Given back by
+    /// [`Self::release`], whatever was committed.
+    #[cfg(feature = "commit-rows")]
+    fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        self.reserve(layout).map(|block| (block, None))
+    }
+
     /// The memory each link over a program's transport takes its queues of as it takes its row,
     /// where this memory gives each link its own: the open then reserves the rows of the links'
     /// table and no queue (`ArenaPlan::reserved_over`), and a link refused a block is refused
@@ -4385,6 +4410,16 @@ impl ArenaMemory for HostPages {
             return None;
         }
         wz_host_sync::pages::reserve(layout.size())
+    }
+
+    /// Addresses alone, their pages committed through the host's own call.
+    #[cfg(feature = "commit-rows")]
+    fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        if layout.align() > wz_host_sync::pages::ALIGN {
+            return None;
+        }
+        let block = wz_host_sync::pages::reserve_addresses(layout.size())?;
+        Some((block, Some(wz_host_sync::pages::commit)))
     }
 
     fn reserves_zeroed(&self) -> bool {
@@ -4760,7 +4795,13 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(0, bytes, memory)?;
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(
+            0,
+            bytes,
+            #[cfg(wz_rows_late)]
+            false,
+            memory,
+        )?;
         Ok(Self::over(tail))
     }
 

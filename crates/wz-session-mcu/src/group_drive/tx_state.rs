@@ -552,11 +552,25 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
 }
 
 impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
-    /// Offer the datagram the send place keeps to the socket again, without waiting: whether it is
-    /// still refused. A build without `multicast-send-hold` keeps none, and so offers none.
+    /// What a step of the holder sends first: a frame left open outside a batch window for the
+    /// messages sent after it (`GroupTxCore::push_riding`), then the datagram the send place
+    /// keeps, offered to the socket again without waiting. Whether that datagram is still refused.
+    /// A build without `multicast-send-hold` keeps none, and so offers none; one without
+    /// `group-tx-coalesce` leaves no frame open.
+    // One body for the step's offer and the Close's flush where a frame left open is sent first,
+    // each a body of its own.
+    #[cfg_attr(feature = "group-tx-coalesce", inline(never))]
     pub fn offer_held(&self) -> bool {
-        self.with_place(|place, wire| place.offer_held(wire))
-            .unwrap_or_else(|| self.counts.holds())
+        self.with_place(|place, wire| {
+            // The step after the messages is when zenoh's transmit task takes a batch nothing
+            // more was written into (`io/zenoh-transport/src/common/pipeline.rs` @
+            // `fn try_pull_deep(&mut self) -> Pull {`).
+            if open_outside_window(place) {
+                place.flush(wire);
+            }
+            place.offer_held(wire)
+        })
+        .unwrap_or_else(|| self.counts.holds())
     }
 
     /// Whether the send place keeps a datagram the socket refused. A build without
@@ -661,6 +675,14 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     pub fn stats(&self) -> &GroupStats<R> {
         &self.stats
     }
+}
+
+/// Whether `place` keeps a frame open with no batch window open: one a message that coalesces
+/// left for the messages sent after it, which the holder's next step sends
+/// (`GroupTxCore::offer_held`). A frame a window holds is the window's to send. Never in a build
+/// without `group-tx-coalesce`, where no message leaves one.
+pub(super) fn open_outside_window(place: &SendPlace<OwnBatch<GroupBatch>>) -> bool {
+    cfg!(feature = "group-tx-coalesce") && !place.windowed() && place.open_frame().is_some()
 }
 
 /// The group's socket as its send place reaches it, counted: a datagram the socket took, one it

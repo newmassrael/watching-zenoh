@@ -2838,6 +2838,12 @@ pub struct Session<
     /// the wake's handles (`SessionWake::waker`).
     #[cfg(feature = "threads")]
     reader_wake: Option<core::task::Waker>,
+    /// How many reads wait on the session's wake now: what a group's send part reads to leave a
+    /// frame open for the messages after it, which the wake it rings has such a read send at its
+    /// next step (`direct::RowWake::reader_waits`). Counted around each wait that names the wake
+    /// (`direct::WakeWait`).
+    #[cfg(wz_tx_coalesce)]
+    readers_waiting: crate::atomic::AtomicUsize,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
     /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
@@ -3307,6 +3313,11 @@ pub(crate) struct Takes {
     /// counted before it with the session's lock let go of (`direct::AwaitedWalk`).
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
+    /// The droppable publishes that tried a face's or a group's row's send place and found it
+    /// held, each counted before it is answered by the place's holder
+    /// (`direct::Session::behind_held_place`).
+    #[cfg(all(feature = "push", wz_put_marks))]
+    pub(crate) puts_found_held: core::sync::atomic::AtomicUsize,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
     #[cfg(feature = "queryable")]
@@ -15379,6 +15390,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).reader_wake).write(reader_wake);
+            #[cfg(wz_tx_coalesce)]
+            addr_of_mut!((*at).readers_waiting).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
             #[cfg(wz_leaders)]
@@ -15530,6 +15543,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     plans: _,
                 #[cfg(feature = "threads")]
                     reader_wake: _,
+                #[cfg(wz_tx_coalesce)]
+                    readers_waiting: _,
                 #[cfg(wz_leaders)]
                     returned: _,
                 #[cfg(wz_leaders)]
@@ -15785,6 +15800,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "memory-rows")]
     pub fn memory_rows(&self, each: &mut dyn FnMut(wz_session_core::session_memory::MemoryRow)) {
         self.memory.rows::<Abi>(each);
+    }
+
+    /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the rows of its
+    /// tables past the count its open guaranteed (`OPEN_COMMITTED_ROWS`) that no slot has reached yet
+    /// (`commit-rows`). Zero for a session whose open committed all it reserved, as every one does
+    /// without that feature. It only falls for the engine's whole life.
+    #[cfg(feature = "memory-rows")]
+    pub fn waiting_bytes(&self) -> usize {
+        self.memory.waiting_bytes()
     }
 
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
@@ -17912,6 +17936,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (GetsEnder::Close, _) => wz_capi_port::GetOutcome::Closed,
                 (GetsEnder::Owner(_) | GetsEnder::One(_), _) => wz_capi_port::GetOutcome::Cancelled,
             };
+            // A snapshot the session's wait for a current interest ended tells its caller nothing
+            // of it, so the log does, where upstream's runtime warns
+            // (`zenoh/src/net/routing/dispatcher/interests.rs` @
+            // `"{}:{} Didn't receive DeclareFinal for interest {:?}:{}: Timeout({:#?})!",`). In a
+            // session whose interests are bound no other get is told silently of its deadline.
+            #[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
+            if let (true, GetEnd::TimedOut, Some(bound)) =
+                (ended_walk, end, core.0.engine.config.interest_timeout)
+            {
+                let silent = tables(&core.0.app)
+                    .kept_pending_get(handle)
+                    .is_some_and(|row| row.deadline_told() == DeadlineTold::Silent);
+                if silent {
+                    wz_session_core::diag_warn!(
+                        "a peer sent no DeclareFinal for the liveliness get {} within {} ms",
+                        wz_session_core::session_tables::request_of(handle),
+                        bound.ms
+                    );
+                }
+            }
             let tables = tables_mut(&mut core.0.app);
             // How the get's caller is told of its deadline is the get's own, kept in its row: a get
             // told silently ends with the drop of its callback alone. A call is begun only for a

@@ -15,6 +15,9 @@
 //! another size. Where the block's memory gives each link over a program's transport its queues as
 //! the link takes its row, those are the one row outside the block.
 //!
+//! Where that block's memory commits its pages in parts (`commit-rows`), the rows are what is reserved,
+//! and the bytes of them not committed yet are told apart ([`HeldMemory::waiting_bytes`]).
+//!
 //! # A session whose tables take their memory on use
 //!
 //! The open takes the block of the state and the engine alone, and the rest is taken as it is
@@ -119,6 +122,9 @@ mod placed {
         /// block came from gives each link its own.
         #[cfg(feature = "app-transport")]
         queues_apart: Option<(usize, usize)>,
+        /// The account of the block's pages, where its memory commits them in parts.
+        #[cfg(wz_rows_late)]
+        late: Option<wz_session_core::late_commit::LateRef>,
     }
 
     impl HeldMemory {
@@ -127,12 +133,14 @@ mod placed {
         /// where it lies, so the open's frame holds no table of them.
         ///
         /// # Safety
-        /// `at` is valid for writes of a `Self` and aligned for it.
+        /// `at` is valid for writes of a `Self` and aligned for it; `late` is of the block the
+        /// session holds for as long as it holds this.
         pub(crate) unsafe fn write_at(
             at: *mut Self,
             block: usize,
             plan: &RegionPlan,
             #[cfg(feature = "app-transport")] per_link: bool,
+            #[cfg(wz_rows_late)] late: Option<wz_session_core::late_commit::LateRef>,
         ) {
             #[cfg(feature = "app-transport")]
             let apart = per_link.then(|| plan.transport().queues_apart()).flatten();
@@ -141,6 +149,8 @@ mod placed {
             // a pointer to it, inside the value `at` is valid for.
             unsafe {
                 addr_of_mut!((*at).block).write(block);
+                #[cfg(wz_rows_late)]
+                addr_of_mut!((*at).late).write(late);
                 let rows = addr_of_mut!((*at).rows).cast::<Option<ArenaRow>>();
                 for place in 0..ARENA_ROWS {
                     let row = laid.next().copied();
@@ -161,6 +171,16 @@ mod placed {
                 addr_of_mut!((*at).queues_apart)
                     .write(apart.map(|(_, links, queues)| (links, queues)));
             }
+        }
+
+        /// The bytes of the block reserved and not committed yet: the rows past each table's
+        /// guaranteed count no slot has reached. None where the block was committed whole.
+        pub(crate) fn waiting_bytes(&self) -> usize {
+            #[cfg(wz_rows_late)]
+            if let Some(late) = &self.late {
+                return late.block().waiting();
+            }
+            0
         }
 
         /// Hand `each` the parts of the block beside the state.
@@ -234,6 +254,11 @@ mod taken_on_use {
                 transport: *plan.transport(),
                 faces: (plan.peers().sets(), face_bytes),
             }
+        }
+
+        /// No byte of the session's one block waits for a commit: it holds no table.
+        pub(crate) fn waiting_bytes(&self) -> usize {
+            0
         }
 
         /// Hand `each` every row of the session's, its block first.
