@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Give a publish's dropped faces to the layer that owns them, and repay reds of Layer C0.
+'''
+changes = '''
+- fix(pico-options): Read the facts const a facts static names.
+- docs(tests): Give the two merge drivers their system rows.
+- refactor(face-send): Keep what a publish finds of a session in L2.
+- fix(tool-memory): Read a measured tool once its own program runs.
+'''
+verification = '''
+- tool_install_inputs_gate and tool_memory_gate pass on the merge; face_send 6, congestion 25; size-verdict 0/0/-16, RAM 0
+'''
+carry = '''
+- three gates each still name one new thing that a landing of 2026-12-13 brought: fact_owner_gate the rows of PublisherGates, python_selftest_layer_gate formal_units.py, round_fed_gate_reach pico_upstream_windows_run.py; the next item repays the three. completeness_gate waits for a recorded run of Layer Z
+'''
