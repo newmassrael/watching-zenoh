@@ -484,7 +484,7 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// The egress interface, when the plan has one.
+    /// The egress interface: the plan's, or the one the system's routing picks when it has none.
     fn pin_egress<S: MulticastSocket>(&self, socket: &S) -> Result<(), S::Error> {
         match self {
             Self::V4 {
@@ -495,7 +495,7 @@ impl<'a> Plan<'a> {
                 iface: Some(pinned),
                 ..
             } => socket.set_multicast_interface(GroupInterface::Index(pinned.index)),
-            _ => Ok(()),
+            _ => socket.send_by_routing(),
         }
     }
 
@@ -1330,8 +1330,9 @@ fn sent_from<S: MulticastSocket>(
     port: u16,
 ) -> Result<Bound<S>, S::Error> {
     let socket = S::bind(&(), link.local)?;
-    if let Some(egress) = link.egress {
-        socket.set_multicast_interface(egress)?;
+    match link.egress {
+        Some(egress) => socket.set_multicast_interface(egress)?,
+        None => socket.send_by_routing()?,
     }
     Plan::loop_back(&socket, loopback)?;
     if let Some(hops) = link.hops {

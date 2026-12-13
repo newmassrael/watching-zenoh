@@ -41,6 +41,12 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsUdpSocket::set_multicast_interface(self, interface)
     }
 
+    /// A Windows IPv4 socket that states no interface sends out of the loopback, so the routing's
+    /// choice is stated.
+    fn send_by_routing(&self) -> Result<(), WindowsNetError> {
+        WindowsUdpSocket::set_multicast_interface(self, GroupInterface::Routing)
+    }
+
     fn set_multicast_hops(&self, hops: u8) -> Result<(), WindowsNetError> {
         WindowsUdpSocket::set_multicast_hops(self, hops)
     }

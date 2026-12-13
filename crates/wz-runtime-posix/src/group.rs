@@ -81,8 +81,16 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// [`GroupInterface::Routing`].
     fn join_group(&self, group: IpAddr, interface: GroupInterface) -> Result<(), Self::Error>;
 
-    /// Send multicast datagrams out of `interface`; the routing's choice needs no option.
+    /// Send multicast datagrams out of `interface`.
     fn set_multicast_interface(&self, interface: GroupInterface) -> Result<(), Self::Error>;
+
+    /// Send multicast datagrams out of the interface the system's routing picks, of a socket whose
+    /// egress nothing named: nothing to ask where a socket starts on it, as it does on a POSIX
+    /// host, and [`GroupInterface::Routing`] where it does not.
+    #[inline(always)]
+    fn send_by_routing(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 
     /// The hop limit of the multicast datagrams this socket sends, in the option of its family.
     fn set_multicast_hops(&self, hops: u8) -> Result<(), Self::Error>;
