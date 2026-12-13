@@ -4568,8 +4568,15 @@ impl<P: Storage> SubscriberPeer<P> {
     }
 }
 
-/// The peer's alias table lent its side's keys, to bind and unbind ([`PeerIds::lend`]).
-#[cfg(all(test, feature = "storage-profile"))]
+/// The peer's alias table lent its side's keys, to bind and unbind ([`PeerIds::lend`]): what the
+/// in-place receive's tests bind through.
+#[cfg(all(
+    test,
+    feature = "storage-profile",
+    feature = "alloc",
+    feature = "pubsub-put",
+    feature = "rx-push"
+))]
 type AliasesMut<'a, P> =
     <PeerAliases<P> as PeerIds<PeerAliasRow<P>, <P as Storage>::Keys>>::Mut<'a>;
 
@@ -4586,7 +4593,7 @@ impl<P: Storage> crate::table_view::KeyedTable for PeerNaming<P> {
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> PeerNaming<P> {
     /// The peer's aliases lent the side's keys, to bind and unbind.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "alloc", feature = "pubsub-put", feature = "rx-push"))]
     fn aliases_mut<'a>(&'a mut self, keys: &'a P::Keys) -> AliasesMut<'a, P> {
         self.names_changed();
         // SAFETY: as `aliases_ref`'s.
