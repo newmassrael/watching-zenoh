@@ -648,15 +648,9 @@
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf peer" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf transport_unixpipe" = ""
 
-# The switch doors' statements on the cooperative engine (`switch-doors`): a build that does
-# not listen refuses the all-or-none form and a retry by name.
-"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:47a032db" = "wz-capi-c|hook|session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on|"
-"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:47a032db -default" = ""
-"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:47a032db os-host" = ""
-"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:47a032db switch-doors" = ""
-
-# The same on a peer that judges its sends by the interceptors' egress gate: both forms carried,
-# each face's Push asked of the gate before its room.
+# The switch doors' statements on the cooperative engine (`switch-doors`), on a peer that judges its
+# sends by the interceptors' egress gate: the all-or-none form and a retry carried, each face's Push
+# asked of the gate before its room.
 "wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3" = "wz-capi-c|hook|session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on|"
 "wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 -default" = ""
 "wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 interceptors" = ""
@@ -1136,9 +1130,6 @@
 "wz-capi-coop:engine::group:::65bc6508" = "wz-capi-coop|hook|engine::group::|"
 "wz-capi-coop:engine::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::group:::65bc6508 group" = ""
-"wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95" = "wz-capi-coop|hook|engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table|"
-"wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 group" = ""
-"wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 grow-with-peers" = ""
 
 # The issue's notes with the links numbered (`link-sets`): a face noted by its link's slot.
 "wz-capi-coop:engine::link_report:::303df9f3" = "wz-capi-coop|hook|engine::link_report::|"
@@ -1518,6 +1509,17 @@
 "wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67 std" = ""
 "wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67 threads" = ""
 
+# A build that leaves the Push out (`push`), in the send-lock form of a listener that asks and
+# answers: its publishes refused by name.
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34" = "wz-capi-coop|hook|tests::a_session_built_without_the_push_refuses_each_publish_by_name|"
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 -default" = ""
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 key-matching-listener" = ""
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 listen" = ""
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 query" = ""
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 queryable" = ""
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 std" = ""
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 threads" = ""
+
 # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
 # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
 # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
@@ -1607,9 +1609,7 @@
 "wz-capi-coop:tests::arena:::b791bf90 udp-listen" = ""
 
 # What the peers add grows past the build's rows (`grow-with-peers`): chains to the session's
-# message bound, so the arena lays out no reassembly table (`tests::arena::`), and a group's
-# members let go of for a gap kept as many as its member table holds
-# (`engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table`).
+# message bound, so the arena lays out no reassembly table (`tests::arena::`).
 "wz-capi-coop:tests::arena:::dd31a97f" = "wz-capi-coop|hook|tests::arena::|"
 "wz-capi-coop:tests::arena:::dd31a97f grow-with-peers" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6" = "wz-capi-coop|hook|tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool|"
@@ -3517,27 +3517,14 @@
 # before the target required the door: each by name, with it.
 "wz-capi-pico:--test=admin_space_roundtrip:176f90eb" = "wz-capi-pico|hook|--test=admin_space_roundtrip|"
 "wz-capi-pico:--test=admin_space_roundtrip:176f90eb admin-space" = ""
+"wz-capi-pico:--test=admin_space_roundtrip:176f90eb app-transport" = ""
+"wz-capi-pico:--test=admin_space_roundtrip:176f90eb config-drive" = ""
 "wz-capi-pico:--test=admin_space_roundtrip:176f90eb object-pool" = ""
 "wz-capi-pico:--test=admin_space_roundtrip:176f90eb peer" = ""
 "wz-capi-pico:--test=admin_space_roundtrip:176f90eb query" = ""
 "wz-capi-pico:--test=admin_space_roundtrip:176f90eb resource-snapshot" = ""
-
-# The same doors driven from C-shaped calls over loopback: sessions joined by the program's
-# transport (`app_transport_doors`), behind its feature on top of the default peer, query and
-# queryable.
-"wz-capi-pico:--test=app_transport_doors:9041f9a6" = "wz-capi-pico|hook|--test=app_transport_doors|"
-"wz-capi-pico:--test=app_transport_doors:9041f9a6 app-transport" = ""
-"wz-capi-pico:--test=app_transport_doors:9041f9a6 object-pool" = ""
-
-# pico's multicast declarations (`multicast-declarations`): a session that joins a group tells it
-# its keyexprs and write filters too. The two-member group over the program's transport, on each
-# engine, opened with the group's declarations mapped: the put and the get still cross it. What
-# goes on the group's wire is held where the mapping is made (`wz-capi-port`'s `group` tests and
-# `wz-capi-coop`'s `tests::group::`); this is the open that selects it.
-"wz-capi-pico:--test=app_transport_doors:a410078b" = "wz-capi-pico|hook|--test=app_transport_doors|"
-"wz-capi-pico:--test=app_transport_doors:a410078b app-transport" = ""
-"wz-capi-pico:--test=app_transport_doors:a410078b multicast-declarations" = ""
-"wz-capi-pico:--test=app_transport_doors:a410078b object-pool" = ""
+"wz-capi-pico:--test=admin_space_roundtrip:176f90eb session-step" = ""
+"wz-capi-pico:--test=admin_space_roundtrip:176f90eb time-base" = ""
 
 # A session's batch size stated by its config's document (`zext/limits`) through the document door:
 # three pairs of sessions open at once in one process, each held on the wire to its own size, and a
@@ -4225,15 +4212,6 @@
 "wz-capi-pico:ffi::tests:::9ec8c2db scout" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db unstable-api" = ""
 
-# The file's module of wz's link events listener (`files::app_transport_doors::link_cause::`,
-# behind `link-event-cause`): each end of a failed stream and of a failed datagram link told why
-# it went. A build of its own, so the lane's: 2 passed in 35 s through bx on a 32-core host,
-# the build included (2026-12-03).
-"wz-capi-pico:files::app_transport_doors::link_cause:::ec257cf3" = "wz-capi-pico|lane|files::app_transport_doors::link_cause::|"
-"wz-capi-pico:files::app_transport_doors::link_cause:::ec257cf3 app-transport" = ""
-"wz-capi-pico:files::app_transport_doors::link_cause:::ec257cf3 link-event-cause" = ""
-"wz-capi-pico:files::app_transport_doors::link_cause:::ec257cf3 object-pool" = ""
-
 # A sample with no attachment after one with an attachment, between two sessions of the
 # simulated world of `it` (`files::attachment_absent_reads_as_empty::`): the program's
 # transport, the time base and the drive doors, beside the default build.
@@ -4754,8 +4732,8 @@
 "wz-capi-pico:key_set::tests::sessions:::e80b5dd4 session-step" = ""
 "wz-capi-pico:key_set::tests::sessions:::e80b5dd4 time-base" = ""
 
-# The cause's own module in the same build (`link_cause::tests::`, compiled with
-# `link-event-cause`): the kinds' numbers are the table's and the struct is laid out as the
+# The module of a link's cause (`link_cause::tests::`, compiled with `link-event-cause` over the
+# program's transport): the kinds' numbers are the table's and the struct is laid out as the
 # header states it.
 "wz-capi-pico:link_cause::tests:::cebf30f0" = "wz-capi-pico|hook|link_cause::tests::|"
 "wz-capi-pico:link_cause::tests:::cebf30f0 app-transport" = ""
@@ -9502,6 +9480,7 @@
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 program-driver" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 time-base" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560 unstable" = ""
 
 # One transport to a node on the cooperative engine, its links listed (`unstable`), in the
 # simulated world (`app-transport`, `program-driver`). The filter is the module.

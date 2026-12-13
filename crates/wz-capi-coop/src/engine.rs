@@ -3952,6 +3952,7 @@ impl Takes {
     /// run on threads of their own (`tests::listen_host`), so built where they are.
     #[cfg(all(
         feature = "std",
+        feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -15899,6 +15900,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -15912,6 +15914,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -16531,6 +16534,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -16854,7 +16858,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How often the session's links ended a run of Pushes by a later record of its own frame:
     /// what tells a test that a Push and the record after it came in one frame.
-    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    #[cfg(all(test, feature = "std", feature = "push", feature = "queryable"))]
     pub(crate) fn runs_ended_within_frames(&self) -> usize {
         self.lock().0.delivery.counts.runs_ended_within_frames()
     }
@@ -23273,6 +23277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",

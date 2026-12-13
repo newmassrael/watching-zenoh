@@ -10034,6 +10034,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -10048,6 +10049,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -15644,7 +15646,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many legs the walk of the faces a take read as `reached` hands out now
     /// (`Self::on_face_legs`).
-    #[cfg(all(test, feature = "std", wz_face_places))]
+    #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
     pub(crate) fn legs_of_take(&self, reached: &DroppedOn) -> usize {
         let legs = core::cell::Cell::new(0);
         let _ = self.on_face_legs(false, reached, None, &mut |_: LinkTxOf<'_, C, L>| {
@@ -15657,7 +15659,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many legs the walk of the faces a take read as `reached` hands out now where every
     /// face shares the session's send lock: one pass of [`Self::legs_after_take`] under that lock,
     /// as a put's first pass after its take makes it.
-    #[cfg(all(wz_send_legs, all(test, feature = "std", wz_send_lock)))]
+    #[cfg(all(
+        wz_reached_faces,
+        wz_send_legs,
+        all(test, feature = "std", wz_send_lock)
+    ))]
     pub(crate) fn legs_of_take(&self, reached: &DroppedOn) -> usize {
         /// A leg that counts the faces it is sent to and sends nothing.
         struct Counted<'c>(&'c core::cell::Cell<usize>);
