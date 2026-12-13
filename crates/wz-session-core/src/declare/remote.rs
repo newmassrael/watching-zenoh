@@ -1606,19 +1606,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             meets,
         } = reads;
         let _ = &local_matching;
-        // Whether another declaration still names the entity `id` named, read before the row
-        // goes and by reference (the receive of a record costs the heap nothing).
-        #[cfg(feature = "alloc")]
-        let remains = {
-            let declared = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
-            declared.find(id).is_some_and(|row| {
-                declared.into_entries().any(|(other, held)| {
-                    other != id
-                        && held.complete == row.complete
-                        && held.keyexpr.as_ref() == row.keyexpr.as_ref()
-                })
-            })
-        };
         // An id the table does not hold changes nothing, so neither the observers nor the
         // matching watches hear of it and the counter stands. The row is kept to the end of the
         // call: the observers are told the key the id was declared on, which a holder that reads
@@ -1636,6 +1623,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         #[cfg(feature = "alloc")]
         let report = {
             let told = peer.alias_remove(keys, kind, id);
+            // Whether another declaration still names the entity `id` named, read off the rows left
+            // once its own is out and by reference (the receive of a record costs the heap nothing).
+            let remains = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind)
+                .into_entries()
+                .any(|(_, held)| {
+                    held.complete == row.complete && held.keyexpr.as_ref() == row.keyexpr.as_ref()
+                });
             if remains {
                 return met;
             }
