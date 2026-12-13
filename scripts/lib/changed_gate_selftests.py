@@ -103,9 +103,12 @@ LIB_PREFIX = "scripts/lib/"
 SELFTEST = "--selftest"
 #: The name of the top-level table a module declares what its build-free arms read by.
 ARM_READS_NAME = "ARM_READS"
-#: The name of the top-level tuple a module declares what a module that imports it reads through
-#: it by: every arm whose import closure holds the module reads those paths too.
-MODULE_READS_NAME = "MODULE_READS"
+#: What a module of scripts/lib reads whoever imports it, by the module's path: the globs every arm
+#: whose import closure holds the module reads too (`tool_memory.hold` reads the budgets beside it).
+#: Said here and not in `tool_memory.py`: every tool imports that module, so a file it named each
+#: tool would be read as reading; and an install of bx.toml runs it (`install_inputs`), with no table
+#: beside it and none needed, so a change to its text repeats that install on every machine.
+READ_THROUGH = {"scripts/lib/tool_memory.py": ("scripts/lib/tool_budgets.toml",)}
 #: How many lines of a failed arm's output are shown, and how many undeclared reads are named.
 TAIL_LINES = 8
 NAMED_READS = 6
@@ -201,30 +204,17 @@ def declared_reads(source: str) -> dict[str, tuple[str, ...]]:
     return out
 
 
-def module_reads(source: str) -> tuple[str, ...]:
-    """The module's `MODULE_READS`: the globs of what a module importing it reads through it;
-    empty where it declares none, a ValueError where it is no literal tuple of globs."""
-    node = _top_level_value(source, MODULE_READS_NAME)
-    if node is None:
-        return ()
-    try:
-        value = ast.literal_eval(node)
-    except ValueError:
-        raise ValueError(f"{MODULE_READS_NAME} is no literal tuple") from None
-    return _globs(value, f"{MODULE_READS_NAME} is")
+def inherited_reads(closure: set[str], through: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
+    """The globs an arm whose import closure is `closure` reads through a module of it."""
+    return tuple(glob for rel in sorted(closure) for glob in through.get(rel, ()))
 
 
-def inherited_reads(closure: set[str], read) -> tuple[str, ...]:
-    """The globs every module of `closure` declares a module importing it reads through it."""
-    out: list[str] = []
-    for rel in sorted(closure):
-        source = read(rel)
-        if source is not None:
-            try:
-                out.extend(module_reads(source))
-            except ValueError as err:
-                raise ValueError(f"{rel}: {err}") from None
-    return tuple(out)
+def read_through_findings(through: dict[str, tuple[str, ...]], modules: set[str], paths: set[str]) -> list[str]:
+    """What is wrong with the table of reads through a module: a row of no module, a glob of no path."""
+    out = [f"READ_THROUGH names {rel}, which is no module of scripts/lib" for rel in sorted(through)
+           if rel not in modules]
+    return out + [f"READ_THROUGH gives {rel} {glob}, which names no tracked path" for rel in sorted(through)
+                  for glob in through[rel] if not any(matches(path, (glob,)) for path in paths)]
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -294,11 +284,12 @@ class Arm(NamedTuple):
     why: str
 
 
-def selection(changed: list[str], read, modules: list[str]) -> list[Arm]:
+def selection(changed: list[str], read, modules: list[str],
+              through: dict[str, tuple[str, ...]] = READ_THROUGH) -> list[Arm]:
     """The arms a change of `changed` selects among `modules` (the modules of scripts/lib):
-    the `--selftest` of a changed module that has one, and each declared arm whose globs, the
-    `MODULE_READS` of a module it imports, or its import closure hold a changed path. A
-    declaration that cannot be read is a ValueError naming its module. Pure over `read`
+    the `--selftest` of a changed module that has one, and each declared arm whose globs, whose
+    reads through a module it imports (`through`), or whose import closure hold a changed path.
+    A declaration that cannot be read is a ValueError naming its module. Pure over `read`
     (path -> source or None)."""
     siblings = set(modules)
     picked: dict[tuple[str, str], str] = {}
@@ -315,7 +306,7 @@ def selection(changed: list[str], read, modules: list[str]) -> list[Arm]:
         if not reads:
             continue
         closure = import_closure(rel, read, siblings)
-        inherited = inherited_reads(closure, read)
+        inherited = inherited_reads(closure, through)
         for arm, globs in reads.items():
             hit = next((p for p in changed if p in closure or matches(p, globs + inherited)), None)
             if hit is not None:
@@ -456,7 +447,7 @@ def check() -> int:
     siblings = set(modules)
     tracked = set(git_lines("ls-files"))
     gitlinks = {line.split("\t", 1)[1] for line in git_lines("ls-files", "-s") if line.startswith("160000 ")}
-    findings: list[str] = []
+    findings = read_through_findings(READ_THROUGH, siblings, tracked | gitlinks)
     with_selftest = 0
     declared: list[tuple[str, str, tuple[str, ...]]] = []
     for rel in modules:
@@ -466,10 +457,6 @@ def check() -> int:
         with_selftest += carries_selftest_constant(source)
         try:
             reads = declared_reads(source)
-            for glob in module_reads(source):
-                if not any(matches(path, (glob,)) for path in tracked | gitlinks):
-                    findings.append(f"{rel}: {MODULE_READS_NAME} {glob} names no tracked path, so it declares a read "
-                                    "of nothing")
         except ValueError as err:
             findings.append(f"{rel}: {err}")
             continue
@@ -487,10 +474,7 @@ def check() -> int:
             findings.append(f"{rel} {arm} ended rc={status} under the audit, so what it reads was not all "
                             "seen:\n      " + tail.replace("\n", "\n      "))
         closure = import_closure(rel, read_tracked, siblings)
-        try:
-            inherited = inherited_reads(closure, read_tracked)
-        except ValueError:
-            inherited = ()  # said above, as the finding of the module that declares it
+        inherited = inherited_reads(closure, READ_THROUGH)
         missed = undeclared(reads, closure, globs + inherited)
         if missed:
             more = f" and {len(missed) - NAMED_READS} more" if len(missed) > NAMED_READS else ""
@@ -635,7 +619,7 @@ def selftest() -> int:
     lib = {
         "scripts/lib/judge.py": 'import helper\nARM_READS = {"--selftest": ("deploy/table.toml",), '
                                 '"--check": ("crates/*/Cargo.toml",)}\np.add_argument("--selftest")\n',
-        "scripts/lib/helper.py": 'MODULE_READS = ("deploy/helped.toml",)\n',
+        "scripts/lib/helper.py": "VALUE = 1\n",
         "scripts/lib/alone.py": 'p.add_argument("--selftest")\n',
         "scripts/lib/bad.py": "ARM_READS = {1: 2}\n",
     }
@@ -653,7 +637,8 @@ def selftest() -> int:
         ("an undeclared module, by its own source alone", ["scripts/lib/alone.py", "deploy/table.toml"],
          [("scripts/lib/alone.py", SELFTEST), ("scripts/lib/judge.py", SELFTEST)]),
     ):
-        got = [(a.module, a.arm) for a in selection(changed, lib.get, modules)]
+        got = [(a.module, a.arm) for a in selection(changed, lib.get, modules,
+                                                    {"scripts/lib/helper.py": ("deploy/helped.toml",)})]
         expect(f"selected where {name}", got == want, got)
     why = selection(["deploy/table.toml"], lib.get, modules)
     expect("a selected arm says the path it reads", [a.why for a in why] == ["it reads deploy/table.toml"], why)
@@ -664,21 +649,15 @@ def selftest() -> int:
         expect("a declaration that cannot be read stops the selection, naming its module",
                str(err).startswith("scripts/lib/bad.py: "), str(err))
 
-    expect("a module's reads are a literal tuple of globs",
-           module_reads('MODULE_READS = ("a/*.toml",)\n') == ("a/*.toml",) and module_reads("X = 1\n") == ())
-    for name, text in (("a list", 'MODULE_READS = ["a"]\n'), ("a computed tuple", "MODULE_READS = tuple(x)\n")):
-        try:
-            module_reads(text)
-            expect(f"a module's reads as {name} are refused", False)
-        except ValueError as err:
-            expect(f"a module's reads as {name} are refused ({err})", "MODULE_READS is no" in str(err), str(err))
-    broken = {**lib, "scripts/lib/helper.py": "MODULE_READS = [1]\n"}
-    try:
-        selection(["x"], broken.get, modules)
-        expect("reads an imported module cannot say stop the selection", False)
-    except ValueError as err:
-        expect("reads an imported module cannot say stop the selection, naming that module",
-               str(err).startswith("scripts/lib/helper.py: "), str(err))
+    inherited = inherited_reads({"lib/a.py", "lib/b.py"}, {"lib/b.py": ("t.toml",), "lib/c.py": ("u.toml",)})
+    expect("an arm reads through the modules of its closure alone", inherited == ("t.toml",), inherited)
+    found = read_through_findings({"lib/a.py": ("t/*.toml",), "lib/gone.py": ("t/b.toml", "t/none.toml")},
+                                  {"lib/a.py"}, {"t/b.toml"})
+    expect("a row of reads through no module, and one of no path, are each named", found == [
+        "READ_THROUGH names lib/gone.py, which is no module of scripts/lib",
+        "READ_THROUGH gives lib/gone.py t/none.toml, which names no tracked path"], found)
+    expect("the tools that hold themselves read their budgets through what holds them",
+           inherited_reads({"scripts/lib/tool_memory.py"}, READ_THROUGH) == ("scripts/lib/tool_budgets.toml",))
 
     # The audit's reading of its lines.
     root = "/w/tree"

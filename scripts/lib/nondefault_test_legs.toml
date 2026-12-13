@@ -941,10 +941,10 @@
 # A publish to all of its faces or none (`atomic-tx`) on a build that listens: the passes of its
 # two phases.
 # A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
-# passes of its two phases (`engine::atomic::`), the refusals of a publish's statements that read
-# it (`engine::link_sets::publish_refusals::`) and a session that admits it beside one that does
-# not (`tests::atomic_tx::`), three legs of one build.
-"wz-capi-coop:engine::atomic:::dcea87c0" = "wz-capi-coop|hook|engine::atomic::|"
+# passes of its two phases (`engine::push::atomic::`), the refusals of a publish's statements that
+# read it (`engine::push::statements::publish_refusals::`) and a session that admits it beside one
+# that does not (`tests::atomic_tx::`), three legs of one build.
+"wz-capi-coop:engine::atomic:::dcea87c0" = "wz-capi-coop|hook|engine::push::atomic::|"
 "wz-capi-coop:engine::atomic:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::atomic:::dcea87c0 listen" = ""
 
@@ -987,7 +987,7 @@
 
 # A publish addressed to one node (`publish-target`): the reach of an addressed write and of a
 # filter's addressed row (`engine::filter_scope::tests::`), and a target the build sends where a
-# build without it refuses one (`engine::link_sets::target_tests::`). One build for the two.
+# build without it refuses one (`engine::push::statements::target_tests::`). One build for the two.
 "wz-capi-coop:engine::filter_scope::tests:::d050a176" = "wz-capi-coop|hook|engine::filter_scope::tests::|"
 "wz-capi-coop:engine::filter_scope::tests:::d050a176 publish-target" = ""
 
@@ -1026,15 +1026,15 @@
 "wz-capi-coop:engine::link_report:::c26276dc listen" = ""
 "wz-capi-coop:engine::link_report:::c26276dc query" = ""
 "wz-capi-coop:engine::link_report:::c26276dc queryable" = ""
-"wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
+"wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::push::statements::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 admission-retry" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 listen" = ""
 
 # The refusals of a publish's statements that read the all-or-none form (`atomic-tx`), on a build
 # that listens.
 # The refusals of a publish's statements that read `atomic-tx`, in the build of
-# `engine::atomic::`.
-"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
+# `engine::push::atomic::`.
+"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::push::statements::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 listen" = ""
 
@@ -1045,7 +1045,7 @@
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc listen" = ""
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc query" = ""
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc queryable" = ""
-"wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::link_sets::target_tests::|"
+"wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::push::statements::target_tests::|"
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
 # The process's pool of the threads that own faces, and each session's record of which owner
@@ -1059,6 +1059,18 @@
 "wz-capi-coop:engine::owners:::0eda59a7 queryable" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 read-team" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 wz-session-core/limits-zenoh" = ""
+
+# The same module where a path's links are read by tasks (`link-tasks`), whose owners are marked
+# past the pool's bound (`MARKED`): the form whose table holds those marks, built beside the leg
+# of the several groups under one path.
+"wz-capi-coop:engine::owners:::171274a2" = "wz-capi-coop|hook|engine::owners::|"
+"wz-capi-coop:engine::owners:::171274a2 group-host" = ""
+"wz-capi-coop:engine::owners:::171274a2 link-tasks" = ""
+"wz-capi-coop:engine::owners:::171274a2 listen" = ""
+"wz-capi-coop:engine::owners:::171274a2 multicast-beside-unicast" = ""
+"wz-capi-coop:engine::owners:::171274a2 query" = ""
+"wz-capi-coop:engine::owners:::171274a2 queryable" = ""
+"wz-capi-coop:engine::owners:::171274a2 wz-session-core/limits-zenoh" = ""
 
 # What an open runs of the tasks a path asks (`engine::path_task_admission::`): in the form
 # that runs a receive task (`link-tasks`, beside the listening host's leg) and in one that does
@@ -1167,6 +1179,12 @@
 "wz-capi-coop:host_group:::5b3688d1 group-host" = ""
 "wz-capi-coop:host_group:::5b3688d1 group-shared-port" = ""
 
+# The same module with a read team (`read-team`): a joined group's row goes to a thread of the
+# team, which turns it by its own pass, a form no other leg of the module compiles.
+"wz-capi-coop:host_group:::6f78c9de" = "wz-capi-coop|hook|host_group::|"
+"wz-capi-coop:host_group:::6f78c9de group-host" = ""
+"wz-capi-coop:host_group:::6f78c9de read-team" = ""
+
 # The groups joined on the host's own sockets (`host_group::`, compiled with `group-host`):
 # only a `udp/` endpoint that names a multicast group is joined, and the session's two link
 # policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's.
@@ -1220,6 +1238,15 @@
 "wz-capi-coop:link_sets:::cbe86916 queryable" = ""
 "wz-capi-coop:link_sets:::e25902b5" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::e25902b5 set-reads" = ""
+
+# A listening peer's heap after the open where its links promise room, as the C library's
+# publish to a set of nodes builds them (`publish-targets`, in the shipped `c-library-form`):
+# a face accepted counts its promises in its row's word, so its making takes nothing of the heap
+# (`listener_heap::`).
+"wz-capi-coop:listener_heap:::9e662599" = "wz-capi-coop|hook|listener_heap::|"
+"wz-capi-coop:listener_heap:::9e662599 c-library-form" = ""
+"wz-capi-coop:listener_heap:::9e662599 listen" = ""
+"wz-capi-coop:listener_heap:::9e662599 publish-targets" = ""
 
 # A session's lookup as the first dial of its walk (`lookup-walk`): the look over a platform's
 # sockets in their arena place, opened as it begins and let go of as it ends (`look_up::tests`).
@@ -1427,7 +1454,7 @@
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that does
 # not, on a build that listens.
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that
-# does not, in the build of `engine::atomic::`.
+# does not, in the build of `engine::push::atomic::`.
 "wz-capi-coop:tests::atomic_tx:::dcea87c0" = "wz-capi-coop|hook|tests::atomic_tx::|"
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 listen" = ""
@@ -1500,7 +1527,8 @@
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
-# out passing its statements (`engine::link_sets::publish_refusals::`). One build for the two.
+# out passing its statements (`engine::push::statements::publish_refusals::`). One build for the
+# two.
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0" = "wz-capi-coop|hook|tests::congestion::stalled_link::retried::|"
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0 admission-retry" = ""
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0 listen" = ""
@@ -3796,6 +3824,18 @@
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 session-step" = ""
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 time-base" = ""
 
+# A session's close tells the peer of each of its links with a Close (`close-tells-peers`), read off
+# what the closing session's transport hands its program, between sessions of the simulated world
+# of `it` (`files::close_tells_peers::`); the default build's legs of `it` hold the close that
+# tells nothing.
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5" = "wz-capi-pico|hook|files::close_tells_peers::|"
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 app-transport" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 close-tells-peers" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 config-drive" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 object-pool" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 session-step" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 time-base" = ""
+
 # Two peers that each dial a third come to hold a link to each other, and stay apart under a
 # document that gives gossip nobody to dial (`files::coop_gossip_mesh::`, the `it` target).
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7" = "wz-capi-pico|hook|files::coop_gossip_mesh::|"
@@ -3861,6 +3901,19 @@
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 session-step" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 time-base" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 unstable-api" = ""
+
+# A peer that only dials ends what it tells its first transport with the end of its initial
+# declarations under zenoh's rule (`initial-final-every-peer-link`), the watch of the simulated
+# world of `it` told the sync (`files::decl_watch_doors::`); the legs above hold the rule of the
+# build without it, where no sync is told over the first transport.
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc" = "wz-capi-pico|hook|files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says|"
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc app-transport" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc config-drive" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc declarations-synced-event" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc initial-final-every-peer-link" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc object-pool" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc session-step" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc time-base" = ""
 
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
 # the simulated world of `it` (`files::encoding_absent_reads_as_default::`): the program's
@@ -7108,6 +7161,13 @@
 "wz-session-core:process_limits::snapshot:::bbbe4bea" = "wz-session-core|hook|process_limits::snapshot::|"
 "wz-session-core:process_limits::snapshot:::bbbe4bea process-runtime" = ""
 
+# The word a row counts its links' promises of room in (`room-promises`, on the storage profile
+# the link's trait is built on): counted until each permit drops, nothing held where no word is
+# lent, and a permit that outlives its word caught by a debug build (`promise_word::tests::`).
+"wz-session-core:promise_word::tests:::b94c5a78" = "wz-session-core|hook|promise_word::tests::|"
+"wz-session-core:promise_word::tests:::b94c5a78 room-promises" = ""
+"wz-session-core:promise_word::tests:::b94c5a78 storage-profile" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): the options carry the set for their
 # call, and no copy kept past it holds one.
 "wz-session-core:publish_options:::a443a241" = "wz-session-core|hook|publish_options::|"
@@ -7909,11 +7969,12 @@
 "wz-session-core:slot_map:::fb0f64a2 heap-tables-refused" = ""
 
 # A build that refuses the growable policy's tables (`heap-tables-refused`, which the C library on
-# the cooperative engine names): where a column's rows lie is one place, with no chunk flag, and
-# the constant a crate of that policy's tables refuses the selector by reads it. With the default
-# `alloc`, so the policy exists and its chunked column is what the selector takes out; on the
-# fixed backing (`bounded-heapless`), so no table of the build's own policy is of the refused one.
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns|"
+# the cooperative engine names): a table's rows are found by its columns' layout, the growable
+# policy's one place where the build refuses its tables, and the constant a crate of that policy's
+# tables refuses the selector by reads it. With the default `alloc`, so the policy exists and its
+# paged column is what the selector takes out; on the fixed backing (`bounded-heapless`), so no
+# table of the build's own policy is of the refused one.
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::a_tables_rows_are_found_by_its_columns_layout|"
 "wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 bounded-heapless" = ""
 "wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 heap-tables-refused" = ""
 
@@ -8469,8 +8530,7 @@
 # RSA, and the configuration that carries it adds signature algorithms to every handshake, so
 # the channel against rustls over P-256 is run again with it on. MEASURED: 33 passed, the 32
 # of the row above (`tests/arena_exhaustion.rs` among them: a handshake the arena has no room
-# for is counted and names the channel's out-of-memory; `tests/key_store_exhaustion.rs`: the
-# 256th handshake finds the key store full and is counted as the out-of-memory) and
+# for is counted and names the channel's out-of-memory) and
 # `tests/rsa_key_forms.rs` (an RSA key in PKCS#1 and in PKCS#8 opens an
 # identity of the same zid), which only this row compiles. The row above is the build the
 # kit's image is, which never sets `rsa`.

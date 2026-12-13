@@ -920,6 +920,18 @@ packages = ["crates:zenoh", "crates:zenoh-buffers", "crates:zenoh-codec", "crate
 decl = ["docs/z8-expected.tsv", "docs/z8-examples-expected.tsv"]
 
 [[lane]]
+id = "Z8c"
+fn = "layer_z8c_upstream_suite_coop"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "it runs the upstream suite of the pinned zenoh checkout the machine provides, which the key does not hold"
+# Layer Z8's family and its argv lists (above), each crate built on the cooperative engine, and the
+# table of that engine's rows, named here for the same reason.
+packages = ["crates:zenoh", "crates:zenoh-buffers", "crates:zenoh-codec", "crates:zenoh-collections", "crates:zenoh-config", "crates:zenoh-core", "crates:zenoh-keyexpr", "crates:zenoh-macros", "crates:zenoh-protocol", "crates:zenoh-result", "crates:zenoh-runtime", "crates:zenoh-shm", "crates:zenoh-sync", "crates:zenoh-task", "crates:zenoh-util"]
+decl = ["docs/z8-expected-coop.tsv"]
+
+[[lane]]
 id = "Zpu"
 fn = "layer_zpu_pico_upstream_linux"
 class = "E"

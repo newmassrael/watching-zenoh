@@ -188,7 +188,10 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   `bash scripts/run-ci.sh` runs the whole local CI.
 
 - **One lane, one item** (owner, 2026-12-10). A worker on one item verifies
-  only that item: its build and the tests it wrote or changed, by name. It
+  only that item: its build and the tests it wrote or changed, by name, and
+  clippy in the forms its change reaches, which
+  `python3 scripts/lib/nondefault_legs.py forms --range origin/main..HEAD`
+  prints as commands, so no form is picked by hand. It
   does not run the full gate array, the Layer C0 family or the count-guard
   oracle. Each lane lands as an item of its own with `bash scripts/land.sh`;
   lanes are no longer merged by hand on an integration branch and judged

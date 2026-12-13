@@ -47,20 +47,20 @@
 #define PSA_WANT_ALG_RSA_OAEP                   1
 #endif
 
-/* The keys PSA Crypto holds at once, for the host (`host-lock` feature of the crate, which defines
- * WZ_TLS_HOST). An established TLS 1.3 session holds four of them (measured: with the library's
- * default of 32, a listener held 7 sessions and a handshake that needed a slot beyond them was
- * dropped without a word; with 256 it held 63, so four each, and one handshake in flight takes
- * four more), and the room the host gives sessions (`HOST_ARENA` in `wz-capi-coop`, 4 MiB at about
- * 20 KB for a held session with an RSA-2048 certificate, so about 200) is what should bound a
- * program, not this count. The slots are static storage of the library, small beside an arena. The
- * kit image sizes the store by Kconfig and does not define this. The Rust side states the same
- * number (`HOST_KEY_SLOTS` in `src/channel.rs`), and a test of the crate holds this file's count
- * and the store the library was compiled with to it (`key_store_slots`): the library and the
- * channel's C side get WZ_TLS_HOST by two separate paths in `build.rs`. */
-#if defined(WZ_TLS_HOST)
-#define MBEDTLS_PSA_KEY_SLOT_COUNT 1024
-#endif
+/* The keys PSA Crypto holds take their slots from the arena as they are made, in slices of 16, 32,
+ * 64 and on, each kept for later keys once taken: the library's own default (`MBEDTLS_PSA_KEY_STORE_DYNAMIC` in
+ * `vendor/tf-psa-crypto/include/psa/crypto_config.h`), which zenoh-pico's TLS link runs on, as it
+ * links the platform's Mbed TLS as built. An established TLS 1.3 session holds four keys and a
+ * handshake in flight four more, so a fixed store would be a second bound on sessions beside the
+ * arena, and static memory of every program whether it holds a key or not. Here the arena is the
+ * one bound: what a program gives the channel is what its keys and sessions share, nothing of the
+ * store is in the library's static memory, and a store the arena has no room to grow is the same
+ * out-of-memory as any other allocation. The fixed count left is the cache of persistent and
+ * built-in keys, one slice taken at the start; the channel holds neither (no
+ * `MBEDTLS_PSA_CRYPTO_STORAGE_C`, no `MBEDTLS_PSA_CRYPTO_BUILTIN_KEYS`), so it is one slot. The kit
+ * image configures its store by Kconfig and does not read this. */
+#define MBEDTLS_PSA_KEY_STORE_DYNAMIC
+#define MBEDTLS_PSA_KEY_SLOT_COUNT 1
 
 /* QUIC's packet protection (`quic` feature of the crate, which defines WZ_TLS_QUIC): a header
  * mask is one AES block of the packet's sample (RFC 9001, 5.4.3), which PSA computes in ECB mode.
@@ -128,5 +128,14 @@ void wz_tls_no_free(void *ptr);
  * point read) would build it again beside the driver. Big numbers stay only where RSA asks for
  * them (WZ_TLS_RSA). */
 #define MBEDTLS_PSA_P256M_DRIVER_ENABLED
+
+/* AES's round tables as constants of the image (read-only data, flash on a device) rather than
+ * tables the first AES operation computes into zeroed static memory: the library's own trade
+ * (`MBEDTLS_AES_ROM_TABLES` in `vendor/tf-psa-crypto/include/psa/crypto_config.h`), about 8 KiB
+ * of RAM for the same bytes of flash and no table generation before the first record. The kit
+ * states it in Kconfig (`CONFIG_MBEDTLS_AES_ROM_TABLES`), where Zephyr also keeps one table of
+ * four (`MBEDTLS_AES_FEWER_TABLES`); a host keeps all four, a lookup each in place of a rotation
+ * on every round. */
+#define MBEDTLS_AES_ROM_TABLES
 
 #endif /* WZ_TLS_CRYPTO_CONFIG_H */
