@@ -180,17 +180,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
     /// go and make the calls in the table's order with what `walk` hands
     /// ([`Self::call_pinned`]): how many subscribers were handed a sample.
+    #[inline(always)]
+    pub(super) fn pin_and_call(
+        &self,
+        held: LiveCore<'_, L, C, Abi>,
+        walk: Walk<'_, '_>,
+        past_close: bool,
+    ) -> usize {
+        self.pin_note_and_call(
+            held,
+            walk,
+            past_close,
+            #[cfg(wz_push_runs)]
+            None,
+        )
+    }
+
+    /// [`Self::pin_and_call`], the Push `record` a sample's walk hands kept in `repeats` where
+    /// they are named, under `held` once its rows are pinned (`Session::note_repeat`), so a
+    /// link's read that hands runs hands each Push it reads otherwise by this same body.
     // Out of line: every producer that pins under its own hold (a Push, a put of the session's
     // own, a peer token, a verdict) goes through this one body.
     #[inline(never)]
-    pub(super) fn pin_and_call(
+    pub(super) fn pin_note_and_call(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         mut walk: Walk<'_, '_>,
         past_close: bool,
+        #[cfg(wz_push_runs)] repeats: Option<(
+            &mut super::push::repeats::PushRepeats<Abi>,
+            &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        )>,
     ) -> usize {
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
+        #[cfg(wz_push_runs)]
+        if let (Some((repeats, record)), Walk::Sample(sample, _)) = (repeats, &walk) {
+            self.note_repeat(repeats, &held, record, sample, &calls, whole);
+        }
         drop(held);
         self.call_pinned(&mut calls, whole, walk, past_close)
     }

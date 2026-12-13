@@ -2495,9 +2495,9 @@ pub fn walk_lent_repeats<F: RepeatSink>(
     walk: LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    if !walk.lends_repeats() {
-        return walk_lent_payload(walk, on_event);
-    }
+    // A walk whose records the host may not hand itself is read through in one pass of the same
+    // loop, so the records are read by one body in a host that knows some by their bytes.
+    let asks = walk.lends_repeats();
     let rules = walk.rules;
     let (payload, reliable, sn, priority, may_stop) = (
         walk.payload,
@@ -2537,7 +2537,11 @@ pub fn walk_lent_repeats<F: RepeatSink>(
     let mut at = 0usize;
     let walked = loop {
         let mut rest = payload.get(at..).unwrap_or_default();
-        let known = on_event.take_repeats(rest, reliable, priority, may_stop);
+        let known = if asks {
+            on_event.take_repeats(rest, reliable, priority, may_stop)
+        } else {
+            0
+        };
         if known > 0 {
             dispatched = true;
             at = at.saturating_add(known);
@@ -2550,7 +2554,7 @@ pub fn walk_lent_repeats<F: RepeatSink>(
                 break Ok((at, unread));
             }
         }
-        let alone = on_event.asks_repeats();
+        let alone = asks && on_event.asks_repeats();
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         let admit: &mut dyn crate::lent_ingress::LentIngress = match &mut admit_some {
             Some(admit) => &mut **admit,
@@ -3747,6 +3751,42 @@ mod repeats_tests {
             let (answer, _) = walked(&payload, &known, 8, room, false);
             assert_eq!(answer, (payload.len(), false), "a walk that may not stop");
         }
+    }
+
+    /// A walk whose records the host may not hand itself (one that lends none here) is read
+    /// through in one pass of the same loop, the host asked nothing. CONTROL: the same payload
+    /// lent is partly the host's. Red on a walk that asks the host of records it may not hand.
+    #[test]
+    fn a_walk_the_host_may_not_hand_is_read_through_asking_it_nothing() {
+        let (known, other) = (push("demo/known"), push("demo/other"));
+        let payload = [&other, &known, &known].map(Vec::as_slice).concat();
+        let (_, host) = walked(&payload, &known, 8, usize::MAX, false);
+        assert_eq!(host.repeated, 2, "CONTROL: a lent walk asks the host");
+        let mut host = Host {
+            known: known.clone(),
+            asks: 8,
+            room: usize::MAX,
+            handed: 0,
+            repeated: 0,
+            alone: Vec::new(),
+        };
+        let walk = LentWalk::new(
+            crate::ext_admit::ChainRules::BUILD,
+            &payload,
+            true,
+            1,
+            Priority::DataHigh,
+            false,
+        )
+        .unlent();
+        let answer = walk_lent_repeats(walk, &mut host).expect("the payload walks");
+        assert_eq!(answer, (payload.len(), false));
+        assert_eq!(
+            (host.handed, host.repeated),
+            (0, 0),
+            "nothing lent, nothing asked"
+        );
+        assert!(host.alone.is_empty());
     }
 }
 

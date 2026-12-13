@@ -272,22 +272,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         }
         let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);
-        #[cfg(not(wz_push_runs))]
-        let reached = self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false);
-        #[cfg(wz_push_runs)]
-        let reached = match repeats {
-            None => self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false),
-            Some((repeats, record)) => {
-                let mut held = held;
-                let mut walk = Walk::Sample(&sample, &mut fan);
-                let mut calls =
-                    wz_session_core::session_tables::PinnedSubscribers::<CoopRows<Abi>>::new();
-                let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
-                self.note_repeat(repeats, &held, record, &sample, &calls, whole);
-                drop(held);
-                self.call_pinned(&mut calls, whole, walk, false)
-            }
-        };
+        let reached = self.pin_note_and_call(
+            held,
+            Walk::Sample(&sample, &mut fan),
+            false,
+            #[cfg(wz_push_runs)]
+            repeats,
+        );
         #[cfg(test)]
         if reached > 0 {
             self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
