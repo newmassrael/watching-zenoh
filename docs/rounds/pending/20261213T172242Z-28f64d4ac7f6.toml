@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+File each new foreign witness at its landing.
+'''
+changes = '''
+- feat(land): File each new foreign witness at its landing.
+'''
+verification = '''
+- the filing command puts back a row taken away, leaves a whole list alone and refuses a lost witness; selftest; derive_outputs_gate; 16 static gates
+'''
+carry = '''
+- the action itself first runs at the landing after this one
+'''
