@@ -8443,6 +8443,18 @@ impl Dissection {
         )
     }
 
+    /// How long a message takes from the capture to each end of each list's flow
+    /// and one back ([`tcp_facts::TcpFacts::round_trips_ns`]), one per list of
+    /// [`Self::message_lists_with_origin`] and in its order. Only a connection's
+    /// opening says it, so every other list's is unknown.
+    pub(crate) fn list_round_trips_ns(&self) -> Vec<Option<[Option<u64>; 2]>> {
+        self.per_list(
+            |f| f.ingest.tcp_facts().round_trips_ns(),
+            |_| [None, None],
+            None,
+        )
+    }
+
     /// One value per list of [`Self::message_lists_with_origin`], in its
     /// order, read off the table the list came out of: `stream` of the k-th
     /// stream flow for the k-th `Stream` list, `datagram` of a datagram flow
