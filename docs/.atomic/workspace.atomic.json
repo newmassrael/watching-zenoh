@@ -7009,6 +7009,23 @@
       "carry_forward_bullets": [
         "three gates each still name one new thing that a landing of 2026-12-13 brought: fact_owner_gate the rows of PublisherGates, python_selftest_layer_gate formal_units.py, round_fed_gate_reach pico_upstream_windows_run.py; the next item repays the three. completeness_gate waits for a recorded run of Layer Z"
       ]
+    },
+    "Round 5634": {
+      "decision_summary": "Read the release's Windows size rows in one declared run, and let the Windows commands bring their results back.",
+      "changes_bullets": [
+        "build(git): Ignore what the Windows commands bring back.",
+        "feat(bx): Declare the run that reads the Windows size rows.",
+        "feat(bx): Read the release's Windows size rows in one run."
+      ],
+      "verification_bullets": [
+        "selftest 28 of 28, bx --explain-declaration, eighteen static gates; the first real run waits for the one Windows host"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the 34 blank size rows are filled from the first runs of both widths"
+      ]
     }
   },
   "inventory_entries": {
