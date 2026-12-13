@@ -5711,6 +5711,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         epoch_us.saturating_add(due_ms.saturating_mul(1000))
     }
 
+    /// Read the row's link's word where it is to be read anew, before a wait is bounded by it
+    /// (`Self::word_due_us`), so the wait is for what the link's timers hold and no pass is spent
+    /// only reading them.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn hold_word(&self) {
+        if wz_session_core::due_word::wait_due_ms(&self.due_word.0)
+            == wz_session_core::due_word::DUE_READ_ANEW
+        {
+            self.read_word();
+        }
+    }
+
+    /// The link's due read through the face's pump and held in its word (`LinkPump::due_ms`, the
+    /// one read every wait of a link makes). A slot another read holds is left to it: its step
+    /// holds the due as it ends. A group's row holds its group's due, which its step reads.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    fn read_word(&self) {
+        #[cfg(feature = "group")]
+        if self.read.marks.kind() == RowKind::Group {
+            return;
+        }
+        let Some(mut held) = self.try_slot() else {
+            return;
+        };
+        let read = &mut held.0;
+        if records_of(read).is_none() {
+            return;
+        }
+        // SAFETY: as `pump_of`'s: the records are held exactly while the pump is written in its
+        // place, and the slot, held until this call ends, lends it to this read alone.
+        let pump = unsafe { read.rx_mut().column.link_mut() };
+        let _ = pump.due_ms(pump.now_ms());
+    }
+
     /// Let go of the link's receive half with the face owned whole, and leave the group whose
     /// session the row holds: the engine's drop. The parts in the face's place stay until the
     /// face's own drop, after the session's end of its links, which closes the link through them
@@ -10650,6 +10686,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if lent.holds(face.at()) {
                 continue;
             }
+            face.hold_word();
             due_us = due_us
                 .min(face.read.due.earliest_us())
                 .min(face.word_due_us(self.epoch_us));
@@ -11430,6 +11467,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     fn walk_dues(&self) -> u64 {
+        // Before the bound is set to never: a word held there lowers it.
+        for face in self.direct.walked() {
+            face.hold_word();
+        }
         self.timers.0.walk(|| {
             self.direct.walked().fold(NEVER, |due_us, face| {
                 due_us
