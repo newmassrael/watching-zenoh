@@ -1,8 +1,0 @@
-summary = '''
-The extension profiles and both libraries of the release give each face a send place of its own
-(face-send-places): a put to one peer does not wait behind a send to another. No function, type or
-value a program uses changes. What a droppable put that finds a peer's send under way does stays
-the held-publish-drop policy's, which opens at every-face as before: it is dropped for every peer.
-'''
-change = "addition"
-turns_on = ["face-send-places"]

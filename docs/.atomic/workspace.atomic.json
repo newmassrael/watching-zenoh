@@ -8979,6 +8979,23 @@
       "carry_forward_bullets": [
         "a group stated without an interface is no longer admitted by an allow narrowed to one; capi-coop rule tests were running at the filing"
       ]
+    },
+    "Round 5747": {
+      "decision_summary": "Carry push runs, key plans and face send places in the release library.",
+      "changes_bullets": [
+        "build(configs): Turn face-send-places on in the release DLL's profiles.",
+        "build(configs): Turn rx-key-plans on in the release DLL's profiles.",
+        "build(configs): Turn push-runs on in the release DLL's profiles."
+      ],
+      "verification_bullets": [
+        "a run of eight 8 B samples is received in 417 instructions a message for 2506; coop 19; 16 static gates; ship +13840 flash, 0 RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows; the instruction count with all three on is being read"
+      ]
     }
   },
   "inventory_entries": {

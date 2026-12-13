@@ -1,8 +1,0 @@
-summary = '''
-The extension profiles and both libraries of the release carry the receive key plans (rx-key-plans):
-a message that names a key by the alias its peer declared reaches the same subscribers in the same
-order as before, and no subscriber's key is matched against it. The capability has no policy: there
-is no difference in what a session sends or answers for one to choose.
-'''
-change = "addition"
-turns_on = ["rx-key-plans"]
