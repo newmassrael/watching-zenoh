@@ -8478,6 +8478,21 @@
       "carry_forward_bullets": [
         "the time of the two new legs is not measured"
       ]
+    },
+    "Round 5719": {
+      "decision_summary": "Define again the check that each C library build ends with, which its six callers could not find.",
+      "changes_bullets": [
+        "fix(ci): Define the check each C library build ends with."
+      ],
+      "verification_bullets": [
+        "the script sources and names the function; Layer Epico runs on this commit"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
