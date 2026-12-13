@@ -1849,14 +1849,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         facts: &wz_session_core::judged::JudgedFacts<'_>,
     ) -> wz_session_core::driver_loop::Admission {
+        // A group's hold, taken here where the record before let it go, is the record's hand's too.
+        // It is taken before the peer is read, which lends the record's answer for the judgement.
+        #[cfg(all(feature = "group", feature = "threads"))]
+        if self.records.answer.ingress_peer().is_some() {
+            self.hold();
+        }
         let Some(peer) = self.records.answer.ingress_peer() else {
             return wz_session_core::driver_loop::Admission::Deliver;
         };
         let face = self.records.face;
         let rules = &self.engine.ingress;
-        // A group's hold, taken here where the record before let it go, is the record's hand's too.
-        #[cfg(all(feature = "group", feature = "threads"))]
-        self.hold();
         #[cfg(feature = "threads")]
         if let Some(held) = self.held.as_mut() {
             return super::ingress::admission(rules, &mut held.0, face, facts, peer);
