@@ -1156,7 +1156,11 @@ fn a_key_planned_to_reach_no_one_reaches_the_subscriber_declared_on_it() {
 /// message through the link of the limited row's own set, which reaches both. Turned red by a plan
 /// that names the rows of one link (`compiled`), or a planned delivery that hands a row a face its
 /// links do not admit (`FanReach::hears`).
-#[cfg(all(feature = "link-sets", not(feature = "key-set-closed")))]
+#[cfg(all(
+    feature = "rx-key-plans",
+    feature = "link-sets",
+    not(feature = "key-set-closed")
+))]
 #[test]
 fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
     let mut tables = latched_tables();
@@ -1180,7 +1184,9 @@ fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
     let two = anywhere.handle.place();
     let mut both = std::vec![one, two];
     both.sort_unstable();
-    let read = tables.read_plan("a/b", &plan);
+    let read = tables
+        .read_plan("a/b", &plan)
+        .expect("a build that keeps plans reads one");
     assert_eq!(read.rows.places().collect::<Vec<_>>(), both, "every link");
     let through = |tables: &mut LatchedTables, link| {
         let mut fan = PinnedFanOut::of_peer("a/b", None, Some(read)).through(link);
@@ -1492,15 +1498,24 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_plan_never_names_it() {
     assert_eq!(latched_planned(&mut tables, "k", &plan), std::vec![1]);
     // A call of the first row begun from the plan, still running.
     let mut running = Vec::new();
-    let read = tables.read_plan("k", &plan);
-    crate::pubsub::LocalSubscribers::deliver_from_peer_planned(
-        &mut tables,
-        "k",
-        None,
-        PEER_LINK,
-        read,
-        |_, row| running.extend(begun_in_place(&row)),
-    );
+    let begin = |_, row: RowAccess<'_, _>| running.extend(begun_in_place(&row));
+    match tables.read_plan("k", &plan) {
+        Some(read) => crate::pubsub::LocalSubscribers::deliver_from_peer_planned(
+            &mut tables,
+            "k",
+            None,
+            PEER_LINK,
+            read,
+            begin,
+        ),
+        None => crate::pubsub::LocalSubscribers::deliver_from_peer(
+            &mut tables,
+            "k",
+            None,
+            crate::pubsub::PeerDelivery::default(),
+            begin,
+        ),
+    };
     assert_eq!(running.len(), 1);
     assert!(
         tables
@@ -1604,15 +1619,24 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
                     let mut held = shared.lock();
                     let gone = held.gone;
                     let mut calls = Vec::new();
-                    let read = held.tables.read_plan("k", &plan);
-                    crate::pubsub::LocalSubscribers::deliver_from_peer_planned(
-                        &mut held.tables,
-                        "k",
-                        None,
-                        PEER_LINK,
-                        read,
-                        |_, row| calls.extend(begun_in_place(&row)),
-                    );
+                    let begin = |_, row: RowAccess<'_, _>| calls.extend(begun_in_place(&row));
+                    match held.tables.read_plan("k", &plan) {
+                        Some(read) => crate::pubsub::LocalSubscribers::deliver_from_peer_planned(
+                            &mut held.tables,
+                            "k",
+                            None,
+                            PEER_LINK,
+                            read,
+                            begin,
+                        ),
+                        None => crate::pubsub::LocalSubscribers::deliver_from_peer(
+                            &mut held.tables,
+                            "k",
+                            None,
+                            crate::pubsub::PeerDelivery::default(),
+                            begin,
+                        ),
+                    };
                     running.fetch_add(calls.len(), Ordering::SeqCst);
                     drop(held);
                     for call in calls {
@@ -9567,13 +9591,10 @@ fn a_planned_fan_pins_the_rows_its_plan_names_and_those_declared_between_its_pin
     let plan = KeyPlan::default();
     let read = tables.read_plan("a/b", &plan);
     assert_eq!(
-        pinned_in_turn(
-            &mut tables,
-            &mut PinnedFanOut::of_peer("a/b", None, Some(read))
-        ),
+        pinned_in_turn(&mut tables, &mut PinnedFanOut::of_peer("a/b", None, read)),
         std::vec![1, 4]
     );
-    let mut fan = PinnedFanOut::of_peer("a/b", None, Some(read));
+    let mut fan = PinnedFanOut::of_peer("a/b", None, read);
     let first = pin_one(&mut tables, &mut fan).expect("the first row the plan names");
     assert_eq!(first.call(), 1);
     assert!(!ended(first), "a live row's call marks nothing");
@@ -10196,7 +10217,7 @@ fn a_planned_fan_the_gate_refuses_is_counted_once_a_message() {
     let plan = KeyPlan::default();
     let read = tables.read_plan("a/c", &plan);
     for n in 1..=2 {
-        let mut fan = PinnedFanOut::of_peer("a/c", None, Some(read));
+        let mut fan = PinnedFanOut::of_peer("a/c", None, read);
         assert!(
             pinned_in_turn(&mut tables, &mut fan).is_empty(),
             "message {n}"

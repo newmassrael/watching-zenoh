@@ -2884,6 +2884,19 @@ pub(crate) fn row_hears(
     }
 }
 
+/// Whether a message on `keyexpr`, read as `facts`, from `heard` reaches the subscriber `row`:
+/// its locality admits the origin, its links admit the face a peer's message came in on, and its
+/// pattern intersects the key. The rule of every walk of the subscribers ([`scan_subscribers`]
+/// and the walk that pins one row at a time).
+pub(crate) fn row_reaches(
+    row: &RowRef<'_>,
+    keyexpr: &str,
+    facts: KeyFacts,
+    heard: HeardFrom,
+) -> bool {
+    row_reaches_asked(row, &mut AskedKey::with_facts(keyexpr, facts), heard)
+}
+
 /// The part of [`row_reaches_asked`] the key decides: the row's pattern meets `keyexpr`, read as
 /// `facts`. What a delivery plan of the key holds for every row.
 pub(crate) fn key_reaches(row: &RowRef<'_>, keyexpr: &str, facts: KeyFacts) -> bool {

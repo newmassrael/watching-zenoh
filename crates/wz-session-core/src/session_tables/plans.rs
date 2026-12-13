@@ -53,12 +53,12 @@ impl KeyPlan {
     /// What the plan names under the count of moves `epoch`: the rows it holds where they were
     /// compiled under that count ([`current`]), else the rows `compile` compiles now, which it
     /// holds from here on.
-    pub(super) fn read(&self, epoch: u32, compile: impl FnOnce() -> PlannedRows) -> Planned {
+    pub(super) fn read(&self, epoch: u32, compile: impl FnOnce() -> PlannedRows) -> PlanRead {
         if !current(self.at.get(), epoch) {
             self.rows.set(compile());
             self.at.set(epoch);
         }
-        Planned::new(self.rows.get(), epoch)
+        PlanRead::new(self.rows.get(), epoch)
     }
 
     /// Forget what the plan names: it is compiled again at its next read. Its count is set to `0`,
@@ -73,12 +73,18 @@ impl KeyPlan {
 /// under, carried with the message across the pins of its walk while the tables are let go between
 /// them, and compiled again at a pin where the rows moved since.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Planned {
+pub struct PlanRead {
     pub(super) rows: PlannedRows,
     pub(super) at: u32,
 }
 
-impl Planned {
+/// A [`PlanRead`] as a delivery carries it: the read itself where the build keeps plans
+/// (`rx-key-plans`), and a value that cannot be, of no size, where it keeps none, so an
+/// `Option<Planned>` a delivery carries takes no byte and every arm that reads a plan is left out
+/// of the build ([`super::Presence::Record`]).
+pub type Planned = <crate::bounded::KeyPlans as super::Presence>::Record<PlanRead>;
+
+impl PlanRead {
     /// `rows`, read under the count of moves `at`.
     pub(super) const fn new(rows: PlannedRows, at: u32) -> Self {
         Self { rows, at }
@@ -135,10 +141,10 @@ mod tests {
             compiles.set(compiles.get() + 1);
             one
         };
-        assert_eq!(plan.read(0, compile), Planned::new(PlannedRows::EMPTY, 0));
+        assert_eq!(plan.read(0, compile), PlanRead::new(PlannedRows::EMPTY, 0));
         assert_eq!(compiles.get(), 0, "no row was ever written");
-        assert_eq!(plan.read(3, compile), Planned::new(one, 3));
-        assert_eq!(plan.read(3, compile), Planned::new(one, 3));
+        assert_eq!(plan.read(3, compile), PlanRead::new(one, 3));
+        assert_eq!(plan.read(3, compile), PlanRead::new(one, 3));
         assert_eq!(compiles.get(), 1, "compiled once under its count");
         assert!(current(3, 3) && !current(2, 3));
         assert_eq!(plan.read(u32::MAX, compile).rows, one);

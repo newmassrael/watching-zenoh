@@ -66,6 +66,7 @@ use core::sync::atomic::AtomicU32;
 #[cfg(not(target_has_atomic = "32"))]
 use portable_atomic::AtomicU32;
 
+use crate::bounded::KeyPlans;
 use crate::bounded::{
     ByteBacking, Described, KeyBacking, KeyFound, KeyLength, KeyMaker, KeyUnkept, Profile, Region,
     RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
@@ -78,8 +79,8 @@ use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::pubsub::{
-    admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
-    HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
+    admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears,
+    row_reaches, Admission, HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
 };
 #[cfg(all(
     feature = "alloc",
@@ -658,6 +659,14 @@ impl<T> Unkept<T> {
         }
     }
 }
+
+impl<T> Clone for Unkept<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Unkept<T> {}
 
 impl<T> fmt::Debug for Unkept<T> {
     fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -4989,8 +4998,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// rows moved since it was compiled (`plans::current`), with the count of moves it was read
     /// under, which a walk that goes on after the tables were let go reads it again by
     /// ([`Self::pin`]). The key gate is not asked: a message is put to it as it is delivered.
-    pub fn read_plan(&self, key: &str, plan: &KeyPlan) -> Planned {
-        plan.read(self.plan_count(), || self.compiled(key))
+    pub fn read_plan(&self, key: &str, plan: &KeyPlan) -> Option<Planned> {
+        if !<P::PlanPresence as Presence>::KEPT {
+            return None;
+        }
+        <KeyPlans as Presence>::record(plan.read(self.plan_count(), || self.compiled(key)))
     }
 
     /// The count of moves the delivery plans are read under: `0` where the build keeps no plan,
@@ -8009,13 +8021,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             // A query names its key by its text: its walk matches each queryable by the query's rule.
             #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-            PinReach::Query(_) => {
-                Self::QUERYABLE_ROWS.then(|| WalkRows::Matched(KeyFacts::default()))
-            }
+            PinReach::Query(_) => Self::QUERYABLE_ROWS.then_some(WalkRows::Matched),
             PinReach::Verdict { .. } => self
                 .write_filters_table()
                 .is_some()
-                .then(|| WalkRows::Matched(KeyFacts::default())),
+                .then_some(WalkRows::Matched),
         }
     }
 
@@ -8041,27 +8051,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// it. A key named by its text has no plan, and its walk matches the rows.
     fn walk_rows(&self, key: &str, read: &mut Option<Planned>) -> WalkRows<P::PlanPresence> {
         if <P::PlanPresence as Presence>::KEPT {
-            if let Some(planned) = read.map(|read| self.planned(key, read)) {
-                *read = Some(planned);
+            if let Some(held) = read.as_mut() {
+                let planned = self.planned(key, *<KeyPlans as Presence>::read(held));
+                if let Some(again) = <KeyPlans as Presence>::record(planned) {
+                    *held = again;
+                }
                 if let Some(rows) = <P::PlanPresence as Presence>::record(planned.rows) {
                     return WalkRows::Named(rows);
                 }
             }
         }
-        WalkRows::Matched(KeyFacts::of(key))
+        WalkRows::Matched
     }
 
     /// The rows of the one table of entities whose patterns meet `key`: what `read`, the key's
     /// plan as it was read before ([`Self::read_plan`]), names where no row moved since, else the
     /// rows compiled now, with the count of moves they are current under.
-    fn planned(&self, key: &str, read: Planned) -> Planned {
+    fn planned(&self, key: &str, read: PlanRead) -> PlanRead {
         let count = self.plan_count();
         if plans::current(read.at, count) {
             #[cfg(debug_assertions)]
             self.hold_to_walk(key, &read.rows);
             return read;
         }
-        Planned::new(self.compiled(key), count)
+        PlanRead::new(self.compiled(key), count)
     }
 
     /// The places of the one table of entities whose rows' patterns meet `key`, each by the rule
@@ -8105,12 +8118,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         let walk = self.walk_rows(key, &mut read);
+        let facts = KeyFacts::of(key);
         // The rows reached are found before any is handed the message; a row of another kind is
         // handed no sample (`SubscriberRows::sink_at`).
         let mut handed_rows = PlannedRows::EMPTY;
         for (handle, row) in self.entity_rows() {
             let place = handle.place();
-            if row_hears(row.origin, row.links, heard) && walk.meets(place, row, key) {
+            if row_hears(row.origin, row.links, heard) && walk.meets(place, row, key, facts) {
                 let held = handed_rows.insert(place);
                 debug_assert!(held, "a set of rows has a bit for every place of the table");
             }
@@ -8130,14 +8144,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a sample of the session's own on `key` reaches some subscriber of these tables, by
-    /// the rule a pin of its fan takes them by ([`PinnedFanOut::local`], [`Self::pin_subscribers`]),
+    /// the rule a pin of its fan walks them by ([`PinnedFanOut::local`], [`Self::pin_subscribers`]),
     /// read without pinning a row: what a put asks of its own subscribers before its first leg,
     /// when the legs to its peers and the one to the session's own subscribers share what it sends.
     pub fn own_sample_reaches_any(&self, key: &str) -> bool {
-        let own = FanReach::Samples { remote: false };
-        let facts = KeyFacts::of(key);
-        self.entity_rows()
-            .any(|(_, row)| own.hears(FaceLink::UNNAMED, row) && pattern_meets(row, key, facts))
+        let fan = PinnedFanOut::local(key);
+        !fan.reaches_none && self.entity_rows().any(|(_, row)| fan_reaches(&fan, row))
     }
 
     /// Hold `rows`, the rows a plan names for a message on `key`, to the rows of the one table of
@@ -9043,7 +9055,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     /// Tables of a build that keeps no plan read none: their walks match the rows.
     #[inline]
     fn read_plan(&self, key: &str, plan: &KeyPlan) -> Option<Planned> {
-        <P::PlanPresence as Presence>::KEPT.then(|| SessionTables::read_plan(self, key, plan))
+        SessionTables::read_plan(self, key, plan)
     }
 
     #[cfg(feature = "alloc")]
@@ -9086,11 +9098,10 @@ pub struct PinnedFanOut<'k> {
     reach: FanReach,
     /// The row of the image's allowance the session found for the peer the message came from.
     class: Option<ClassId>,
-    /// A peer's message whose refusal by the key gate is not counted yet: counted at the first
-    /// pin, so that a refusal is counted once for the message and not once for each row.
+    /// A peer's message the key gate has not been asked of yet: asked at the first pin, so that a
+    /// refusal is counted once for the message and not once for each row.
     ungated: bool,
-    /// Refused by the key gate, or, walked apart from the tables, deeper than the matcher's bound:
-    /// the message reaches no row.
+    /// Deeper than the matcher's bound, or refused by the key gate: the message reaches no row.
     reaches_none: bool,
     /// The link of the face a peer's message or token came over, which a row hears it through
     /// only when its links admit it ([`RowLinks::admits`]); unnamed until it is said
@@ -9151,28 +9162,29 @@ fn token_reaches<Key: KeyBacking, Cb>(
 
 /// What a walk of the one table of entities reads of each row it passes ([`SessionTables::pin`]):
 /// the rows a key's plan names, where the build keeps plans (`Pr`, the policy's
-/// [`Storage::PlanPresence`]) and the walk read the plan, or the facts of the key, each row's
-/// pattern matched against it ([`pattern_meets`]). Where the build keeps no plan the first holds
-/// no value, and a walk is the match of every row.
+/// [`Storage::PlanPresence`]) and the walk read the plan, or nothing, each row's pattern matched
+/// against the key by the walk's own rule. Where the build keeps no plan the first holds no value
+/// and the whole is of no size, and a walk is the match of every row.
 enum WalkRows<Pr: Presence> {
     /// The rows the key's plan names.
     Named(Pr::Record<PlannedRows>),
-    /// The key's facts, each row's pattern matched against the key.
-    Matched(KeyFacts),
+    /// No plan: each row's pattern is matched against the key.
+    Matched,
 }
 
 impl<Pr: Presence> WalkRows<Pr> {
-    /// Whether the walk on `key` reaches `row`, at `place` of the table, by its pattern: named by
-    /// the key's plan, or matched against the key.
+    /// Whether the walk on `key`, read as `facts`, reaches `row`, at `place` of the table, by
+    /// its pattern: named by the key's plan, or matched against the key ([`pattern_meets`]).
     fn meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
         &self,
         place: usize,
         row: &KindsRow<Key, S, L, T, Q, M, Lt>,
         key: &str,
+        facts: KeyFacts,
     ) -> bool {
         match self {
             Self::Named(rows) => Pr::read(rows).contains(place),
-            Self::Matched(facts) => pattern_meets(row, key, *facts),
+            Self::Matched => pattern_meets(row, key, facts),
         }
     }
 }
@@ -9221,19 +9233,15 @@ fn pattern_meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
 #[derive(Clone, Copy, Debug)]
 enum FanReach {
     /// A message: `remote` when it is a peer's, not the session's own, which reads which origins
-    /// of the rows admit it, and which is put to the key gate.
-    Samples { remote: bool },
+    /// of the rows admit it, and what [`KeyFacts`] read of its key, which the rows' patterns are
+    /// matched with. A token's rule reads no facts, so its fan reads none of its key.
+    Samples { remote: bool, facts: KeyFacts },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
     Tokens { historical: bool },
 }
 
 impl FanReach {
-    /// Whether a fan of this reach is put to the key gate: a peer's message alone.
-    const fn gated(self) -> bool {
-        matches!(self, Self::Samples { remote: true })
-    }
-
     /// Whether `row`, whose pattern meets the key, takes a record of this reach that came over the
     /// face of `face`: a row of the kind the record is handed to ([`handed`]) that hears it by
     /// what the row alone decides, its locality and its links of a message, its links and its
@@ -9244,7 +9252,7 @@ impl FanReach {
         row: &KindsRow<Key, S, L, T, Q, M, Lt>,
     ) -> bool {
         match self {
-            Self::Samples { remote } => {
+            Self::Samples { remote, .. } => {
                 handed(row, KindRecord::Sample)
                     && row_hears(
                         row.origin,
@@ -9264,12 +9272,44 @@ impl FanReach {
 /// A row of the one table of entities, over its kinds' callbacks and the latch of their form.
 type KindsRow<Key, S, L, T, Q, M, Lt> = SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>;
 
-/// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]).
+/// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]). Each
+/// reach asks it in the arm that names its record, not once before the walk: a record read ahead
+/// of the walk is a loop invariant the walk would be compiled again for, once per record.
 fn handed<Key: KeyBacking, S, L, T, Q, M, Lt>(
     row: &KindsRow<Key, S, L, T, Q, M, Lt>,
     record: KindRecord,
 ) -> bool {
     row.callback.kind().facts().record == record
+}
+
+/// Whether `fan` reaches `row`: a row of the kind its record is handed to ([`handed`]), matched
+/// by the rule every walk of that kind keeps (`row_reaches` for a message, `token_reaches` for a
+/// peer token).
+fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
+    fan: &PinnedFanOut<'_>,
+    row: &KindsRow<Key, S, L, T, Q, M, Lt>,
+) -> bool {
+    match fan.reach {
+        FanReach::Samples { remote, facts } => {
+            handed(row, KindRecord::Sample)
+                && row_reaches(
+                    &RowRef {
+                        pattern: text(&row.key.key),
+                        facts: row.facts,
+                        origin: row.origin,
+                        links: row.links,
+                    },
+                    fan.key,
+                    facts,
+                    HeardFrom::remote_through(remote, fan.face),
+                )
+        }
+        FanReach::Tokens { historical } => {
+            handed(row, KindRecord::Token)
+                && row.links.admits(fan.face)
+                && token_reaches(row, fan.key, historical)
+        }
+    }
 }
 
 /// What one pin of the one table of entities walks for ([`SessionTables::pin`]): a message's or
@@ -9338,7 +9378,13 @@ impl PinReach<'_, '_> {
         rows: &WalkRows<P::PlanPresence>,
     ) -> bool {
         match self {
-            Self::Fan(fan) => fan.reach.hears(fan.face, row) && rows.meets(place, row, fan.key),
+            Self::Fan(fan) => match rows {
+                WalkRows::Named(rows) => {
+                    <P::PlanPresence as Presence>::read(rows).contains(place)
+                        && fan.reach.hears(fan.face, row)
+                }
+                WalkRows::Matched => fan_reaches(fan, row),
+            },
             #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
             Self::Query(query) => {
                 handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
@@ -9364,20 +9410,29 @@ impl<'k> PinnedFanOut<'k> {
     /// `class` is the row of the image's allowance the session found for the peer, which the key
     /// gate is asked with.
     pub fn new(key: &'k str, class: Option<ClassId>) -> Self {
-        Self::reaching(key, FanReach::Samples { remote: true }, class)
+        Self::from_origin(key, true, class)
     }
 
     /// The walk of the subscribers a message the session itself published on `key` reaches, from
     /// the table's first row: the rows whose origin admits the session's own messages. The
     /// application's own message is not put to the key gate.
     pub fn local(key: &'k str) -> Self {
-        Self::reaching(key, FanReach::Samples { remote: false }, None)
+        Self::from_origin(key, false, None)
     }
 
     /// The walk of the liveliness subscribers a peer token on `key` reaches, from the table's first
     /// row, `historical` when it answers a CURRENT interest. A token is put to no key gate.
     pub fn token(key: &'k str, historical: bool) -> Self {
-        Self::reaching(key, FanReach::Tokens { historical }, None)
+        Self {
+            key,
+            planned: None,
+            reach: FanReach::Tokens { historical },
+            class: None,
+            ungated: false,
+            reaches_none: false,
+            face: FaceLink::UNNAMED,
+            next: 0,
+        }
     }
 
     /// The walk of the subscribers a peer's message on `key` reaches, as [`Self::new`], over what
@@ -9438,16 +9493,11 @@ impl<'k> PinnedFanOut<'k> {
             }
             self.ungated = false;
         }
-        let facts = KeyFacts::of(self.key);
-        if self.reaches_none || past_matcher_depth(self.key, facts) {
-            self.reaches_none = true;
+        if self.reaches_none {
             return Some(true);
         }
         for (place, row) in rows {
-            if place < self.next
-                || !self.reach.hears(self.face, row)
-                || !crate::pubsub::key_reaches(&reach_of(row), self.key, facts)
-            {
+            if place < self.next || !fan_reaches(self, row) {
                 continue;
             }
             if calls.room_left() == 0 {
@@ -9463,14 +9513,15 @@ impl<'k> PinnedFanOut<'k> {
         Some(true)
     }
 
-    fn reaching(key: &'k str, reach: FanReach, class: Option<ClassId>) -> Self {
+    fn from_origin(key: &'k str, remote: bool, class: Option<ClassId>) -> Self {
+        let facts = KeyFacts::of(key);
         Self {
             key,
             planned: None,
-            reach,
+            reach: FanReach::Samples { remote, facts },
             class,
-            ungated: reach.gated(),
-            reaches_none: false,
+            ungated: remote,
+            reaches_none: past_matcher_depth(key, facts),
             face: FaceLink::UNNAMED,
             next: 0,
         }
@@ -9865,7 +9916,7 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 pub mod own_key;
 mod plans;
 
-pub use plans::{KeyPlan, Planned, PlannedRows};
+pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 
 #[cfg(test)]
