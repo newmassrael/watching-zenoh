@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Cut the Push out of a coop build without push, so each push-off form compiles and refuses a publish by name.
+'''
+changes = '''
+- test(coop): Send a Push by alias only where the build has the Push.
+- fix(coop): Gate what only the Push reads in each push-off form.
+- test(coop): Write out the plain put a push-off build cannot read.
+- test(coop): Gate main's stand-in link aliases with the listener.
+- feat(coop): Cut the Push out of a build without push.
+'''
+verification = '''
+- red test first; coop S refuses each publish 1/1; pico held conduit 1/1; check seven coop forms; clippy per form; size-verdict nostd +8 api +8 pdef 0 on 6e6de330f3, the +8 being input-section layout after the crate hash moved (rodata dumps compared)
+'''
+carry = '''
+- layout lane opened to make images independent of crate hashes
+'''
