@@ -311,15 +311,65 @@ fn what_a_receivers_part_came_to_is_one_word() {
     assert_eq!(receivers(&mut play, "ended_as"), over);
 }
 
-/// The end is refused too: a receiver that does not hold the message says so.
+/// A receiver that says at the end that it does not have the message is not one
+/// that refused the transfer.
 #[test]
-fn an_end_refused_is_a_receiver_that_refused() {
+fn an_end_refused_is_a_message_not_received() {
     let mut play = Play::new(Link::Tcp);
     play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, ACCEPTED);
     play.pieces(1, &[0]).say(END, 1, 0, 0);
     assert_eq!(receivers(&mut play, "ended_as"), ["open"]);
     play.say(END_ANSWER, 1, 1, NO_ROOM);
-    assert_eq!(receivers(&mut play, "ended_as"), ["refused"]);
+    assert_eq!(receivers(&mut play, "ended_as"), ["not_received"]);
+}
+
+/// Which of the two it was is not to be read off `answer` and `end_answer`:
+/// both may be refusals, and neither, for each holds the last word of its kind.
+#[test]
+fn the_word_a_receiver_ended_by_is_the_first_that_ended_it() {
+    let read = |said: &[(u8, u8)]| {
+        let mut play = Play::new(Link::Tcp);
+        play.say(OFFER, 1, 1, 4);
+        for (kind, word) in said {
+            play.say(*kind, 1, 1, *word);
+        }
+        let row = &play.rows()[0];
+        [
+            "ended_as",
+            "answer/roles/3/called",
+            "end_answer/roles/3/called",
+        ]
+        .map(|key| at(row, &format!("receivers/0/{key}")))
+    };
+    let (no, yes) = (NO_ROOM, ACCEPTED);
+    for (said, want) in [
+        (
+            [(ANSWER, no), (END_ANSWER, no)],
+            ["refused", "no_room", "no_room"],
+        ),
+        (
+            [(END_ANSWER, no), (ANSWER, no)],
+            ["not_received", "no_room", "no_room"],
+        ),
+        ([(ANSWER, no), (ANSWER, yes)], ["refused", "accepted", "-"]),
+        (
+            [(END_ANSWER, no), (END_ANSWER, yes)],
+            ["not_received", "-", "accepted"],
+        ),
+    ] {
+        assert_eq!(read(&said), want, "{said:?}");
+    }
+}
+
+/// A piece names no receiver: of a transfer only its pieces were seen of, the
+/// row says that no offer was seen and has no receiver to say it of.
+#[test]
+fn a_piece_with_no_offer_seen_is_a_row_with_no_receiver() {
+    let mut play = Play::new(Link::Tcp);
+    play.pieces(1, &[0]);
+    let doc = play.document(&text_of(FULL));
+    let said = r#""offer":null,"offer_seen":false,"receivers":[],"unlisted":0"#;
+    assert!(doc.contains(said), "{doc}");
 }
 
 /// [`FULL`] with no word of a receiver's for the end.
@@ -699,6 +749,8 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
     play.pieces(6, &[0, 1]).pieces(7, &[0, 1]);
     // One its receiver refused.
     play.say(OFFER, 8, 1, 4).say(ANSWER, 8, 1, NO_ROOM);
+    // One whose receiver says at the end that it does not have the message.
+    play.say(OFFER, 9, 1, 4).say(END_ANSWER, 9, 1, NO_ROOM);
     // One whose messages say the rest of the numbers.
     let flat = concat!(
         r#"{"name":"flat","transfer":{"layouts":{"chunk":{"record":[{"name":"id","bytes":1},"#,
