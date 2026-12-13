@@ -235,10 +235,10 @@ fn key_of(binding: &TransferBinding, target: Option<u64>) -> Option<Result<&str,
 
 /// Read `payload` as a message of the channel `binding` names. `None` for one
 /// that is not the channel's to read: its layout has a mark, and it has another.
-fn read<'b, 'p>(
-    binding: &'b TransferBinding,
+fn read<'p>(
+    binding: &TransferBinding,
     payload: &'p [u8],
-) -> Option<Result<Message<'b, 'p>, NoMessage>> {
+) -> Option<Result<Message<'p>, NoMessage>> {
     let channel = &binding.protocol.channels()[binding.channel];
     let read = transfer_protocol::read(&binding.protocol, channel, payload);
     let other =
@@ -1042,7 +1042,7 @@ impl TransferLedger {
         &mut self,
         binding: &TransferBinding,
         key: TransferKey,
-        message: &Message<'_, '_>,
+        message: &Message<'_>,
         seen: &Sighting<'_>,
         told: &mut TransferMessage,
     ) {

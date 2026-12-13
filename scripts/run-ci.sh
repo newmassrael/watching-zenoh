@@ -30835,6 +30835,24 @@ layer_vasan_address_sanitizer() {
         _runci_skip not-asked "Layer Vasan SKIP (opt-in verification lane; --layer Vasan or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
+    # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts asan`): a unit's
+    # tests, whose crate and build scripts/verify.sh holds to the lane's, or one leg of programs.
+    local part="${WZ_VASAN_PART:-}"
+    case "$part" in
+    "") ;;
+    programs | upstream)
+        bash scripts/verify.sh asan "$part"
+        return
+        ;;
+    ?*.?*)
+        bash scripts/verify.sh asan tests "${part%%.*}/${part#*.}"
+        return
+        ;;
+    *)
+        echo "  Layer Vasan FAIL: \`$part\` is no part of it (python3 scripts/lib/verify_plan.py --parts asan lists them)" >&2
+        return 1
+        ;;
+    esac
     _runci_legs_open Vasan || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
     _runci_leg tests --after verify_plan.selftest -- bash scripts/verify.sh asan tests
