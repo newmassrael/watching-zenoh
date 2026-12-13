@@ -5414,7 +5414,10 @@ def _split_id(lane_id: str) -> tuple[str, str | None]:
 
 
 def _workspace_of(ctx: Ctx, directory: str) -> str | None:
-    """The workspace root a directory is in: the deepest root holding it."""
+    """The workspace root a directory is in: the deepest root holding it; None for a directory outside
+    the tree, which the workspace at the tree's root does not hold either."""
+    if directory.startswith("/") or directory.split("/")[0] == "..":
+        return None
     best = None
     for root in ctx.spaces:
         if directory == root or directory.startswith(root + "/") or root == "":
@@ -5433,6 +5436,16 @@ def _clean_path(path: str) -> str | None:
 def _in_gitlink(ctx: Ctx, path: str) -> str | None:
     """The submodule gitlink a path lies in, or None."""
     return next((g for g in ctx.tree.gitlinks() if path == g or path.startswith(g + "/")), None)
+
+
+def _manifest_dir(ctx: Ctx, cwd: str, root: str) -> str:
+    """The directory of the manifest cargo reads in `cwd`, a directory of the workspace at `root`: the
+    nearest one up from it, as cargo looks for it. A directory between the root and the packages
+    (`crates/`) holds none, so a call there is the workspace's own."""
+    place = cwd
+    while place != root and f"{place}/Cargo.toml" not in ctx.tree.entries:
+        place = posixpath.dirname(place)
+    return place
 
 
 def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str], str]:
@@ -5499,11 +5512,12 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
     if root is None:
         return [], [], f"cargo {call.sub} in {cwd}, which is in no workspace with a lock"
     ws = ctx.spaces[root]
-    if cwd == root or call.whole:
+    place = _manifest_dir(ctx, cwd, root)
+    if place == root or call.whole:
         return [(root, k) for k in ws.members], [], ""
-    name = lane_graph.package_name(ctx.tree.text(f"{cwd}/Cargo.toml") or "")
+    name = lane_graph.package_name(ctx.tree.text(f"{place}/Cargo.toml") or "")
     pairs = [(root, k) for k in ws.find(name)] if name else []
-    return (pairs, [], "") if pairs else ([], [], f"cargo {call.sub} in {cwd}, which is no package of {root}")
+    return (pairs, [], "") if pairs else ([], [], f"cargo {call.sub} in {cwd}, which is no package of {root or '.'}")
 
 
 def _every_package(ctx: Ctx) -> tuple[list[tuple[str, str]], list[str]]:
@@ -9756,6 +9770,24 @@ def selftest() -> int:
         pairs, _links, why = _resolve_call(ctx, Call("test", (), "../tool/Cargo.toml", False, None, ""))
         expect("a manifest given relative to crates/ is found above it",
                why == "" and [ctx.spaces[r].packages[k].name for r, k in pairs] == ["tool"], (pairs, why))
+        rooted = MemoryTree({
+            "Cargo.toml": '[workspace]\nmembers = ["crates/app", "crates/core"]\n',
+            "Cargo.lock": 'version = 3\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n\n'
+                          '[[package]]\nname = "core"\nversion = "0.1.0"\n',
+            **{f"crates/{name}/Cargo.toml": f'[package]\nname = "{name}"\nversion = "0.1.0"\n' for name in ("app", "core")},
+            **{f"crates/{name}/src/lib.rs": "\n" for name in ("app", "core")}}, {})
+        at_root = ctx._replace(tree=rooted, spaces=lane_graph.workspaces(rooted))
+        built = {}
+        for place in ("crates", ".", "crates/app", "crates/app/src", "/tmp/x", "../x"):
+            pairs, _links, why = _resolve_call(at_root, Call("clippy", (), None, False, place, ""))
+            built[place] = sorted(at_root.spaces[r].packages[k].name for r, k in pairs) or why
+        # Red if a call in crates/, which holds no manifest under a workspace at the root, names no package
+        # (a lane that clippies its members there is opaque), if one below a package is not that package's,
+        # or if a directory outside the tree is the root workspace's.
+        expect("a cargo call builds what the nearest manifest up from its directory is of",
+               built == {"crates": ["app", "core"], ".": ["app", "core"], "crates/app": ["app"], "crates/app/src": ["app"],
+                         "/tmp/x": "cargo clippy in /tmp/x, which is in no workspace with a lock",
+                         "../x": "cargo clippy in ../x, which is in no workspace with a lock"}, built)
         installs = [_resolve_call(ctx, call) for call in cargo_calls(
             'cargo install cargo-mutants --version "$v" --locked --root "$tmp/root"\n'
             'cargo "+$T" install "zenohd@$V" --locked --root "$B/x" --bin zenohd\n'

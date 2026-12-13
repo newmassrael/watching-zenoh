@@ -486,9 +486,20 @@ impl Conn {
             Err(SendDatagramError::TooLarge | SendDatagramError::Blocked(_)) => Ok(false),
             // A peer that agreed on datagrams takes none: none will leave.
             Err(SendDatagramError::UnsupportedByPeer | SendDatagramError::Disabled) => {
-                Err(QuicError::Failed)
+                Err(self.give_up(QuicError::Failed))
             }
         }
+    }
+
+    /// The connection ends here for `error`, a write its peer will never take, while the peer may
+    /// hold it open: the link writes nothing more once a write failed, and is lost where its reads
+    /// meet the connection's end, so they give what the peer sent and then this end. Upstream ends
+    /// the link on any failed write (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `.spawn(async move { transport.del_link(tx.inner.link()).await });`).
+    fn give_up(&mut self, error: QuicError) -> QuicError {
+        self.state = State::Ended(error);
+        self.input = true;
+        error
     }
 
     /// Write what of `bytes` the stream of `lane` takes now: the stream of its priority when the
@@ -508,7 +519,9 @@ impl Conn {
         match self.conn.send_stream(stream).write(bytes) {
             Ok(taken) => Ok(taken),
             Err(WriteError::Blocked) => Ok(0),
-            Err(WriteError::Stopped(_) | WriteError::ClosedStream) => Err(QuicError::Closed),
+            Err(WriteError::Stopped(_)) => Err(self.give_up(QuicError::Closed)),
+            // This end finished the stream, and what it holds is delivered yet.
+            Err(WriteError::ClosedStream) => Err(QuicError::Closed),
         }
     }
 }
@@ -533,7 +546,7 @@ struct Wire {
     waker: Option<Waker>,
     /// Whether a drive since the last wake moved what no wait on the socket finds: a connection
     /// that came or ended its handshake, or input of a connection taken in a call other than that
-    /// connection's read.
+    /// connection's read, or a connection such a call ended.
     woke: bool,
 }
 
@@ -823,7 +836,15 @@ impl<U: DatagramSocket> QuicConnection<U> {
         f: impl FnOnce(&mut Conn) -> R,
     ) -> Option<R> {
         let mut wire = self.shared.driven(reading);
-        let answer = wire.conns.get_mut(&self.handle).map(f);
+        let mut ended = false;
+        let answer = wire.conns.get_mut(&self.handle).map(|conn| {
+            let stood = conn.state;
+            let answer = f(conn);
+            ended = conn.state != stood;
+            answer
+        });
+        // A connection a write ended is its read's to find, as input another call took is.
+        wire.woke |= ended && reading.is_none();
         wire.service(&self.shared.socket, Instant::now(), self.handle, reading);
         wire.wake_owner();
         answer

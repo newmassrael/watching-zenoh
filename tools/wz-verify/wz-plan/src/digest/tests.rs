@@ -362,6 +362,69 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         ("", vec!["tool".to_string()]),
         "a manifest given relative to crates/ is found above it"
     );
+    let mut rooted = vec![
+        (RUNCI.to_string(), RUNCI_FIXTURE.to_string()),
+        (
+            ".github/workflows/ci.yml".to_string(),
+            "on: push\n".to_string(),
+        ),
+        (lane_decl::DECL_PATH.to_string(), DECL_FIXTURE.to_string()),
+        (
+            "Cargo.toml".to_string(),
+            "[workspace]\nmembers = [\"crates/app\", \"crates/core\"]\n".to_string(),
+        ),
+        (
+            "Cargo.lock".to_string(),
+            concat!(
+                "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n",
+                "[[package]]\nname = \"core\"\nversion = \"0.1.0\"\n",
+            )
+            .to_string(),
+        ),
+    ];
+    for name in ["app", "core"] {
+        rooted.push((
+            format!("crates/{name}/Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        ));
+        rooted.push((format!("crates/{name}/src/lib.rs"), "\n".to_string()));
+    }
+    let at_root = dg
+        .base_of(Corpus::in_memory(rooted), "a workspace at the root")
+        .expect("a base");
+    // Red if a call in crates/, which holds no manifest under a workspace at the root, names no
+    // package (a lane that clippies its members there is opaque), if one below a package is not
+    // that package's, or if a directory outside the tree is the root workspace's.
+    for (place, names, said) in [
+        ("crates", vec!["app", "core"], ""),
+        (".", vec!["app", "core"], ""),
+        ("crates/app", vec!["app"], ""),
+        ("crates/app/src", vec!["app"], ""),
+        (
+            "/tmp/x",
+            vec![],
+            "cargo clippy in /tmp/x, which is in no workspace with a lock",
+        ),
+        (
+            "../x",
+            vec![],
+            "cargo clippy in ../x, which is in no workspace with a lock",
+        ),
+    ] {
+        let there = Call {
+            sub: "clippy".into(),
+            manifest: None,
+            cwd: Some(place.into()),
+            ..call.clone()
+        };
+        let (pairs, _links, why) = resolve_call(&at_root, &there).expect("a resolution");
+        let mut built: Vec<&str> = pairs
+            .iter()
+            .map(|(r, k)| at_root.spaces[r].packages[k].name.as_str())
+            .collect();
+        built.sort();
+        assert_eq!((built, why.as_str()), (names, said), "{place}");
+    }
     // Red if a `cargo install` of a registry's crate is read as a build of the tree, or one with
     // `--path` is not read as a build of the package there.
     let installs: Vec<(Vec<String>, String)> = crate::calls::cargo_calls(concat!(

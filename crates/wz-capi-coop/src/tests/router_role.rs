@@ -10,7 +10,9 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{EntityRow, FilterPlane, FilteredPut, FilteredWrite, SubscriberSink, WireKey};
+use wz_capi_port::{
+    EntityRow, FilterId, FilterPlane, FilteredPut, FilteredWrite, SubscriberSink, WireKey,
+};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -169,6 +171,55 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
     });
 }
 
+/// The id of a filter of `plane` on [`KEY`] that writes to `destination`, declared on `hub` as a
+/// publisher's or a querier's is: one that reaches other nodes asks for their interest.
+fn filtering(hub: &IpEngine, plane: FilterPlane, destination: Locality) -> FilterId {
+    let ask = destination.allows_remote().then_some(InterestAsk {
+        mapping_id: 0,
+        suffix: Some(KEY),
+        aggregate: false,
+    });
+    hub.declare_write_filter(plane, KEY, &WireKey::literal(), ask, destination, None)
+        .expect("the hub declares the filter")
+        .id
+}
+
+/// The router holds the interest of each publisher of the routing session, in every build of the
+/// router: one declared before the router was made and one declared after, each until it is
+/// undeclared. Turned red by a router made without the filters the session holds
+/// (`Session::host_session_entities`), and by a declaration or an undeclaration of a filter the
+/// router is not told of (`Session::ask_in_router`, `Session::undeclare_write_filter`).
+#[test]
+fn the_router_holds_the_interest_of_each_publisher_until_it_is_undeclared() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, _) = hub(&sim);
+        let early = filtering(&hub, FilterPlane::Subscribers, Locality::Remote);
+        assert_eq!(
+            hub.router_held_interests(false),
+            None,
+            "no router is made yet"
+        );
+        hub.route_faces();
+        assert_eq!(
+            hub.router_held_interests(false),
+            Some(1),
+            "the one declared before"
+        );
+        let late = filtering(&hub, FilterPlane::Subscribers, Locality::Remote);
+        assert_eq!(hub.router_held_interests(false), Some(2));
+        assert_eq!(
+            hub.router_held_interests(true),
+            Some(0),
+            "CONTROL: no querier is declared"
+        );
+        hub.undeclare_write_filter(early);
+        assert_eq!(hub.router_held_interests(false), Some(1));
+        hub.undeclare_write_filter(late);
+        assert_eq!(hub.router_held_interests(false), Some(0));
+    });
+}
+
 /// The router holds the interest of each publisher and querier of the routing session that writes
 /// to other nodes: one declared before the router was made, one declared after, one whose reach
 /// came to admit other nodes, and none once undeclared or once its reach admits the session
@@ -186,16 +237,7 @@ fn the_router_holds_the_interest_of_each_publisher_that_writes_to_other_nodes() 
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (hub, _) = hub(&sim);
-        let filtering = |plane, destination: Locality| {
-            let ask = destination.allows_remote().then_some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some(KEY),
-                aggregate: false,
-            });
-            hub.declare_write_filter(plane, KEY, &WireKey::literal(), ask, destination, None)
-                .expect("the hub declares the filter")
-                .id
-        };
+        let filtering = |plane, destination| filtering(&hub, plane, destination);
         let held = || {
             (
                 hub.router_held_interests(false),
