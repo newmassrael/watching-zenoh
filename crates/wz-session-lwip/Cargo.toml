@@ -599,3 +599,10 @@ workspace = true
 [[package.metadata.wz.each-feature.needs]]
 one-of = ["session-slot", "alloc"]
 says = "needs a form of the task pool"
+
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
+# a run of several packages prints a test by its executable's name alone, which must say whose
+# test it is (`scripts/lib/test_sets.py`, `--check`).
+[[test]]
+name = "wz_session_lwip_it"
+path = "tests/it/main.rs"

@@ -212,7 +212,7 @@ for row in "${row_list[@]}"; do
     # The test build does not read the policy values: only the library carries them, so every row
     # runs one build of the test.
     if ! _runci_guarded_test "link policy row $row" env "${measure_env[@]}" cargo test -p wz-integration-tests \
-        --test it -- --ignored --exact files::pico_link_policy_effects::link_policy_effects_measurement --nocapture; then
+        --test wz_integration_tests_it -- --ignored --exact files::pico_link_policy_effects::link_policy_effects_measurement --nocapture; then
         say "row $row: the measurement failed" >&2
         failed+=("$row")
     fi

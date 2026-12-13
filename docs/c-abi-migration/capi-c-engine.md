@@ -367,7 +367,7 @@ Each a single command from the tree's root:
 - the nondefault-features gate's sets of `wz-runtime-tokio` without `transport-unicast` (the shared form and `sample_round` are unicast-gated)
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-c --all-targets -- -D warnings`
 - `python3 -I scripts/host-bench/op_stages.py --selftest`, then `scripts/pico-compare.sh subprofile-c` three times on one tree (the receiving threads' line within 1%)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test it deferred_fire_infra` (E5d: fourteen tests, one new)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test wz_runtime_tokio_it deferred_fire_infra` (E5d: fourteen tests, one new)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test deferred_fire_allocations` (E5d: the steady state still allocates nothing of the queue's)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_drain_with_nothing_staged_returns_while_the_observer_is_held` (E5d, one test)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib drain` (E5d: the settled drains and the session's drains beside it)

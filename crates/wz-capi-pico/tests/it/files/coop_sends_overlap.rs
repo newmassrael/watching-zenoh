@@ -32,7 +32,7 @@
 //! `tests::listen::a_listeners_read_steps_each_face_that_holds_input_in_its_turn`).
 //!
 //! ```text
-//! cargo test -p wz-capi-pico --features object-pool,shared-key-ids --test it files::coop_sends_overlap::
+//! cargo test -p wz-capi-pico --features object-pool,shared-key-ids --test wz_capi_pico_it files::coop_sends_overlap::
 //! ```
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
