@@ -92,9 +92,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/message_payload.rs` | S11 | |
 | `crates/wz-app-frame/src/message_payload_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/proto_decode.rs` | S11 | |
-| `crates/wz-app-frame/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_descriptor_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-app-frame/src/proto_nanopb.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_range.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_write.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_write_tests.rs` | excluded: test | Test-only file by its name. |
@@ -123,10 +121,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
 | `crates/wz-app-schema/src/message_layout.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_nanopb.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_parse.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_schema.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_types.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_wire.rs` | S11 | |
 | `crates/wz-app-schema/src/segment_profile.rs` | S10 | |
 | `crates/wz-app-schema/src/transfer_options.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_plan.rs` | S11 | |

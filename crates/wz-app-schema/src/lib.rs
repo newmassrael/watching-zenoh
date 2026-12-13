@@ -23,6 +23,9 @@
 //! | `json_doc` | a JSON document read under a bound on its nesting, the pointer a reader walks it with, and the refusal at that pointer | `alloc` |
 //! | `catalog_plan` | the reader of a message catalog: every rule judged in the order a refusal is reported, the catalog resolved into plain data | `alloc` |
 //! | `proto_types` | the type tables a linked schema is, whichever reader made them | `alloc` |
+//! | `proto_wire` | the protobuf wire format, one value at a time, and what a refusal of its bytes says | `alloc` |
+//! | `proto_descriptor` | the `FileDescriptorSet` `protoc` compiles a schema into, read into those tables | `alloc` |
+//! | `proto_nanopb` | the nanopb options a schema states, merged as nanopb's generator merges them, and the largest size a message encodes to | `alloc` |
 //! | `proto_lex` | the `.proto` tokenizer | `proto-text` |
 //! | `proto_parse` | the `.proto` parser: one file's text into its syntax tree | `proto-text` |
 //! | `proto_schema` | the schema reader: files read, imports resolved, names linked, the field tree walked | `proto-text` |
@@ -35,7 +38,7 @@
 //! configuration, which an image with no allocator links.
 //!
 //! A schema compiled when the program is built (`protoc`'s `FileDescriptorSet`) is read into
-//! the same tables by `wz-app-frame`, with the protobuf reader it already has; a build that
+//! the same tables by `proto_descriptor`; a build that
 //! takes only those leaves `proto-text` off and links no tokenizer, parser or linker.
 
 #[cfg(feature = "alloc")]
@@ -55,14 +58,20 @@ pub mod layout_table;
 pub mod message_catalog_table;
 #[cfg(feature = "alloc")]
 pub mod message_layout;
+#[cfg(feature = "alloc")]
+pub mod proto_descriptor;
 #[cfg(feature = "proto-text")]
 pub mod proto_lex;
+#[cfg(feature = "alloc")]
+pub mod proto_nanopb;
 #[cfg(feature = "proto-text")]
 pub mod proto_parse;
 #[cfg(feature = "proto-text")]
 pub mod proto_schema;
 #[cfg(feature = "alloc")]
 pub mod proto_types;
+#[cfg(feature = "alloc")]
+pub mod proto_wire;
 #[cfg(feature = "alloc")]
 pub mod segment_profile;
 pub mod transfer_options;
