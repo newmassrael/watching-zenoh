@@ -2150,7 +2150,20 @@ mod asked {
         token: Option<wz_capi_port::cancellation::TokenRef>,
     ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let into = Arc::clone(&seen);
+        let issued = ask_into(engine, keyexpr, opts, token, &seen);
+        (issued, seen)
+    }
+
+    /// [`ask_with`], what the get's legs see kept in `seen`, which the test may hand on before
+    /// the call.
+    fn ask_into(
+        engine: &Engine,
+        keyexpr: &str,
+        opts: &QueryOptions,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        seen: &Arc<Mutex<Seen>>,
+    ) -> Result<usize, Refusal> {
+        let into = Arc::clone(seen);
         into.lock().unwrap().open += 1;
         let ends = Ends(into);
         let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -2160,7 +2173,7 @@ mod asked {
                 view.payload.to_vec(),
             ));
         });
-        let issued = engine.get(
+        engine.get(
             wz_capi_port::GetAsk {
                 keyexpr,
                 wire: &WireKey::literal(),
@@ -2168,8 +2181,7 @@ mod asked {
             },
             token,
             callback,
-        );
-        (issued, seen)
+        )
     }
 
     /// Declare a queryable on `keyexpr` of `engine` that answers each query with `payload`.
@@ -2505,6 +2517,155 @@ mod asked {
             )],
             "the member's answer reached the get"
         );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A get of the group whose member leaves between the issue's first hold, which owed the group
+    /// the Finals of its two members, and the group's write, is owed the Final of the member left
+    /// alone: the write counts the members again (`Session::ask_legs`), so the get ends with that
+    /// member's answer and Final, long before its deadline. The CONTROL is the leave, which the
+    /// asker heard inside the issue. Turned red by a write that keeps the first hold's count: the
+    /// get waits for the gone member's Final until its deadline, past the test's wait.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_get_of_the_group_a_member_leaves_before_its_write_ends_with_the_members_left() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use wz_capi_port::PeerLists;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        serve(&second, "demo/group/**", b"from-the-staying");
+        eventually("every member to list the others", || {
+            [&first, &second, &third]
+                .iter()
+                .all(|member| member.group_member_zids().len() == 2)
+        });
+
+        let left = Arc::new(AtomicBool::new(false));
+        let (asker, tells) = (first.clone(), Arc::clone(&left));
+        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            SessionDrive::close(&*third);
+            eventually("the asker to lose the third", || {
+                asker.group_member_zids() == [vec![2u8; 4]]
+            });
+            tells.store(true, SeqCst);
+        }));
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        let (issued, seen) = ask_with(&first, "demo/group/ask", &opts, None);
+        assert!(
+            left.load(SeqCst),
+            "CONTROL: the third left inside the issue"
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        eventually("the get to end with the staying member's Final", || {
+            seen.lock().unwrap().ended
+        });
+        assert_eq!(
+            seen.lock().unwrap().replies,
+            vec![(
+                ReplyKind::Put,
+                "demo/group/ask".to_owned(),
+                b"from-the-staying".to_vec()
+            )],
+            "the staying member's answer"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A get of the group a member joins between the issue's first hold, which owed the group the
+    /// Final of its one member, and the group's write, is owed the Finals of both: the write counts
+    /// the members again (`Session::ask_legs`), so the get stands until the joined member's answer
+    /// and Final come. The joined member answers once the get ended or a second passed, so a get
+    /// owed the first count alone has ended at the other member's Final, and the answer comes to
+    /// no get. The other member has no queryable for the key and owes its Final alone. The
+    /// CONTROL is the join, which the asker heard inside the issue. Turned red by a write that
+    /// keeps the first hold's count.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_get_of_the_group_a_member_joins_before_its_write_is_owed_the_joined_members_final() {
+        use std::time::{Duration, Instant};
+        use wz_capi_port::PeerLists;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let joined = Arc::new(Mutex::new(None));
+        let (stack, asker, keeps, watched) = (
+            Arc::clone(&network),
+            first.clone(),
+            Arc::clone(&joined),
+            Arc::clone(&seen),
+        );
+        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            let third = open_member(&stack, 3, member_config(3, GROUP)).expect("the third joins");
+            SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+            third
+                .declare_entity_on_wire(
+                    "demo/group/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&third, move |query, out| {
+                            let until = Instant::now() + Duration::from_secs(1);
+                            // A lock a failed assertion of the test poisoned reads as an end, so
+                            // this read task does not panic and abort the test's process.
+                            let ended = || watched.lock().map_or(true, |seen| seen.ended);
+                            while !ended() && Instant::now() < until {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                query.keyexpr,
+                                b"from-the-joined",
+                            ))
+                            .expect("a reply on the query's own key");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            eventually("the asker and the third to list each other", || {
+                asker.group_member_zids().len() == 2
+                    && third.group_member_zids().contains(&vec![1u8; 4])
+            });
+            *keeps.lock().unwrap() = Some(third);
+        }));
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        let issued = ask_into(&first, "demo/group/ask", &opts, None, &seen);
+        let third = joined
+            .lock()
+            .unwrap()
+            .take()
+            .expect("CONTROL: the third joined inside the issue");
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        eventually("the get to end", || seen.lock().unwrap().ended);
+        assert_eq!(
+            seen.lock().unwrap().replies,
+            vec![(
+                ReplyKind::Put,
+                "demo/group/ask".to_owned(),
+                b"from-the-joined".to_vec()
+            )],
+            "the joined member's answer reached the get"
+        );
+        SessionDrive::close(&*third);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
