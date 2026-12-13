@@ -228,7 +228,21 @@ and a token end to end, with the same three under `declared` as the control. A b
   before the router's `register`: a face the node dialled from its config, one it took, and one
   attached after its open (`CoopEngine::attach_face`, the path its scouting and its gossip dial a
   found node on) each read a peer's ids (`tests::router_role::node_shared_key_ids::`).
-- A group (multicast) face under a form: T4's, with the group face itself.
+- Settled: a group (multicast) face keeps no form, as no member names a key on a group by the
+  dictionary. A session's link takes its `LinkKeys` when it is made
+  (`LinkMaking::tell_made`, `crates/wz-capi-coop/src/engine.rs:9906`, installed at 9958 and
+  9968), and a group is no such link: every key a session sends on a group goes through
+  `GroupDeclarations::names` (`crates/wz-capi-port/src/group.rs:167-174`), the session's own
+  declaration where the group is told its key expressions and the literal otherwise. That is the
+  put (`GroupTx::publish`, `crates/wz-capi-coop/src/engine/group.rs:2520`, the key at 2565-2567),
+  the query (`ask`, 2021, the key at 2053), and the announcements and retractions of entities and
+  filters (4481, 4506, 4536, 4595); no module of the group in `wz-session-core` or
+  `wz-capi-coop` reads `shared_key_ids`. What the router's group face reads is the literal or a
+  member's own alias, which the record hands it as the literal (`InPlaceRecord::to_message`,
+  `crates/wz-session-core/src/driver_loop.rs:1509-1512`, under `multicast-declarations`, which
+  `router` turns on). `tests::router_group::a_members_put_under_shared_reaches_a_client_through_a_node_without_the_dictionary`
+  holds it: a member under `shared` with the dictionary puts on a key the dictionary names by an
+  id, and a client hears it through a node that holds no dictionary.
 - The alias of a dictionary id the router could declare to a declared-form peer (upstream's
   `DeclareKeyExpr` per face) is not proposed: the router sends no `DeclareKeyExpr` today, and
   that is a separate cost question (row 6 of `docs/router-fanout-cost.md`).
