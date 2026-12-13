@@ -8186,6 +8186,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .store(core::ptr::from_ref(pool).cast_mut(), Ordering::Release);
     }
 
+    /// The rows of the session's groups a thread of the read team may hold, each as that thread
+    /// takes it, its first turn owed.
+    // Read by the host's group's tests alone (`tests::host_group`), built where they are.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "std",
+        feature = "group-host",
+        target_os = "linux"
+    ))]
+    pub(crate) fn groups_to_own(&self) -> Vec<super::owners::Owned> {
+        self.direct
+            .group_rows()
+            .filter_map(|(at, row)| {
+                let held = row.try_slot()?;
+                let on = self.group_entry(row, &held.0)?;
+                Some(super::owners::Owned {
+                    at,
+                    on,
+                    room: false,
+                    owed: true,
+                })
+            })
+            .collect()
+    }
+
     /// Where the engine lies: what the session names itself by to the pool.
     #[cfg(wz_owners)]
     fn pooled_at(&self) -> usize {
@@ -8340,9 +8366,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A face whose slot was held elsewhere is looked at again soon.
         let mut pending = false;
-        // A group whose step read to its bound may hold more: its owner waits for nothing.
-        #[cfg(feature = "group")]
-        let mut unread = false;
         let due = &self.due;
         let mut now_us = due.clock.now_us();
         let mut stepped = false;
@@ -8357,7 +8380,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             };
             let marks = &face.read.marks;
-            let came = owned.fresh || came_in.contains(&base.wrapping_add(owned.at));
+            let came = owned.owed || came_in.contains(&base.wrapping_add(owned.at));
             #[cfg(feature = "group")]
             if marks.kind() == RowKind::Group {
                 if !(came || now_us >= self.row_due_us(face)) {
@@ -8370,7 +8393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !self.owners.owns(owned.at, member, run) {
                     continue;
                 }
-                owned.fresh = false;
+                owned.owed = false;
                 if stepped {
                     now_us = due.clock.now_us();
                 }
@@ -8387,14 +8410,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.owners.owns(owned.at, member, run) {
                     if self.group_entry(face, &held.0) != Some(owned.on) {
                         gone.lend(owned.at);
-                    } else if held
-                        .0
-                        .rx()
-                        .column
-                        .group()
-                        .is_some_and(super::group::GroupPump::read_to_bound)
-                    {
-                        unread = true;
+                    } else {
+                        // A group whose step read to its bound may hold more, and its receive half
+                        // a datagram it took off the socket already, which no wait finds.
+                        owned.owed = held
+                            .0
+                            .rx()
+                            .column
+                            .group()
+                            .is_some_and(super::group::GroupPump::read_to_bound);
                     }
                 }
                 drop(held);
@@ -8427,7 +8451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !self.owners.owns(owned.at, member, run) {
                 continue;
             }
-            owned.fresh = false;
+            owned.owed = false;
             // A turn before this one may have run for long in a callback.
             if stepped {
                 now_us = due.clock.now_us();
@@ -8478,8 +8502,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let wait_ms = self.owned_wait_ms(&mine.faces, pending);
-        #[cfg(feature = "group")]
-        let wait_ms = if unread { 0 } else { wait_ms };
         #[cfg(test)]
         {
             self.takes.owner_waits.fetch_add(1, Ordering::Release);
@@ -8504,9 +8526,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && self.ownable(face)
     }
 
-    /// How long an owner's next wait may be for the faces `mine`: none where one is new or holds
-    /// input already taken from its stack, a millisecond where a face's slot was held elsewhere,
-    /// else until the earliest of its faces' dues, at most the session's idle bound.
+    /// How long an owner's next wait may be for the faces `mine`: none where one is owed a turn or
+    /// holds input already taken from its stack, a millisecond where a face's slot was held
+    /// elsewhere, else until the earliest of its faces' dues, at most the session's idle bound.
     #[cfg(wz_owners)]
     fn owned_wait_ms(&self, mine: &[super::owners::Owned], pending: bool) -> u32 {
         let due = &self.due;
@@ -8516,7 +8538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(face) = self.direct.get(owned.at) else {
                 continue;
             };
-            if owned.fresh || face.site.facts().read().holds_input {
+            if owned.owed || face.site.facts().read().holds_input {
                 return 0;
             }
             until_us = until_us.min(self.row_due_us(face));
