@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold in tests that a pico peer over datagrams closes in silence by default and tells its peers where close-tells-peers is on, and say so in the parity table.
+'''
+changes = '''
+- test(coop): Hold a pico close to silence unless its ABI tells.
+- refactor(coop): Let the wire dialect say what a close tells again.
+- docs(parity): Record a pico close's silence as a defect not followed.
+- fix(coop): Tell every link's peer of a pico session's close.
+- test(coop): Hold a pico session's close to a Close on every link.
+- test(coop): Read a pico token owner's declarations in wire order.
+'''
+verification = '''
+- close_tells 3, token order 1; clippy in three forms; size-verdict 0 in the three images; no product line changed
+'''
+carry = '''
+- none
+'''
