@@ -4302,7 +4302,7 @@ selftest_group_ops() {
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over a group $op is measured" "$held" taken
     done
-    for op in open declare-sub declare-pub declare-qbl; do
+    for op in open declare-sub declare-pub declare-qbl put-batched; do
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over a group $op is refused" "$held" refused
     done
@@ -4317,7 +4317,7 @@ selftest_group_ops() {
     selftest_check "opprofile_read_task: over a group zenoh-pico's read is its multicast task" "$held" \
         _zp_multicast_read_task_fn/_zp_multicast_read_task_fn
     bench_transport=tcp
-    for op in open declare-sub get; do
+    for op in open declare-sub get put-batched; do
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over tcp $op is measured" "$held" taken
     done
