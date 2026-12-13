@@ -1387,6 +1387,32 @@ paths  = [
 ]
 driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 
+# THE BUILD PROFILES ARE MERGED BY THEIR CONFIG_ KEYS. configs/profiles/*.conf are Kconfig fragments
+# a person writes, and items that each turn a switch on add a line at one place (the end of a group,
+# a door's entry in the comment list above the doors) and met there as a text conflict, which also
+# left every derived file of the merge to a person. scripts/lib/kconfig_fragment.py --merge makes
+# git's text merge and merges each conflict alone: lines both sides added at one place are kept,
+# ours then theirs, so the lines keep the order they were added in; assignments both sides changed
+# merge by key. A key both sides set differently, wherever its lines stand, and a comment both
+# sides rewrote return the item as a conflict. --check, a leg of scripts/run-ci.sh, holds the list
+# to the tracked profiles, and .gitattributes names the same driver as `wz-kconfig-fragment` for
+# a session's own clone. The replay of history's profile merges is the driver's --selftest.
+[land.merge.kconfig-fragments]
+paths  = [
+    "configs/profiles/host-c-peer.conf",
+    "configs/profiles/host-client-tcp-query.conf",
+    "configs/profiles/host-peer-admin-st.conf",
+    "configs/profiles/host-peer-admin.conf",
+    "configs/profiles/host-peer-all-st.conf",
+    "configs/profiles/host-peer-all.conf",
+    "configs/profiles/host-peer-ext-admin-st.conf",
+    "configs/profiles/host-peer-ext-admin.conf",
+    "configs/profiles/host-peer-ext.conf",
+    "configs/profiles/host-peer-raweth.conf",
+    "configs/profiles/host-peer.conf",
+]
+driver = "python3 scripts/lib/kconfig_fragment.py --merge %O %A %B %P --marker-size=%L"
+
 # THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
 # scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
 # dependency or a capability meet in it as a text conflict though their inputs merge. --merge merges
