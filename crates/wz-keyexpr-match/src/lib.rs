@@ -710,6 +710,115 @@ mod tests {
         }
     }
 
+    /// The generated relation as the matcher includes it, beside a walk and a reader of shapes that
+    /// count their calls: what a pair costs past the byte it parts at, which no answer shows.
+    mod counted {
+        use super::super::generated::{keyexpr_relation_dp, keyexpr_shape_schema};
+
+        std::thread_local! {
+            /// How many times this thread's relations walked a pair or read a key's shape.
+            pub(super) static READ_ON: core::cell::Cell<usize> =
+                const { core::cell::Cell::new(0) };
+        }
+
+        pub(super) mod keyexpr_walk {
+            pub fn keyexpr_walk(
+                p: &[u8],
+                t: &[u8],
+                relation: u8,
+                wild_single: bool,
+                wild_double: bool,
+                wild_dsl: bool,
+            ) -> u8 {
+                super::READ_ON.with(|reads| reads.set(reads.get() + 1));
+                super::super::generated::keyexpr_walk::keyexpr_walk(
+                    p,
+                    t,
+                    relation,
+                    wild_single,
+                    wild_double,
+                    wild_dsl,
+                )
+            }
+        }
+
+        pub(super) mod keyexpr_shape {
+            pub fn keyexpr_shape(
+                text: &[u8],
+            ) -> super::keyexpr_shape_schema::KeyexprShapeSchemaPayload {
+                super::READ_ON.with(|reads| reads.set(reads.get() + 1));
+                super::super::generated::keyexpr_shape::keyexpr_shape(text)
+            }
+        }
+
+        pub(super) mod keyexpr_relation {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../out/wz-keyexpr-match/keyexpr_relation.rs"
+            ));
+        }
+    }
+
+    /// A pair that parts where no wildcard opens is answered there: neither walked nor its keys'
+    /// shapes read, one key at its end among them, on both backings, of both sides and for every
+    /// relation. CONTROL: a pair with a wildcard where it parts is read on. Turned red by a front
+    /// test that leaves a pair to the walk, whose answer is the same and whose cost is the whole
+    /// matcher's.
+    #[test]
+    fn two_texts_that_part_with_no_wildcard_are_not_walked() {
+        let read_on = |a: &str, b: &str, relation: u8, bounded: bool| {
+            counted::READ_ON.with(|reads| reads.set(0));
+            let _ = counted::keyexpr_relation::keyexpr_relation(
+                a.as_bytes(),
+                b.as_bytes(),
+                relation,
+                WILD_SINGLE,
+                WILD_DOUBLE,
+                WILD_DSL,
+                bounded,
+                CHUNK_BOUND,
+            );
+            counted::READ_ON.with(core::cell::Cell::get)
+        };
+        let part = [
+            ("thr", "thr/done"),
+            ("thr", "three"),
+            ("thr/a", "thr/b"),
+            ("thr-a", "thr.b"),
+            ("thr/a", "thr-a"),
+            ("thr/*", "demo/**"),
+        ];
+        let open = [
+            ("thr", "thr/**"),
+            ("thr/done", "thr/*"),
+            ("three", "thr$*"),
+            ("thr", "thr/$*"),
+        ];
+        // The relations by their codes: the last is named only where its feature is on.
+        for relation in [MATCHES, INTERSECTS, 2] {
+            for bounded in [false, true] {
+                for (a, b) in part {
+                    for (x, y) in [(a, b), (b, a)] {
+                        assert_eq!(
+                            read_on(x, y, relation, bounded),
+                            0,
+                            "{x:?} against {y:?}, relation {relation}, bounded {bounded}"
+                        );
+                    }
+                }
+                for (a, b) in open {
+                    for (x, y) in [(a, b), (b, a)] {
+                        assert_ne!(
+                            read_on(x, y, relation, bounded),
+                            0,
+                            "CONTROL: {x:?} against {y:?}, relation {relation}, bounded {bounded}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn literal_matching() {
         assert!(keyexpr_matches("home/temp", "home/temp"));
