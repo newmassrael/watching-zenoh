@@ -671,6 +671,51 @@ mod tests {
         assert_eq!(asked.facts(), KeyFacts::of("a/b"));
     }
 
+    /// Two texts answer by the byte they part at where no wildcard opens there, and are read on
+    /// where one does: a `/` before a `**`, which covers no chunk, a `$*` and a `*`. The answers
+    /// are asked on both backings and of both sides. Turned red by a relation that answers no at a
+    /// `/` whose `**` takes nothing, at a `$` that opens a `$*`, or at a `*` against a literal,
+    /// and by one that answers yes for a text its reader ran out of before the other ended.
+    #[test]
+    fn two_texts_part_where_no_wildcard_opens() {
+        let cases = [
+            ("thr", "thr/done", false),
+            ("thr/a", "thr/b", false),
+            ("thr", "three", false),
+            ("thr/done", "thr/done", true),
+            ("thr", "thr/*", false),
+            ("thr", "thr/**", WILD_DOUBLE),
+            ("thr", "thr/**/done", false),
+            ("three", "thr$*", WILD_DSL),
+            ("thr", "thr/$*", false),
+            ("thr/done", "thr/*", WILD_SINGLE),
+            ("thr/", "thr", false),
+            ("thr//done", "thr//done", false),
+            ("", "", false),
+            ("", "thr", false),
+        ];
+        for (a, b, share) in cases {
+            for bounded in [false, true] {
+                for (x, y) in [(a, b), (b, a)] {
+                    assert_eq!(
+                        generated::keyexpr_relation::keyexpr_relation(
+                            x.as_bytes(),
+                            y.as_bytes(),
+                            INTERSECTS,
+                            WILD_SINGLE,
+                            WILD_DOUBLE,
+                            WILD_DSL,
+                            bounded,
+                            CHUNK_BOUND,
+                        ),
+                        share,
+                        "{x:?} against {y:?}, bounded {bounded}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn literal_matching() {
         assert!(keyexpr_matches("home/temp", "home/temp"));
