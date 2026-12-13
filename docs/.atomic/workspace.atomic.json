@@ -7541,6 +7541,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5665": {
+      "decision_summary": "Take a thread role's name as a public one where the source declares it, and judge a filing's words before it is submitted and before it is numbered.",
+      "changes_bullets": [
+        "fix(abi): Judge a pending record's words before it lands."
+      ],
+      "verification_bullets": [
+        "the register's selftest (243) and its --check on main, the land preflight's selftest, fourteen static gates; on the merge, the selftests of derive_outputs_gate and capi_headers"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
