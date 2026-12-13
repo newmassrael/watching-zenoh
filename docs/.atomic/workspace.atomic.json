@@ -8310,6 +8310,53 @@
       "carry_forward_bullets": [
         "sizes were not read, and the two tests are run on Windows after this landing"
       ]
+    },
+    "Round 5709": {
+      "decision_summary": "Keep the whole output of an upstream program that did not pass, and upload it from the Windows action.",
+      "changes_bullets": [
+        "fix(ci): Keep a failed pico program's whole output, not its tail."
+      ],
+      "verification_bullets": [
+        "selftest 390/390; two mutations go red; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows action and Zpu are first run by CI"
+      ]
+    },
+    "Round 5710": {
+      "decision_summary": "Let a library with the history of a rejoined link get from one peer, which that history is asked for through.",
+      "changes_bullets": [
+        "fix(capi-pico): Ask a new link's history where gates are built."
+      ],
+      "verification_bullets": [
+        "the history test red before and green after in the form that does not name get-to-peer; clippy of that form; size 0/0/0, RAM 0; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows image with that gate alone grows by the addressed get and its row has no number yet"
+      ]
+    },
+    "Round 5711": {
+      "decision_summary": "Read every library's session memory through one door, and drop the per-table report it replaces.",
+      "changes_bullets": [
+        "fix(capi-coop): Read an image's count through its hold.",
+        "docs(census): Name the row of what a session's open took.",
+        "fix(capi-pico): Report a session's memory off its open's layout."
+      ],
+      "verification_bullets": [
+        "2, 19, 7 and 5 named tests in four forms; clippy of three crates in four forms; size 0/0/0, RAM 0 on ce6d2cf000; 15 static gates, and the sixteenth was red on main and is paid there"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

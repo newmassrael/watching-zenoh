@@ -84,7 +84,7 @@ capability (`capability =` of a `[[policy]]` row).
 | `event-ring` | — | door ×5: `crates/wz-capi-pico/src/event_log.rs:254` `zext_event_read` | 0 · 0 of 4 · held | branch ×2: `crates/wz-capi-pico/src/additional_view_tests.rs:346` | both | 19 |
 | `supervision` | — | door ×2: `crates/wz-capi-pico/tests/observation_links.rs:144` `zext_closure_supervision` | 0 · 0 of 14 · held | branch ×2: `crates/wz-capi-pico/src/config_policy.rs:2957` | both | 20 |
 | `resource-snapshot` | — | door ×3: `crates/wz-capi-pico/tests/observation_links.rs:174` `zext_snapshot_poll` | 0 · 0 of 4 · held | engine-branch wz-session-core `resource-snapshot` ×1: `crates/wz-session-core/src/resource_snapshot.rs:1374` | both | 21 |
-| `session-memory` | — | door ×2: `crates/wz-capi-pico/src/session_memory.rs:485` `zext_session_get_memory` | 0 · 0 of 2 · held | none | both | 22 |
+| `session-memory` | — | door ×2: `crates/wz-capi-pico/src/session_memory.rs:235` `zext_session_get_memory` | 0 · 0 of 2 · held | none | both | 22 |
 | `panic-report-formatted` | — | form ×2: `crates/wz-capi-pico/src/os/no_std_host.rs:984` | 0 · no door | none | — | 110 |
 | `declarations-synced-event` | — | branch ×1: `crates/wz-capi-pico/tests/it/files/decl_watch_doors.rs:344`; engine-branch wz-capi-coop `declarations-synced-event` ×2: `crates/wz-capi-coop/src/tests/arena.rs:2768` | 0 · 0 of 0+15 · held | branch ×1: `crates/wz-capi-pico/tests/it/files/decl_watch_doors.rs:344` | both | 23 |
 | `remote-declaration-watch` | — | branch ×2: `crates/wz-capi-pico/tests/it/files/decl_watch_doors.rs:345`; engine wz-capi-coop `remote-declaration-watch` ×1: `crates/wz-capi-coop/src/engine/registry.rs:3836` | 0 · 0 of 0+15 · held | branch ×2: `crates/wz-capi-pico/tests/it/files/decl_watch_doors.rs:345` | both | 24 |

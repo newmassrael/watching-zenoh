@@ -267,8 +267,8 @@ transfer-sender = ["e2e-sender"]
 # are the pico ABI's own (`wz-capi-pico/transfer-endpoint`) over the endpoint of `wz-app-frame`,
 # so this feature only carries the capability's name.
 transfer-endpoint = []
-# The report of the most memory a session holds. The model has nothing behind it: the rows of the
-# tables are `wz-session-core`'s (`session_memory`) and the doors are the pico ABI's own
+# The report of the most memory a session holds. The model has nothing behind it: the rows are the
+# engine's (`wz-capi-coop/memory-rows`) and the doors are the pico ABI's own
 # (`wz-capi-pico/session-memory`), so this feature only carries the capability's name, as
 # `e2e-sender`'s does.
 session-memory = []

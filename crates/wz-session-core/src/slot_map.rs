@@ -2277,6 +2277,10 @@ pub struct SlotMap<K, T, const N: usize, P: Storage = Profile> {
 }
 
 impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
+    /// The bytes one row of the table takes over its two columns, wherever its policy keeps them.
+    pub const ROW_BYTES: usize =
+        core::mem::size_of::<Meta>().saturating_add(core::mem::size_of::<Option<T>>());
+
     /// A table of no rows, holding at most `N` on a policy that enforces its capacity and at most
     /// [`MAX_SLOTS`] on the growable one. On the lent and the region policies a table its set lent
     /// no rows refuses every insert.

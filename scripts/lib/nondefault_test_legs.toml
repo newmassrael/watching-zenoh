@@ -807,7 +807,9 @@
 # and a put is one leg that reaches every face
 # (`tests::one_thread::listen::a_put_of_a_listener_of_one_thread_reaches_every_face_it_took`).
 # It rejoins each link's fragmented messages in the link's own buffers, without
-# `reassembly-router`, as the zenoh-pico preset does (`tests::face_rejoin::`).
+# `reassembly-router`, as the zenoh-pico preset does (`tests::face_rejoin::`). It reports its
+# sessions' memory (`memory-rows`), whose rows are the parts of the block its open took
+# (`tests::region::the_memory_rows_are_the_parts_of_the_block_the_open_took`).
 "wz-capi-coop:*:8dc7a778" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:8dc7a778 -default" = ""
 "wz-capi-coop:*:8dc7a778 connectivity" = ""
@@ -817,6 +819,7 @@
 "wz-capi-coop:*:8dc7a778 liveliness-get" = ""
 "wz-capi-coop:*:8dc7a778 local-queryable" = ""
 "wz-capi-coop:*:8dc7a778 local-subscriber" = ""
+"wz-capi-coop:*:8dc7a778 memory-rows" = ""
 "wz-capi-coop:*:8dc7a778 query" = ""
 "wz-capi-coop:*:8dc7a778 queryable" = ""
 "wz-capi-coop:*:8dc7a778 scout" = ""
@@ -838,10 +841,13 @@
 # the faces that went owed as a relation that bounds the faces admitted, the plan that lays out
 # no row of the faces' sets, their index or the tokens owed, each face's read slot made at its
 # place's first face (`once_rows`), and a listener's link past its faces
-# (`tests::on_use_listen::`). Not measured on a build host yet.
+# (`tests::on_use_listen::`). It reports its sessions' memory (`memory-rows`), the block its open
+# asked for the state's row and a table's the most it takes
+# (`tests::on_use::an_on_use_open_asks_its_memory_for_its_state_alone`).
 "wz-capi-coop:*:aaf27c13" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:aaf27c13 listen" = ""
 "wz-capi-coop:*:aaf27c13 liveliness" = ""
+"wz-capi-coop:*:aaf27c13 memory-rows" = ""
 "wz-capi-coop:*:aaf27c13 tables-on-use" = ""
 
 # The crate's whole suite in the C library's final receive and send (the session core's
@@ -4840,10 +4846,11 @@
 "wz-capi-pico:session_memory::tests::the_process_rows:d6a86abf supervision" = ""
 
 # The most memory a session holds (`zext_session_get_memory`, `_row`): the unit tests of the
-# rows this ABI adds and of how a row is handed over (`session_memory::`), and the doors over a
-# listener and a session that dials it (`files::session_memory_door::`), on each engine: the
-# filter names both, and a listener's links are bounded as its engine bounds them. With the
-# document door, a session whose document lowers the batch size reports the lowered size.
+# process's rows and of how a row is handed over (`session_memory::`), and the doors over a
+# listener and a session that dials it (`files::session_memory_door::`) and against what an open
+# maps of the host (`tests/region_pages.rs`): the filter names them all.
+# With the document door, a session whose document lowers the batch size reports the lowered
+# size.
 "wz-capi-pico:session_memory:b337b76f" = "wz-capi-pico|hook|session_memory|"
 "wz-capi-pico:session_memory:b337b76f session-memory" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e" = "wz-capi-pico|hook|session_memory_door::a_document|"

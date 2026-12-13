@@ -2573,10 +2573,6 @@ impl QueryPeer {
 }
 
 impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
-    /// The bytes one queryable takes in the table's storage: its pattern's text with it where the
-    /// storage policy keeps the text in the row, and its sink as the table holds it.
-    pub const ROW_BYTES: usize = core::mem::size_of::<Queryable<C, P>>();
-
     /// Hold the registry to the `MAX_QUERYABLES` its creator resolved: a registration that would
     /// leave more queryables than `quota` admits is refused ([`RegisterError::TableFull`]), and
     /// the queryables already in are kept, as a lowered soft limit keeps what it holds.
