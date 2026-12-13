@@ -379,7 +379,8 @@ takes from the configuration declaration rather than from a list of its own.
   (`scripts/lib/profile_input.py`, docs/target-build-contract.md T13), which says how a run on
   another machine is given the file. wz's own defaults are zenoh-pico's, so which extensions a
   shipped library carries is that repository's input, as its name is. The manifest names the file
-  and the digest of its bytes (`profile_file`);
+  and the digest of its bytes (`profile_file`), and that repository holds the library's C ABI to
+  baselines of its own (docs/design/capi-abi-baseline.md section 12);
 - `--product-version MAJOR.MINOR.PATCH`, default none: the version the one library's DLL is named
   and versioned by, `<NAME>-<major>.dll` from 1.0 on and `<NAME>-0_<minor>.dll` before it, in place
   of the ABI major's `<NAME>-<abi major>.dll` (zext-conventions V5). It must be the version of

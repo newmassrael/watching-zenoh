@@ -10,16 +10,16 @@
 
 pub use wz_app_schema::transfer_protocol::*;
 
-pub use crate::transfer_message::{Message, NoMessage};
+pub use crate::transfer_message::{Message, NoMessage, Numbers};
 
 use crate::transfer_message::{self, read_by};
 
 /// Read `payload` as a message of `channel`, one of `protocol`'s.
-pub fn read<'t, 'p>(
-    protocol: &'t TransferProtocol,
-    channel: &'t Channel,
+pub fn read<'p>(
+    protocol: &TransferProtocol,
+    channel: &Channel,
     payload: &'p [u8],
-) -> Result<Message<'t, 'p>, NoMessage> {
+) -> Result<Message<'p>, NoMessage> {
     let rows = channel.classes().iter();
     read_by(
         protocol.layout(channel).table(),
@@ -36,5 +36,5 @@ pub fn write(
     given: &[(Role, u64)],
     out: &mut [u8],
 ) -> Option<usize> {
-    transfer_message::write(&protocol.plan(), class, given, out)
+    transfer_message::write(&protocol.plan(), class, &Numbers::of(given), out)
 }

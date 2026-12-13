@@ -55,6 +55,9 @@
 #                            was wrong.
 #   A4-7 kind agrees with class  a `wz->zenohd` claim may only come from a file that
 #                            actually spawns zenohd, etc.
+#   A4-9 no witness lost     every (atom, test) of docs/crossimpl/links.toml is still a claim of
+#                            the corpus. Layer A4 judges it beside this script
+#                            (scripts/lib/crossimpl_links.py --check).
 #
 # The roll-up is a REPORT, not a gate (A3 does the same: hard fails + a roll-up).
 #
