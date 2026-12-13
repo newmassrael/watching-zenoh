@@ -590,14 +590,33 @@ keep = false
 # each core, which took 4.2 GB there.
 memory = { floor_mb = 8192, want_mb = 16384 }
 
-# The release's Windows size rows, every blank one of a width in one run. WZ_PICO_ARCH is x64 or x86;
-# the rows to write are in report/summary.md, and a run that finds a blank row ends 1.
+# The release DLL's Windows size row, one command for each threading arm a release ships: the package and
+# zenoh-pico built as its same build, and nothing else. WZ_PICO_ARCH is x64 or x86; the row to write is
+# in report/summary.md, and a run that finds a blank row ends 1.
 [commands.pico-size-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size build/pico-size-windows"
 artifacts = ["build/pico-size-windows/report"]
 network = "allow"
 keep = false
+
+[commands.pico-size-windows-st]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size build/pico-size-windows-st --profile host-peer-ext-admin-st"
+artifacts = ["build/pico-size-windows-st/report"]
+network = "allow"
+keep = false
+
+# The rest of a width's rows: the like-for-like library and each door and behaviour over it, about a
+# hundred libraries, each one rustc of about 1 GB, so the memory asked is what decides how many are
+# built at once. Below the floor it would build fewer than seven at a time.
+[commands.pico-size-features-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size-features build/pico-size-features-windows"
+artifacts = ["build/pico-size-features-windows/report"]
+network = "allow"
+keep = false
+memory = { floor_mb = 8192, want_mb = 20480 }
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"
