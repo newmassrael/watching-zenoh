@@ -594,13 +594,12 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
     });
 }
 
-/// What a get held to its Final is handed by the thread whose read ended it, one reply after
-/// another: a get another thread asks from inside the first of its three held replies hands out
-/// none of the other two, as zenoh-pico's reply callback is called by its read task alone for a
-/// peer's replies. The CONTROL is that other get, issued and open. Turned red by an issue that
-/// hands out every get ended in the session and not the one its own holds ended: its thread then
-/// runs the callback beside the read that is inside it.
-#[cfg(all(feature = "std", feature = "threads"))]
+/// What a get held to its Final is handed by the read that ended it, one reply after another: a get
+/// asked from inside the first of its three held replies hands out none of the other two, so no
+/// reply is handed while the callback is inside another. The CONTROL is that other get, issued and
+/// open. Turned red by an issue that hands out every get ended in the session and not the one its
+/// own holds ended: the two replies left are then handed inside the first, on the asking thread,
+/// which in a build with threads runs the callback beside the read.
 #[test]
 fn a_get_asked_meanwhile_hands_out_no_reply_of_a_get_the_read_ended() {
     each_seed(|seed| {
@@ -610,24 +609,26 @@ fn a_get_asked_meanwhile_hands_out_no_reply_of_a_get_the_read_ended() {
             sim.config(),
             Command::AnswerOnKeys("demo/m/**", &["demo/m/a", "demo/m/b", "demo/m/c"], b"v"),
         );
-        let (handed_by, other_get) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(None)));
+        // The replies being handed now, and how many each found being handed, itself counted.
+        let (handing, found) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let other_get = Arc::new(Mutex::new(None));
         let inside: Inside = {
-            let (handed_by, other_get) = (handed_by.clone(), other_get.clone());
-            let engine = engine.clone();
+            let (handing, found) = (handing.clone(), found.clone());
+            let (engine, other_get) = (engine.clone(), other_get.clone());
             Arc::new(move || {
                 let first = {
-                    let mut handed_by = handed_by.lock().unwrap();
-                    handed_by.push(std::thread::current().id());
-                    handed_by.len() == 1
+                    let mut found = found.lock().unwrap();
+                    found.push(handing.fetch_add(1, Ordering::SeqCst) + 1);
+                    found.len() == 1
                 };
                 if first {
-                    std::thread::scope(|scope| {
-                        scope.spawn(|| {
-                            *other_get.lock().unwrap() =
-                                Some(ask(&engine, "demo/g/a", &remote_get(), None));
-                        });
-                    });
+                    let asked = ask(&engine, "demo/g/a", &remote_get(), None);
+                    *other_get.lock().unwrap() = Some(asked);
                 }
+                handing.fetch_sub(1, Ordering::SeqCst);
             })
         };
         let opts =
@@ -638,11 +639,10 @@ fn a_get_asked_meanwhile_hands_out_no_reply_of_a_get_the_read_ended() {
         let (issued, other) = other_get.lock().unwrap().take().expect("the other get ran");
         assert_eq!(issued, Ok(1), "CONTROL: the other get is issued");
         assert!(!ended(&other), "CONTROL: and open");
-        let reader = std::thread::current().id();
         assert_eq!(
-            *handed_by.lock().unwrap(),
-            vec![reader; 3],
-            "each held reply by the thread that reads"
+            *found.lock().unwrap(),
+            vec![1; 3],
+            "each held reply with no other being handed"
         );
         assert_eq!(leg.lock().unwrap().replies.len(), 3, "each reply once");
     });
