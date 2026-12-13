@@ -15879,10 +15879,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         feature = "threads",
         feature = "listen",
-        any(
-            all(feature = "query", feature = "queryable"),
-            all(wz_joins_apart, feature = "connectivity")
-        ),
+        feature = "query",
+        feature = "queryable",
+        feature = "push",
         debug_assertions,
         wz_face_places
     ))]
