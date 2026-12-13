@@ -19476,13 +19476,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     deadline: deadline_us.unwrap_or(u64::MAX),
                     told,
                 };
-                let get = match self.begin_issue(Dispatch::over(core), ask, expose, &mut by) {
-                    Ok(get) => get,
-                    Err((answer, row)) => {
-                        unbegun = row;
-                        return Err(answer);
-                    }
-                };
+                let get =
+                    self.begin_issue(Dispatch::over(core), ask, expose, &mut by, &mut unbegun)?;
                 // The one id every leg's request carries: a query's the get's own request id, which its
                 // peers' answers name; a snapshot's the Interest id its row names, in the range no other
                 // Interest of the session takes.
@@ -19967,8 +19962,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Begin the row of the get `ask` names in the first hold of its issue, `by` what it is asked
     /// with, its callback showing the replies' timestamps where `expose` says so: the row holds the
     /// callback, the session's bookkeeping is due at its deadline, and its token's cancel ends it from
-    /// here. Refused, the answer of the call and the row, its callback in it, to drop with no lock
-    /// held.
+    /// here. Refused, the answer of the call, and the row, its callback in it, left in `unbegun` to
+    /// drop with no lock held.
     #[cfg(feature = "query")]
     fn begin_issue(
         &self,
@@ -19976,9 +19971,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ask: PendingGetAsk<'_>,
         expose: bool,
         by: &mut Option<GetBy<Abi>>,
-    ) -> Result<PendingGetHandle, (Result<usize, Declined>, Option<ReplyRow<Abi>>)> {
+        unbegun: &mut Option<ReplyRow<Abi>>,
+    ) -> Result<PendingGetHandle, Result<usize, Declined>> {
         let Some(by) = by.take() else {
-            return Err((Err(Declined::Closed), None));
+            return Err(Err(Declined::Closed));
         };
         // A get a subscriber's column owns holds the column's place in its row while it
         // stands, the hold let go of after its callback, whose drop is the get's end.
@@ -19997,11 +19993,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let begun = match tables_mut(&mut hand.state.app).begin_get(ask, row) {
             Ok(begun) => begun,
             Err(refused) => {
-                let answer = match refused.why {
+                *unbegun = Some(refused.callback);
+                return Err(match refused.why {
                     RegisterError::TableFull => Err(Declined::TableFull),
                     _ => Ok(0),
-                };
-                return Err((answer, Some(refused.callback)));
+                });
             }
         };
         hand.state.engine.ledger.owe_leg_due(due);
@@ -20033,7 +20029,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some((Removal::Taken(row), _)) => Some(row),
                     _ => None,
                 };
-                return Err((Err(Declined::Cancelled), row));
+                *unbegun = row;
+                return Err(Err(Declined::Cancelled));
             }
         }
         Ok(begun.handle)
