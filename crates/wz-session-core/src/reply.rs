@@ -1708,7 +1708,10 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// row its storage has free. A table lent no rows has none, so a get it cannot hold is refused
     /// before anything is put in it.
     pub fn has_room(&self) -> bool {
-        self.pending.free_slots() > 0 && self.quota.admits(self.pending.len().saturating_add(1))
+        self.pending.free_slots() > 0
+            && self
+                .quota
+                .admits_in::<P>(self.pending.len().saturating_add(1))
     }
 
     /// Remove a previously-registered pending entry by rid. Returns

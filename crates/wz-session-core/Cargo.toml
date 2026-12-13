@@ -108,6 +108,7 @@ default = [
     "tx-kept-chain",
     "multicast-locator-keys",
     "link-wire-reports",
+    "tcp-mss-batch",
     "query-replies-with-final",
     "declaration-sync-watch",
     "link-admission",
@@ -158,9 +159,10 @@ limit-selection = []
 # build states nothing of it (`Domain::keeping`), so the ABI's sessions open at it
 # (`SessionPolicy::of_original`) even in a build that keeps only its defaults. It only widens a
 # domain, so unified across a graph that serves two ABIs it narrows neither.
+# The two whose links size their batch by the TCP connection carry that rule (`tcp-mss-batch`).
 original-zenoh-pico = []
-original-zenoh-c = []
-original-zenoh = []
+original-zenoh-c = ["tcp-mss-batch"]
+original-zenoh = ["tcp-mss-batch"]
 
 # `carries-<capability>`: the build carries the code of a capability of the C ABI whose behaviour
 # a policy turns on (the policy's `capability` in deploy/wz-config.toml). The generated domain of
@@ -1905,6 +1907,14 @@ multicast-locator-keys = []
 # and the keepalive reads no clock and asks the driver nothing. On by default.
 link-wire-reports = []
 
+# `tcp-mss-batch`: zenoh's rule for the batch of a link over a TCP connection
+# (`session_init_params::TcpLinkMtu::HalfMssMultiple`): the widest batch less the headers, down to a
+# multiple of half the connection's MSS, and the fact of the connection a placement keeps for it.
+# Without it a session keeps zenoh-pico's rule, the widest batch whatever the connection, so no
+# placement asks a link its connection and a stack of sockets reads no MSS. On by default; a build
+# that stands in for zenoh or zenoh-c has it by its original's feature.
+tcp-mss-batch = []
+
 # `link-quic-datagram`: `quic-datagram/`, wz's own name of the link of QUIC datagrams alone, is a
 # scheme of the endpoint grammar (`Scheme::QuicDatagram`), turned on by the runtime that carries
 # that link. Without it the name is no link's, and a build that carries no QUIC holds no row for it.
@@ -1929,6 +1939,13 @@ link-loss-count = []
 # as zenoh-pico's link keeps none of them: named by the engines that answer a program's link
 # accessors (the pico ABI's `link-accessors`).
 row-said-at = []
+
+# `told-link-facts`: a change of a session's faces is told with what the link said beyond its row
+# (`face::NumberedRow::said`): the NICs, the name on the peer's certificate, the band and the
+# class its handshake settled, so the snapshot a watcher gathers of the rows says what the
+# snapshot of the standing face says. Off by default, as a watcher of rows reads none of them:
+# named by the engine whose watchers are told snapshots.
+told-link-facts = []
 
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress

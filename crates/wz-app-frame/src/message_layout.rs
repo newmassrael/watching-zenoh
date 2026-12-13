@@ -108,10 +108,6 @@ pub fn read<'p>(layout: Layout<'_>, payload: &'p [u8]) -> Result<(Values, &'p [u
 /// `None` when they do not fit. A field the layout fixes is written as it is fixed, and a protobuf
 /// field that holds 0 is left out.
 pub fn write(layout: Layout<'_>, values: &Values, out: &mut [u8]) -> Option<usize> {
-    let mut values = *values;
-    for (index, wanted) in fixed(layout) {
-        values.put(index, wanted);
-    }
     match layout {
         Layout::Record {
             header_bytes,
@@ -120,14 +116,15 @@ pub fn write(layout: Layout<'_>, values: &Values, out: &mut [u8]) -> Option<usiz
             let header = out.get_mut(..header_bytes)?;
             for (index, field) in fields.iter().enumerate() {
                 let bytes = header.get_mut(field.offset..field.offset + field.bytes)?;
-                field.order.write(bytes, values.field(index));
+                let value = field.equals.unwrap_or_else(|| values.field(index));
+                field.order.write(bytes, value);
             }
             Some(header_bytes)
         }
         Layout::Protobuf { fields } => {
             let mut at = 0;
             for (index, field) in fields.iter().enumerate() {
-                let value = values.field(index);
+                let value = field.equals.unwrap_or_else(|| values.field(index));
                 if value == 0 {
                     continue;
                 }
@@ -144,24 +141,6 @@ pub fn write(layout: Layout<'_>, values: &Values, out: &mut [u8]) -> Option<usiz
             }
             Some(at)
         }
-    }
-}
-
-/// The most bytes [`write`](fn@write) writes by `layout`.
-pub fn written_max(layout: Layout<'_>) -> usize {
-    match layout {
-        Layout::Record { header_bytes, .. } => header_bytes,
-        Layout::Protobuf { fields } => fields
-            .iter()
-            .map(|field| {
-                varint_bytes(u64::from(field.number) << 3)
-                    + match field.wire {
-                        Wire::Varint => varint_bytes(u64::MAX),
-                        Wire::Fixed32 => 4,
-                        Wire::Fixed64 => 8,
-                    }
-            })
-            .sum(),
     }
 }
 
@@ -246,9 +225,4 @@ fn put_varint(out: &mut [u8], at: &mut usize, mut value: u64) -> Option<()> {
         value >>= 7;
     }
     put_bytes(out, at, &[value as u8])
-}
-
-/// How many bytes `value` takes as a varint.
-fn varint_bytes(value: u64) -> usize {
-    (64 - (value | 1).leading_zeros() as usize).div_ceil(7)
 }

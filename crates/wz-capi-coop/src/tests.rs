@@ -307,7 +307,7 @@ enum Command {
     /// in one batch window, so that one frame carries both, subscriber `.1` on that id of the
     /// RECEIVER's space with no suffix, stamped with the Interest, then the Interest's final. Sent
     /// only by the tests of a routed ping (`tests::routed_ping`), and compiled where they are.
-    #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+    #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
     AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
@@ -1649,7 +1649,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "threads", feature = "push"))]
             Command::AnswerPushes(id) => self.echo.set(Some(id)),
-            #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+            #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
             Command::AnswerSubscriberByAlias(interest, id, key) => {
                 let mut subscriber =
                     wz_session_core::declare_build::build_declare_subscriber_nonlocal(
@@ -2153,6 +2153,45 @@ fn bare() -> wz_capi_port::FilteredWrite<'static> {
     wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params))
 }
 
+/// A batch under which the longest message a session rejoins (`PICO_FRAG_MAX_BYTES`) leaves in a
+/// chain of more frames than a link's ring holds records.
+#[cfg(all(
+    feature = "push",
+    any(
+        wz_atomic_tx,
+        all(
+            feature = "publish-targets",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        )
+    )
+))]
+const SHORT_BATCH: usize =
+    wz_session_core::caps::PICO_FRAG_MAX_BYTES / (wz_session_core::tx_ring::RING_RECORDS + 3);
+
+/// A payload whose put leaves, under [`SHORT_BATCH`], in more frames than any link's ring holds,
+/// and which the session that hears it rejoins.
+#[cfg(all(
+    feature = "push",
+    any(
+        wz_atomic_tx,
+        all(
+            feature = "publish-targets",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        )
+    )
+))]
+fn longer_than_a_ring() -> Vec<u8> {
+    (0..wz_session_core::caps::PICO_FRAG_MAX_BYTES - SHORT_BATCH)
+        .map(|at| u8::try_from(at % 251).expect("below 251"))
+        .collect()
+}
+
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
 /// of itself.
 fn client_config() -> CoopConfig {
@@ -2203,6 +2242,7 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         lease_beside_read: None,
         pubkey: None,
+        region: None,
         handshake_offer: None,
         max_links: None,
         traffic_policy: None,

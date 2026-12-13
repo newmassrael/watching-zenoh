@@ -695,6 +695,9 @@ struct KeptChain {
     plan: crate::frame_encode::FragmentPlan,
     #[cfg(wz_data_send)]
     digest: u64,
+    /// Whether no other sender cuts it (`PushDeadline::to_the_end`).
+    #[cfg(wz_chain_to_end)]
+    to_end: bool,
 }
 
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its
@@ -1182,6 +1185,14 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
         self.state.kept.is_some_and(|kept| kept.sender == sender)
+    }
+
+    /// Whether the link's next room is owed to what the place keeps: a chain that goes to its end
+    /// (`PushDeadline::to_the_end`), or a batch its socket refused. No room of the link is promised
+    /// to another sender meanwhile, as a message sent under it would wait behind what is kept.
+    #[cfg(wz_chain_to_end)]
+    pub fn room_is_owed(&self) -> bool {
+        self.state.held() || self.state.kept.is_some_and(|kept| kept.to_end)
     }
 
     /// How many fragments of the chain the place keeps for `sender` left before the one that
@@ -1813,7 +1824,8 @@ impl PlaceState {
         let ext_qos = ext_qos(lane.priority);
         let want = self.batch(io);
         let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
-            let mut buf = crate::tx_buf::SliceTxBuf::new(room);
+            let mut storage = crate::tx_buf::SliceTxBuf::new(room);
+            let mut buf = EncodeBuf::from(&mut storage);
             begin_frame(&mut buf, crate::sn::to_wire(sn), flags, ext_qos)?;
             body.write_body(&mut TxSink::new(&mut buf))?;
             Ok(crate::tx_buf::TxBuf::len(&buf))
@@ -2173,7 +2185,10 @@ impl PlaceState {
     /// whose room was promised and is not to be refused, where upstream's sender would wait for
     /// the stage lock the chain's pusher holds: no such wait is made under the place, so the
     /// chain gives way, and its sender, finding nothing kept, sends its message whole again, which
-    /// loses nothing upstream's wait would not. `None` where no chain is kept.
+    /// loses nothing upstream's wait would not. Neither cuts a chain that goes to its end
+    /// (`PushDeadline::to_the_end`): its other links were sent the message on the promise that this
+    /// one takes it whole, and no room is promised behind it (`Self::room_is_owed`). `None` where no
+    /// chain is kept.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     fn resume_chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
@@ -2188,6 +2203,10 @@ impl PlaceState {
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
             return Some(self.chain_from(io, sns, lane, deadline, body, kept.plan));
+        }
+        #[cfg(wz_chain_to_end)]
+        if !its_sender && kept.to_end {
+            return Some(Ok(PushOutcome::Congested));
         }
         if !its_sender && !deadline.waited_out() && !reserved {
             return Some(Ok(PushOutcome::Congested));
@@ -2296,6 +2315,8 @@ impl PlaceState {
                             lane,
                             plan,
                             digest: message_digest(body),
+                            #[cfg(wz_chain_to_end)]
+                            to_end: deadline.goes_to_end(),
                         });
                         return Ok(PushOutcome::Congested);
                     }
@@ -3426,6 +3447,12 @@ mod tests {
     /// with a 24-byte batch: kept, the first fragment alone left. What `LONG` is pushed by.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     fn keep_a_chain(place: &mut Place, socket: &Socket, conf: &TxQueueConf) {
+        keep_a_chain_within(place, socket, PushDeadline::probe(false, conf).of_sender(7));
+    }
+
+    /// [`keep_a_chain`] of the sender `deadline` names.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    fn keep_a_chain_within(place: &mut Place, socket: &Socket, deadline: PushDeadline) {
         socket
             .rooms
             .borrow_mut()
@@ -3437,7 +3464,7 @@ mod tests {
                 message(true, false),
                 &long as &dyn WireWrite,
                 ALONE,
-                PushDeadline::probe(false, conf).of_sender(7)
+                deadline
             ),
             Ok(PushOutcome::Congested),
             "kept, the sender's to send again"
@@ -3756,6 +3783,76 @@ mod tests {
             "a whole chain of its own: {}",
             socket.seen().len() - before
         );
+    }
+
+    /// A chain that goes to its end gives way to no other sender, neither one that spent its wait
+    /// nor one that holds room it was promised, and its place owes it the link's next room until
+    /// its sender, back, brings it to its end in the frames an unbroken send leaves. CONTROL: a
+    /// chain that does not go to its end is owed no room, so another sender may be promised it.
+    /// Turned red by a chain cut for either of them (`PlaceState::resume_chain`), or by room
+    /// promised behind one kept (`SendPlace::room_is_owed`).
+    #[cfg(wz_chain_to_end)]
+    #[test]
+    fn a_chain_that_goes_to_its_end_gives_way_to_no_sender() {
+        let conf = waits(0);
+        let unbroken = Socket::with_room(64);
+        let mut reference = place(24, false);
+        assert_eq!(
+            push_by(
+                &mut reference,
+                &unbroken,
+                message(true, false),
+                LONG,
+                PushDeadline::new(false, &conf)
+            ),
+            Ok(PushOutcome::Pushed),
+            "CONTROL: the unbroken chain"
+        );
+        let mut control = place(24, false);
+        keep_a_chain(&mut control, &Socket::with_room(64), &conf);
+        assert!(!control.room_is_owed(), "CONTROL: a chain a sender may cut");
+
+        let socket = Socket::with_room(64);
+        let mut place = place(24, false);
+        assert!(!place.room_is_owed(), "nothing kept");
+        let to_the_end = PushDeadline::to_the_end(false, &conf, false).of_sender(7);
+        keep_a_chain_within(&mut place, &socket, to_the_end);
+        assert!(place.room_is_owed());
+        let other = body(b"other");
+        let reserved = PlaceRide {
+            in_window: false,
+            reserved: true,
+        };
+        for (ride, deadline) in [
+            (ALONE, PushDeadline::spent(false, &conf).of_sender(8)),
+            (reserved, PushDeadline::new(false, &conf)),
+        ] {
+            assert_eq!(
+                place.push_riding(
+                    &socket,
+                    message(true, false),
+                    &other as &dyn WireWrite,
+                    ride,
+                    deadline
+                ),
+                Ok(PushOutcome::Congested),
+                "another sender behind the chain: {deadline:?}"
+            );
+        }
+        assert_eq!(socket.seen().len(), 1, "nothing written behind the chain");
+        assert_eq!(
+            push_by(
+                &mut place,
+                &socket,
+                message(true, false),
+                LONG,
+                PushDeadline::to_the_end(false, &conf, false).of_sender(7)
+            ),
+            Ok(PushOutcome::Pushed),
+            "the sender back with room"
+        );
+        assert!(!place.room_is_owed(), "nothing kept past its end");
+        assert_eq!(socket.seen(), unbroken.seen());
     }
 
     /// A droppable chain whose fragment past its first finds no room is kept for its sender as a

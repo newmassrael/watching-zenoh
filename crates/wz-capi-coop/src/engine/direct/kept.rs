@@ -182,6 +182,9 @@ impl KeptWaits {
 
     /// The held set, taken out. Its mark stays, and says nothing while no set is held: a set held
     /// anew clears it (`Self::fresh`).
+    // Out of line: no pass the held set serves takes it, and each pass that does moves the whole
+    // wait.
+    #[inline(never)]
     pub(super) fn take_set(&mut self) -> Option<IdleWait> {
         self.set.take()
     }

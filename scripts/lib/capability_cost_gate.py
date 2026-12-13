@@ -275,7 +275,7 @@ PICO_SOURCE = ROOT / "vendor" / "zenoh-pico"
 # The reference builds, one directory per (pin, switches, toolchain), so a run that asks for the
 # same build again reads it instead of building it. Products, so under the artifact root when one
 # is set (scripts/lib/artifact-root.sh), like the cargo target directory below.
-PICO_BUILDS = artifact("crates/target/pico-reference")
+PICO_BUILDS = artifact("target/pico-reference")
 # Each case's seconds on a hosted runner, which the shards are planned by (module doc, "The hosted
 # shards").
 CASE_WEIGHTS = census_shard_plan.CASE_WEIGHTS
@@ -283,7 +283,7 @@ CASE_WEIGHTS = census_shard_plan.CASE_WEIGHTS
 # name it to cargo rather than inherit one: a target directory outside the checkout and the
 # artifact root would put paths no mapping covers into the library, and the gate would read a
 # library from here that cargo wrote elsewhere.
-TARGET = artifact("crates/target")
+TARGET = artifact("target")
 # Each size case builds in a target directory of its own under this one (`case_target`), so that
 # the cases of a run build at the same time (module doc, "The builds at once"): two cargo processes
 # on one target directory wait on its lock, and a case of the same profile would replace the
@@ -319,7 +319,7 @@ GATE_RUSTFLAGS = ["-C", "linker=cc", "-C", f"link-arg={GNU_LD}", "-C", f"link-ar
 # What `comment_linker` answers for a library whose `.comment` names no linker, as GNU ld's.
 NO_LINKER_NAMED = "no linker named in .comment"
 
-# The profile every artifact a deployer receives is built with (`crates/Cargo.toml`: fat LTO, one
+# The profile every artifact a deployer receives is built with (`Cargo.toml`: fat LTO, one
 # codegen unit). A case measures what ships, so it is built with this profile or one inheriting it;
 # the optimized build of daily work (`release`, thin LTO) carries copies a shipped library does not.
 SHIP_PROFILE = "ship"
@@ -377,7 +377,7 @@ DISCARD_UNWIND_LINK = f"-Wl,-T,{DISCARD_UNWIND_SCRIPT}"
 # moves by alignment alone. The order is wz's own: its zenoh-pico reference is not linked with the
 # script (`reference_build` passes on no argument it does not name).
 RUN_TEXT_CONFIG = f".cargo/{capi_library_build.RUN_TEXT}.toml"
-RUN_TEXT_SCRIPT = "wz-capi-pico/link/run-text.ld"
+RUN_TEXT_SCRIPT = "crates/wz-capi-pico/link/run-text.ld"
 RUN_TEXT_LINK = f"-Wl,-T,{RUN_TEXT_SCRIPT}"
 # The output section the script lays the run's code in, and a line of its list, one a function
 # (`run_text_lines`): a library linked with a list that places functions and holding no such
@@ -802,7 +802,7 @@ class Case:
     forbid: tuple[str, ...] = ()
     require: tuple[str, ...] = ()
     exports: int | None = None
-    # The cargo profile (`crates/Cargo.toml`): the shipping one or one inheriting it. It is not a
+    # The cargo profile (`Cargo.toml`): the shipping one or one inheriting it. It is not a
     # capability, so it leaves the pico reference alone: that is derived from the features only.
     profile: str = SHIP_PROFILE
     # Patterns no symbol the library leaves UNDEFINED may match (`nm -u`): a name the library
@@ -2666,7 +2666,7 @@ def run_text_lines(script: str) -> int:
 
 def discards_unwind_tables(link: tuple[str, ...]) -> bool:
     """Whether linker arguments name the script that discards the unwind tables, by its path from
-    `crates/` (a wz library) or by its absolute path (a reference)."""
+    the tree's root (a wz library) or by its absolute path (a reference)."""
     return any(a.startswith("-Wl,-T,") and a.endswith(DISCARD_UNWIND_SCRIPT) for a in link)
 
 
@@ -2691,7 +2691,7 @@ def link_findings(subject: str, lib: Measured | Reference,
                         f"text is that of the form with tables. GNU ld honours the script's "
                         f"discard; lld keeps .eh_frame under it and mold refuses it.")
     if RUN_TEXT_LINK in lib.link_args and not lib.run_text:
-        listed = (run_text_lines((CRATES / RUN_TEXT_SCRIPT).read_text(encoding="utf-8"))
+        listed = (run_text_lines((ROOT / RUN_TEXT_SCRIPT).read_text(encoding="utf-8"))
                   if run_text_listed is None else run_text_listed)
         if listed:
             findings.append(f"{subject}: linked with the run-text script, whose list places "
@@ -3020,7 +3020,7 @@ def case_ship_rule(case: Case, triple: str | None, target: pathlib.Path) -> Ship
     platform = triple or host_triple()
     key = (package, platform, str(target))
     if key not in _SHIP_RULES:
-        _, maps, _ = build_normalization.ship_remap(CRATES / "Cargo.toml", package, platform,
+        _, maps, _ = build_normalization.ship_remap(ROOT / "Cargo.toml", package, platform,
                                                     SHIP_ARGS_DIR, target_dir=target)
         _SHIP_RULES[key] = ShipRule(build_normalization.write_ship_args(maps, SHIP_ARGS_DIR), tuple(maps))
     return _SHIP_RULES[key]
@@ -3201,7 +3201,7 @@ def reference_build(link_args: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[
             if arg not in link:
                 link.append(arg)
         elif discards_unwind_tables((arg,)):
-            link.append(f"-Wl,-T,{CRATES / DISCARD_UNWIND_SCRIPT}")
+            link.append(f"-Wl,-T,{ROOT / DISCARD_UNWIND_SCRIPT}")
             try:
                 cflags += capi_library_build.no_unwind_cflags()
             except capi_library_build.Refusal as why:
@@ -4369,8 +4369,8 @@ def cmd_selftest() -> int:
            config_rustflags(discard, "x86_64-unknown-linux-gnu", linux_gnu)
            == ["-C", f"link-arg={GNU_LD}", "-C", f"link-arg={DISCARD_UNWIND_LINK}"]
            and config_rustflags(discard, "x86_64-pc-windows-msvc", windows_msvc) == [])
-    expect("the script the discard names is in the tree, as the linker reads it from crates/",
-           (CRATES / DISCARD_UNWIND_SCRIPT).is_file()
+    expect("the script the discard names is in the tree, as the linker reads it from the root",
+           (ROOT / DISCARD_UNWIND_SCRIPT).is_file()
            and DISCARD_UNWIND_LINK.split(",")[-1] == DISCARD_UNWIND_SCRIPT)
     run_text = (CRATES / RUN_TEXT_CONFIG).read_text(encoding="utf-8")
     expect("the run-text file links a Linux library with its script and nothing else, and the "
@@ -4378,7 +4378,7 @@ def cmd_selftest() -> int:
            config_rustflags(run_text, "x86_64-unknown-linux-gnu", linux_gnu)
            == ["-C", f"link-arg={RUN_TEXT_LINK}"]
            and config_rustflags(run_text, "x86_64-pc-windows-msvc", windows_msvc) == []
-           and (CRATES / RUN_TEXT_SCRIPT).is_file()
+           and (ROOT / RUN_TEXT_SCRIPT).is_file()
            and RUN_TEXT_LINK.split(",")[-1] == RUN_TEXT_SCRIPT)
     expect("a library linked with a run-text list that places functions and holding no laid-out "
            "run is a finding; one that holds it, an empty list and a library linked without the "
@@ -4448,7 +4448,7 @@ def cmd_selftest() -> int:
 
     plain = built(Case("t", "wz-capi-pico", "libt.so", "a,b", 1), {}, "x86_64-unknown-linux-gnu",
                   limits={}, prefixes=here)
-    stands = f"{here_targets / 't'}={build_normalization.WORKSPACE_TO}/crates/target"
+    stands = f"{here_targets / 't'}={build_normalization.WORKSPACE_TO}/target"
     expect("a case of no configuration file is built for the target named, by the gate's linker, "
            "in its own target directory read as the shared one",
            plain.cmd[:6] == ("cargo", "build", "--profile", SHIP_PROFILE, "-p", "wz-capi-pico-lib")
@@ -4462,7 +4462,7 @@ def cmd_selftest() -> int:
                              "CFLAGS": f"-ffile-prefix-map={stands}",
                              "CXXFLAGS": f"-ffile-prefix-map={stands}",
                              **wz_package.ship_debug_env(SHIP_PROFILE)})
-    shipped_cmd = capi_library_build.cargo_command(CRATES / "Cargo.toml", "wz-capi-pico-lib",
+    shipped_cmd = capi_library_build.cargo_command(ROOT / "Cargo.toml", "wz-capi-pico-lib",
                                                    "x86_64-unknown-linux-gnu", [], [])
     expect("a case names its target as the shipped library's build names it, the host's own too, "
            "so its library is under the target's directory as the shipped one is",
@@ -4525,7 +4525,7 @@ def cmd_selftest() -> int:
            plain.names.source(lib_rs)
            == f"{build_normalization.WORKSPACE_TO}/crates/wz-capi-pico-lib/src/lib.rs"
            and plain.names.source("_target/ship/build/x/out/g.rs")
-           == f"{build_normalization.WORKSPACE_TO}/crates/target/ship/build/x/out/g.rs")
+           == f"{build_normalization.WORKSPACE_TO}/target/ship/build/x/out/g.rs")
     shipped_case = by_case["pico-client-coop-nostd"]
     other_level = next(name for name, level in capi_library_build.LEVELS.items()
                        if level.profile != shipped_case.profile)
@@ -4686,7 +4686,7 @@ def cmd_selftest() -> int:
            and link_findings("t", Measured(900, [], 3, link_args=sorted_by_gnu_ld,
                                            linker=comment_linker(""))) == []
            and link_findings("t", Measured(900, [], 3, linker="mold 2.30.0")) == [])
-    absolute = f"-Wl,-T,{CRATES / DISCARD_UNWIND_SCRIPT}"
+    absolute = f"-Wl,-T,{ROOT / DISCARD_UNWIND_SCRIPT}"
     expect("a reference is built as its case: packed as it is, without tables where it has none",
            reference_build(()) == ((), LINE_TABLES_CFLAGS)
            and reference_build((PACKED_RELOCS_LINK, "-Wl,-x"))
@@ -5169,9 +5169,9 @@ def cmd_selftest() -> int:
            key != reference_key("pin", "cc", ["-DZ=1"], {**ref_env, "CFLAGS": ""})
            and key != reference_key("pin", "cc", ["-DZ=1"], other_epoch)
            and key == reference_key("pin", "cc", ["-DZ=1"], dict(ref_env)) and len(key) == 16)
-    # A case's profile is crates/Cargo.toml's or one its configuration files define (the C library's,
+    # A case's profile is Cargo.toml's or one its configuration files define (the C library's,
     # which a pinning repository reads from that file).
-    manifest_profiles = cargo_profiles((CRATES / "Cargo.toml").read_text(encoding="utf-8"))
+    manifest_profiles = cargo_profiles((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
 
     def profiles_of(case: Case) -> dict[str, dict[str, str]]:
         merged = dict(manifest_profiles)
@@ -5179,7 +5179,7 @@ def cmd_selftest() -> int:
             merged.update(cargo_profiles((CRATES / path).read_text(encoding="utf-8")))
         return merged
 
-    expect("every case's profile is one crates/Cargo.toml or the case's configuration defines",
+    expect("every case's profile is one Cargo.toml or the case's configuration defines",
            all(c.profile == "release" or c.profile in profiles_of(c) for c in CASES))
     # THE SHIPPING PROFILE: a case reads the library a deployer receives, not the daily build.
     expect("the shipping profile links one program: fat LTO and one codegen unit",

@@ -20,7 +20,7 @@
 # they are repaid.
 #
 # Standalone workspace, as every other deploy/mcu-* crate: cargo must not pull a
-# thumb crate into crates/Cargo.toml's host build.
+# thumb crate into the root Cargo.toml's host build.
 
 [workspace]
 

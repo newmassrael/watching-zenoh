@@ -65,7 +65,7 @@ linker = "rust-lld"
 rustflags = ["-C", "linker-flavor=lld-link"]
 
 # THE PROFILE, the library's speed level (the size level is the profile after it). Defined here and
-# not in crates/Cargo.toml, so a repository that pins wz and builds
+# not in Cargo.toml, so a repository that pins wz and builds
 # its own library over `wz-capi-pico` names this one file and builds with the same profile: cargo
 # applies the profiles of the root workspace's manifest alone, and reads a profile from a
 # configuration file wherever the file is. A library without `std` has no unwinder, so a panic
@@ -93,7 +93,7 @@ rpath = false
 
 # The code that runs once (the schema's reader, the handshake's auth methods, the PEM reader) and
 # SHA-256, whose one caller in the C library is the acceptor's cookie MAC, built for size
-# (crates/Cargo.toml says why for each profile a release library is built with).
+# (Cargo.toml says why for each profile a release library is built with).
 [profile.capi-nostd.package.wz-app-schema]
 opt-level = "s"
 

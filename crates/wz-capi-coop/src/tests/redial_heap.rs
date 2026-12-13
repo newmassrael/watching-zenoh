@@ -643,11 +643,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
                     UntoldChange::Came(of) => (FaceEventKind::Up, of.unwrap_or(row)),
                     UntoldChange::Went(of) => (FaceEventKind::Down, of),
                 };
-                let told = NumberedRow {
-                    at,
-                    row,
-                    texts: LinkTexts::none(),
-                };
+                let told = NumberedRow::new(at, row, LinkTexts::none());
                 plane.tell(kind, &told);
             }
         });

@@ -218,6 +218,9 @@ os-host = [
     # The QoS band and class an endpoint states (`prio=`, `rel=`), which upstream reads into every
     # link's QoS state whatever the build, as the tokio engine's runtime carries them.
     "wz-capi-coop/session-extqos",
+    # The region a document names the session by (`region_name`), which upstream's handshake
+    # announces whatever the build, as the tokio engine's does.
+    "wz-capi-coop/region-name",
     # A link's buffers as zenoh's pipeline shapes them, of the allocator: the batches of each
     # priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`
     # says, and as many receive buffers as `transport/link/rx/buffer_size` holds batches; the
@@ -370,7 +373,9 @@ tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # value. On in zenoh-c's preset, as zenoh-c answers both. Off, the build reads no certificate for
 # it, the value keeps neither, and the two doors answer as for a link of neither. The tokio engine
 # names every secure link's peer whatever is named, so it forwards nothing to it.
-link-accessors = ["wz-capi-coop?/peer-cert-names"]
+# A face event carries the same facts as the listing (`told-link-facts`), so a link read of either is
+# one link, as zenoh-c's is.
+link-accessors = ["wz-capi-coop?/peer-cert-names", "wz-capi-coop?/told-link-facts"]
 # One transport to a remote node when both dial, or one dials twice, as zenoh-c's session holds
 # one for each zid: a second link to a node the session holds is refused with MAX_LINKS in its
 # handshake (`wz-capi-coop`'s `link-admission`), of two that went the same way the first up being
@@ -866,7 +871,14 @@ resource-snapshot = [
 # clock. wz's own, which zenoh-c has not, so off as the reference build is. The time base is
 # `wz-node-time`'s, as the pico ABI's is, and the session's clock over it is the model's.
 # Either engine's session runs on it, so `time-base` selects neither.
-time-base = ["wz-capi-core?/time-base", "wz-capi-coop?/time-base", "wz-node-time/time-base"]
+# Its sessions' threads call one time base at once, so a watch's drop waits for another thread's wake
+# (`threads`).
+time-base = [
+    "wz-capi-core?/time-base",
+    "wz-capi-coop?/time-base",
+    "wz-node-time/time-base",
+    "wz-node-time/threads",
+]
 # A transport the program supplies (`wz_capi_c_transport_*`, `wz_capi_c_config_transport`), which
 # a session opened from the config that names it opens its links over in place of the system's
 # sockets. wz's own, which zenoh-c has not, so off as the reference build is. The pico ABI's
@@ -1106,18 +1118,18 @@ wz-auth = { path = "../wz-auth" }
 # R2300 (open-debt item 631) — for `config_verdict_zenohd_interop`, which has to
 # hand a real zenohd a config FILE: zenoh dispatches its parser on the file
 # extension, so the document cannot go over a pipe. Dev-only, and already in
-# `crates/Cargo.lock` via wz-integration-tests, which stages its configs the
+# `Cargo.lock` via wz-integration-tests, which stages its configs the
 # same way for the same reason.
 tempfile = "3"
 # The `*_zenohd_interop` tests find the zenohd oracle where the artifact root rule
 # (`scripts/lib/artifact-root.sh`) puts it, through the rule's one Rust reading.
-# Dev-only, std-only, and already in `crates/Cargo.lock`.
+# Dev-only, std-only, and already in `Cargo.lock`.
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 # `scouting_ttl` reads the IP TTL of a Scout off a receiver joined to the group, which is
 # `IP_RECVTTL` and `recvmsg`: no std spelling, and the test is Linux only. The serial test
 # opens a pseudo-terminal (`posix_openpt`) on Linux and macOS alike. The optional `libc` above
-# is for the SHM arm; this is the dev-only half and is already in `crates/Cargo.lock`.
+# is for the SHM arm; this is the dev-only half and is already in `Cargo.lock`.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 libc = "0.2"
 

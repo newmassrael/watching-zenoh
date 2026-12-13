@@ -77,13 +77,13 @@ record the name the linker was given, which is the cdylib target's `[lib] name`.
 
 | Input | Where it is | Why its dependency does not give it |
 |---|---|---|
-| profile `capi-nostd` and its `package` tables | `crates/Cargo.toml` 465 to 520 | cargo applies the root workspace's profiles only |
+| profile `capi-nostd` and its `package` tables | `Cargo.toml` 465 to 520 | cargo applies the root workspace's profiles only |
 | code generation flags, linker | `crates/.cargo/capi-nostd.toml` | reusable already, by path (`--config <file>`) |
 | linker scripts | `capi-discard-unwind-tables.toml` 22, `capi-run-text.toml` 20 | named relative to `crates/`, rustc's directory for a member of wz's workspace only |
 | SONAME, system import libraries | `crates/wz-capi-pico-lib/build.rs` 13 to 57 | `NAMED_SYSTEM_LIBRARIES` is a constant of that build script |
 | the C runtime of an MSVC target | `crates/wz-capi-pico-lib/Cargo.toml` 63 to 64 | `c_library_runtime!` writes `extern crate wz_msvc_runtime` (`src/os/no_std_host.rs` 351 to 352), so the caller depends on it |
 | features, limits, policies | `wz_config.py --resolve-build pico PRESET...` (line 8364) | reusable already, presets by path; the features are spelled `abi/<f>`, wz's own dependency key |
-| lock, patches, toolchain | `crates/Cargo.lock`, `[patch.crates-io]` (`crates/Cargo.toml` 529), `rust-toolchain.toml` | a dependency's lock, patches and toolchain do not apply to its dependents |
+| lock, patches, toolchain | `Cargo.lock`, `[patch.crates-io]` (`Cargo.toml` 529), `rust-toolchain.toml` | a dependency's lock, patches and toolchain do not apply to its dependents |
 
 ## 3. debt-capi-shipped-library-carries-source-paths
 
@@ -368,15 +368,19 @@ takes from the configuration declaration rather than from a list of its own.
 
 - `--library NAME`, default `wz_capi_pico`;
 - `--manifest-path PATH` and `--crate PACKAGE`, the cargo workspace and the cdylib crate that is the
-  library, default `crates/Cargo.toml` and `wz-capi-pico-lib`. The build reads the crate's cdylib
+  library, default `Cargo.toml` and `wz-capi-pico-lib`. The build reads the crate's cdylib
   target name from `cargo metadata` and refuses one that is not `NAME`: the name is the target's,
   never a file renamed after the link;
 - `--ext-header NAME`, default `zext.h`: the file name of wz's own header in `include/`. zenoh-pico's
   headers are the API a program includes and keep their names;
 - `--profile-file PATH` in the place of `--profile ID`: the combination of extensions the library
   turns on, a profile kept in the shipping repository (`<ID>.conf`), read and refused as a
-  registered profile is. wz's own defaults are zenoh-pico's, so which extensions a shipped library
-  carries is that repository's input, as its name is;
+  registered profile is, by the one module every build takes a profile through
+  (`scripts/lib/profile_input.py`, docs/target-build-contract.md T13), which says how a run on
+  another machine is given the file. wz's own defaults are zenoh-pico's, so which extensions a
+  shipped library carries is that repository's input, as its name is. The manifest names the file
+  and the digest of its bytes (`profile_file`), and that repository holds the library's C ABI to
+  baselines of its own (docs/design/capi-abi-baseline.md section 12);
 - `--product-version MAJOR.MINOR.PATCH`, default none: the version the one library's DLL is named
   and versioned by, `<NAME>-<major>.dll` from 1.0 on and `<NAME>-0_<minor>.dll` before it, in place
   of the ABI major's `<NAME>-<abi major>.dll` (zext-conventions V5). It must be the version of
@@ -437,7 +441,7 @@ root of three items.
 
 ### 5.1 The profile in a configuration file
 
-`[profile.capi-nostd]` and its `package` tables move from `crates/Cargo.toml` into
+`[profile.capi-nostd]` and its `package` tables move from `Cargo.toml` into
 `crates/.cargo/capi-nostd.toml` (cargo reads `[profile]` from a configuration file, a named profile
 and its `package` tables included). The table states every stable key itself (`inherits =
 "release"`, then opt-level, debug, split-debuginfo, strip, debug-assertions, overflow-checks, lto,
@@ -505,7 +509,7 @@ so a git pin and a path pin work alike, and it refuses, by name:
 - a crate that does not depend on `wz-capi-pico`, or whose cdylib name is not the one asked;
 - a toolchain other than the pin of wz's `rust-toolchain.toml`;
 - a package of the library's graph whose version or source differ between the product's lock and
-  `crates/Cargo.lock` (an equivalent library needs the same graph; a lock is generated state, so it
+  `Cargo.lock` (an equivalent library needs the same graph; a lock is generated state, so it
   is checked, not shared);
 - a package wz patches (`[patch.crates-io]`) in the graph, if M3 shows one there, until the same
   configuration file gives the patch table.
@@ -527,7 +531,7 @@ Windows package takes the same list (`pico_windows_package.py --run-text LIST`).
 `--form-of LIBRARY` reads the linked file back: the oldest glibc that loads it, and a finding for
 each configuration that did not reach it, since a linker that drops one ends 0.
 
-**The lock.** A pinning repository's lock starts from `crates/Cargo.lock` (copied over its own, then
+**The lock.** A pinning repository's lock starts from `Cargo.lock` (copied over its own, then
 `cargo metadata`), and starts again so on every pin move: cargo keeps the seeded version of every
 package the crate reaches. Cargo resolves a lockfile with the crate's own features, not the build's,
 so the crate declares a feature that is never built, `wz-lock`, naming the ABI crate's own
@@ -654,7 +658,7 @@ commit that makes the change on.
    arms (`THREAD_ARMS`), which hold `host-peer-all`, the build with every extension on that a
    shipping repository's own profile is a subset of.
 2. **The crate closure.** For each build, the packages `lane_graph.feature_closure` reaches from
-   the library crate with its features, read from the commit's `crates/Cargo.lock` and manifests.
+   the library crate with its features, read from the commit's `Cargo.lock` and manifests.
    The local packages are the DLL's crates; each one's files are its tracked files less what a
    build of it as a dependency does not compile (tests, benches, examples, test-only modules:
    `lane_graph.test_free`), and what those files name outside every package (a generated source

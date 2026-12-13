@@ -139,7 +139,8 @@ impl<'a> NamedHost<'a> {
         is_host_name(self.host.as_bytes())
     }
 
-    /// The port the dial reaches at every address of the host; never 0.
+    /// The port the dial reaches at every address of the host, never 0; or the port to listen on,
+    /// 0 for one the stack chooses (`read_listen_host`).
     pub fn port(&self) -> u16 {
         self.port
     }
@@ -353,6 +354,26 @@ pub fn parse_locator_for(endpoint: &str, ipv6: bool) -> Result<Locator, DialRefu
 /// the stack's to choose and the locator it is bound to then names the port it chose.
 pub fn parse_listen_locator(endpoint: &str) -> Result<Locator, DialRefused> {
     parse_endpoint::<true>(endpoint, true)
+}
+
+/// The host a text to listen on names, where [`parse_listen_locator`] finds no address in it:
+/// the name the network's resolver answers the addresses of, and its port, 0 for one the stack
+/// chooses. `None` for a text that names no host as a dial's names one ([`NamedHost::is_name`]),
+/// and for one whose reading left a part no listener honours. A link that names its peer by the
+/// address it dials is listened on as any other: no peer is named by a listener.
+#[cfg(feature = "listen-host-names")]
+pub fn read_listen_host(endpoint: &str) -> Option<NamedHost<'_>> {
+    let Reading::Ip(link, parts) = reading(endpoint) else {
+        return None;
+    };
+    if parts.tail {
+        return None;
+    }
+    let (host, port) = match parts.address.strip_suffix(":0") {
+        Some(host) => (host, 0),
+        None => parts.host_port()?,
+    };
+    is_host_name(host.as_bytes()).then_some(NamedHost { host, port, link })
 }
 
 /// An endpoint's text, read for a stack that opens IPv6 links when `IPV6` is true.
@@ -880,6 +901,29 @@ mod tests {
                 formed,
                 "{span:?}"
             );
+        }
+    }
+
+    /// A text to listen on names its host by name where it names no address, at the port it states
+    /// or at 0 for one the stack chooses; an address, a number a C resolver would read as one, no
+    /// port and a part no listener honours name none. Turned red by a reader that refuses port 0,
+    /// as a dial's does, or hands on what is no name.
+    #[cfg(feature = "listen-host-names")]
+    #[test]
+    fn a_text_to_listen_on_names_its_host_at_any_port() {
+        let named = |text| read_listen_host(text).map(|name| (name.host(), name.port()));
+        assert_eq!(named("tcp/localhost:0"), Some(("localhost", 0)));
+        assert_eq!(named("tls/node.lab:7447"), Some(("node.lab", 7447)));
+        for none in [
+            "tcp/127.0.0.1:0",
+            "tcp/[::1]:0",
+            "tcp/127.1:0",
+            "tcp/localhost",
+            "tcp/:0",
+            "tcp/localhost:0#",
+            "nolink/localhost:0",
+        ] {
+            assert_eq!(named(none), None, "{none}");
         }
     }
 

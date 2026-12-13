@@ -433,7 +433,7 @@ fn table_documents(
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
         let tree = read_json(row.text)
-            .map_err(|e| Refusal::new(invalid, &at.key(row.name), sentence![e]))?;
+            .map_err(|e| Refusal::new(invalid, &at.key(row.name), sentence![*e]))?;
         entries.push(member(row.name, tree));
     }
     Ok(Json5Value::Object(entries))
@@ -538,7 +538,7 @@ fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Js
             Refusal::new(
                 RefusalKind::ValuesInvalid,
                 &here.key("values"),
-                sentence![e],
+                sentence![*e],
             )
         })?;
         entries.push(member(

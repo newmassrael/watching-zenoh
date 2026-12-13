@@ -32,8 +32,11 @@ and the import library of every library of its form, as a program of that packag
 the package's release DLL beside it. That is the release form when the package is one a release ships
 (the one library, profile `host-peer-ext-admin` or its single-threaded `host-peer-ext-admin-st`).
 
-`--host-library` runs them on Linux against the C library built here from a registered profile
-(`wz-capi-pico-lib` over the profile's features of the ABI crate, without `std`: `os-host`, the
+`--host-library` runs them on Linux against the C library built here from a profile: a registered one
+by its name, or one kept outside this tree by its path (`<ID>.conf`), read and refused as
+`pico_windows_package.py --profile-file` reads and refuses it (`profile_input.py`, whose docstring says how
+a run on another machine is given the file), and named in the output with the digest of its bytes. The
+library is `wz-capi-pico-lib` over the profile's features of the ABI crate, without `std` (`os-host`, the
 `capi-nostd` profile and configuration, for the host's own target), compiled with `cc` against zenoh-pico's headers with the config.h of that
 build, rendered as the package renders it. It is the same run on the host a developer has. On
 Windows it builds the DLL under a sanitizer alone (UNDER A SANITIZER, below): a Windows host runs
@@ -324,6 +327,7 @@ from typing import Callable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pico_windows_package as pwp  # noqa: E402  the package's reader and compiler, the library's build pieces
 from artifact_root import artifact, artifact_dir  # noqa: E402  where the checkout's products are
+import profile_input  # noqa: E402  the profile a library is built from, registered here or kept outside
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
 import sequential_rates  # noqa: E402  Wald's test on failure rates, for a scenario a host does not carry
 import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
@@ -2981,17 +2985,17 @@ def host_triple() -> str:
 
 def host_target_dir(sanitizer: str = "", env: dict[str, str] | None = None) -> pathlib.Path:
     """Where the host library's cargo build writes: under `sanitizer` a directory of its own
-    (`crates/target/pico-upstream-<sanitizer>`), else the workspace's target directory
-    (`CARGO_TARGET_DIR`, from `crates/` where it is relative, else `crates/target`), each at the
+    (`target/pico-upstream-<sanitizer>`), else the workspace's target directory
+    (`CARGO_TARGET_DIR`, from `crates/` where it is relative, else `target`), each at the
     product location of that path (`artifact_root`): under `WZ_ARTIFACT_ROOT` nothing is written into
     the checkout, which a consumer may mount read-only, and without it the place is cargo's own."""
     env = dict(os.environ) if env is None else env
     if sanitizer:
-        return artifact(f"crates/target/pico-upstream-{sanitizer}", env)
+        return artifact(f"target/pico-upstream-{sanitizer}", env)
     named = env.get("CARGO_TARGET_DIR")
     if named:
         return artifact_dir(CRATES / named, env)
-    return artifact("crates/target", env)
+    return artifact("target", env)
 
 
 def host_build_command(features: list[str], target: str, sanitizer: str = "",
@@ -3008,8 +3012,8 @@ def host_build_command(features: list[str], target: str, sanitizer: str = "",
 
 
 def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tuple[Library, list[str]]:
-    """The library without `std` of a registered profile, built here for the host's own target, and
-    its features, with zenoh-pico's headers carrying the config.h of exactly that build; under
+    """The library without `std` of a profile (`resolved_library`), built here for the host's own target,
+    and its features, with zenoh-pico's headers carrying the config.h of exactly that build; under
     `sanitizer` when one is named (`sanitizer_build_args`)."""
     if not sys.platform.startswith("linux"):
         raise Refusal("--host-library builds the POSIX library without std on Linux, and the DLL under a "
@@ -3018,9 +3022,10 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
     if stated:
         raise Refusal(f"the environment states {', '.join(stated)}; the library is its profile's alone, so "
                       "unset them")
-    said = f"{pwp.LIBRARY} {profile}"
     target = host_triple()
     plan, features, header = host_header(profile, target)
+    said = f"{pwp.LIBRARY} {plan['profile']}"
+    say_profile_file(plan)
     env = {**os.environ, **plan["env"]}
     if sanitizer:
         env["RUSTUP_TOOLCHAIN"] = nightly_channel(NIGHTLY_PINS.read_text(encoding="utf-8"))
@@ -3051,12 +3056,27 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
                     sanitizer_runtime=runtime, run_from=[libdir]), features)
 
 
+def resolved_library(decl: dict, profile: str) -> dict:
+    """The resolved build of the library `--host-library` names with `profile`: a registered profile's by
+    its name, and by its path the one of a profile kept outside this tree (`<ID>.conf`), as
+    `--profile-file` gives it to every tool that builds a library (`pwp.resolve_build`)."""
+    return pwp.resolve_build(decl, profile_input.option_of(profile), profile)
+
+
+def say_profile_file(plan: dict) -> None:
+    """The file a library's profile was read from and the digest of its bytes, where it is one kept
+    outside this tree: no commit says its content, so the run's output does."""
+    kept = plan["profile_file"]
+    if kept is not None:
+        say(f"pico-upstream: the library is built from the profile file {kept['name']}, sha256 {kept['sha256']}")
+
+
 def host_header(profile: str, target: str) -> tuple[dict, list[str], str]:
-    """The resolved plan of the registered `profile`, the features of its library and the config.h its
+    """The resolved plan of `profile` (`resolved_library`), the features of its library and the config.h its
     build without std for the host's `target` carries, rendered from the declaration with nothing
     built; refused for a target that is no declared platform."""
     decl = wz_config.load_decl()
-    plan = pwp.resolve_profile(decl, profile)
+    plan = resolved_library(decl, profile)
     features = pwp.library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     try:
         platform = wz_config.platform_of_triple(decl, target)
@@ -3067,7 +3087,7 @@ def host_header(profile: str, target: str) -> tuple[dict, list[str], str]:
 
 def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, host: Windows,
                          coverage: tuple[str, ...] = ()) -> tuple[Library, list[str]]:
-    """The DLL of a registered profile built on a Windows host under `sanitizer` as the release builds
+    """The DLL of a profile (`resolved_library`) built on a Windows host under `sanitizer` as the release builds
     it (`pwp.release_link_commands`, with `windows_sanitizer_configs`, given a fuzzer's `coverage`
     flags) for the host's width, in a target directory of its own to each, and its features, with zenoh-pico's headers carrying the config.h
     the package of that build ships (`pwp.package_header`). The DLL is held to import the
@@ -3083,8 +3103,9 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, ho
         raise Refusal(f"the environment states {', '.join(stated)}; the library is its profile's alone, so "
                       "unset them")
     decl = wz_config.load_decl()
-    plan = pwp.resolve_profile(decl, profile)
-    said = f"{pwp.LIBRARY} {profile}"
+    plan = resolved_library(decl, profile)
+    said = f"{pwp.LIBRARY} {plan['profile']}"
+    say_profile_file(plan)
     features = pwp.library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     target = pwp.ARCHES[host.width][0]
     runtime_name = pwp.ASAN_RUNTIME[host.width]
@@ -3099,7 +3120,7 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, ho
     refusal = build_std_refusal(nightly, toolchain_sysroot(env))
     if refusal:
         raise Refusal(refusal)
-    target_dir = artifact(f"crates/target/pico-upstream-{sanitizer}{'-coverage' if coverage else ''}")
+    target_dir = artifact(f"target/pico-upstream-{sanitizer}{'-coverage' if coverage else ''}")
     configs = windows_sanitizer_configs(sanitizer, target, linker, coverage)
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
         features, plan["env"], target, target_dir, configs)}
@@ -5608,10 +5629,17 @@ def toolchain_of(sanitizer: str) -> dict[str, str]:
     return said
 
 
-def build_inputs(profile: str, sanitizer: str) -> dict:
+def profile_inputs(profile: str) -> dict[str, str]:
+    """What names the profile `--host-library` gives in a tree built once: its name, and for one kept
+    outside this tree the digest of its file, which no checkout holds."""
+    given = profile_input.given(profile_input.option_of(profile), profile)
+    return {"name": given.id} | ({} if given.registered else {"sha256": given.sha256})
+
+
+def build_inputs(profile: dict[str, str], sanitizer: str) -> dict:
     """What a tree built once is a build of: the checkout (`tree_root.identity`: HEAD's tree, each
     change against it and each untracked file git does not ignore, every submodule the same, and not
-    the path), the profile and its sanitizer, and the toolchain (`toolchain_of`)."""
+    the path), the profile (`profile_inputs`) and its sanitizer, and the toolchain (`toolchain_of`)."""
     import tree_root  # it takes locks with fcntl, which Windows has not; a tree built once is Linux's
 
     try:
@@ -5619,7 +5647,7 @@ def build_inputs(profile: str, sanitizer: str) -> dict:
     except (tree_root.Unusable, tree_root.GitError) as err:
         raise Refusal(f"the checkout cannot be named, so no build of it can be told from another's: {err}") from err
     return {"host": "linux", "width": Linux.width, "source": source,
-            "profile": {"name": profile, "sanitizer": sanitizer}, "toolchain": toolchain_of(sanitizer)}
+            "profile": {**profile, "sanitizer": sanitizer}, "toolchain": toolchain_of(sanitizer)}
 
 
 def package_facts(archive: pathlib.Path) -> dict[str, str]:
@@ -5849,7 +5877,7 @@ def cmd_build(args: argparse.Namespace, sets: list[str] | None, run: Callable[[s
             inputs = package_inputs(package_facts(archive), arch)
         else:
             host, target = Linux(), host_triple()
-            inputs = build_inputs(args.host_library, sanitizer)
+            inputs = build_inputs(profile_inputs(args.host_library), sanitizer)
             subject, features = host_library(args.host_library, scratch, sanitizer)
         scenarios = arm_scenarios(host, subject, sets, None)
         missing = host.compiler_missing(scratch, any(PROGRAMS[p].cxx for p in programs_of(scenarios)))
@@ -5890,8 +5918,9 @@ def read_asked(args: argparse.Namespace) -> tuple[dict, dict[str, Library], Preb
         if built.get("host") != here:
             raise Refusal(f"the tree was built on a {built.get('host')} host, and this is a {here} one")
         if here == "linux":
-            profile = built.get("profile") or {}
-            return build_inputs(str(profile.get("name", "")), str(profile.get("sanitizer", "")))
+            # The tree's own profile stands: a replay is asked of none, so a file it was built from is not read again.
+            stated = {key: str(value) for key, value in (built.get("profile") or {}).items()}
+            return build_inputs(stated, stated.pop("sanitizer", ""))
         return package_inputs(package_facts(pathlib.Path(package)) if package else built.get("package") or {},
                               width or str(built.get("width", "")))
 
@@ -6015,7 +6044,7 @@ def list_library(args: argparse.Namespace,
     target = host_triple()
     if sys.platform == "win32":
         decl = wz_config.load_decl()
-        plan = pwp.resolve_profile(decl, args.host_library)
+        plan = resolved_library(decl, args.host_library)
         features = pwp.library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
         header = pwp.package_header(decl, features, plan["env"], pwp.arch_of_target(target))
         host_name, width = "windows", pwp.arch_of_target(target)
@@ -6695,7 +6724,7 @@ def parts_selftest(expect, refused) -> None:
                        if name not in ("WZ_ZENOHD_BIN", "WZ_MBEDTLS_PREFIX")}
                 env.update(named, PATH=f"{tmp}{os.pathsep}{env['PATH']}")
                 done = subprocess.run(["bash", str(ROOT / "scripts" / "pico-upstream-programs.sh"), *words], env=env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+                                      cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
                 return done.stdout.strip() if done.returncode == 0 else f"exit {done.returncode}"
 
             named = {"WZ_ZENOHD_BIN": "/z", "WZ_MBEDTLS_PREFIX": "/m"}
@@ -6709,6 +6738,11 @@ def parts_selftest(expect, refused) -> None:
                            "--host-library p --mbedtls /m --build-into /t",
                            "--host-library host-peer-ext-admin --mbedtls /m --build-into=/t",
                            "--prebuilt /t --zenohd /z --part 1/2", "--prebuilt /t", "exit 2"], got)
+            here = os.path.realpath(tmp)
+            files = [wrapped("a.conf"), wrapped("/k/a.conf")]
+            expect("the wrapper hands a profile file by the place its caller names it from",
+                   files[1] == "--host-library /k/a.conf" and files[0].endswith("/a.conf")
+                   and os.path.realpath(files[0].removeprefix("--host-library ")) == f"{here}/a.conf", files)
     lane = (ROOT / "scripts" / "run-ci.sh").read_text(encoding="utf-8")
     lane = lane[lane.index("\nlayer_zpu_pico_upstream_linux() {"):]
     lane = lane[:lane.index("\n}\n")]
@@ -7556,15 +7590,15 @@ def selftest() -> int:
     triple = "x86_64-unknown-linux-gnu"
     expect("the host library's build under WZ_ARTIFACT_ROOT names one target directory, under the root where the "
            "checkout's would be, with a sanitizer and without",
-           target_of(host_build_command([], triple, "", rooted)) == pathlib.Path("/art/crates/target")
+           target_of(host_build_command([], triple, "", rooted)) == pathlib.Path("/art/target")
            and target_of(host_build_command([], triple, "address", rooted))
-           == pathlib.Path("/art/crates/target/pico-upstream-address"),
+           == pathlib.Path("/art/target/pico-upstream-address"),
            (host_build_command([], triple, "", rooted), host_build_command([], triple, "address", rooted)))
     expect("a CARGO_TARGET_DIR in the checkout moves under the root and one outside it is kept; without a root "
            "the build writes where cargo would",
            host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "t2"}) == pathlib.Path("/art/crates/t2")
            and host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "/elsewhere/t"}) == pathlib.Path("/elsewhere/t")
-           and host_target_dir("", {}) == artifact("crates/target", {})
+           and host_target_dir("", {}) == artifact("target", {})
            and host_target_dir("", {"CARGO_TARGET_DIR": "/elsewhere/t"}) == pathlib.Path("/elsewhere/t"),
            [host_target_dir("", e) for e in ({**rooted, "CARGO_TARGET_DIR": "t2"}, {})])
     # Red if a program that did not build is said without the compiler's own words, or with more of
@@ -8516,11 +8550,31 @@ def selftest() -> int:
                sorted(p.relative_to(copied).as_posix() for p in copied.rglob("*") if p.is_file())
                == ["CMakeLists.txt", "src/a.c"])
     if sys.platform.startswith("linux"):
-        read_twice = [build_inputs("p", ""), build_inputs("p", "")]
+        registered_one = pwp.RELEASE_PROFILES[0]
+        read_twice = [build_inputs(profile_inputs(registered_one), "") for _ in range(2)]
         expect("this checkout's inputs are read alike twice: its tree by its identity, the profile, and each tool",
                read_twice[0] == read_twice[1] and re.fullmatch(r"[0-9a-f]{64}", read_twice[0]["source"]) is not None
-               and read_twice[0]["profile"] == {"name": "p", "sanitizer": ""}
+               and read_twice[0]["profile"] == {"name": registered_one, "sanitizer": ""}
                and sorted(read_twice[0]["toolchain"]) == sorted(name for name, _ in TOOLCHAIN_COMMANDS), read_twice)
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        kept = pathlib.Path(tmp) / "pkg-release.conf"
+        kept.write_bytes((wz_config.PROFILES / f"{pwp.RELEASE_PROFILES[0]}.conf").read_bytes())
+        first = profile_inputs(str(kept))
+        kept.write_bytes(kept.read_bytes() + b"# changed\n")
+        then = profile_inputs(str(kept))
+        expect("a tree built once from a profile file is told from another's by the digest of the file's bytes, which no "
+               "checkout holds, and one of a registered profile by its name alone",
+               first == {"name": kept.stem, "sha256": hashlib.sha256(kept.read_bytes()[:-len(b"# changed\n")]).hexdigest()}
+               and then["sha256"] == file_digest(kept) != first["sha256"]
+               and profile_inputs(pwp.RELEASE_PROFILES[0]) == {"name": pwp.RELEASE_PROFILES[0]}
+               and any("the profile" in f for f in inputs_differ({**inputs, "profile": first}, {**inputs, "profile": then})),
+               (first, then))
+        for path in (pathlib.Path(tmp) / "absent.conf", wz_config.PROFILES / f"{pwp.RELEASE_PROFILES[0]}.conf"):
+            try:
+                resolved_library(wz_config.load_decl(), str(path))
+                expect(f"--host-library refuses {path.name} as a build from a profile file refuses it", False)
+            except pwp.Refusal as err:
+                expect(f"the refusal of {path.name} names it", path.stem in str(err), err)
     expect("a build into a directory is of one library and plays nothing; a replay names no other library, "
            "sanitizer or Mbed TLS",
            not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d"))
@@ -8598,6 +8652,24 @@ def selftest() -> int:
                                                                 and row[0] not in MACHINE_CANNOT_CARRY)
                        and row[2] == str(measured_seconds(seconds_record(), "linux", True, row[0]).get(Linux.width, ""))
                        for row in rows) and any(row[2] for row in rows), rows)
+        # The same door given the profile by a file kept outside this tree.
+        with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+            kept = pathlib.Path(tmp) / "pkg-release.conf"
+            kept.write_bytes((wz_config.PROFILES / f"{listed_profile}.conf").read_bytes())
+            plans = [resolved_library(wz_config.load_decl(), given) for given in (listed_profile, str(kept))]
+            from_file = io.StringIO()
+            with contextlib.redirect_stdout(from_file):
+                cmd_list(argparse.Namespace(host_library=str(kept), prebuilt=None, sets="tests", only=None))
+            said_file = io.StringIO()
+            with contextlib.redirect_stdout(said_file):
+                for plan in plans:
+                    say_profile_file(plan)
+            expect("a host library of a profile file is the one the same lines registered build, plays what that one "
+                   "plays, and is the one whose file the run says, by its digest",
+                   plans[0]["features"] == plans[1]["features"] and plans[0]["env"] == plans[1]["env"]
+                   and plans[1]["profile"] == kept.stem and from_file.getvalue().splitlines() == want_ids
+                   and said_file.getvalue().count("\n") == 1 and file_digest(kept) in said_file.getvalue(),
+                   (from_file.getvalue(), said_file.getvalue()))
         expect("a list narrowed to a host library prints its ids alone on standard output, one a line, as its "
                "rendered header plays them, and every diagnostic of rendering it on standard error",
                listed.returncode == 0 and want_ids and listed.stdout.splitlines() == want_ids

@@ -79,8 +79,7 @@ use crate::LinkDriver;
 /// behind this subsystem is "why did my node not connect to the peer I can see on
 /// the group", and the answers call for different actions: a
 /// [`NoLocators`](Self::NoLocators) means the peer is findable but not dialable
-/// (it bound an unspecified address), an [`UnknownRole`](Self::UnknownRole) means
-/// its Hello carried a role byte this build does not understand, and a
+/// (it bound an unspecified address), and a
 /// [`PolicyDeclined`](Self::PolicyDeclined) means the operator's own
 /// `autoconnect` / `autoconnect_strategy` said no.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,12 +91,6 @@ pub enum AutoconnectVerdict {
     /// `hello.locators.is_empty()` arm) rather than treating it as an error: a
     /// peer that advertised no address is a real peer.
     NoLocators,
-    /// The Hello's `cbyte` named no role this build knows, so the role matcher
-    /// has nothing to test. Kept DISTINCT from `PolicyDeclined` because it is not
-    /// the operator's policy that refused — `ScoutedHello::whatami` is an
-    /// `Option` for the same reason ("the peer said something we do not
-    /// understand" must not read as "the peer said peer").
-    UnknownRole,
     /// The policy refused: either the role is outside the matcher, or the
     /// per-target [`AutoConnectStrategy`](wz_routing_graph::AutoConnectStrategy)
     /// tie-break declined. The refusing role is carried so a report can name it.
@@ -119,9 +112,7 @@ pub fn autoconnect_verdict(policy: &AutoConnect, hello: &ScoutedHello) -> Autoco
     if hello.locators.is_empty() {
         return AutoconnectVerdict::NoLocators;
     }
-    let Some(whatami) = hello.whatami else {
-        return AutoconnectVerdict::UnknownRole;
-    };
+    let whatami = hello.whatami;
     if !policy.should_autoconnect(Zid::from_slice(&hello.zid), whatami) {
         return AutoconnectVerdict::PolicyDeclined { whatami };
     }
@@ -277,7 +268,7 @@ mod tests {
     use wz_codecs::whatami::{WhatAmI, WhatAmIMatcher};
     use wz_routing_graph::{AutoConnectStrategies, AutoConnectStrategy};
 
-    fn hello(zid: &[u8], whatami: Option<WhatAmI>, locators: &[&str]) -> ScoutedHello {
+    fn hello(zid: &[u8], whatami: WhatAmI, locators: &[&str]) -> ScoutedHello {
         ScoutedHello {
             version: 0x09,
             whatami,
@@ -303,7 +294,7 @@ mod tests {
         let policy = peer_default(&[0x01]);
         let verdict = autoconnect_verdict(
             &policy,
-            &hello(&[0xAA, 0xBB], Some(WhatAmI::Router), &["tcp/10.0.0.7:7447"]),
+            &hello(&[0xAA, 0xBB], WhatAmI::Router, &["tcp/10.0.0.7:7447"]),
         );
         assert_eq!(
             verdict,
@@ -315,7 +306,7 @@ mod tests {
         );
     }
 
-    /// Each refusal is its OWN verdict, and the three are told apart by the gate
+    /// Each refusal is its OWN verdict, and the two are told apart by the gate
     /// that fired rather than lumped into one "no".
     #[test]
     fn every_reason_not_to_dial_is_its_own_verdict() {
@@ -324,20 +315,15 @@ mod tests {
         // is one the policy would ALSO refuse (client), so a reader that asked the
         // policy first would answer `PolicyDeclined` and this pins the order.
         assert_eq!(
-            autoconnect_verdict(&policy, &hello(&[0xAA], Some(WhatAmI::Client), &[])),
+            autoconnect_verdict(&policy, &hello(&[0xAA], WhatAmI::Client, &[])),
             AutoconnectVerdict::NoLocators
-        );
-        // A role byte no role maps to — not the operator's policy refusing.
-        assert_eq!(
-            autoconnect_verdict(&policy, &hello(&[0xAA], None, &["tcp/10.0.0.7:7447"])),
-            AutoconnectVerdict::UnknownRole
         );
         // Outside the matcher: the zenoh peer default admits router|peer, never a
         // client.
         assert_eq!(
             autoconnect_verdict(
                 &policy,
-                &hello(&[0xAA], Some(WhatAmI::Client), &["tcp/10.0.0.7:7447"])
+                &hello(&[0xAA], WhatAmI::Client, &["tcp/10.0.0.7:7447"])
             ),
             AutoconnectVerdict::PolicyDeclined {
                 whatami: WhatAmI::Client
@@ -353,7 +339,7 @@ mod tests {
         assert!(!policy.is_enabled());
         for w in [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client] {
             assert_eq!(
-                autoconnect_verdict(&policy, &hello(&[0xAA], Some(w), &["tcp/10.0.0.7:7447"])),
+                autoconnect_verdict(&policy, &hello(&[0xAA], w, &["tcp/10.0.0.7:7447"])),
                 AutoconnectVerdict::PolicyDeclined { whatami: w }
             );
         }
@@ -378,8 +364,8 @@ mod tests {
                 to_client: None,
             },
         );
-        let as_router = hello(&[0x09], Some(WhatAmI::Router), &["tcp/10.0.0.7:7447"]);
-        let as_peer = hello(&[0x09], Some(WhatAmI::Peer), &["tcp/10.0.0.7:7447"]);
+        let as_router = hello(&[0x09], WhatAmI::Router, &["tcp/10.0.0.7:7447"]);
+        let as_peer = hello(&[0x09], WhatAmI::Peer, &["tcp/10.0.0.7:7447"]);
         assert!(matches!(
             autoconnect_verdict(&policy, &as_router),
             AutoconnectVerdict::Dial(_)

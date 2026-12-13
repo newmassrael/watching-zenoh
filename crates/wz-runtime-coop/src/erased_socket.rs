@@ -47,7 +47,7 @@ use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::LostCause;
 #[cfg(feature = "quic")]
 use wz_session_core::qos::Priority;
-use wz_session_core::session_init_params::TcpConnection;
+use wz_session_core::session_init_params::{TcpConnection, TcpLinkMtu};
 
 use crate::datagram_loss::DatagramLoss;
 #[cfg(feature = "serial")]
@@ -441,7 +441,11 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "link-interfaces")]
             interfaces_of: stream_interfaces_of::<S>,
             peer_credential_zid: stream_peer_credential_zid::<S>,
-            tcp_connection: stream_tcp_connection::<S>,
+            tcp_connection: if TcpLinkMtu::READS_CONNECTION {
+                stream_tcp_connection::<S>
+            } else {
+                no_tcp_connection
+            },
             #[cfg(all(
                 feature = "peer-cert-names",
                 feature = "secure-stream",
@@ -1028,7 +1032,8 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// The TCP connection the stream is (`StreamSocket::tcp_connection`); none for a socket of
-    /// another flow.
+    /// another flow, and for every socket of a build whose batch rule reads no connection
+    /// (`TcpLinkMtu::READS_CONNECTION`), which links no read of one.
     pub fn tcp_connection(&self) -> Option<TcpConnection> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().tcp_connection)(self.place()) }
