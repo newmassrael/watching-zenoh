@@ -8959,6 +8959,70 @@ mod unicast_transport {
         }
     }
 
+    /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
+    /// as the peer's ending the link, the handshake's end as the peer's Close, and a cause told
+    /// before the Close keeps its place, a handshake's end then read as its link lost; with none
+    /// told it reads as unanswered. Turned red by a Close that is not marked (the mark
+    /// `step_session` writes for `PeerClose`), a cause that reads the mark into itself, a Close
+    /// told over an earlier cause, or a told cause read as no end.
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
+    #[test]
+    fn a_peers_close_is_kept_as_why_its_link_ended() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::transport_refusal::HandshakeLoss;
+
+        for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::Unanswered,
+                "CONTROL: none told"
+            );
+            let close = [wz_codecs::wire_const::T_MID_CLOSE, reason];
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                &close,
+                &*actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::ClosedByPeer,
+                "{reason}"
+            );
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
+            );
+        }
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
+        let close = [wz_codecs::wire_const::T_MID_CLOSE, 0];
+        let mut reader = crate::drive::DatagramReader::new();
+        let _ = crate::drive::dispatch_datagram(
+            &close,
+            &*actions,
+            &mut engine,
+            &mut reader,
+            0,
+            &mut |_: IterationEvent<'_, '_>| {},
+        );
+        assert_eq!(
+            actions.handshake_loss(),
+            HandshakeLoss::LinkLost,
+            "the first cause is kept"
+        );
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
+    }
+
     /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive
     /// here) keeps the peer's lease: it stamps the link's last receipt, at a reading of the
     /// session's clock, which stands at 0 here, and not at the time of the turn that read its

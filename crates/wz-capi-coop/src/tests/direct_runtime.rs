@@ -24,7 +24,7 @@ fn assert_no_cell(tables: RuntimeTables) {
         let mut plan = ArenaPlan::vacant();
         plan.holding_runtime(bytes).expect("the span fits");
         let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has it");
-        let at = arena.lender().span(bytes).expect("the plan holds the span");
+        let at = arena.placer().span(bytes).expect("the plan holds the span");
         // SAFETY: the span was lent above, to this runtime alone.
         let place = unsafe { arena.runtime_place(at, bytes) };
         tables

@@ -194,6 +194,7 @@ default = [
     "concurrent-reads",
     "reassembly-router",
     "engine-rows",
+    "thread-names",
     "multicast-beside-unicast",
     "push",
 ]
@@ -245,6 +246,13 @@ driven-reader = ["threads"]
 # same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
 # with a read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
+# `thread-names`: the threads the engine starts (its read task, a team's owners) named by their
+# role and their count (`wz-platform`'s `thread-names`), as zenoh names each thread of its
+# runtimes. On in this crate's own build and named by the C ABIs' capability of the same name
+# (deploy/wz-config.toml), which the zenoh-pico preset leaves off: without it a thread keeps the
+# name of the thread that started it, as zenoh-pico's tasks do, and the library links no name of a
+# role. Only a build with threads beside the program's calls starts any, so it asks for `threads`.
+thread-names = ["threads", "wz-platform/thread-names"]
 # `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
 # chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
 # fragment left unread while no chain buffer is free), lent to the link's receive for each step.

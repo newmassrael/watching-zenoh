@@ -3629,8 +3629,8 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) {
-    if let Some(cause) = end_cause_of(event) {
-        engine.policy().actions().note_end_cause(cause);
+    if let Some((cause, peer_close)) = end_cause_of(event) {
+        engine.policy().actions().note_end(cause, peer_close);
     }
     engine.process_event(event);
     engine.policy().actions().carry_link_intents();
@@ -3638,20 +3638,21 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
 /// a cause of their own: the lease that ran out, the peer's Close, and a message this side refused,
-/// which it closes the link for. A loss of the link itself is told with its cause where it is read
-/// ([`dispatch_link_lost`]).
+/// which it closes the link for; and whether it is the peer's Close, which the session's record
+/// marks apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
+/// link itself is told with its cause where it is read ([`dispatch_link_lost`]).
 fn end_cause_of(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
-) -> Option<crate::link::LinkCause> {
+) -> Option<(crate::link::LinkCause, bool)> {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    let kind = match event {
-        E::LeaseExpired => LinkCauseKind::Timeout,
-        E::PeerClose => LinkCauseKind::ClosedByPeer,
-        E::FramingError => LinkCauseKind::Other,
+    let (kind, peer_close) = match event {
+        E::LeaseExpired => (LinkCauseKind::Timeout, false),
+        E::PeerClose => (LinkCauseKind::ClosedByPeer, true),
+        E::FramingError => (LinkCauseKind::Other, false),
         _ => return None,
     };
-    Some(LinkCause::new(kind, 0))
+    Some((LinkCause::new(kind, 0), peer_close))
 }
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
@@ -4321,22 +4322,23 @@ mod end_cause_tests {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
 
-    /// The lease that ran out ends the link as a timeout, the peer's Close as the peer's close and
-    /// a message this side refused as another failure; an event that ends nothing tells no cause.
-    /// Turned red by an end told as another kind.
+    /// The lease that ran out ends the link as a timeout, the peer's Close as the peer's close,
+    /// marked as its Close, and a message this side refused as another failure; an event that
+    /// ends nothing tells no cause. Turned red by an end told as another kind, or a mark on any
+    /// end but the peer's Close.
     #[test]
     fn an_event_that_ends_the_link_names_its_cause() {
         assert_eq!(
             end_cause_of(E::LeaseExpired),
-            Some(LinkCause::new(LinkCauseKind::Timeout, 0))
+            Some((LinkCause::new(LinkCauseKind::Timeout, 0), false))
         );
         assert_eq!(
             end_cause_of(E::PeerClose),
-            Some(LinkCause::new(LinkCauseKind::ClosedByPeer, 0))
+            Some((LinkCause::new(LinkCauseKind::ClosedByPeer, 0), true))
         );
         assert_eq!(
             end_cause_of(E::FramingError),
-            Some(LinkCause::new(LinkCauseKind::Other, 0))
+            Some((LinkCause::new(LinkCauseKind::Other, 0), false))
         );
         assert_eq!(end_cause_of(E::LinkLost), None);
         assert_eq!(end_cause_of(E::SessionClose), None);

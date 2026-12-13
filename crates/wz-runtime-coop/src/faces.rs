@@ -58,7 +58,7 @@ use crate::sync::{FacePlace, Lend, LockKind, NextWord, PlaceHold, PlaceNext};
 #[cfg(feature = "listen")]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::transport_refusal::LinkOpenError;
-use wz_session_core::transport_refusal::{EndpointAt, Refusal};
+use wz_session_core::transport_refusal::{EndpointAt, HandshakeLoss, Refusal};
 
 #[cfg(feature = "listen")]
 mod ports;
@@ -271,6 +271,10 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// The life of the face's link, in its row `row`: where it stands, the one state of it the
     /// session keeps.
     fn life<'a>(&'a self, row: &'a Self::Row) -> Option<&'a UnicastLink>;
+
+    /// End the open's retry of the face's link, in its row `row` ([`UnicastLink::end_retry`]):
+    /// a setting beside the life's moves, which moves no count of them.
+    fn end_retry(&mut self, row: &mut Self::Row);
 
     /// Hold `opened`, the link the face's dial made, for its handshake: made to the endpoint
     /// `named` names apart, or to the session's own its life dials where it names none.
@@ -1984,10 +1988,17 @@ pub struct EndpointTexts<P: Storage = Lent> {
     listen: EndpointRows<P>,
 }
 
+/// A row of a role's endpoint texts ([`EndpointRows`]): the text, whose bytes lie in the row and
+/// own nothing beside it, so a table of them is let go of with no walk over its rows. A
+/// `heapless` string has a drop of its own, which visits each byte to do nothing.
+pub type EndpointRow = core::mem::ManuallyDrop<LocatorText>;
+
+const _: () = assert!(!core::mem::needs_drop::<EndpointRow>());
+
 /// The rows of one role's endpoint texts ([`EndpointTexts`]). The two roles' tables are one type,
 /// bounded by the larger of their two limits, so one body writes and reads either.
 pub type EndpointRows<P = Lent> = BoundedVec<
-    LocatorText,
+    EndpointRow,
     {
         let dials = caps::MAX_STATIC_CONNECT;
         let listens = caps::MAX_ADMIN_LOCATORS;
@@ -2083,8 +2094,8 @@ impl<P: Storage> EndpointTexts<P> {
         // only a table that takes its rows at its first value asks it for.
         let bytes = at
             .saturating_add(free)
-            .saturating_mul(core::mem::size_of::<LocatorText>());
-        rows.push(row)
+            .saturating_mul(core::mem::size_of::<EndpointRow>());
+        rows.push(EndpointRow::new(row))
             .map_err(|_| EndpointTextRefused::NoMemory { bytes })?;
         Ok(at)
     }
@@ -2121,7 +2132,7 @@ impl<P: Storage> EndpointTexts<P> {
             EndpointRole::Dial => &self.dial,
             EndpointRole::Listen => &self.listen,
         };
-        rows.get(at).map_or("", LocatorText::as_str)
+        rows.get(at).map_or("", |row| row.as_str())
     }
 
     /// The text of the endpoint to dial at `at`; empty past the last.
@@ -2449,17 +2460,13 @@ pub struct FaceRead {
     pub input: LinkInput,
 }
 
-/// Why the handshake of a face ended ([`LinkSupervisor::handshake_end`]).
+/// Why the handshake of a face ended ([`LinkSupervisor::end_handshake`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeEnd {
-    /// This end closed the link, with this reason. A Close its peer sent names none here: it
-    /// ends the link's task ([`Self::Ended`]).
+    /// This end closed the link, with this reason.
     Closed(CloseReason),
-    /// The link's task ended, this end having staged no Close: a link lost, or one its peer
-    /// closed.
-    Ended,
-    /// The handshake was still under way when it was given up.
-    NoAnswerInTime,
+    /// It ended with no Close of this end's, in the way `.0` names.
+    Ended(HandshakeLoss),
 }
 
 /// A port the session listens on, and the row of the endpoint its links are stated for, when the
@@ -3889,8 +3896,9 @@ impl<
                 listening.ready = false;
                 Accepted::Idle
             }
-            // The connection still waits on the port, which the next step asks again.
-            Err(LinkOpenError::Exhausted) => Accepted::Idle,
+            // The connection still waits on the port, which the next step asks again; one the
+            // memory had no room for goes, and the port that took it stands as well.
+            Err(LinkOpenError::Exhausted | LinkOpenError::NoMemory) => Accepted::Idle,
             Err(_) => {
                 *slot = PortRow::Free;
                 Accepted::Broken
@@ -3944,13 +3952,19 @@ impl<
     ) -> Option<PlaceMut<'a, F, L::Dial, N>> {
         self.regenerated();
         self.moved();
-        let place = faces.place_mut(at)?;
+        let mut place = faces.place_mut(at)?;
+        self.link_in(&mut place, link);
+        Some(place)
+    }
+
+    /// Write `link` in `place`, in place of the one it held, which is let go of.
+    #[inline(always)]
+    fn link_in(&mut self, place: &mut PlaceMut<'_, F, L::Dial, N>, link: Link<F::Placed, L::Dial>) {
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = counted(place.face.link()) {
             self.receive_ledger.retire(&gone);
         }
         *place.face.link_mut() = link;
-        Some(place)
     }
 
     /// The dial under way of the face at `at`, in its place's row of the dials: `None` for a
@@ -4145,7 +4159,7 @@ impl<
     fn answer_dial<Q: Storage>(
         &mut self,
         face: &mut F,
-        row: &F::Row,
+        row: &mut F::Row,
         up: &mut FaceUp,
         dials: &mut DialPlace<L::Dial>,
         texts: &EndpointTexts<Q>,
@@ -4168,7 +4182,13 @@ impl<
                 LinkInput::DialMade
             }
             Err(refused) => {
-                up.keep(EndpointAt::from(&endpoint), Refusal::Link(refused));
+                let why = Refusal::Link(refused);
+                up.keep(EndpointAt::from(&endpoint), why);
+                // A refusal no retry answers ends the open's retry, where a link of these links'
+                // kind can meet one at all.
+                if N::MEMORY_REFUSES && !why.retries() {
+                    face.end_retry(row);
+                }
                 LinkInput::DialRefused
             }
         };
@@ -4423,21 +4443,32 @@ impl<
         Some(node)
     }
 
-    /// Why the handshake of the face at `at` ended: the Close this end staged for it, its task's
-    /// end, or its deadline. A face that holds no link ended with it.
-    pub fn handshake_end<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) -> HandshakeEnd {
-        match faces.face(at).and_then(|face| face.link().wire()) {
-            Some(wire) => match (wire.close_reason(), wire.finished()) {
-                (Some(reason), _) => HandshakeEnd::Closed(reason),
-                (None, true) => HandshakeEnd::Ended,
-                (None, false) => HandshakeEnd::NoAnswerInTime,
-            },
-            None => HandshakeEnd::Ended,
-        }
+    /// End the handshake of the face at `at` that is over, say why, and let go of its link: the
+    /// Close this end staged for it, else `loss`, how its session's one record of the end reads
+    /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
+    /// its task's end included. The link's task is told to end once it is read, and the face holds
+    /// no link after. A face that holds no link ended with it.
+    pub fn end_handshake<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        loss: HandshakeLoss,
+    ) -> HandshakeEnd {
+        // Read before the link is let go. Its task is ended and its link let go of through the
+        // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
+        // not through copies of them in the look that ends the handshake.
+        let (closed, loss) = match faces.face(at).and_then(|face| face.link().wire()) {
+            Some(wire) => (wire.close_reason(), loss),
+            None => (None, HandshakeLoss::LinkLost),
+        };
+        self.abort_link(faces, at);
+        self.put_link(faces, at, Link::Idle);
+        closed.map_or(HandshakeEnd::Ended(loss), HandshakeEnd::Closed)
     }
 
     /// End the task of the link of the face at `at`, if it holds one.
-    /// Out of line: a face's poll and the bring-up of a link end a link in three places.
+    /// Out of line: a face's poll, the bring-up of a link and the end of a handshake end a link in
+    /// several places.
     #[inline(never)]
     pub fn abort_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) {
         if let Some(wire) = faces.face(at).and_then(|face| face.link().wire()) {
@@ -5058,12 +5089,8 @@ mod tests {
             self.links.held_node(&self.table, at, id)
         }
 
-        fn handshake_end(&self, at: usize) -> HandshakeEnd {
-            self.links.handshake_end(&self.table, at)
-        }
-
-        fn abort_link(&self, at: usize) {
-            self.links.abort_link(&self.table, at);
+        fn end_handshake(&mut self, at: usize, loss: HandshakeLoss) -> HandshakeEnd {
+            self.links.end_handshake(&mut self.table, at, loss)
         }
 
         #[cfg(feature = "session-unicast-accept")]
@@ -5528,6 +5555,10 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
+        }
+
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -7116,6 +7147,10 @@ mod tests {
             Some(&self.life)
         }
 
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
+        }
+
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
@@ -7379,6 +7414,10 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
+        }
+
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -9160,6 +9199,10 @@ mod tests {
             Some(&self.life)
         }
 
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
+        }
+
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
@@ -9444,6 +9487,28 @@ mod tests {
         assert!(faces.face_dial(0).is_none(), "and its row with it");
         let again = faces.read_face(&(), 0, 0);
         assert_eq!(again.input, LinkInput::Tick, "answered once");
+        // A dial whose link the memory had no room for ends the retry of the open that dialled
+        // it; one refused for a stack out of sockets leaves it (the CONTROL).
+        use wz_session_core::link_life::OpenRetry as Retry;
+        for (refused, left) in [
+            (LinkOpenError::Exhausted, Retry::Endless),
+            (LinkOpenError::NoMemory, Retry::Once),
+        ] {
+            let face = faces.face_mut(0).expect("the dial role's face");
+            face.life = life_as(LinkRole::Dial, Retry::Endless, &[LinkInput::Open]);
+            faces.put_dial(0, dialing(Some(Err(refused))));
+            assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialRefused);
+            assert_eq!(
+                faces.refusal(0),
+                Some(TransportRefusal::unreachable(
+                    EndpointAt::Dial(0),
+                    Refusal::Link(refused)
+                ))
+            );
+            let face = faces.face_mut(0).expect("the dial role's face");
+            assert_eq!(face.life.retry_left(0), left, "{refused:?}");
+        }
+        faces.face_mut(0).expect("the dial role's face").life = idle_life();
 
         // The dial role's life is walked to its handshake, as the session's carrying out does.
         let face = faces.face_mut(0).expect("the dial role's face");
@@ -11025,33 +11090,49 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the Close this end staged, else the end of its task, else
-    /// the deadline it is given up at; ending the link's task is what makes it the second.
+    /// A handshake that ended names the Close this end staged over how its session's record says
+    /// it ended, else how that record says it, its task's end read as nothing of it, and leaves
+    /// its face holding no link. Turned red by a record's loss read over the Close this end
+    /// staged, a loss read as another, a task's end read as a loss of its own, or a link left in
+    /// its face.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let opening = |session| Link::Placed(wire(&local, session, false, false));
+        let ended = |session| Link::Placed(wire(&local, session, false, true));
         let closed = Session {
             closed: Some(CloseReason::Generic),
             ..session(false, None)
         };
         let mut faces = supervisor(opening(closed), 1);
         assert_eq!(
-            faces.handshake_end(0),
-            HandshakeEnd::Closed(CloseReason::Generic)
+            faces.end_handshake(0, HandshakeLoss::ClosedByPeer),
+            HandshakeEnd::Closed(CloseReason::Generic),
+            "this end's Close first"
         );
-        faces.put_link(0, opening(session(false, None)));
-        assert_eq!(faces.handshake_end(0), HandshakeEnd::NoAnswerInTime);
-        faces.abort_link(0);
-        assert_eq!(faces.handshake_end(0), HandshakeEnd::Ended);
-        faces.put_link(0, Link::Idle);
-        faces.abort_link(0);
-        assert_eq!(faces.handshake_end(0), HandshakeEnd::Ended, "no link");
-        faces.abort_link(9);
+        for loss in [
+            HandshakeLoss::LinkLost,
+            HandshakeLoss::ClosedByPeer,
+            HandshakeLoss::Unanswered,
+        ] {
+            faces.put_link(0, opening(session(false, None)));
+            assert_eq!(faces.end_handshake(0, loss), HandshakeEnd::Ended(loss));
+            faces.put_link(0, ended(session(false, None)));
+            assert_eq!(
+                faces.end_handshake(0, loss),
+                HandshakeEnd::Ended(loss),
+                "a task that ended says nothing of how"
+            );
+        }
         assert_eq!(
-            faces.handshake_end(9),
-            HandshakeEnd::Ended,
+            faces.end_handshake(0, HandshakeLoss::Unanswered),
+            HandshakeEnd::Ended(HandshakeLoss::LinkLost),
+            "the face holds no link once its handshake ended"
+        );
+        assert_eq!(
+            faces.end_handshake(9, HandshakeLoss::Unanswered),
+            HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "past the table"
         );
     }
@@ -11795,6 +11876,93 @@ mod tests {
             matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
             "and waited on both"
         );
+    }
+
+    /// A network whose ports answer each ask for a connection with the refusal `.0`.
+    #[cfg(feature = "listen")]
+    struct RefusingPorts(LinkOpenError);
+
+    #[cfg(feature = "listen")]
+    impl SessionLinks for RefusingPorts {
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = Refusing;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<Refusing, LinkOpenError> {
+            Ok(Refusing(self.0))
+        }
+    }
+
+    /// A port that answers each ask for a connection with the refusal `.0`.
+    #[cfg(feature = "listen")]
+    struct Refusing(LinkOpenError);
+
+    #[cfg(feature = "listen")]
+    impl LinkListener<OwnedHeapLink> for Refusing {
+        fn local(&self) -> Locator {
+            Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
+        }
+
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+            Err(self.0)
+        }
+    }
+
+    /// A connection the stack had no buffer for, or the memory no room for, leaves the port that
+    /// took it standing, asked again at the next step; a port whose accept failed otherwise is
+    /// let go (the CONTROL). Turned red by `accept_at` reading a connection the memory had no
+    /// room for as a broken port, which would stop listening on it.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_connection_the_memory_had_no_room_for_leaves_its_port_standing() {
+        for (refused, stands) in [
+            (LinkOpenError::NoMemory, true),
+            (LinkOpenError::Exhausted, true),
+            (LinkOpenError::Refused, false),
+        ] {
+            let mut faces: Supervised<RefusingPorts> = Supervised::new(
+                RefusingPorts(refused),
+                TestFace {
+                    life: idle_life(),
+                    id: 100,
+                    link: Link::Idle,
+                },
+                1,
+                2,
+            )
+            .expect("the heap holds two waits");
+            faces
+                .listen(
+                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                    None,
+                )
+                .expect("the port is bound");
+            let accepted = faces.accept_at(0);
+            assert_eq!(
+                matches!(accepted, Some(Accepted::Idle)),
+                stands,
+                "{refused:?}"
+            );
+            assert_eq!(
+                matches!(accepted, Some(Accepted::Broken)),
+                !stands,
+                "{refused:?}"
+            );
+        }
     }
 
     /// The looks at a port a test of `accept_at` makes, its port asked only when ready as
