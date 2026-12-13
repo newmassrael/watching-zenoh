@@ -33,9 +33,7 @@ use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
 use wz_open_plan::configured_zid::ConfiguredZid;
-use wz_session_core::bounded::{
-    heap_text_copy, insert_heap_row, push_heap_bytes, push_heap_row, CapacityFull,
-};
+use wz_session_core::bounded::{heap_text_copy, insert_heap_row, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
 use wz_session_core::text_out::{HeapText, TextOut};
@@ -966,23 +964,15 @@ unsafe fn install_file(this_: *mut z_owned_config_t, path: &str) -> ZResult {
     unsafe { install_parsed(this_, &text) }
 }
 
-/// The text of the file at `path`, its room asked of the heap a chunk at a time, so a heap with
-/// none refuses the read ([`Z_EINVAL`]) where `read_to_string` would end the program.
+/// The text of the file at `path`, read through the platform's file door, so a heap with no room
+/// for the path's copy or for the text refuses the read ([`Z_EINVAL`]) where `std::fs` would end
+/// the program.
 fn read_file_text(path: &str) -> Result<String, ZResult> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(|_| Z_EIO)?;
-    let mut text = Vec::new();
-    let mut chunk = [0u8; 512];
-    loop {
-        let got = match file.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(got) => got,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(Z_EIO),
-        };
-        let read = chunk.get(..got).ok_or(Z_EIO)?;
-        push_heap_bytes(&mut text, read).map_err(|_| Z_EINVAL)?;
-    }
+    use wz_platform::file::{read, ReadRefused};
+    let text = read(path, usize::MAX).map_err(|refused| match refused {
+        ReadRefused::NoMemory => Z_EINVAL,
+        ReadRefused::Unreadable | ReadRefused::PastBound => Z_EIO,
+    })?;
     String::from_utf8(text).map_err(|_| Z_EIO)
 }
 

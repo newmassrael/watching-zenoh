@@ -2093,8 +2093,6 @@ libc = "0.2"
 # same Win32 functions: libc carries none of them. Already in this workspace's graph
 # (the async runtime reaches it), so this adds no new third-party crate; each feature
 # below is one namespace the file calls into, and nothing else is enabled.
-# `Storage_FileSystem` and `System_IO` open and read the PEM files a `tls/` config names
-# (`read_file`), as the C runtime's `fopen` that zenoh-pico's Mbed TLS reads them with.
 # `Security_Cryptography` is the process's random number generator `random_fill` draws from
 # (`ProcessPrng`). The process heap, standard error and the debugger's line are the runtime
 # crate's calls (`wz-cdylib-runtime`), which names their namespaces itself.
@@ -2104,8 +2102,6 @@ features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
