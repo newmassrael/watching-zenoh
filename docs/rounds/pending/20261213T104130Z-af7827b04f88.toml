@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let the performance matrix say what a session's reservation is made of, before the open, after it and after its role.
+'''
+changes = '''
+- feat(perf): Say what a session's reservation is made of.
+'''
+verification = '''
+- the C of the probes in three forms compiled for syntax; static gates
+'''
+carry = '''
+- the mode has not been run on a measuring machine
+'''
