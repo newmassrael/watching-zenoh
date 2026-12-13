@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let the size register take a landed change by its commit, and refuse one that is not on main.
+'''
+changes = '''
+- build(size): File GK5a, GK5b and GK5c by the commits that landed them.
+- feat(size): File a step whose change landed before its record.
+'''
+verification = '''
+- size_register_gate selftest and check, three mutations red; 5 static gates
+'''
+carry = '''
+- a late row may give its reason in place of a number
+'''
