@@ -1,3 +1,0 @@
-summary = "A bare put to the groups kept for the puts after it (prepared-group-puts, off by default): a bare put a take sent to every group of the session is sent after it with nothing of the session taken but the place it is sent under, to the same groups, named and stated as the take sent it, which a build without it sends by a take of the session."
-change = "addition"
-adds = ["prepared-group-puts"]
