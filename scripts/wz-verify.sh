@@ -4,15 +4,16 @@
 #
 # wz-verify.sh -- the one way a hook, a lane or a script runs a gate of tools/wz-verify.
 #
-#   bash scripts/wz-verify.sh <gate> [ARGS...]
+#   bash scripts/wz-verify.sh [--kept] [--root <tree>] <gate> [ARGS...]
 #
 # <gate> is the Python module the gate ports (`upstream_citation_anchor_gate`) and ARGS are that
 # script's own arguments; what the gate prints and its exit code are this script's. Relative paths
 # in ARGS are read from the repository root, where every hook and lane already runs.
 #
 # The tree a gate reads is the one this file belongs to, named to the binary with --root, as each
-# script resolved its own REPO from its path: a copy of the tree with no .git (an archive the lane
-# planner unpacks to list a parted lane) is read from the disk, the way the script read it.
+# script resolved its own REPO from its path, unless the call names another with --root before the
+# gate. A copy of the tree with no .git (an archive the lane planner unpacks to list a parted lane)
+# is read from the disk, the way the script read it.
 #
 # Every call builds first, or runs the store's build of exactly its sources (below). The build is
 # cargo's incremental one, so it costs nothing when the
@@ -55,6 +56,9 @@
 #   --entry <file>  append `path=<entry>` and `name=<key>` to <file> (a workflow step's output
 #                   file); build nothing
 #   --build         make the binary this checkout's calls run
+# `--kept` before a gate runs it only where the store holds this checkout's binary already, and
+# otherwise says so and passes: the commit hook asks this way, whose questions a lane asks again of
+# the whole tree, because a build would hold a commit for minutes.
 #
 # One gate has a binary of its own, `wz-home-path`: the home-path rule of a pushed range, which the
 # push hook runs on every push to the landing queue. Keyed as the rest it would be built again at
@@ -82,12 +86,19 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-    echo "usage: scripts/wz-verify.sh <gate> [ARGS...] | --entry <file> | --build | --selftest | --product <path>" >&2
+    echo "usage: scripts/wz-verify.sh [--kept] [--root <tree>] <gate> [ARGS...] | --entry <file> | --build | --selftest | --product <path>" >&2
     echo "  a gate is named by the Python module it ports" >&2
     exit 2
 }
 (($# > 0)) || usage
 mode=gate
+kept_only=0
+if [[ "$1" == --kept ]]; then
+    kept_only=1
+    shift
+    (($# > 0)) || usage
+    [[ "$1" != --entry && "$1" != --build && "$1" != --selftest && "$1" != --product ]] || usage
+fi
 case "$1" in
     --entry)
         (($# == 2)) || usage
@@ -107,6 +118,7 @@ case "$1" in
         mode=product
         product_out="$2"
         ;;
+    --root) (($# > 2)) || usage ;;
     -*) usage ;;
 esac
 
@@ -326,6 +338,12 @@ fi
 
 if [[ "$mode" == entry ]]; then
     [[ -z "$entry" ]] || printf 'path=%s\nname=%s\n' "$entry" "${entry##*/}" >>"$entry_out"
+    exit 0
+fi
+
+if ((kept_only)) && [[ -z "$entry" || ! -x "$entry" ]]; then
+    echo "wz-verify.sh: no binary of this checkout's tools/wz-verify is kept, so \`$*\` was not asked;" \
+        "the lane that runs the gates judges it (\`bash scripts/wz-verify.sh --build\` makes one)" >&2
     exit 0
 fi
 

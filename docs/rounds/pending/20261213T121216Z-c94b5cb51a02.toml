@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Ask four gates of the index tree at a commit, and play the selftests of the modules no lane played.
+'''
+changes = '''
+- feat(wz-verify): Ask four gates of the commit being made.
+- test(ci): Run the selftests of leg_forms and nondefault_legs.
+- refactor(selftests): Keep the host out of three selftests.
+'''
+verification = '''
+- wz-verify tests 49, clippy; the commit hook refused each of the four once; 16 static gates
+'''
+carry = '''
+- two gates answer in over a second where their first pass finds a candidate
+'''
