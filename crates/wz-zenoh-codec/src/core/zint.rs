@@ -277,3 +277,59 @@ zint_impl!(u16);
 zint_impl!(u32);
 zint_impl!(u64);
 zint_impl!(usize);
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use zenoh_buffers::reader::HasReader;
+
+    use super::*;
+
+    fn written(x: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        Zenoh080
+            .write(&mut bytes, x)
+            .expect("a vector takes what is written to it");
+        bytes
+    }
+
+    /// The first and the last value of each length of the encoding: seven bits to a byte, and the
+    /// ninth a whole byte.
+    #[test]
+    fn an_integer_takes_the_bytes_its_length_says_and_is_read_back() {
+        for len in 1..=VLE_LEN_MAX {
+            let first = if len == 1 { 0 } else { 1 << (7 * (len - 1)) };
+            let last = if len == VLE_LEN_MAX {
+                u64::MAX
+            } else {
+                (1 << (7 * len)) - 1
+            };
+            for x in [first, last] {
+                let bytes = written(x);
+                assert_eq!((bytes.len(), Zenoh080.w_len(x)), (len, len), "{x}");
+                let mut reader = bytes.reader();
+                let read: Result<u64, _> = Zenoh080.read(&mut reader);
+                assert_eq!(read.ok(), Some(x));
+                assert!(!reader.can_read(), "{x} left bytes unread");
+            }
+        }
+    }
+
+    #[test]
+    fn an_integer_cut_short_or_past_its_type_is_not_read() {
+        let bytes = written(300);
+        let cut: Result<u64, _> = Zenoh080.read(&mut bytes[..1].reader());
+        assert!(cut.is_err());
+        let held: Result<u16, _> = Zenoh080.read(&mut bytes.reader());
+        assert_eq!(held.ok(), Some(300));
+        let wide = written(u64::from(u16::MAX) + 1);
+        let past: Result<u16, _> = Zenoh080.read(&mut wide.reader());
+        assert!(past.is_err());
+        let bound: Result<u64, _> = Zenoh080Bounded::<u16>::new().read(&mut wide.reader());
+        assert!(bound.is_err());
+        let refused =
+            Zenoh080Bounded::<u16>::new().write(&mut Vec::<u8>::new(), u64::from(u16::MAX) + 1);
+        assert!(refused.is_err());
+    }
+}
