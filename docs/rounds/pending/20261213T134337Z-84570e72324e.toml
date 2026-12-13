@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name every library thread by its role, and refuse a name given past one.
+'''
+changes = '''
+- docs(abi): Record the names of the engine's other threads.
+- feat(abi-register): Refuse a library thread named past its role.
+- fix(capi-c): Name a made certificate by the extension.
+- refactor(runtime): Name every library thread by its role.
+- refactor(host-sync): Name a std thread by its role in every build.
+'''
+verification = '''
+- tests in four crates, abi_register selftest 282; clippy in nine crates; size-verdict nostd 0, RAM 0
+'''
+carry = '''
+- pdef and api sizes are read after this landing
+'''
