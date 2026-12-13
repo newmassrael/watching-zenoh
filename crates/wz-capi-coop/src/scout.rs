@@ -451,9 +451,7 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
         self.hellos.commit();
         for hello in self.hellos.hellos().iter().skip(self.handed) {
             self.handed = self.handed.saturating_add(1);
-            let asked = hello
-                .whatami
-                .is_some_and(|role| self.what & role.to_api() != 0);
+            let asked = self.what & hello.whatami.to_api() != 0;
             if asked && !self.declined.get() && !(self.on_hello)(hello) {
                 self.declined.set(true);
             }

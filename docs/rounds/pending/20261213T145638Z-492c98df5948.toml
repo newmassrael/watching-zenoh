@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Refuse a Hello whose role bits name no role, judge the role once, and pin the two Inits pico alone reads.
+'''
+changes = '''
+- fix(session-core): Judge a Hello's role bits in its one read.
+- test(session-core): Refuse a Hello whose role bits name no role.
+- test(integration): Pin the two Inits of no role pico alone reads.
+- fix(session-core): Judge a message's role bits for every reader.
+- test(session-core): Refuse an Init whose role bits name no role.
+- docs(wire-spec): Say a build that reads no JOIN ends the link on one.
+- fix(wz-session-core): Refuse a JOIN whose role bits name no role.
+- test(wz-session-core): Send a JOIN of no role to an open link.
+'''
+verification = '''
+- named tests 58, 51, 19 and 3; clippy in twelve forms; nostd +32, pdef +96, api +96 flash and no RAM, accepted for the correctness fix; 14 static gates
+'''
+carry = '''
+- the decode differential against pico runs in its own lane
+'''
