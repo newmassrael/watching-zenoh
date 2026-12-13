@@ -627,8 +627,10 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `fixed` in the release as zenoh-pico's acceptor;
-# `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
-# implies.
+# `concurrent-reads`, `push-runs` and `thread-names` are of the multi-threaded arm alone, which each
+# capability implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
+# same samples in the same order with each and without it, nor has `face-send-places`, which changes
+# when a send waits for another and not what it sends.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
 # so its rows read what the twin's do. Section 9.1 names each behaviour the release leaves out, and
@@ -655,9 +657,11 @@ RELEASE_DOORS = (
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "accept-pending-close", "advanced-node-clock",
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
-    "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
+    "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
+    "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
-    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "reassembly-router",
+    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "push-runs", "query-replies-with-final",
+    "reassembly-router", "rx-key-plans",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
     "tx-fragment-credit", "tx-held-wait",
 )
@@ -3664,11 +3668,14 @@ def git_source() -> Source:
                   int(git("show", "-s", "--format=%ct", "HEAD")), git("rev-parse", "HEAD:vendor/zenoh-pico"))
 
 
-def tree_source(root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> Source:
+def tree_source(root: pathlib.Path = ROOT, env: Mapping[str, str] | None = None) -> Source:
     """The source of the tree at `root`, this one: what its git says, or where it has none what
-    `SOURCE_ENV` states. Nothing is made up: a tree with neither is refused, and so is a statement of
-    another commit than the git's, which is a word left from an earlier run."""
-    word = env.get(SOURCE_ENV, "")
+    `SOURCE_ENV` states in `env` (None: this process's). Nothing is made up: a tree with neither is
+    refused, and so is a statement of another commit than the git's, which is a word left from an
+    earlier run."""
+    # Read by its name: no plan can key a program that reads the whole environment
+    # (`lane_digest._environ_reads`), so it would run every time.
+    word = (os.environ if env is None else env).get(SOURCE_ENV, "")
     stated = stated_source(word) if word else None
     if holds_git(root):
         read = git_source()
@@ -3682,7 +3689,7 @@ def tree_source(root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) 
     return stated
 
 
-def source_at(commit: str, root: pathlib.Path, env: Mapping[str, str]) -> Source:
+def source_at(commit: str, root: pathlib.Path, env: Mapping[str, str] | None) -> Source:
     """The stated source of the tree at `root`, which has no git, held to be `commit` with nothing
     changed over it: with no git no other commit can be read here, nor what a change touches."""
     made = tree_source(root, env)
@@ -3694,7 +3701,7 @@ def source_at(commit: str, root: pathlib.Path, env: Mapping[str, str]) -> Source
     return made
 
 
-def pico_pin(commit: str, root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> str:
+def pico_pin(commit: str, root: pathlib.Path = ROOT, env: Mapping[str, str] | None = None) -> str:
     """The zenoh-pico commit the commit `commit` of this repository pins."""
     if not holds_git(root):
         return source_at(commit, root, env).pico
@@ -4752,7 +4759,7 @@ def measure(arch: str) -> list[tuple[str, dict[str, int]]]:
 # ---------------------------------------------------------------------------
 
 
-def derivation_drift(commit: str, root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> list[str]:
+def derivation_drift(commit: str, root: pathlib.Path = ROOT, env: Mapping[str, str] | None = None) -> list[str]:
     """The inputs of the reference's derivation (`DERIVATION_INPUTS`) that differ between `commit`,
     the package's, and this tree as it is; a submodule is read at the commit it is checked out at,
     since what a build leaves in its tree is no change of its pin. A commit git does not know is
@@ -8363,7 +8370,7 @@ def selftest() -> int:
     asked = [note for note in tighter if "taken back is" not in note]
     expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet, which keeps what "
            "its row owes",
-           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and "verdict" not in asked[0]
+           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and '"verdict":' not in asked[0]
            and len(tighter) == (1 if owes is None else 2)
            and (owes is None or json.dumps(release_row[ceiling.OWES]) in asked[0]))
     expect("a release DLL row held to WIN, or a like-for-like row held to no WIN, is a finding",

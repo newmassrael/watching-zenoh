@@ -190,7 +190,11 @@ def grade(
             continue
         got_status, passed = measured[name]
         if status == "unmeasured":
-            notes.append(f"{name}: measured {got_status} ({passed} tests pass); set its row to `{got_status} {passed}`")
+            # A row holds only what a reading that ended can say: a file cut at its bound judged no
+            # more than the tests it reached, and the table has no status for it.
+            setting = (f"set its row to `{got_status} {passed}`" if got_status in STATUSES
+                       else "no reading to set its row from")
+            notes.append(f"{name}: measured {got_status} ({passed} tests pass); {setting}")
             continue
         if got_status != status:
             if status in ("fail", "empty") and got_status == "pass":
@@ -464,6 +468,10 @@ def selftest_tests() -> None:
     failures, notes = grade(table, report)
     # The unmeasured row is a note that names what to set it to, never a failure.
     assert failures == [] and notes == ["zenoh-ext.lib: measured no-compile (0 tests pass); set its row to `no-compile 0`"], (
+        failures, notes)
+    # A reading that was cut sets no row: the table refuses the status it would be told to write.
+    failures, notes = grade(table, dict(report, **{"zenoh-ext.lib": ("timeout", 0)}))
+    assert failures == [] and notes == ["zenoh-ext.lib: measured timeout (0 tests pass); no reading to set its row from"], (
         failures, notes)
     worse = dict(report, keyexpr=("pass", 14), routing=("fail", 5))
     failures, _ = grade(table, worse)

@@ -128,6 +128,18 @@ const DECLARED: &[(&str, &str, &str, &str)] = &[
         "the hot-reload leg, then every config-file leg on the zenoh-config build",
     ),
     (
+        "layer_e6i_storage_host_adminspace_read_deny",
+        "wz-ap-demo",
+        "staged",
+        "the tokio storage host's leg, then the same script's legs on the cooperative engine's",
+    ),
+    (
+        "layer_e6j_admin_permit_per_get_one_session",
+        "wz-ap-demo",
+        "staged",
+        "the tokio storage host's leg, then the same script on the cooperative engine's",
+    ),
+    (
         "layer_e7b_router_connect_reconcile",
         "wz-ap-demo",
         "staged",

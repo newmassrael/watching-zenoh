@@ -6,3 +6,4 @@
 # before this table has no row; a row leaves with its capability (scripts/lib/size_verdict.py,
 # "A capability turned on").
 
+"face-send-places, push-runs, rx-key-plans" = "flash 13840, ram 0: the release carries every capability, and with push-runs alone a run of eight 8 B messages is received in 417 instructions a message where it took 2,506"

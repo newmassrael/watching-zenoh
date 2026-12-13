@@ -1,42 +1,42 @@
 # Z8c: what each file of upstream's zenoh/tests must still do against the patched graph on the cooperative engine.
 # Graded by scripts/lib/z8_expectation_gate.py --engine coop against the report of scripts/lib/z8_upstream_suite.py measure --engine coop.
 # Columns: name <TAB> status <TAB> min_passed <TAB> lane <TAB> reason, as in docs/z8-expected.tsv, whose files these are, each in the same lane.
-# No measurement has set these rows: each is `unmeasured`, of which the gate notes what to set and fails nothing, and its
-# reason is what is expected of the first reading. A row is set from a reading, with what the reading showed as its reason.
-acl	unmeasured	0	yes	expected as on the tokio engine
-adminspace	unmeasured	0	yes	expected as on the tokio engine; the rows a reading of the code is least sure of are the successors a node answers from its tables and the metrics
-atexit	unmeasured	0	yes	expected as on the tokio engine
-attachments	unmeasured	0	yes	expected as on the tokio engine
-authentication	unmeasured	0	yes	expected as on the tokio engine
-bytes	unmeasured	0	yes	expected as on the tokio engine
-callback_drop_on_undeclare	unmeasured	0	yes	expected as on the tokio engine; it waits inside callbacks, which this engine allows where the build gives its faces owner threads
-cancellation	unmeasured	0	yes	expected as on the tokio engine
-connection_retry	unmeasured	0	yes	expected as on the tokio engine
-connectivity	unmeasured	0	yes	expected as on the tokio engine
-events	unmeasured	0	yes	expected as on the tokio engine
-formatters	unmeasured	0	yes	expected as on the tokio engine
-handler	unmeasured	0	yes	expected as on the tokio engine
-interceptors	unmeasured	0	yes	expected as on the tokio engine
-interest_undeclare	unmeasured	0	yes	expected as on the tokio engine
-keyexpr	unmeasured	0	yes	expected as on the tokio engine
-liveliness	unmeasured	0	yes	expected as on the tokio engine
-low_pass	unmeasured	0	yes	expected as on the tokio engine
-matching	unmeasured	0	yes	expected as on the tokio engine
-namespace	unmeasured	0	yes	expected as on the tokio engine
-open_time	unmeasured	0	yes	expected to run no test: its tests are ignored upstream
-qos	unmeasured	0	yes	expected as on the tokio engine
-qos_overwrite	unmeasured	0	yes	expected as on the tokio engine
-queryable	unmeasured	0	yes	expected as on the tokio engine
-regions	unmeasured	0	yes	a reading of the code expects its scenarios 1 to 7 (105 of 126 tests) to fail: each counts the registrations inside a span of the routing demultiplexer (`demux{zid}`), and nothing on this engine opens those spans, where the tokio engine's build turns on the router core's
-routing	unmeasured	0	yes	expected as on the tokio engine; the link state a peer answers comes from its gossip here
-scouting	unmeasured	0	yes	expected as on the tokio engine
-session	unmeasured	0	yes	expected as on the tokio engine
-shm	unmeasured	0	yes	expected as on the tokio engine
-source_info	unmeasured	0	yes	expected as on the tokio engine
-tcp_buffers	unmeasured	0	yes	expected as on the tokio engine
-timestamp_instrumentation	unmeasured	0	yes	expected as on the tokio engine
-unicity	unmeasured	0	yes	expected as on the tokio engine
-zenoh-ext.lib	unmeasured	0	yes	expected as on the tokio engine; built without the crate's default features, which select that engine
-zenoh-ext.lib-stable	unmeasured	0	yes	expected as on the tokio engine; built without the crate's default features, which select that engine
-zenoh-ext.advanced	unmeasured	0	yes	expected as on the tokio engine; built without the crate's default features, which select that engine
-zenoh-ext.liveliness	unmeasured	0	yes	expected as on the tokio engine; built without the crate's default features, which select that engine
+# Measured 2026-12-13 on pc2, those of `acl`, `adminspace`, `authentication`, `liveliness`, `regions` and `session` twice. `empty` is a file that builds and runs no test, every one of its tests being ignored upstream.
+# A file that does better than its row is a line to raise in the commit that made it better.
+acl	pass	10	yes	all of it
+adminspace	pass	6	yes	all of it
+atexit	pass	4	yes	all of it; 4 tests are ignored upstream
+attachments	pass	2	yes	all of it
+authentication	fail	5	yes	five of seven: the two that fail, test_authentication_quic and test_authentication_subject_combinations, each ask a get over `quic/` of a router that admits the clients by their certificate, and the get ends with no reply, where a put over the same links is heard and a get over `tls/` is answered; owed
+bytes	pass	1	yes	all of it
+callback_drop_on_undeclare	pass	14	yes	all of it
+cancellation	pass	4	yes	all of it
+connection_retry	pass	6	yes	all of it
+connectivity	pass	9	yes	all of it
+events	pass	1	yes	all of it
+formatters	pass	1	yes	all of it
+handler	pass	2	yes	all of it
+interceptors	pass	7	yes	all of it
+interest_undeclare	pass	1	yes	all of it
+keyexpr	pass	16	yes	all of it
+liveliness	fail	39	yes	39 of 46: six are the subscriber_double_clientviapeer family, a client's liveliness subscriber whose only link is to a peer, which is told nothing of the tokens beyond that peer; the seventh, test_liveliness_regression_3, hears the end of one of two tokens alive on one key, or a token declared before its subscriber; owed; 4 tests are ignored upstream
+low_pass	pass	4	yes	all of it
+matching	pass	24	yes	all of it
+namespace	pass	12	yes	all of it
+open_time	empty	0	yes	its 6 tests are ignored upstream, so the file builds and runs none: `empty` is what it does, on either engine
+qos	pass	2	yes	all of it
+qos_overwrite	pass	10	yes	all of it
+queryable	pass	3	yes	all of it
+regions	unmeasured	0	yes	no reading judged the file: the second, of 2026-12-13, passed `regions_gossip` and stopped nine tests of scenario 1 at 180 seconds each, until the bound the file's tests share; scenarios 1 to 7 (105 tests) each wait, with no deadline, for the registrations inside a span of the routing demultiplexer (`demux{zid}`), and nothing on this engine opens those spans, where the tokio engine's build turns on the router core's; owed
+routing	pass	8	yes	all of it; 2 tests are ignored upstream
+scouting	pass	3	yes	all of it
+session	fail	8	yes	eight of nine: zenoh_session_multicast puts 1024 bytes once, best-effort, from the second peer of `udp/224.0.0.1:0`, and the first never hears them; owed
+shm	pass	10	yes	all of it
+source_info	pass	4	yes	all of it
+tcp_buffers	pass	4	yes	all of it
+timestamp_instrumentation	pass	48	yes	all of it
+unicity	pass	2	yes	all of it
+zenoh-ext.lib	pass	9	yes	all of it; built without the crate's default features, which select the tokio engine
+zenoh-ext.lib-stable	pass	8	yes	all of it; built without the crate's default features, which select the tokio engine
+zenoh-ext.advanced	pass	12	yes	all of it; built without the crate's default features, which select the tokio engine
+zenoh-ext.liveliness	pass	4	yes	all of it; built without the crate's default features, which select the tokio engine

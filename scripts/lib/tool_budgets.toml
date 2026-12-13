@@ -1062,6 +1062,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."nondefault_records.py"]
+mem_mb = 512
+where = "local"
+
+[tool."nondefault_records.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."offline_build.py"]
 mem_mb = 512
 where = "local"
