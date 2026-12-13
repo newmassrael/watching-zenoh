@@ -8447,6 +8447,37 @@
       "carry_forward_bullets": [
         "the api size is read after this landing"
       ]
+    },
+    "Round 5717": {
+      "decision_summary": "Let the size register take a landed change by its commit, and refuse one that is not on main.",
+      "changes_bullets": [
+        "build(size): File GK5a, GK5b and GK5c by the commits that landed them.",
+        "feat(size): File a step whose change landed before its record."
+      ],
+      "verification_bullets": [
+        "size_register_gate selftest and check, three mutations red; 5 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a late row may give its reason in place of a number"
+      ]
+    },
+    "Round 5718": {
+      "decision_summary": "Run a retried put over a group in each form that sends one.",
+      "changes_bullets": [
+        "test(capi-coop): Run a retried put over a group in each send form."
+      ],
+      "verification_bullets": [
+        "two new tests that take the retry path, red with a write each pass or with none; 50 runs at a JOIN each millisecond; clippy in five forms; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the time of the two new legs is not measured"
+      ]
     }
   },
   "inventory_entries": {
