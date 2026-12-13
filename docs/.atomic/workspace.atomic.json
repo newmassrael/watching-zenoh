@@ -6397,6 +6397,28 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5600": {
+      "decision_summary": "Read a run of awaited group datagrams in one group step, on one closure walk of a datagram's units shared by link and group.",
+      "changes_bullets": [
+        "refactor(capi-coop): Take the lock again by its out-of-line take.",
+        "refactor(group): Step every group read by the run of one loop.",
+        "feat(group): Read a run of awaited datagrams in one group step.",
+        "refactor(session-core): Hand the link's read of a unit to the walk as is.",
+        "refactor(session-core): Keep the link's walk as main's loop, shared.",
+        "refactor(session-core): Read a link unit as the walk's head itself.",
+        "refactor(session-core): Inline the shared walk into each receive.",
+        "refactor(session-core): Walk link and member datagrams in one body."
+      ],
+      "verification_bullets": [
+        "multicast receive Ir per message 3722 -> 3427 (W/P 1.05 -> 0.97); size -16/-128/0; coop send-lock and default 7/7 each, group_step 1/1, D4r named tests 7; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
