@@ -497,7 +497,7 @@ pub use engine::{
     HeldWriteFilter, InitialFinal, KeyWireFormRefused, LeaseBesideRead, LivelinessToSelf, NodeAsk,
     NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
     ScoutAnswerAsk, Session, SessionCompression, SessionHandshakeOffer, SessionMaxLinks,
-    SessionNamespace, SessionPubKey, SessionSampleJudge, SessionShm, SessionStats,
+    SessionNamespace, SessionPubKey, SessionRegion, SessionSampleJudge, SessionShm, SessionStats,
     SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StartRefused, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader

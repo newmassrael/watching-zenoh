@@ -1064,6 +1064,17 @@ link-accessors = [
     "peer-cert-names",
     "wz-session-core/row-said-at",
 ]
+# A watcher of the faces' snapshots (`Session::watch_faces`) is told of each link what the
+# snapshot of the standing face says of it beyond its row (`wz-session-core`'s
+# `told-link-facts`): its NICs, the name on its peer's certificate, the band and the class its
+# handshake settled, kept in the face's place until its departure is told. Off, a change is told
+# by its row alone, as a watcher of rows reads it, and the place keeps none of them.
+told-link-facts = [
+    "connectivity",
+    "link-interfaces",
+    "peer-cert-names",
+    "wz-session-core/told-link-facts",
+]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
 # (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
 # link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
@@ -1380,6 +1391,11 @@ negotiated-axes = ["connectivity"]
 # face by the same partition. Off, a node's links announce none, as zenoh-pico's never do, and the
 # node still places its faces by the partition. The zenoh crate's coop engine turns it on.
 south-bound = ["router", "wz-runtime-coop/south-bound"]
+# The region the session names itself by (zenoh's `region_name`, `CoopConfig::region`), announced
+# in the Init of each unicast link it dials or takes, which a router that filters its south
+# subregions by `region_names` places it by. The open plan reads the key. Off, the config's field
+# holds no value, and a plan that names a region is refused.
+region-name = []
 # The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
 # each link the session dials or takes presents an ephemeral RSA key the open makes for the session
 # and learns its peer's, so a later link to the same peer is known by its key (the runtime's

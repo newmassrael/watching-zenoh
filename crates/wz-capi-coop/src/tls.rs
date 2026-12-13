@@ -687,4 +687,23 @@ mod tests {
         );
         assert!(!own.is_of(DialPeer::NONE));
     }
+
+    /// The listener of an endpoint that names its host is found by the endpoint's text, at whatever
+    /// address the network answered for it, and that of one that names an address by the address
+    /// alone; a text no listener reads names none. Turned red by a listener of a name found by an
+    /// address, which its material states none of.
+    #[cfg(feature = "listen-host-names")]
+    #[test]
+    fn a_listener_is_found_by_the_host_or_the_address_its_endpoint_names() {
+        const BY_NAME: &str = "tls/localhost:0";
+        const BY_ADDRESS: &str = "tls/127.0.0.1:7447";
+        let bound = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let other = SocketAddr::from(([127, 0, 0, 1], 7448));
+        let named = ListenedAt::of(BY_NAME).expect("a host to listen on");
+        assert!(named.names(bound, BY_NAME) && named.names(other, BY_NAME));
+        assert!(!named.names(bound, BY_ADDRESS), "another endpoint");
+        let at = ListenedAt::of(BY_ADDRESS).expect("an address to listen on");
+        assert!(at.names(bound, BY_ADDRESS) && !at.names(other, BY_ADDRESS));
+        assert!(ListenedAt::of("localhost").is_none(), "no endpoint");
+    }
 }

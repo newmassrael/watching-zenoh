@@ -172,10 +172,15 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
 /// The router holds the interest of each publisher and querier of the routing session that writes
 /// to other nodes: one declared before the router was made, one declared after, one whose reach
 /// came to admit other nodes, and none once undeclared or once its reach admits the session
-/// alone. CONTROL: the filter of an entity that writes to its own session is held by none. Turned
+/// alone. CONTROL: the filter of an entity that writes to its own session is held by none, which
+/// only a build that delivers to the session's own entities declares. Turned
 /// red by a router made without the filters the session holds (`Session::host_session_entities`),
 /// a declaration, a change of reach or an undeclaration of a filter the router is not told of
 /// (`Session::ask_in_router`, `Session::ask_in_router_anew`, `Session::undeclare_write_filter`).
+#[cfg(all(
+    feature = "local-subscriber",
+    any(feature = "query", feature = "queryable")
+))]
 #[test]
 fn the_router_holds_the_interest_of_each_publisher_that_writes_to_other_nodes() {
     each_seed(|seed| {

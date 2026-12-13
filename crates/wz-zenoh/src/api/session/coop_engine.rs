@@ -56,7 +56,8 @@ use zenoh_result::ZResult;
 
 use super::{
     open_document, port_glue, query_glue, GetsOwner, LivelinessRequest, LivelinessSubscription,
-    Publication, PublisherDeclaration, QueryRequest, QueryableDeclaration, Subscription,
+    Publication, PublisherDeclaration, QuerierDeclaration, QueryRequest, QueryableDeclaration,
+    Subscription,
 };
 #[cfg(feature = "unstable")]
 use crate::api::info::FaceSink;
@@ -1092,19 +1093,47 @@ impl CoopSession {
         query_glue::ask(self.drive.engine_ref(), request)
     }
 
-    /// The id of a querier, which the engine holds nothing for: each get of it is asked as the
-    /// session's own is ([`Self::query`]), with the querier's destination, links and target, and
-    /// its undeclaration ends its gets by their owner ([`Self::cancel_gets_of`]).
-    ///
-    /// Upstream's declaration also asks its peers for their queryables on the key
+    /// Declare the querier `querier` says: the engine keeps a filter of the queryables on its key
+    /// and asks the peers behind its links for theirs as upstream's declaration does
     /// (`zenoh/src/api/session.rs` @
-    /// `options: InterestOptions::KEYEXPRS + InterestOptions::QUERYABLES,`), which only the
-    /// querier's matching reads. Here a matching
-    /// listener and a matching status read what the peers declared to the session themselves
-    /// ([`Self::matching_status`]), and each get is routed as the session's own is.
-    pub(super) fn declare_querier(&self) -> ZResult<Id> {
-        self.next_entity_id()
-            .ok_or_else(|| zerror!("the engine has no entity id left for a querier").into())
+    /// `options: InterestOptions::KEYEXPRS + InterestOptions::QUERYABLES,`), unless the querier asks
+    /// the session itself: a peer tells a node beyond it what it holds only where it was asked, and
+    /// the admin space of each lists the querier by its interest. Each get of it is asked as the
+    /// session's own is ([`Self::query`]), with the querier's destination, links and target, and no
+    /// filter holds one back. The id is released by [`Self::undeclare_querier`].
+    pub(super) fn declare_querier(&self, querier: QuerierDeclaration<'_>) -> ZResult<Id> {
+        let QuerierDeclaration {
+            key,
+            scope,
+            suffix,
+            destination,
+            links,
+            peer: _,
+        } = querier;
+        let wire = port_glue::wire_key_of(scope, suffix.clone());
+        let declared = SessionApi::declare_write_filter_on_link_set(
+            self.drive.engine_ref(),
+            wz_capi_port::FilterOrder {
+                plane: wz_capi_port::FilterPlane::Queryables {
+                    complete_required: false,
+                },
+                keyexpr: key,
+                wire: &wire,
+                ask: port_glue::interest_ask(scope, suffix.as_deref(), destination),
+                destination: port_glue::engine_locality(destination),
+                schema: None,
+            },
+            links,
+        )
+        .map_err(|refused| zerror!("the engine refused a querier: {refused}"))?;
+        // A filter's id is the 32 bits an `Id` holds.
+        Ok(declared.id)
+    }
+
+    /// Let go of the querier `id`: the engine retracts its interest. Its gets are ended by their
+    /// owner ([`Self::cancel_gets_of`]).
+    pub(super) fn undeclare_querier(&self, id: Id) {
+        SessionApi::undeclare_write_filter(self.drive.engine_ref(), id);
     }
 
     /// End every get `owner` asked that is still under way, without waiting for their callbacks.
@@ -1589,6 +1618,7 @@ mod tests {
     ))]
     mod handshake;
     mod interceptors;
+    mod lean_transport;
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",

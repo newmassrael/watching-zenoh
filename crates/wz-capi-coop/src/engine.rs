@@ -953,6 +953,11 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `None`. Always `None` in a build without `auth-pubkey`, whose [`SessionPubKey`] has no
     /// value.
     pub pubkey: Option<SessionPubKey>,
+    /// The region the session names itself (zenoh's `region_name`), `None` for none: each unicast
+    /// link it dials or takes announces it in its Init, and a node that keeps its south apart
+    /// places the session in the subregion that admits the name. Always `None` in a build without
+    /// `region-name`, whose [`SessionRegion`] has no value.
+    pub region: Option<SessionRegion>,
     /// The levels each link's InitSyn announces in place of the session's own, `None` for the
     /// session's own: the request-id resolution of every link's Init body and the patch level of
     /// the InitSyn of each link the session dials. The open takes it into the session's transport,
@@ -1155,6 +1160,7 @@ impl CoopConfig {
             usrpwd,
             lease_beside_read,
             pubkey,
+            region,
             handshake_offer,
             max_links,
             traffic_policy,
@@ -1201,6 +1207,7 @@ impl CoopConfig {
             usrpwd,
             lease_beside_read,
             pubkey,
+            region,
             handshake_offer,
             max_links,
             traffic_policy,
@@ -1563,6 +1570,17 @@ pub enum SessionCompression {
 #[cfg(not(feature = "transport-compression"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCompression {}
+
+/// What [`CoopConfig::region`] holds: the name of the region (`region-name`).
+#[cfg(feature = "region-name")]
+pub type SessionRegion = wz_session_core::extregion::RegionName;
+
+/// What [`CoopConfig::region`] holds in a build without `region-name`: the session names no
+/// region, so the type has no value and the field is `None`, as [`GossipAsk`] is without
+/// `gossip`, and takes no room.
+#[cfg(not(feature = "region-name"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRegion {}
 
 /// What [`CoopConfig::stats`] holds: what the session counts beside its links' counters
 /// (`transport-stats`).
@@ -7627,6 +7645,10 @@ struct UpFacts {
     /// face of this engine holds one link, so it is the face's one row.
     #[cfg(feature = "connectivity")]
     row: Option<FaceLinkRow>,
+    /// What the link said beyond the row, as a snapshot of its face says it: the face's place
+    /// takes it as the record keeps these facts (`Self::said_into`).
+    #[cfg(feature = "told-link-facts")]
+    said: SnapshotFacts,
     /// The names of the link's ends the row names, as they were read with it: the face's record
     /// takes them as it keeps these facts (`FaceLinks::bring_up_with`), the one holder of them after.
     #[cfg(feature = "connectivity")]
@@ -7725,6 +7747,8 @@ impl UpFacts {
             row,
             #[cfg(feature = "connectivity")]
             names,
+            #[cfg(feature = "told-link-facts")]
+            said: SnapshotFacts::of_actions(actions),
             #[cfg(feature = "link-accessors")]
             interfaces: actions.with_link_subject(|subject| {
                 subject.and_then(|subject| subject.interfaces.clone())
@@ -7749,6 +7773,14 @@ impl UpFacts {
     #[cfg(feature = "connectivity")]
     fn names_into(mut self, names: &mut EndNames) -> Self {
         *names = core::mem::take(&mut self.names);
+        self
+    }
+
+    /// These facts, what the link said beyond its row handed into `said`, the face's place, which
+    /// keeps it until the link's loss is told.
+    #[cfg(feature = "told-link-facts")]
+    fn said_into(mut self, said: &mut Option<SnapshotFacts>) -> Self {
+        *said = Some(core::mem::take(&mut self.said));
         self
     }
 
@@ -13095,6 +13127,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The texts are copied as the link joins: its arrival is told by them whenever it is
             // handed out.
             place.told.joined = Some(LinkTexts::copied(&row, &names));
+            // A joined link is told by its row alone.
+            #[cfg(feature = "told-link-facts")]
+            {
+                place.told.said = None;
+            }
             place.up.names = names;
             if watched {
                 watchers.came(&mut place.told.links);
@@ -13354,6 +13391,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
             let facts = facts.names_into(&mut place.up.names);
+            // Kept for a link no watcher is told of too: one that starts watching while it stands
+            // is told of its loss.
+            #[cfg(feature = "told-link-facts")]
+            let facts = facts.said_into(&mut place.told.said);
             place
                 .face
                 .up
@@ -13534,6 +13575,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // config alone.
             limits: *resolve_limits(&self.config),
             cookie_signing_key,
+            #[cfg(feature = "region-name")]
+            region: self.config.region.clone(),
+            #[cfg(not(feature = "region-name"))]
             region: None,
             key_gate: self.outbound_gate(),
         };
@@ -25087,6 +25131,8 @@ mod up_facts_tests {
                 None,
                 false,
             ),
+            #[cfg(feature = "told-link-facts")]
+            said: SnapshotFacts::default(),
             row: Some(row),
             names: EndNames::default(),
             #[cfg(feature = "link-accessors")]

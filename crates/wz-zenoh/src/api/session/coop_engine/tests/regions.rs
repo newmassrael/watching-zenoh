@@ -79,8 +79,8 @@ fn zids_of<const N: usize>(sessions: [&crate::Session; N]) -> Vec<String> {
 
 /// The peers of two regions under one router and of one under another each hold a transport to
 /// their router and to the peer of their region, and to no other node. Turned red by an open that
-/// waits for a link a gateway's regions never give it, or a gossip that names a node to a region it
-/// is not of.
+/// waits for a link a gateway's regions never give it, a peer that does not announce the region its
+/// document names, or a gossip that names a node to a region it is not of.
 #[test]
 fn the_peers_of_a_region_reach_each_other_and_none_of_another() {
     let south = |names: &[&str]| {
