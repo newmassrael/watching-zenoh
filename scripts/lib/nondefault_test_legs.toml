@@ -2464,6 +2464,47 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
+# What a plain put through a publisher's write filter costs in the send-lock form (`wz_send_lock`:
+# `listen` and `threads` without the default `face-send-places`), the zenoh-pico preset's
+# library's, which joins no put to a window's open frame (no `window-joins`).
+"wz-capi-coop:tests::plain_put:::511e2576" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::511e2576 -default" = ""
+"wz-capi-coop:tests::plain_put:::511e2576 key-matching-listener" = ""
+"wz-capi-coop:tests::plain_put:::511e2576 listen" = ""
+"wz-capi-coop:tests::plain_put:::511e2576 push" = ""
+"wz-capi-coop:tests::plain_put:::511e2576 query" = ""
+"wz-capi-coop:tests::plain_put:::511e2576 queryable" = ""
+"wz-capi-coop:tests::plain_put:::511e2576 std" = ""
+"wz-capi-coop:tests::plain_put:::511e2576 threads" = ""
+
+# The same with `window-joins`: the window's prepared puts are appended to its link's open frame
+# under the session's send lock.
+"wz-capi-coop:tests::plain_put:::55c6bd9c" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::55c6bd9c -default" = ""
+"wz-capi-coop:tests::plain_put:::55c6bd9c key-matching-listener" = ""
+"wz-capi-coop:tests::plain_put:::55c6bd9c listen" = ""
+"wz-capi-coop:tests::plain_put:::55c6bd9c push" = ""
+"wz-capi-coop:tests::plain_put:::55c6bd9c query" = ""
+"wz-capi-coop:tests::plain_put:::55c6bd9c queryable" = ""
+"wz-capi-coop:tests::plain_put:::55c6bd9c std" = ""
+"wz-capi-coop:tests::plain_put:::55c6bd9c threads" = ""
+"wz-capi-coop:tests::plain_put:::55c6bd9c window-joins" = ""
+
+# A put of a batch window that states a report (`link-report` with `window-joins`), in the
+# send-lock form: the put the window's open frame takes settles its entry as its send would.
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504" = "wz-capi-coop|hook|tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent|"
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 -default" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 key-matching-listener" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 link-report" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 link-sets" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 listen" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 push" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 query" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 queryable" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 std" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 window-joins" = ""
+
 # The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
 # default): its group legs sent after the take, each noting its group in the write's report.
 "wz-capi-coop:tests::publish_fallback:::88fb8192" = "wz-capi-coop|hook|tests::publish_fallback::|"
@@ -2692,10 +2733,25 @@
 "wz-capi-coop:tests::send_lock:::e71b3f34 -default" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 key-matching-listener" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 listen" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 push" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 query" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 queryable" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 std" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 threads" = ""
+
+# A peer's Pushes of one publisher read as runs in the send-lock form (`tests::send_lock::runs::`,
+# the cfg `wz_push_runs`): the leg above's build with `push-runs`, which it leaves off so that its
+# own run of the module reads each Push alone, as the zenoh-pico preset's library does.
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3" = "wz-capi-coop|hook|tests::send_lock::runs::|"
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 -default" = ""
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 key-matching-listener" = ""
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 listen" = ""
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 push" = ""
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 push-runs" = ""
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 query" = ""
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 queryable" = ""
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 std" = ""
+"wz-capi-coop:tests::send_lock::runs:::50e0aac3 threads" = ""
 
 # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
 # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
@@ -3048,6 +3104,7 @@
 "wz-capi-pico:*:24b1f6a5 udp-listen" = ""
 "wz-capi-pico:*:24b1f6a5 unheld-token-retraction" = ""
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
+"wz-capi-pico:*:24b1f6a5 window-joins" = ""
 
 # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
 # tests of the module and the file that drives the doors on a model clock
@@ -3226,6 +3283,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 udp-listen" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unheld-token-retraction" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unstable-api" = ""
+"wz-capi-pico:--test-target=it:80ccec16 window-joins" = ""
 
 # The merged test executable `it` requires the pools' door (`object-pool`), its harness
 # reserving through it the share of the programs it runs in one process (the crate's

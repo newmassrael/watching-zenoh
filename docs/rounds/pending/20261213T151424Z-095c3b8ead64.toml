@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Send a small put through one path, with the send lock and the batch window as capabilities.
+'''
+changes = '''
+- fix(config): Keep one push-runs capability after the merge.
+- fix(capi-coop): Settle the report of a put a window's frame took.
+- test(capi-coop): Ask the report of a put joined to a frame.
+- build(config): Write the generated files over the merged main.
+- fix(host-bench): Ask the batched put of the transports too.
+- fix(capi-coop): Count a put's ways in the builds that put alone.
+- fix(capi-coop): Name no lifetime of a walk the bare form has none of.
+- refactor(capi-pico): Make a publisher put's options as before.
+- refactor(capi-coop): Ask for a prepared put first by window-joins.
+- refactor(capi-coop): Keep the pinned hand's body its name.
+- fix(capi-coop): Join a window's frame only where the build puts.
+- refactor(capi-pico): Make no options for a publisher's put of nothing.
+'''
+verification = '''
+- 14 static gates and gate 0m on the merged tip; size +0 in four images at the tip before the merge
+'''
+carry = '''
+- the named tests of the merged tip are running at the filing; the get path is its own item
+'''

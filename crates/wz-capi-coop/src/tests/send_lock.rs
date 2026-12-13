@@ -731,3 +731,341 @@ mod request_room {
         });
     }
 }
+
+/// A peer's Pushes of one publisher read by the listener's read task beside its program's calls in
+/// the send-lock form: handed as a run where the build names `push-runs` (`engine::push::repeats`),
+/// each read alone where it does not.
+#[cfg(feature = "listen")]
+mod runs {
+    use std::sync::atomic::Ordering;
+    #[cfg(wz_push_runs)]
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    #[cfg(wz_push_runs)]
+    use std::sync::Arc;
+    #[cfg(wz_push_runs)]
+    use std::time::{Duration, Instant};
+
+    use wz_capi_port::{BatchStep, SessionDrive, WireKey};
+    #[cfg(wz_push_runs)]
+    use wz_capi_port::{EntityOrder, EntityRow, SubscriberSink};
+    #[cfg(wz_push_runs)]
+    use wz_runtime_coop::sync::{HoldRank, RankHeld};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    #[cfg(wz_push_runs)]
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core::WhatAmI;
+
+    use super::super::{client_config, config_zid, open_with, Engine};
+    use super::listener::counting;
+    use super::{arrives, eventually, within};
+    use crate::{CoopConfig, EngineHold};
+
+    /// How many puts the client writes in one batch window: many frames of the test's links
+    /// (`client_config`'s `batch_size`).
+    const PUTS: usize = 600;
+
+    /// One put of eight bytes on `key` to the links' peers alone, waiting for room.
+    fn put(engine: &Engine, key: &str) {
+        let _ = engine.publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            b"12345678",
+            &PublishOptions::put()
+                .with_congestion_control(CongestionControl::Block)
+                .with_locality(Locality::Remote),
+        );
+    }
+
+    /// How many times `engine`'s session lock was taken since the open.
+    fn takes(engine: &Engine) -> usize {
+        engine.takes.core.load(Ordering::SeqCst)
+    }
+
+    /// A peer that listens on TCP loopback, its read task not yet started.
+    fn listener() -> EngineHold<Engine> {
+        open_with(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xd1),
+            listen: vec!["tcp/127.0.0.1:0".to_owned()],
+            ..client_config()
+        })
+    }
+
+    /// A client that dials `listener`, both read by their read tasks, once a put of the client's
+    /// reached the listener: the declarations the listener made before are the client's by then.
+    fn client_of(listener: &Engine) -> EngineHold<Engine> {
+        let endpoint = listener.listening().pop().expect("one port is bound");
+        let ready = counting(listener, "demo/ready");
+        SessionDrive::start_read_task(listener).expect("the listener's read task");
+        let client = open_with(CoopConfig {
+            endpoints: vec![endpoint],
+            zid: config_zid(0xd2),
+            ..client_config()
+        });
+        SessionDrive::start_read_task(&*client).expect("the client's read task");
+        eventually(
+            "CONTROL: a put of the client's to reach the listener",
+            || {
+                put(&client, "demo/ready");
+                ready.load(Ordering::SeqCst) > 0
+            },
+        );
+        client
+    }
+
+    /// `puts` puts on `key` written in one batch window of `client`'s one link.
+    fn batch(client: &Engine, key: &str, puts: usize) {
+        assert_eq!(
+            client.batch_all(BatchStep::Start),
+            1,
+            "CONTROL: the client's link opens a window"
+        );
+        for _ in 0..puts {
+            put(client, key);
+        }
+        assert_eq!(
+            client.batch_all(BatchStep::Stop),
+            1,
+            "CONTROL: the window is written as it closes"
+        );
+    }
+
+    /// The puts of one publisher written in one batch window reach the listener's one subscriber.
+    /// Where the build hands runs, its read takes the session's lock about once a frame, not once a
+    /// put: each frame's Pushes after the first are the run of the one its read kept, begun once
+    /// under that lock (`Session::begin_repeat`). Where it does not (no `push-runs`), each Push is
+    /// pinned and called by a walk of its own (`Session::call_pinned`). The CONTROL is every put
+    /// heard once. Turned red by a build that names `push-runs` and hands no run, whose read takes
+    /// the lock for each Push, or by one that does not name it and hands a Push in a run.
+    #[test]
+    fn a_batch_of_one_publishers_puts_is_read_as_runs_where_the_build_names_them() {
+        within("a batch of one publisher's puts", || {
+            let listener = listener();
+            let heard = counting(&listener, "demo/run");
+            let client = client_of(&listener);
+            let (before, took, walks) = (
+                heard.load(Ordering::SeqCst),
+                takes(&listener),
+                listener.takes.hand_outs.load(Ordering::SeqCst),
+            );
+            batch(&client, "demo/run", PUTS);
+            arrives("every put of the batch", before + PUTS, || {
+                heard.load(Ordering::SeqCst)
+            });
+            let took = takes(&listener) - took;
+            let walks = listener.takes.hand_outs.load(Ordering::SeqCst) - walks;
+            if cfg!(wz_push_runs) {
+                assert!(
+                    took < PUTS / 4,
+                    "the listener's read took the session's lock {took} times for {PUTS} puts"
+                );
+            } else {
+                assert!(
+                    walks >= PUTS,
+                    "a build without runs walked {walks} times for {PUTS} puts"
+                );
+            }
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+
+    /// Declare on `listener` a subscriber of `demo/run` whose callback is `call`.
+    #[cfg(wz_push_runs)]
+    fn declare_run(
+        listener: &Engine,
+        call: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
+    ) -> EntityRow {
+        listener
+            .declare_entity_on_wire(
+                "demo/run",
+                WireKey::literal(),
+                None,
+                EntityOrder::subscriber(Locality::Any, SubscriberSink::shared(call)),
+            )
+            .expect("the listener declares the subscriber")
+            .id
+    }
+
+    /// Whether the calling thread holds no lock past a face's read slot: neither the session's send
+    /// lock nor its lock, which a callback's own put and undeclaration wait for.
+    #[cfg(wz_push_runs)]
+    fn holds_no_send_or_session_lock() -> bool {
+        !RankHeld::later_held(HoldRank::ReadSlot)
+    }
+
+    /// An undeclaration made on another thread while a run's call of the subscriber is open waits
+    /// for that call, with the session's send lock and its lock free meanwhile (a put by options,
+    /// which takes both, and a take of the session's lock end), and once it returned the run calls
+    /// the subscriber no more, though the rest of its Pushes arrive. The callback holds neither
+    /// lock. The CONTROL is the call held open being a run's (the Pushes handed as repeats moved
+    /// at it). Turned red by an undeclaration that returns while the call runs, by one that waits
+    /// with a lock held (the put stalls), or by a run that calls a row after the count of the rows
+    /// moved (`Session::begin_repeat`).
+    #[cfg(wz_push_runs)]
+    #[test]
+    fn an_undeclaration_beside_a_runs_open_call_waits_with_both_locks_free() {
+        /// The call the callback holds open.
+        const AT: usize = 20;
+        within("an undeclaration beside a run's open call", || {
+            let listener = listener();
+            let (calls, last_repeats) =
+                (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let (inside, gate, gone) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(true)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let (late, unranked, a_run) = (
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let session = EngineHold::downgrade(&listener);
+            let id = {
+                let (calls, last_repeats, inside, gate, gone, late, unranked, a_run) = (
+                    calls.clone(),
+                    last_repeats.clone(),
+                    inside.clone(),
+                    gate.clone(),
+                    gone.clone(),
+                    late.clone(),
+                    unranked.clone(),
+                    a_run.clone(),
+                );
+                declare_run(&listener, move |_: &SampleRef<'_>| {
+                    if !holds_no_send_or_session_lock() {
+                        unranked.store(true, Ordering::SeqCst);
+                    }
+                    if gone.load(Ordering::SeqCst) {
+                        late.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let Some(engine) = session.upgrade() else {
+                        return;
+                    };
+                    let repeats = engine.takes.repeats.load(Ordering::SeqCst);
+                    let before = last_repeats.swap(repeats, Ordering::SeqCst);
+                    if calls.fetch_add(1, Ordering::SeqCst) + 1 == AT {
+                        a_run.store(repeats > before, Ordering::SeqCst);
+                        inside.store(true, Ordering::SeqCst);
+                        let deadline = Instant::now() + Duration::from_secs(10);
+                        while gate.load(Ordering::SeqCst) && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                })
+            };
+            let ended = counting(&listener, "demo/end");
+            let client = client_of(&listener);
+            batch(&client, "demo/run", PUTS);
+            eventually("the call the callback holds open", || {
+                inside.load(Ordering::SeqCst)
+            });
+            assert!(
+                a_run.load(Ordering::SeqCst),
+                "CONTROL: the call held open is a run's"
+            );
+            let returned = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let undeclaring = scope.spawn(|| {
+                    let _ = listener.undeclare_entity(id);
+                    returned.store(true, Ordering::SeqCst);
+                });
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(
+                    !returned.load(Ordering::SeqCst),
+                    "the undeclaration waits for the run's open call"
+                );
+                put(&listener, "demo/back");
+                let _ = listener.services();
+                gate.store(false, Ordering::SeqCst);
+                undeclaring.join().expect("the undeclaring thread ends");
+            });
+            assert!(returned.load(Ordering::SeqCst), "the undeclaration returns");
+            gone.store(true, Ordering::SeqCst);
+            batch(&client, "demo/run", 20);
+            put(&client, "demo/end");
+            arrives("the put after the run's Pushes", 1, || {
+                ended.load(Ordering::SeqCst)
+            });
+            assert_eq!(
+                late.load(Ordering::SeqCst),
+                0,
+                "a call after the undeclaration returned"
+            );
+            assert!(
+                !unranked.load(Ordering::SeqCst),
+                "a run's callback holds no lock past its face's read slot"
+            );
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+
+    /// A put made by a run's callback, on the session that reads the run, takes the session's send
+    /// lock and then its lock from under the face's read slot alone, in the order every send takes
+    /// them, and reaches the peer, while the run goes on: every Push of the batch is heard. The
+    /// CONTROL is the Pushes handed as repeats having moved, and the peer hearing the callbacks'
+    /// puts. Turned red by a run's call held under the session's lock or its send lock: the
+    /// callback finds a later lock held, and a debug build fails its put's wait at once
+    /// (`RankHeld::waited`).
+    #[cfg(wz_push_runs)]
+    #[test]
+    fn a_put_from_a_runs_call_takes_the_send_lock_under_the_read_slot_alone() {
+        /// Every how many calls the callback puts.
+        const EVERY: usize = 10;
+        within("a put from a run's call", || {
+            let listener = listener();
+            let (calls, unranked) = (
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let session = EngineHold::downgrade(&listener);
+            {
+                let (calls, unranked) = (calls.clone(), unranked.clone());
+                declare_run(&listener, move |_: &SampleRef<'_>| {
+                    if !holds_no_send_or_session_lock() {
+                        unranked.store(true, Ordering::SeqCst);
+                    }
+                    if (calls.fetch_add(1, Ordering::SeqCst) + 1) % EVERY == 0 {
+                        if let Some(engine) = session.upgrade() {
+                            put(&engine, "demo/back");
+                        }
+                    }
+                });
+            }
+            let client = client_of(&listener);
+            let back = counting(&client, "demo/back");
+            eventually(
+                "CONTROL: a put of the listener's to reach the client",
+                || {
+                    put(&listener, "demo/back");
+                    back.load(Ordering::SeqCst) > 0
+                },
+            );
+            let (before, heard_back) = (
+                listener.takes.repeats.load(Ordering::SeqCst),
+                back.load(Ordering::SeqCst),
+            );
+            batch(&client, "demo/run", PUTS);
+            arrives("every put of the batch", PUTS, || {
+                calls.load(Ordering::SeqCst)
+            });
+            eventually("CONTROL: the callbacks' puts to reach the client", || {
+                back.load(Ordering::SeqCst) > heard_back
+            });
+            assert!(
+                listener.takes.repeats.load(Ordering::SeqCst) > before,
+                "CONTROL: the batch was handed as runs"
+            );
+            assert!(
+                !unranked.load(Ordering::SeqCst),
+                "a run's callback holds no lock past its face's read slot"
+            );
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+}

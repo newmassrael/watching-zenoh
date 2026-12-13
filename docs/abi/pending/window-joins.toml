@@ -1,0 +1,10 @@
+summary = '''
+A put of the program's batch window appended to the frame its peer's link holds open (the
+window-joins capability), with nothing asked of the link, under each face's own send place or
+under the session's send lock of a multi-threaded peer. What reaches the peer is the same either
+way. Off, as in the zenoh-pico preset, each put of the window is sent as any send is and the
+library links none of the join's bodies. No door and no layout changes; the host-peer-all and
+host-peer-raweth profiles turn it on.
+'''
+change = "addition"
+adds = ["window-joins"]

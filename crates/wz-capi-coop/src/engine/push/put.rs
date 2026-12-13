@@ -479,6 +479,19 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
         self.send_to(actions, how, sender)
     }
 
+    /// Settled in the put's report as the send it stands for, where the put states one.
+    #[cfg(wz_window_joins)]
+    fn joins_window(&self, at: usize, actions: &LinkActions<C, D>) -> bool {
+        let joined = self.joins(actions);
+        #[cfg(wz_write_reports)]
+        if joined {
+            self.settle_fate(at, LegFate::Took, &Ok(0));
+        }
+        #[cfg(not(wz_write_reports))]
+        let _ = at;
+        joined
+    }
+
     /// Sent, and settled in the put's report by the face's place where it states one.
     #[cfg(wz_write_reports)]
     fn send_on(
@@ -549,7 +562,7 @@ impl LinkLeg<'_> {
     /// Append the put to the frame the link of `actions` holds open in the program's batch window
     /// (`SessionLinkActions::join_push_qos`): whether it was, with nothing asked of the link and
     /// nothing written to it. A put the link is not handed the bytes of is the send's after this.
-    #[cfg(wz_face_places)]
+    #[cfg(wz_window_joins)]
     pub(in crate::engine) fn joins<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
@@ -1161,6 +1174,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a put no filter names, a filter with no word, and a closed session, whose put a take
     /// answers.
     pub(in crate::engine) fn way_of(&self, put: &PutOn<'_>) -> Option<PutWay> {
+        #[cfg(test)]
+        self.takes.ways.fetch_add(1, Ordering::Relaxed);
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
@@ -1257,13 +1272,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ));
             }
         }
-        // A bare put whose plan a take found standing is sent as that take prepared it, under
-        // each face's own place alone (`Self::put_prepared`), asked for before the put's way: one
-        // its filter holds back, or that is not plain, has no prepared put. A plain put is the
-        // links' alone: one a subscriber of the session wants is not plain.
-        #[cfg(wz_face_places)]
-        if let Some((_, sent)) = self.put_prepared(put) {
-            return FilteredPut::Sent(sent);
+        // A bare put whose plan a take found standing is sent as that take prepared it, under the
+        // place its form sends a face's leg under alone, each face's own or the session's send
+        // lock (`Self::put_prepared`), asked for before the put's way: one its filter holds back,
+        // or that is not plain, has no prepared put. A plain put is the links' alone: one a
+        // subscriber of the session wants is not plain. Under the send lock it is asked for here
+        // where the build names `window-joins` alone, as this answer is a second way out of the
+        // body; without it, as in the zenoh-pico preset, `Self::put_on_faces` asks.
+        #[cfg(any(wz_face_places, wz_window_joins))]
+        {
+            #[cfg(wz_send_lock)]
+            let wait = SendWait::of(put.by.droppable() && self.drops_for_room());
+            if let Some((_, sent)) = self.put_prepared(
+                put,
+                #[cfg(wz_send_lock)]
+                &wait,
+            ) {
+                #[cfg(wz_send_lock)]
+                let sent = wait.answer(sent);
+                return FilteredPut::Sent(sent);
+            }
         }
         // Each face's place is taken before the session, as every send on it takes them; one that
         // may be dropped is not held behind another holder of a face's place (`direct`), nor behind
@@ -2456,7 +2484,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The faces' part of `put` where every face shares the session's send lock
     /// (`Self::put_on_links`): a bare put whose plan a take found standing is sent as that take
-    /// prepared it (`Self::put_prepared`); any other is decided by one take of the session
+    /// prepared it (`Self::put_prepared`), where the build names no `window-joins` and so did not
+    /// ask for it before the put's way; any other is decided by one take of the session
     /// (`Self::decide_put`), which names its leg, reads the faces it goes to that are up and the
     /// groups it reaches, and lets the session go with its send lock kept, under which the groups
     /// and then the faces are sent it (`Self::walk_after_take`), as zenoh-pico writes its transport
@@ -2483,6 +2512,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return sent;
             }
         }
+        #[cfg(not(wz_window_joins))]
         if let Some((answer, sent)) = self.put_prepared(put, &wait) {
             return (Some(answer), wait.answer(sent));
         }
@@ -2779,6 +2809,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
         let droppable = wait.droppable();
+        #[cfg(wz_window_joins)]
         let windowed = self.batching.load(Ordering::Relaxed);
         self.until_room(
             reached.as_of(),
@@ -2798,13 +2829,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     // A frame the face's link holds open in the program's batch window takes the
                     // leg with nothing asked of the link, so with none of what a pass asks it.
-                    if windowed && leg.joins(&alone.actions) {
-                        #[cfg(test)]
-                        {
-                            self.takes.planned.fetch_add(1, Ordering::Relaxed);
-                            self.takes.joined.fetch_add(1, Ordering::Relaxed);
-                        }
-                        wait.joined();
+                    #[cfg(wz_window_joins)]
+                    if self.joined_window(windowed, || leg.joins(&alone.actions), Some(wait)) {
                         #[cfg(wz_write_reports)]
                         leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::Took, &Ok(0));
                         return Ok(0);
@@ -2874,6 +2900,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(FanoutError::NoRoom)
             },
         )
+    }
+
+    /// Whether a frame its face's link holds open in the program's batch window took the leg
+    /// `joins` appends to it (`LinkLeg::joins`), tried only where `windowed`, and the leg's
+    /// `wait` told so: the one step a leg sent after its take makes on a face before it asks the
+    /// link anything, under each face's own place (`Self::legs_unheld`) as under the session's
+    /// send lock (`Self::legs_after_take`). A leg so taken was asked nothing of what a pass
+    /// asks, the link's room among it, so a put in the window costs its append alone.
+    #[cfg(wz_window_joins)]
+    #[inline(always)]
+    pub(in crate::engine) fn joined_window(
+        &self,
+        windowed: bool,
+        joins: impl FnOnce() -> bool,
+        wait: Option<&SendWait>,
+    ) -> bool {
+        if !(windowed && joins()) {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.takes.planned.fetch_add(1, Ordering::Relaxed);
+            self.takes.joined.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(wait) = wait {
+            wait.joined();
+        }
+        true
     }
 
     /// The pause a put that states an admission retry makes between two of its passes
