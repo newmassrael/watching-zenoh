@@ -407,7 +407,7 @@ impl Layout {
                 continue;
             };
             let path = child(&child("", field), member);
-            let mut rest = read_uint(value, &path).map_err(|e| self.refusal(e))?;
+            let mut rest = read_uint(value, &path).map_err(|e| self.refusal(*e))?;
             for (i, name) in run.parts.iter().enumerate().rev() {
                 let width = parts
                     .iter()
@@ -500,7 +500,7 @@ fn policy_pointer(e: DocError) -> String {
 
 // ---------------------------------------------------------------- reading the corpus
 
-fn ok<T>(read: Result<T, DocError>) -> T {
+fn ok<T>(read: Result<T, impl core::fmt::Display>) -> T {
     match read {
         Ok(value) => value,
         Err(e) => panic!("the corpus is malformed: {e}"),

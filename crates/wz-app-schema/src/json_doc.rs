@@ -10,11 +10,12 @@
 //! refusal, the refusal ([`DocError`]) and the typed reads that refuse at that place.
 //! `wz-app-frame` re-exports them at the paths they had in its `e2e_profile`.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 
 use wz_session_core::json5::{self, Json5Value};
 use wz_session_core::json5_lex::{Json5Error, Lexer};
-use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::text_out::{show, text_of, Piece, PieceOut, Pieces};
 use wz_session_core::{put_pieces, sentence};
 
 /// Deepest nesting a profile or a values text may have. The deepest legitimate
@@ -71,6 +72,34 @@ impl core::fmt::Display for DocError {
     }
 }
 
+/// A refusal on its way out of a reader: one word, where [`DocError`] is the several its place and
+/// its reason take. Every read of a document may refuse and every caller hands the refusal on, so
+/// what each of them moves is the word; the door a document is handed to gives the refusal itself.
+pub type Refused = Box<DocError>;
+
+impl From<Refused> for DocError {
+    fn from(refused: Refused) -> Self {
+        *refused
+    }
+}
+
+/// The refusal of what stands at a [`Pointer`], its reason the sentence the pieces after it make
+/// ([`sentence!`]): `refusal![path, "no field is called `", name, "`"]`. One call, whatever the
+/// sentence is made of.
+///
+/// [`sentence!`]: wz_session_core::sentence
+#[doc(hidden)]
+#[macro_export]
+macro_rules! refusal {
+    ($at:expr, $($pieces:tt)+) => {
+        ::wz_session_core::pieces_call!(
+            $crate::json_doc::Pointer::refuse_pieces,
+            (&$at),
+            [] $($pieces)+
+        )
+    };
+}
+
 /// The workspace's JSON reader, with its refusal in this module's terms.
 ///
 /// The document is first walked by the lexer's bounded skip, which checks the
@@ -78,10 +107,12 @@ impl core::fmt::Display for DocError {
 /// beyond it; only then is the tree built, by a parser that has no bound of its
 /// own. Both refusals carry the byte they stopped at.
 #[inline(never)]
-pub fn read_json(text: &str) -> Result<Json5Value, DocError> {
-    let syntax = |e: Json5Error| DocError::Syntax {
-        offset: e.offset,
-        expected: e.expected,
+pub fn read_json(text: &str) -> Result<Json5Value, Refused> {
+    let syntax = |e: Json5Error| {
+        Box::new(DocError::Syntax {
+            offset: e.offset,
+            expected: e.expected,
+        })
     };
     let mut lexer = Lexer::new(text);
     lexer.skip_trivia().map_err(syntax)?;
@@ -169,28 +200,54 @@ impl<'a> Pointer<'a> {
 
     /// The refusal of what stands here, for `reason`.
     #[inline(never)]
-    pub fn refuse(&self, reason: impl Into<String>) -> DocError {
-        DocError::Invalid {
+    pub fn refuse(&self, reason: &str) -> Refused {
+        self.refuse_for(String::from(reason))
+    }
+
+    /// The refusal of what stands here, for the sentence `reason` makes ([`refusal!`]).
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn refuse_pieces(&self, reason: &[Piece<'_>]) -> Refused {
+        self.refuse_for(text_of(reason))
+    }
+
+    /// The refusal of what stands here, for a `reason` already written.
+    pub fn refuse_for(&self, reason: String) -> Refused {
+        Box::new(DocError::Invalid {
             path: self.render(),
-            reason: reason.into(),
-        }
+            reason,
+        })
+    }
+
+    /// Which of `words`, listed as a refusal lists keys ([`key_names`]), the string this points at
+    /// is, by its place in the list; any other is refused for what it is `not`.
+    #[inline(never)]
+    pub fn choose(&self, value: &Json5Value, words: &str, not: &str) -> Result<usize, Refused> {
+        let given = self.read_string(value)?;
+        key_names(words)
+            .position(|word| word == given)
+            .ok_or_else(|| refusal![self, "`", given, "` is not ", not])
     }
 
     /// The object this points at.
     #[inline(never)]
-    pub fn object<'v>(&self, value: &'v Json5Value) -> Result<&'v Entries, DocError> {
+    pub fn object<'v>(&self, value: &'v Json5Value) -> Result<&'v Entries, Refused> {
         match value {
             Json5Value::Object(entries) => Ok(entries),
-            other => Err(self.refuse(sentence!["expected an object, found ", describe(other)])),
+            other => Err(refusal![
+                self,
+                "expected an object, found ",
+                describe(other)
+            ]),
         }
     }
 
     /// The array this points at.
     #[inline(never)]
-    pub fn array<'v>(&self, value: &'v Json5Value) -> Result<&'v [Json5Value], DocError> {
+    pub fn array<'v>(&self, value: &'v Json5Value) -> Result<&'v [Json5Value], Refused> {
         match value {
             Json5Value::Array(items) => Ok(items),
-            other => Err(self.refuse(sentence!["expected an array, found ", describe(other)])),
+            other => Err(refusal![self, "expected an array, found ", describe(other)]),
         }
     }
 
@@ -198,16 +255,17 @@ impl<'a> Pointer<'a> {
     /// refusal lists them ([`key_names`]). The reader keeps every member, and resolving a repeat
     /// silently (last one wins) would make a typo in a profile read as a choice.
     #[inline(never)]
-    pub fn check_keys(&self, entries: &Entries, allowed: &str) -> Result<(), DocError> {
+    pub fn check_keys(&self, entries: &Entries, allowed: &str) -> Result<(), Refused> {
         for (key, _) in entries {
             if !key_names(allowed).any(|name| name == key) {
-                return Err(self.key(key).refuse(sentence![
+                return Err(refusal![
+                    self.key(key),
                     "unknown key `",
                     key,
                     "` (allowed here: ",
                     allowed,
                     ")"
-                ]));
+                ]);
             }
         }
         self.check_distinct(entries)
@@ -216,12 +274,10 @@ impl<'a> Pointer<'a> {
     /// Refuse a key that appears twice, for an object whose keys are the
     /// caller's own names rather than a fixed list.
     #[inline(never)]
-    pub fn check_distinct(&self, entries: &Entries) -> Result<(), DocError> {
+    pub fn check_distinct(&self, entries: &Entries) -> Result<(), Refused> {
         for (i, (key, _)) in entries.iter().enumerate() {
             if entries[..i].iter().any(|(earlier, _)| earlier == key) {
-                return Err(self
-                    .key(key)
-                    .refuse(sentence!["the key `", key, "` appears twice"]));
+                return Err(refusal![self.key(key), "the key `", key, "` appears twice"]);
             }
         }
         Ok(())
@@ -230,19 +286,14 @@ impl<'a> Pointer<'a> {
     /// The member `key` of `entries`, which this points at, refused here when
     /// it is missing.
     #[inline(never)]
-    pub fn required<'v>(
-        &self,
-        entries: &'v Entries,
-        key: &str,
-    ) -> Result<&'v Json5Value, DocError> {
-        optional(entries, key)
-            .ok_or_else(|| self.refuse(sentence!["the key `", key, "` is required"]))
+    pub fn required<'v>(&self, entries: &'v Entries, key: &str) -> Result<&'v Json5Value, Refused> {
+        optional(entries, key).ok_or_else(|| refusal![self, "the key `", key, "` is required"])
     }
 
     /// An unsigned integer as a profile or a values document writes one: a
     /// plain decimal JSON number, or a string of decimal or `0x` hex digits.
     #[inline(never)]
-    pub fn read_uint(&self, value: &Json5Value) -> Result<u64, DocError> {
+    pub fn read_uint(&self, value: &Json5Value) -> Result<u64, Refused> {
         let result = match value {
             Json5Value::Number(text) => {
                 if is_plain_decimal(text) {
@@ -263,24 +314,28 @@ impl<'a> Pointer<'a> {
                 describe(other)
             ]),
         };
-        result.map_err(|reason| self.refuse(reason))
+        result.map_err(|reason| self.refuse_for(reason))
     }
 
     /// The boolean this points at.
     #[inline(never)]
-    pub fn read_bool(&self, value: &Json5Value) -> Result<bool, DocError> {
+    pub fn read_bool(&self, value: &Json5Value) -> Result<bool, Refused> {
         match value {
             Json5Value::Bool(b) => Ok(*b),
-            other => Err(self.refuse(sentence!["expected true or false, found ", describe(other)])),
+            other => Err(refusal![
+                self,
+                "expected true or false, found ",
+                describe(other)
+            ]),
         }
     }
 
     /// The string this points at.
     #[inline(never)]
-    pub fn read_string<'v>(&self, value: &'v Json5Value) -> Result<&'v str, DocError> {
+    pub fn read_string<'v>(&self, value: &'v Json5Value) -> Result<&'v str, Refused> {
         match value {
             Json5Value::String(s) => Ok(s),
-            other => Err(self.refuse(sentence!["expected a string, found ", describe(other)])),
+            other => Err(refusal![self, "expected a string, found ", describe(other)]),
         }
     }
 }
@@ -311,11 +366,11 @@ pub fn describe(value: &Json5Value) -> &'static str {
 
 pub type Entries = [(String, Json5Value)];
 
-pub fn object<'a>(value: &'a Json5Value, path: &str) -> Result<&'a Entries, DocError> {
+pub fn object<'a>(value: &'a Json5Value, path: &str) -> Result<&'a Entries, Refused> {
     Pointer::text(path).object(value)
 }
 
-pub fn array<'a>(value: &'a Json5Value, path: &str) -> Result<&'a [Json5Value], DocError> {
+pub fn array<'a>(value: &'a Json5Value, path: &str) -> Result<&'a [Json5Value], Refused> {
     Pointer::text(path).array(value)
 }
 
@@ -328,12 +383,12 @@ pub fn key_names(list: &str) -> impl Iterator<Item = &str> {
 }
 
 /// [`Pointer::check_keys`] at a pointer already written out.
-pub fn check_keys(entries: &Entries, allowed: &str, path: &str) -> Result<(), DocError> {
+pub fn check_keys(entries: &Entries, allowed: &str, path: &str) -> Result<(), Refused> {
     Pointer::text(path).check_keys(entries, allowed)
 }
 
 /// [`Pointer::check_distinct`] at a pointer already written out.
-pub fn check_distinct(entries: &Entries, path: &str) -> Result<(), DocError> {
+pub fn check_distinct(entries: &Entries, path: &str) -> Result<(), Refused> {
     Pointer::text(path).check_distinct(entries)
 }
 
@@ -346,7 +401,7 @@ pub fn required<'a>(
     entries: &'a Entries,
     key: &str,
     path: &str,
-) -> Result<&'a Json5Value, DocError> {
+) -> Result<&'a Json5Value, Refused> {
     Pointer::text(path).required(entries, key)
 }
 
@@ -381,19 +436,20 @@ fn uint_from_text(text: &str) -> Result<u64, String> {
 }
 
 /// [`Pointer::read_uint`] at a pointer already written out.
-pub fn read_uint(value: &Json5Value, path: &str) -> Result<u64, DocError> {
+pub fn read_uint(value: &Json5Value, path: &str) -> Result<u64, Refused> {
     Pointer::text(path).read_uint(value)
 }
 
-pub fn read_bool(value: &Json5Value, path: &str) -> Result<bool, DocError> {
+pub fn read_bool(value: &Json5Value, path: &str) -> Result<bool, Refused> {
     Pointer::text(path).read_bool(value)
 }
 
-pub fn read_string<'a>(value: &'a Json5Value, path: &str) -> Result<&'a str, DocError> {
+pub fn read_string<'a>(value: &'a Json5Value, path: &str) -> Result<&'a str, Refused> {
     Pointer::text(path).read_string(value)
 }
 #[cfg(test)]
 mod tests {
+    use alloc::boxed::Box;
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -415,10 +471,34 @@ mod tests {
         assert_eq!(check_keys(&entries, "name, bytes", ""), Ok(()));
         assert_eq!(
             check_keys(&entries, "name, byte", "/f"),
-            Err(DocError::Invalid {
+            Err(Box::new(DocError::Invalid {
                 path: String::from("/f/bytes"),
                 reason: String::from("unknown key `bytes` (allowed here: name, byte)"),
-            })
+            }))
+        );
+    }
+
+    /// A word is its place in the list, matched whole; another word, and what is no string, is
+    /// refused where it stands. Turned red by a word matched by its prefix, or a refusal that
+    /// leaves out the word given or what it is not.
+    #[test]
+    fn a_word_of_a_list_is_its_place_in_it() {
+        let here = Pointer::text("/order");
+        let chosen = |word: &str| {
+            let value = Json5Value::String(String::from(word));
+            here.choose(&value, "big, little", "a byte order")
+                .map_err(DocError::from)
+        };
+        assert_eq!((chosen("big"), chosen("little")), (Ok(0), Ok(1)));
+        let refused = |reason: &str| DocError::Invalid {
+            path: String::from("/order"),
+            reason: String::from(reason),
+        };
+        assert_eq!(chosen("lit"), Err(refused("`lit` is not a byte order")));
+        assert_eq!(chosen(""), Err(refused("`` is not a byte order")));
+        assert_eq!(
+            here.choose(&Json5Value::Null, "big, little", "a byte order"),
+            Err(Box::new(refused("expected a string, found null")))
         );
     }
 
@@ -445,8 +525,8 @@ mod tests {
 
         let refused = doc.key("x").index(1).refuse("why");
         assert_eq!(
-            refused,
-            super::DocError::Invalid {
+            *refused,
+            DocError::Invalid {
                 path: String::from("/x/1"),
                 reason: String::from("why"),
             }

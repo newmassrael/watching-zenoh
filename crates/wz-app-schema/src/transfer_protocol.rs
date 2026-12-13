@@ -89,12 +89,12 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use wz_session_core::json5::Json5Value;
-use wz_session_core::sentence;
 
 use crate::e2e_profile::read_name;
-use crate::json_doc::{optional, read_json, DocError, Entries, Pointer};
+use crate::json_doc::{optional, read_json, DocError, Entries, Pointer, Refused};
 use crate::layout_table::Cell;
 use crate::message_layout::MessageLayout;
+use crate::refusal;
 use crate::segment_profile::MAX_TOTAL_BYTES;
 
 pub use crate::transfer_plan::*;
@@ -212,6 +212,13 @@ impl TransferProtocol {
 
     /// [`Self::parse`] of a document already read.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
+        Self::read(root).map_err(DocError::from)
+    }
+
+    // Out of line, so the reader stays one body of this crate, which runs once and is built for
+    // size, and is not made again inside a door that is built for speed.
+    #[inline(never)]
+    fn read(root: &Json5Value) -> Result<Self, Refused> {
         let doc = Pointer::text("");
         let entries = doc.object(root)?;
         doc.check_keys(entries, "name, transfer")?;
@@ -251,12 +258,13 @@ impl TransferProtocol {
             None => MAX_TOTAL_BYTES,
         };
         if total_max == 0 || total_max > MAX_TOTAL_BYTES {
-            return Err(max_at.refuse(sentence![
+            return Err(refusal![
+                max_at,
                 "`total_max` is 1 to ",
                 MAX_TOTAL_BYTES,
                 " bytes, this one is ",
                 total_max
-            ]));
+            ]);
         }
         Ok(Self {
             name,
@@ -417,7 +425,7 @@ impl<'c> Rows<'c> {
     }
 
     /// The rules that look at more than one class.
-    fn check(&self, path: &Pointer<'_>) -> Result<(), DocError> {
+    fn check(&self, path: &Pointer<'_>) -> Result<(), Refused> {
         let at = path.key("channels");
         let Some((_, piece)) = self.row(Class::Piece) else {
             return Err(at.refuse("no channel carries a `piece`: there is nothing to join"));
@@ -428,19 +436,21 @@ impl<'c> Rows<'c> {
                 .answers()
                 .is_some_and(|asked| self.row(asked).is_none())
             {
-                return Err(at.refuse(sentence![
+                return Err(refusal![
+                    at,
                     "`",
                     class.word(),
                     "` answers a message no channel carries"
-                ]));
+                ]);
             }
             if self.states(Role::Id) && row.cell(Role::Id).is_none() {
-                return Err(at.refuse(sentence![
+                return Err(refusal![
+                    at,
                     "`",
                     class.word(),
                     "` has no `id`, and another class has: nothing would say which transfer \
                      it is of"
-                ]));
+                ]);
             }
             if class == Class::Answer && row.cell(Role::Result).is_none() {
                 return Err(at.refuse("`answer` has no `result`: it would say nothing"));
@@ -459,7 +469,7 @@ impl<'c> Rows<'c> {
 fn read_layouts(
     value: &Json5Value,
     path: &Pointer<'_>,
-) -> Result<Vec<(String, MessageLayout)>, DocError> {
+) -> Result<Vec<(String, MessageLayout)>, Refused> {
     let mut layouts = Vec::new();
     for (key, layout) in named_members(value, path, MAX_CHANNELS, "layouts")? {
         let here = path.key(key);
@@ -475,24 +485,25 @@ fn named_members<'v>(
     path: &Pointer<'_>,
     most: usize,
     what: &str,
-) -> Result<&'v Entries, DocError> {
+) -> Result<&'v Entries, Refused> {
     let entries = path.object(value)?;
     path.check_distinct(entries)?;
     if entries.is_empty() || entries.len() > most {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "a transfer protocol has 1 to ",
             most,
             " ",
             what,
             ", this one has ",
             entries.len()
-        ]));
+        ]);
     }
     Ok(entries)
 }
 
 /// A member's key as a name of the description's own.
-fn read_key(key: &str, path: &Pointer<'_>) -> Result<String, DocError> {
+fn read_key(key: &str, path: &Pointer<'_>) -> Result<String, Refused> {
     read_name(path, &Json5Value::String(String::from(key)))
 }
 
@@ -500,7 +511,7 @@ fn read_channels(
     value: &Json5Value,
     path: &Pointer<'_>,
     layouts: &[(String, MessageLayout)],
-) -> Result<Vec<Channel>, DocError> {
+) -> Result<Vec<Channel>, Refused> {
     let mut channels: Vec<Channel> = Vec::new();
     for (key, channel) in named_members(value, path, MAX_CHANNELS, "channels")? {
         let here = path.key(key);
@@ -510,7 +521,7 @@ fn read_channels(
         let layout_at = here.key("layout");
         let wanted = layout_at.read_string(here.required(entries, "layout")?)?;
         let Some(layout) = layouts.iter().position(|(n, _)| n == wanted) else {
-            return Err(layout_at.refuse(sentence!["no layout is called `", wanted, "`"]));
+            return Err(refusal![layout_at, "no layout is called `", wanted, "`"]);
         };
         let to = read_to(entries, &here)?;
         let classes_at = here.key("classes");
@@ -523,11 +534,12 @@ fn read_channels(
                 return Err(class_at.refuse("another channel carries this class"));
             }
             if let Some(other) = classes.iter().find(|other| !row.excludes(other)) {
-                return Err(class_at.refuse(sentence![
+                return Err(refusal![
+                    class_at,
                     "a message could be this and a `",
                     other.class.word(),
                     "`: the two `when`s hold no field to two values"
-                ]));
+                ]);
             }
             classes.push(row);
         }
@@ -541,20 +553,16 @@ fn read_channels(
     Ok(channels)
 }
 
-fn read_to(entries: &Entries, here: &Pointer<'_>) -> Result<To, DocError> {
+fn read_to(entries: &Entries, here: &Pointer<'_>) -> Result<To, Refused> {
     let Some(value) = optional(entries, "to") else {
         return Ok(To::Key);
     };
     let at = here.key("to");
-    match at.read_string(value)? {
-        "key" => Ok(To::Key),
-        "node" => Ok(To::Node),
-        other => Err(at.refuse(sentence![
-            "`",
-            other,
-            "` is not whom a channel's messages go to: write \"key\" or \"node\""
-        ])),
-    }
+    let not = "whom a channel's messages go to: write \"key\" or \"node\"";
+    Ok(match at.choose(value, "key, node", not)? {
+        0 => To::Key,
+        _ => To::Node,
+    })
 }
 
 fn read_class(
@@ -562,9 +570,9 @@ fn read_class(
     value: &Json5Value,
     path: &Pointer<'_>,
     layout: &MessageLayout,
-) -> Result<ClassRow, DocError> {
+) -> Result<ClassRow, Refused> {
     let Some(class) = Class::ALL.into_iter().find(|c| c.word() == word) else {
-        return Err(path.refuse(sentence!["`", word, "` is not a class of message"]));
+        return Err(refusal![path, "`", word, "` is not a class of message"]);
     };
     if class == Class::Piece && !layout.has_body() {
         return Err(path.refuse("a piece's chunk follows a header: its layout is a `record`"));
@@ -582,14 +590,15 @@ fn read_class(
             let cell = claim(layout, field, &mut taken, &here)?;
             let wanted = here.read_uint(wanted)?;
             if wanted > cell.max_value() {
-                return Err(here.refuse(sentence![
+                return Err(refusal![
+                    here,
                     "`",
                     field,
                     "` holds at most ",
                     cell.max_value(),
                     ", never ",
                     wanted
-                ]));
+                ]);
             }
             when.push((cell, wanted));
         }
@@ -602,16 +611,17 @@ fn read_class(
         for (word, field) in given {
             let here = at.key(word);
             let Some(role) = Role::ALL.into_iter().find(|r| r.word() == word) else {
-                return Err(here.refuse(sentence!["`", word, "` is not a role"]));
+                return Err(refusal![here, "`", word, "` is not a role"]);
             };
             if !class.plays(role) {
-                return Err(here.refuse(sentence![
+                return Err(refusal![
+                    here,
                     "a message of class `",
                     class.word(),
                     "` has no `",
                     word,
                     "`"
-                ]));
+                ]);
             }
             let field = here.read_string(field)?;
             roles[role as usize] = Some(claim(layout, field, &mut taken, &here)?);
@@ -627,23 +637,25 @@ fn claim(
     field: &str,
     taken: &mut Vec<Cell>,
     path: &Pointer<'_>,
-) -> Result<Cell, DocError> {
+) -> Result<Cell, Refused> {
     let Some(cell) = layout.cell(field) else {
-        return Err(path.refuse(sentence!["no field is called `", field, "`"]));
+        return Err(refusal![path, "no field is called `", field, "`"]);
     };
     if layout.is_fixed(cell) {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "the field `",
             field,
             "` holds a fixed value (`equals`): it says nothing of a message"
-        ]));
+        ]);
     }
     if taken.iter().any(|other| other.overlaps(cell)) {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "the field `",
             field,
             "` is already in use in this class: a field has one use"
-        ]));
+        ]);
     }
     taken.push(cell);
     Ok(cell)
@@ -653,7 +665,7 @@ fn read_pieces(
     body: &Entries,
     path: &Pointer<'_>,
     rows: &Rows<'_>,
-) -> Result<(Option<PieceSize>, PieceOrder), DocError> {
+) -> Result<(Option<PieceSize>, PieceOrder), Refused> {
     let at = path.key("pieces");
     let entries = match optional(body, "pieces") {
         Some(value) => at.object(value)?,
@@ -663,18 +675,14 @@ fn read_pieces(
     let order_at = at.key("order");
     let order = match optional(entries, "order") {
         None => PieceOrder::Any,
-        Some(value) => match order_at.read_string(value)? {
-            "any" => PieceOrder::Any,
-            "strict" => PieceOrder::Strict,
-            "arrival" => PieceOrder::Arrival,
-            other => {
-                return Err(order_at.refuse(sentence![
-                    "`",
-                    other,
-                    "` is not an order of pieces: write \"any\", \"strict\" or \"arrival\""
-                ]))
+        Some(value) => {
+            let not = "an order of pieces: write \"any\", \"strict\" or \"arrival\"";
+            match order_at.choose(value, "any, strict, arrival", not)? {
+                0 => PieceOrder::Any,
+                1 => PieceOrder::Strict,
+                _ => PieceOrder::Arrival,
             }
-        },
+        }
     };
     let piece = rows.row(Class::Piece).map(|(_, row)| row);
     let indexed = piece.is_some_and(|row| row.cell(Role::Index).is_some());
@@ -720,12 +728,13 @@ fn read_pieces(
             let bytes = size_at.read_uint(value)?;
             let Some(size) = NonZeroU64::new(bytes).filter(|size| size.get() <= MAX_TOTAL_BYTES)
             else {
-                return Err(size_at.refuse(sentence![
+                return Err(refusal![
+                    size_at,
                     "`size` is \"first\" or 1 to ",
                     MAX_TOTAL_BYTES,
                     " bytes, this one is ",
                     bytes
-                ]));
+                ]);
             };
             Some(PieceSize::Bytes(size))
         }
@@ -738,7 +747,7 @@ fn read_id(
     body: &Entries,
     path: &Pointer<'_>,
     rows: &Rows<'_>,
-) -> Result<Option<IdCount>, DocError> {
+) -> Result<Option<IdCount>, Refused> {
     let at = path.key("id");
     let narrowest = rows
         .all()
@@ -755,7 +764,8 @@ fn read_id(
             let lsb = at.key("lsb").read_uint(at.required(entries, "lsb")?)?;
             let width = at.key("width").read_uint(at.required(entries, "width")?)?;
             if width == 0 || lsb >= u64::from(bits) || width > u64::from(bits) - lsb {
-                return Err(at.refuse(sentence![
+                return Err(refusal![
+                    at,
                     "bits ",
                     lsb,
                     " to ",
@@ -763,7 +773,7 @@ fn read_id(
                     " are not a run of an id's ",
                     bits,
                     " bits"
-                ]));
+                ]);
             }
             Ok(Some(IdCount {
                 lsb: lsb as u8,
@@ -773,7 +783,7 @@ fn read_id(
     }
 }
 
-fn read_named(body: &Entries, key: &str, path: &Pointer<'_>) -> Result<Named, DocError> {
+fn read_named(body: &Entries, key: &str, path: &Pointer<'_>) -> Result<Named, Refused> {
     let Some(value) = optional(body, key) else {
         return Ok(Vec::new());
     };
@@ -784,7 +794,14 @@ fn read_named(body: &Entries, key: &str, path: &Pointer<'_>) -> Result<Named, Do
         let word = read_key(name, &here)?;
         let value = here.read_uint(value)?;
         if let Some(other) = name_of(&named, value) {
-            return Err(here.refuse(sentence!["the value ", value, " is already `", other, "`"]));
+            return Err(refusal![
+                here,
+                "the value ",
+                value,
+                " is already `",
+                other,
+                "`"
+            ]);
         }
         named.push((word, value));
     }
@@ -792,15 +809,16 @@ fn read_named(body: &Entries, key: &str, path: &Pointer<'_>) -> Result<Named, Do
 }
 
 /// Every word of `results` is one of [`OfferResult`]'s.
-fn read_results(results: &Named, at: &Pointer<'_>) -> Result<(), DocError> {
+fn read_results(results: &Named, at: &Pointer<'_>) -> Result<(), Refused> {
     for (word, _) in results {
         if OfferResult::of_word(word).is_none() {
-            return Err(at.key(word).refuse(sentence![
+            return Err(refusal![
+                at.key(word),
                 "`",
                 word,
                 "` is not a result of an answer: write \"accepted\", \"no_room\", \"busy\", \
                  \"unsupported\", \"invalid_size\", \"invalid_parameter\" or \"not_held\""
-            ]));
+            ]);
         }
     }
     Ok(())
@@ -810,7 +828,7 @@ fn read_target(
     body: &Entries,
     path: &Pointer<'_>,
     rows: &Rows<'_>,
-) -> Result<Option<String>, DocError> {
+) -> Result<Option<String>, Refused> {
     let at = path.key("target");
     match (rows.states(Role::Target), optional(body, "target")) {
         (false, None) => Ok(None),
@@ -830,7 +848,7 @@ fn read_version(
     body: &Entries,
     path: &Pointer<'_>,
     rows: &Rows<'_>,
-) -> Result<Option<u64>, DocError> {
+) -> Result<Option<u64>, Refused> {
     let at = path.key("version");
     match (rows.states(Role::Version), optional(body, "version")) {
         (false, None) => Ok(None),
@@ -843,12 +861,13 @@ fn read_version(
             let version = at.read_uint(value)?;
             let narrowest = rows.all().filter_map(|(_, row)| row.cell(Role::Version));
             match narrowest.map(|cell| cell.max_value()).min() {
-                Some(most) if version > most => Err(at.refuse(sentence![
+                Some(most) if version > most => Err(refusal![
+                    at,
                     "a message holds a `version` of at most ",
                     most,
                     ", never ",
                     version
-                ])),
+                ]),
                 _ => Ok(Some(version)),
             }
         }

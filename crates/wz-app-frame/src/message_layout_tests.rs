@@ -9,7 +9,8 @@ use crate::e2e_profile::{read_json, DocError, Pointer};
 use crate::message_layout::{read, write, written_max, Layout, MessageLayout, Unread, Values};
 
 fn layout(text: &str) -> Result<MessageLayout, DocError> {
-    MessageLayout::read(&read_json(text).expect("JSON"), &Pointer::text("/layout"))
+    let root = read_json(text).expect("JSON");
+    MessageLayout::read(&root, &Pointer::text("/layout")).map_err(DocError::from)
 }
 
 /// A fixed header: a mark, a byte of bits, a little-endian number and one in two parts.
