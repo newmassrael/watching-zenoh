@@ -1,0 +1,4 @@
+step = "GK5c"
+change = "I1645d7184b74f43d8b3f9545e09c3f61cd86a51c"
+commit = "6962fa0d4f"
+unmeasured = "read in one verdict with GK5a, GK5b and GK5c together, whose whole is nostd +0, pdef -249, api -299: no figure of its own"
