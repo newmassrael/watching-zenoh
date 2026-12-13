@@ -2693,13 +2693,15 @@ pub fn named_reach(
     Ok((found, links))
 }
 
-/// The (workspace, key) pairs a package spec names.
+/// The (workspace, key) pairs a package spec names; a workspace is named by its root directory, `.`
+/// the tree's root.
 pub fn resolve(spaces: &IndexMap<String, Workspace>, spec: &str) -> Vec<(String, String)> {
     let (ws_name, name) = match spec.split_once(':') {
         Some((w, n)) => (Some(w), n),
         None => (None, spec),
     };
     if let Some(ws_name) = ws_name {
+        let ws_name = if ws_name == "." { "" } else { ws_name };
         let Some(ws) = spaces.get(ws_name) else {
             return vec![];
         };
@@ -2735,6 +2737,18 @@ pub fn resolve(spaces: &IndexMap<String, Workspace>, spec: &str) -> Vec<(String,
     let mut out = if members.is_empty() { local } else { members };
     out.sort();
     out
+}
+
+/// The (workspace, key) pairs of the local package `name` of wz's own workspace: the one at the
+/// tree's root, or `crates/` in a tree from before it was rooted there, which a plan still reads as
+/// the base of a branch.
+pub fn product_package(spaces: &IndexMap<String, Workspace>, name: &str) -> Vec<(String, String)> {
+    let root = if spaces.contains_key("") {
+        "."
+    } else {
+        "crates"
+    };
+    resolve(spaces, &format!("{root}:{name}"))
 }
 
 /// The local packages a tracked path belongs to.
@@ -2925,6 +2939,11 @@ mod tests {
         assert_eq!(x.len(), 1, "{x:?}");
         assert_eq!(ws.packages[&x[0]].dirs, ["third/x"]);
         assert!(!ws.packages[&x[0]].member);
+        let at_root = vec![(String::new(), ws.find("a")[0].clone())];
+        assert_eq!(resolve(&spaces.good, ".:*"), at_root);
+        assert_eq!(resolve(&spaces.good, ".:a"), at_root);
+        assert!(resolve(&spaces.good, ".:gone").is_empty());
+        assert_eq!(product_package(&spaces.good, "a"), at_root);
         let plain = format!("[workspace]\nmembers = [\"crates/a\"]\n{patch}");
         let spaces = read(&rooted(&plain)).unwrap();
         let ws = &spaces.good[""];
@@ -3026,6 +3045,12 @@ mod tests {
             .collect();
         all.sort();
         assert_eq!(all, vec!["app", "core", "leaf", "support"]);
+        assert!(resolve(&spaces.good, ".:*").is_empty());
+        assert_eq!(
+            product_package(&spaces.good, "core"),
+            vec![("crates".to_string(), ws.find("core")[0].clone())]
+        );
+        assert!(product_package(&spaces.good, "tool").is_empty());
         assert!(spaces.broken.is_empty());
         let (graph_paths, graph_links) = manifest_inputs(&tree);
         for p in [

@@ -2579,7 +2579,7 @@ impl Digester {
             }
         }
         let found = if shaped && !krate.is_empty() {
-            lane_graph::resolve(&b.spaces, &format!("crates:{krate}"))
+            lane_graph::product_package(&b.spaces, krate)
         } else {
             Vec::new()
         };
@@ -2936,7 +2936,7 @@ impl Digester {
                 short(commit_of(tree))
             )));
         };
-        let found = lane_graph::resolve(&ctx.base.spaces, &format!("crates:{}", leg.package));
+        let found = lane_graph::product_package(&ctx.base.spaces, &leg.package);
         let [(root, key)] = found.as_slice() else {
             return Err(digest_error(format!(
                 "lane {lane} at {}: part {part} is a leg of {}, which is no one member of crates/",
@@ -5012,12 +5012,6 @@ impl Digester {
             "{lane_id}: selected -- D moves from {d_before} at {base} to {d_after} at {head}"
         )];
         lines.extend(note);
-        let strings = |v: Option<&J>| -> Vec<String> {
-            match v {
-                Some(J::List(items)) => items.iter().map(|i| py::py_str(Some(i))).collect(),
-                _ => vec![],
-            }
-        };
         // An opaque side's inputs are the whole tree: each side says so, or a lane that stopped
         // being opaque reads as one that lost most of the tree.
         let opaque_before = strings(before.get("opaque"));
@@ -5584,16 +5578,29 @@ fn runci_lines(before: &J, after: &J) -> Vec<String> {
 #[cfg(test)]
 mod tests;
 
+/// The strings of a list a record holds; none for a key it does not hold.
+fn strings(v: Option<&J>) -> Vec<String> {
+    match v {
+        Some(J::List(items)) => items.iter().map(|i| py::py_str(Some(i))).collect(),
+        _ => vec![],
+    }
+}
+
 /// `tier_findings`: an opaque lane is never presubmit, since every change would select it.
-pub fn tier_findings(decls: &IndexMap<String, LaneDecl>, opaque: &[String]) -> Vec<String> {
+/// `opaque` is {lane: why its inputs are the whole tree}.
+pub fn tier_findings(
+    decls: &IndexMap<String, LaneDecl>,
+    opaque: &IndexMap<String, Vec<String>>,
+) -> Vec<String> {
     opaque
         .iter()
-        .filter(|lane| decls.get(*lane).is_some_and(|e| e.tier == "presubmit"))
-        .map(|lane| {
+        .filter(|(lane, _)| decls.get(*lane).is_some_and(|e| e.tier == "presubmit"))
+        .map(|(lane, why)| {
             format!(
                 "lane {lane} is presubmit and opaque (its inputs are the whole tree): declare \
-                 what it reads in {} or make it postsubmit",
-                lane_decl::DECL_PATH
+                 what it reads in {} or make it postsubmit; {}",
+                lane_decl::DECL_PATH,
+                why.join("; ")
             )
         })
         .collect()
@@ -5618,12 +5625,13 @@ pub fn check(root: &Path) -> Result<i32, Error> {
         Err(err) => return Err(err),
     };
     let mut failed = 0;
-    let mut opaque: Vec<String> = Vec::new();
+    let mut opaque: IndexMap<String, Vec<String>> = IndexMap::new();
     for lane in ctx.base.dispatch.keys() {
         match d.record("HEAD", lane, Some(&fixed), None) {
             Ok(rec) => {
-                if matches!(rec.get("opaque"), Some(J::List(items)) if !items.is_empty()) {
-                    opaque.push(lane.clone());
+                let why = strings(rec.get("opaque"));
+                if !why.is_empty() {
+                    opaque.insert(lane.clone(), why);
                 }
             }
             Err(Error::Digest(err)) | Err(Error::Graph(err)) => {
@@ -5659,7 +5667,8 @@ pub fn check(root: &Path) -> Result<i32, Error> {
     let shown = if opaque.is_empty() {
         "none".to_string()
     } else {
-        opaque.join(" ")
+        let lanes: Vec<&str> = opaque.keys().map(String::as_str).collect();
+        lanes.join(" ")
     };
     println!(
         "lane_digest: OK -- {} lane(s) digested at HEAD; {} opaque (always selected): {shown}",
