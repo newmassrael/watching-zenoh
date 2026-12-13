@@ -235,7 +235,10 @@ verification to minutes):
    library's threads is read where the sources declare it (`ThreadRole::new("<role>")`) and held to
    the rules a package holds the library's bytes to (`shipped_names.py`), since a debugger and the
    host's process tools show it and the library that ships holds it: a role named by the core is
-   refused, and one in the extension's namespace (`zext-<what it does>`) is public;
+   refused, and one in the extension's namespace (`zext-<what it does>`) is public. The comments of
+   the headers a family ships are held to public names too, where the headers of a library shipped
+   beside them and the package's examples are public as well; a header no package ships
+   (`zext_testing.h`) is not read;
 7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 
