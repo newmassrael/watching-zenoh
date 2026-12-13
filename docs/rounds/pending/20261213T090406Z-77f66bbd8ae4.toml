@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold by a test that a router with nothing to listen on opens and carries a put of the peer it dials.
+'''
+changes = '''
+- test(capi-c): Open a router on no listener that dials a peer.
+'''
+verification = '''
+- the test on both engines, clippy of wz-capi-c in two forms, fourteen static gates
+'''
+carry = '''
+- none
+'''
