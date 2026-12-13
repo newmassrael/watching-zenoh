@@ -5801,6 +5801,37 @@
       "carry_forward_bullets": [
         "profile .conf files keep conflicting by appended CONFIG lines (keyed merge driver next)"
       ]
+    },
+    "Round 5566": {
+      "decision_summary": "Merge the build profiles by their CONFIG_ keys, keeping both sides' added switches in the order they were added and refusing a key set two ways.",
+      "changes_bullets": [
+        "feat(merge): Merge the build profiles by their CONFIG_ keys."
+      ],
+      "verification_bullets": [
+        "kconfig_fragment selftest 21 cases and a replay of 43 past merges (36 same, 0 different, 7 refused for a person); 31ec5127b7 re-merged gives the committed profiles; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "each clone registers the driver once"
+      ]
+    },
+    "Round 5567": {
+      "decision_summary": "Run a gate module's build-free selftest arms where what it reads changes, and run the arms a change selects in the land preflight.",
+      "changes_bullets": [
+        "feat(land): Run the arms a change selects in the land preflight.",
+        "feat(lib): Run a gate module's arms where what it reads changes."
+      ],
+      "verification_bullets": [
+        "three incident cases red before the declarations and green after, docs control selects none; the changed modules selftests and checks; land_preflight selftest; static gates 18"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "agent static gate list entry is outside the repository"
+      ]
     }
   },
   "inventory_entries": {
