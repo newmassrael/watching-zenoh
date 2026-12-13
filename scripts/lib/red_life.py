@@ -134,6 +134,8 @@ class Seen(NamedTuple):
     when: str
     #: the API's id of the job (its check run), for its annotations; None for a reused pass
     job_id: int | None = None
+    #: of a part of a lane parted by its legs (`by_parts`), the legs of it that failed
+    legs: tuple[str, ...] = ()
 
 
 class Life(NamedTuple):
@@ -300,6 +302,8 @@ def sheriff(text: str | None, order: list[str], seen: dict[str, list[Seen]], cla
             evidence["line"] = str(more["line"])[:LINE_MAX]
         if more.get("tests"):
             evidence["tests"] = list(more["tests"])[:red_lanes.TESTS_MAX]
+        if first.legs:
+            evidence["legs"] = list(first.legs)[:red_lanes.LEGS_MAX]
         row = {"lane": unit, "digest": digest, "tip": tip, "culprit": None,
                "since": (first.when[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", first.when) else today.isoformat()),
                "source": "hosted", "evidence": evidence}
@@ -515,8 +519,8 @@ def by_parts(s: Seen, parts: dict[str, list[str]] | None, failed: list[str] | No
     owner = {leg: p for p, legs in parts.items() for leg in legs}
     if not failed or any(leg not in owner for leg in failed):
         return [s]
-    red = {owner[leg] for leg in failed}
-    return [s._replace(unit=f"{s.unit}:{p}", verdict=FAIL if p in red else PASS) for p in parts]
+    return [s._replace(unit=f"{s.unit}:{p}", verdict=FAIL if any(owner[leg] == p for leg in failed) else PASS,
+                       legs=tuple(leg for leg in failed if owner[leg] == p)) for p in parts]
 
 
 def part_reader(log_of: Callable[[int], str | None],
@@ -1247,6 +1251,13 @@ def selftest() -> int:
     expect("a green step of a parted lane is a pass of the lane and of each part",
            [(x.unit, x.verdict) for x in by_parts(c0_pass, parts, None)]
            == [("C0", PASS), ("C0:a", PASS), ("C0:b", PASS), ("C0:c", PASS)])
+    expect("each part a red step splits into keeps the legs of it that failed, and a passing one none",
+           [x.legs for x in split] == [("a.check",), (), ("c",)], [x.legs for x in split])
+    opened = sheriff(None, c, {"C0:a": [split[0]], "C0:b": [split[1]]}, {}, dt.date(2026, 12, 10),
+                     lambda *_: False, {"C0"}, None, lambda o: {})
+    part_rows = {r["lane"]: r for r in red_lanes.load(opened.text)[0]}
+    expect("the sheriff opens a row of the red part alone, naming the legs it failed",
+           sorted(part_rows) == ["C0:a"] and part_rows["C0:a"]["evidence"].get("legs") == ["a.check"], part_rows)
     asked: list[int] = []
 
     def log_of(job_id: int) -> str | None:
