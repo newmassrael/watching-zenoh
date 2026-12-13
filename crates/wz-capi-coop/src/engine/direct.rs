@@ -16033,7 +16033,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "group",
         feature = "app-transport",
         feature = "multicast-send-hold",
-        feature = "queryable"
+        feature = "queryable",
+        feature = "threads"
     ))]
     pub(crate) fn finals_left_unsent(&self) -> bool {
         self.plane.with_holds(|holds| holds.has_unsent())

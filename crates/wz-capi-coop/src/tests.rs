@@ -79,8 +79,15 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
 
 /// The common name of the subject of the server certificate of [`tls_material`].
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 
@@ -88,8 +95,15 @@ pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
     tls_material_ending(None)
@@ -98,8 +112,15 @@ pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
 /// [`tls_material`] whose server's certificate ends at the Unix second `ends_at`, when one is
 /// given: with none, at the date the issuer gives a certificate it is told none for.
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) fn tls_material_ending(
     ends_at: Option<u64>,

@@ -304,6 +304,7 @@ fn a_pin_pair_names_no_tty_of_the_host() {
 /// a link holds its line (`SerialListener::asked_when_ready` false then), or by a port that gives
 /// no wait and is not let sleep on the session's wake (`Listening::asleep`), either of which
 /// keeps every read off its kept set.
+#[cfg(feature = "threads")]
 #[test]
 fn a_serial_listener_s_read_waits_on_its_kept_set_between_puts() {
     const KEY: &str = "demo/serial/kept";

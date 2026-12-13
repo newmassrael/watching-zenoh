@@ -214,6 +214,7 @@ fn a_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
 /// answering no invitation, is asked once a wait finds one on its request FIFO. Turned red by a
 /// unixpipe port asked at every step (`UnixpipeListener::asked_when_ready` false), which owes
 /// the session a look at each step and keeps every read off its kept set.
+#[cfg(feature = "threads")]
 #[test]
 fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
     const KEY: &str = "demo/pipe/kept";
