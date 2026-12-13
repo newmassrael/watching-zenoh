@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the tools a merge driver runs in the account that merges, alone in their directory, and hold each generator's tools to that.
+'''
+changes = '''
+- fix(landing): Give hooks a kconfiglib that brings no python.
+- fix(merge): Name no host-sync limits among the derived files.
+- fix(landing): Give the integrator the generators' kconfiglib.
+'''
+verification = '''
+- derived_merge --check names yaml on the returned declaration and passes now; --selftest 122, nine breakages each red; wz_config --check and --selftest; static gates
+'''
+carry = '''
+- the integrator builds the hook tool while it judges this item
+'''
