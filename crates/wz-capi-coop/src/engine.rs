@@ -11353,9 +11353,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
         set.replies.set_key_gate(gate);
-        // Each member's keyexprs are its own, and the face holds them all.
+        // Where the session keeps its members' keyexprs each member's are its own, and the face
+        // holds them all, as many as the pool was laid out for (`PlanShape::member_keyexprs`).
         #[cfg(feature = "multicast-declarations")]
-        set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
+        if self
+            .engine
+            .config
+            .groups
+            .get(at)
+            .is_some_and(|join| join.declarations.keeps_members_keyexprs())
+        {
+            set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
+        }
         // An id of the key ids every node shares is read on the group as on a link.
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = &self.key_ids {
