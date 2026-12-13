@@ -40,7 +40,7 @@ use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_FULL, ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED,
     Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SESSION_CLOSED, Z_OK,
 };
-use wz_capi_pico::session_step::zext_session_step;
+use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::time_base::*;
 use wz_capi_pico::zid::z_id_t;
 use wz_capi_pico::{
@@ -290,6 +290,8 @@ pub struct FarEnd {
     numbered: usize,
     /// Whether a step answered that the session is closed.
     closed: bool,
+    /// Whether the last step left a link up.
+    link_up: bool,
 }
 
 impl FarEnd {
@@ -409,6 +411,7 @@ impl FarEnd {
             sn: 1,
             numbered,
             closed: false,
+            link_up: false,
         }
     }
 
@@ -428,6 +431,13 @@ impl FarEnd {
     pub fn link_ended(&self) -> bool {
         let links = self.far.ledger();
         links.opened.iter().any(|link| links.ended(*link))
+    }
+
+    /// Whether a link is up, as the last [`Self::step`] reported (`faces_up`). The open only begins
+    /// the dial, so none is before the steps that complete the handshake, and a link comes up, or is
+    /// lost, in a step alone.
+    pub fn link_up(&self) -> bool {
+        self.link_up
     }
 
     /// The program's time, in milliseconds.
@@ -476,9 +486,14 @@ impl FarEnd {
 
     /// Step the session once, with nothing waited for.
     pub fn step(&mut self) {
-        // SAFETY: the session is live and this is its drive thread.
-        let rc = unsafe { zext_session_step(self.session(), 0, core::ptr::null_mut()) };
+        // SAFETY: the report is plain words, for which zero is a value.
+        let mut report: zext_session_step_report_t = unsafe { core::mem::zeroed() };
+        report.struct_size = core::mem::size_of::<zext_session_step_report_t>();
+        // SAFETY: the session is live, this is its drive thread and the report is writable for its
+        // size.
+        let rc = unsafe { zext_session_step(self.session(), 0, &mut report) };
         stated("session_step", rc, &[Z_OK, Z_ERR_SESSION_CLOSED]);
+        self.link_up = rc == Z_OK && report.faces_up > 0;
         if rc == Z_ERR_SESSION_CLOSED {
             self.closed = true;
         }

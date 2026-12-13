@@ -25,6 +25,8 @@ use wz_fuzz_ingress_common::BATCH;
 pub struct Moment {
     /// A link the session dialled has ended ([`crate::far_end::FarEnd::link_ended`]).
     pub link_ended: bool,
+    /// A link is up ([`crate::far_end::FarEnd::link_up`]).
+    pub link_up: bool,
     /// The call states what its upstream twin has no member for: a set of links, a retry.
     pub stated: bool,
     /// The message leaves as a chain of fragments ([`chained`]).
@@ -39,9 +41,12 @@ pub enum When {
     /// Of a member the upstream call has none of: the policy that admits it, the engine that
     /// carries it out.
     Stated,
-    /// The session holds no transport, or is closed: either follows the end of the one link it
-    /// dialled.
+    /// The session is closed, or its link did not take what it was told: either follows the end of
+    /// a link it dialled.
     LinkEnded,
+    /// The session holds no transport: its first link is not up yet, or the last one ended and
+    /// none came up since (`session.h`, `before the transport`).
+    NoLinkUp,
     /// The link could not take the message at once: one that came up again may not be ready, and a
     /// chain of fragments may be more than the link's bound holds (`session.h`, `no call waits`).
     LinkEndedOrChained,
@@ -53,6 +58,7 @@ impl When {
             Self::Always => true,
             Self::Stated => at.stated,
             Self::LinkEnded => at.link_ended,
+            Self::NoLinkUp => !at.link_up,
             Self::LinkEndedOrChained => at.link_ended || at.chained,
         }
     }
@@ -66,7 +72,7 @@ pub enum Answers {
     Upstream,
 }
 
-use When::{Always, LinkEnded, LinkEndedOrChained, Stated};
+use When::{Always, LinkEnded, LinkEndedOrChained, NoLinkUp, Stated};
 
 /// A door that refuses its arguments or answers `Z_OK`: `zext_link_set_from_slots`, a channel's
 /// storage size, placing and counts, `zext_session_set_history_clock`,
@@ -93,7 +99,7 @@ pub const WRITE: Answers = Answers::Listed(&[
     (Z_OK, Always),
     (ZEXT_ERR_POLICY_OFF, Stated),
     (ZEXT_ERR_UNSUPPORTED, Stated),
-    (Z_ERR_TRANSPORT_NOT_AVAILABLE, LinkEnded),
+    (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
     (Z_ERR_TRANSPORT_TX_FAILED, LinkEndedOrChained),
 ]);
 
@@ -103,7 +109,7 @@ pub const PUBLISHER_WRITE: Answers = Answers::Listed(&[
     (ZEXT_ERR_POLICY_OFF, Stated),
     (ZEXT_ERR_UNSUPPORTED, Stated),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
-    (Z_ERR_TRANSPORT_NOT_AVAILABLE, LinkEnded),
+    (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
     (Z_ERR_TRANSPORT_TX_FAILED, LinkEndedOrChained),
 ]);
 
@@ -114,7 +120,7 @@ pub const GET: Answers = Answers::Listed(&[
     (ZEXT_ERR_POLICY_OFF, Stated),
     (ZEXT_ERR_UNSUPPORTED, Stated),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
-    (Z_ERR_TRANSPORT_NOT_AVAILABLE, LinkEnded),
+    (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
 ]);
 
 /// An entity's set, or its write filter link by link, read back (`links.h`).
@@ -258,9 +264,13 @@ mod tests {
     /// codes and not their conditions.
     #[test]
     fn a_code_is_judged_with_its_condition() {
-        let up = Moment::default();
+        let up = Moment {
+            link_up: true,
+            ..Moment::default()
+        };
         let ended = Moment {
             link_ended: true,
+            link_up: false,
             ..up
         };
         let chain = Moment {
@@ -272,6 +282,11 @@ mod tests {
         assert!(write(None, up, Z_OK));
         assert!(!write(None, up, Z_ERR_TRANSPORT_NOT_AVAILABLE));
         assert!(write(None, ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
+        assert!(write(
+            None,
+            Moment::default(),
+            Z_ERR_TRANSPORT_NOT_AVAILABLE
+        ));
         assert!(!write(None, up, Z_ERR_TRANSPORT_TX_FAILED));
         assert!(write(None, chain, Z_ERR_TRANSPORT_TX_FAILED));
         assert!(!write(None, up, ZEXT_ERR_POLICY_OFF));
@@ -315,24 +330,32 @@ mod tests {
         }
     }
 
-    /// The library answers a put as the table states, on a link that stands and past its end: a
-    /// retry of all zero is the upstream put, sent on the one and refused for want of a transport
-    /// past the other, and one out of its range is refused as such on both. Turned red by a door
-    /// that refuses the zero retry, or that reads the session before its options.
+    /// The library answers a put as the table states, before its link is up, on the link and past
+    /// its end: a retry of all zero is the upstream put, sent on the link and refused for want of a
+    /// transport on either side of it, and one out of its range is refused as such throughout.
+    /// Turned red by a door that refuses the zero retry, or that reads the session before its
+    /// options.
     #[test]
-    fn a_put_answers_as_the_table_states_on_each_side_of_its_links_end() {
+    fn a_put_answers_as_the_table_states_around_its_link() {
         // SAFETY: no declaration is handed in.
         let mut far = unsafe { FarEnd::open(&mut [], &[(c"publisher-admission-retry", c"on")]) };
         let judged = |far: &FarEnd, stated: zext_retry_t, whole: bool| {
             let rc = put(far, stated, whole);
             let at = Moment {
                 link_ended: far.link_ended(),
+                link_up: far.link_up(),
                 stated: stated != NONE,
                 chained: chained(1),
             };
             WRITE.hold("zext_put", retry_refusal(whole, stated), at, rc);
             rc
         };
+        assert_eq!(judged(&far, NONE, true), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(judged(&far, retry(0, 1), true), Z_EINVAL);
+        for _ in 0..4 {
+            far.step();
+        }
+        assert!(far.link_up(), "four steps complete the handshake");
         assert_eq!(judged(&far, NONE, true), Z_OK);
         assert_eq!(judged(&far, retry(1, 1), true), Z_OK);
         assert_eq!(judged(&far, retry(0, 1), true), Z_EINVAL);
@@ -343,7 +366,7 @@ mod tests {
             native: 0,
         };
         assert_eq!(far.fail(&cause), Z_OK);
-        assert!(far.link_ended());
+        assert!(far.link_ended() && !far.link_up());
         assert_eq!(judged(&far, NONE, true), Z_ERR_TRANSPORT_NOT_AVAILABLE);
         assert_eq!(judged(&far, retry(0, 1), true), Z_EINVAL);
         assert_eq!(judged(&far, NONE, false), Z_EINVAL);

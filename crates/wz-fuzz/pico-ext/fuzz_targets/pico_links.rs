@@ -168,11 +168,12 @@ fn view(key: &CStr) -> z_view_keyexpr_t {
     view
 }
 
-/// What an answer of a call just made turns on, the call itself having ended a link among it, for one that states a set of links or a retry where `stated`
-/// and whose message is whole in one batch.
+/// What the answer of a call just made turns on, a link the call itself ended among it: the call
+/// states a set of links or a retry where `stated`, and its message is whole in one batch.
 fn at(far: &FarEnd, stated: bool) -> Moment {
     Moment {
         link_ended: far.link_ended(),
+        link_up: far.link_up(),
         stated,
         chained: false,
     }
