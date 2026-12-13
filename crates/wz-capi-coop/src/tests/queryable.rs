@@ -2211,3 +2211,254 @@ fn a_keep_outside_its_callback_is_refused() {
         assert_eq!(router.seen(|s| s.answers.clone()), vec!["final"]);
     });
 }
+
+/// Answer the query `row` names, whose key is `query_key`, with `payload` under `key`.
+fn reply_under<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+    row: QueryRow,
+    query_key: &str,
+    key: &str,
+    payload: &[u8],
+) -> Result<(), ReplyError> {
+    engine.reply_query(row, query_key, &AnswerParts::keyed(key, payload).into())
+}
+
+/// The replies of one query among several, in the order the router heard them: the request id of
+/// each `reply` of `answers`.
+fn replies_heard(router: &super::sim::StandIn) -> Vec<u32> {
+    router.seen(|s| {
+        s.answers
+            .iter()
+            .zip(&s.answer_ids)
+            .filter(|(answer, _)| **answer == "reply")
+            .map(|(_, rid)| *rid)
+            .collect()
+    })
+}
+
+/// A reply keyed outside its query's key is refused with `ReplyError::KeyExprNotMatch`, nothing of
+/// it written, whether the query's callback makes it or a program that kept the query does; one
+/// keyed under a key that intersects the query's leaves. The CONTROL is the reply under the query's
+/// own key. Turned red by a reply staged with its key not judged against its query's, in its
+/// callback or by its keep (`QueryResponder::admit`).
+#[test]
+fn a_reply_keyed_outside_its_query_is_refused_in_its_callback_and_by_its_keep() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let (into, slot) = (made.clone(), kept.clone());
+        declare(&engine, "demo/adm/**", move |engine, query, row| {
+            let key = query.keyexpr;
+            let mut made = into.lock().unwrap();
+            made.push(reply_under(engine, row, key, key, b"own"));
+            made.push(reply_under(engine, row, key, "demo/adm/x", b"inside"));
+            made.push(reply_under(engine, row, key, "demo/other/x", b"outside"));
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(40, "demo/adm/*"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        let later = [
+            reply_under(&engine, held, "demo/adm/*", "demo/adm/y", b"inside"),
+            reply_under(&engine, held, "demo/adm/*", "demo/other/y", b"outside"),
+        ];
+        engine.release_query(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 4
+        });
+        sim.rest(&engine);
+        let made = made.lock().unwrap().clone();
+        assert_eq!(
+            made.first(),
+            Some(&Ok(())),
+            "CONTROL: seed {seed:#x}: a reply under the query's own key"
+        );
+        assert_eq!(
+            made,
+            vec![Ok(()), Ok(()), Err(ReplyError::KeyExprNotMatch)],
+            "in the callback"
+        );
+        assert_eq!(
+            later,
+            [Ok(()), Err(ReplyError::KeyExprNotMatch)],
+            "by the keep"
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "reply", "final"],
+            "a refused reply writes nothing"
+        );
+    });
+}
+
+/// A query that accepts replies under any key (`_anyke`) admits one keyed outside its own, made in
+/// its callback and by its keep alike: what a query accepts is read off its parameters as it
+/// arrives and kept with its keep. The CONTROL is the same two replies to a query that states
+/// nothing, both refused. Turned red by a keep that keeps another acceptance than its query's
+/// (`FinalHolds::keep`), or a record of the answer that reads it off no parameters
+/// (`Session::answer_of`).
+#[test]
+fn an_anyke_query_admits_a_reply_outside_its_key_in_its_callback_and_by_its_keep() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        /// A reply's query, by its request id, and how the session answered it.
+        type Made = (u32, Result<(), ReplyError>);
+        let made: Arc<Mutex<Vec<Made>>> = Arc::default();
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let (into, slot) = (made.clone(), kept.clone());
+        declare(&engine, "demo/any/**", move |engine, query, row| {
+            let answer = reply_under(engine, row, query.keyexpr, "demo/elsewhere/a", b"in");
+            into.lock().unwrap().push((row.rid, answer));
+            if let Some(held) = engine.keep_query(row).expect("room to keep the query") {
+                slot.lock().unwrap().push(held);
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(41, "demo/any/a"));
+        router.send(Command::QueryAnyke(42, "demo/any/a"));
+        sim.steps_until(&engine, 0, "both callbacks to keep their queries", || {
+            kept.lock().unwrap().len() >= 2
+        });
+        let held = kept.lock().unwrap().clone();
+        let mut later: Vec<Made> = held
+            .iter()
+            .map(|row| {
+                let answer = reply_under(&engine, *row, "demo/any/a", "demo/elsewhere/b", b"later");
+                (row.rid, answer)
+            })
+            .collect();
+        for row in held {
+            engine.release_query(row);
+        }
+        sim.steps_until(&engine, 0, "both finals", || {
+            router.seen(|s| s.answers.iter().filter(|a| **a == "final").count()) >= 2
+        });
+        sim.rest(&engine);
+        let mut made = made.lock().unwrap().clone();
+        made.sort_by_key(|(rid, _)| *rid);
+        later.sort_by_key(|(rid, _)| *rid);
+        let expected = vec![(41, Err(ReplyError::KeyExprNotMatch)), (42, Ok(()))];
+        assert_eq!(
+            made.first(),
+            expected.first(),
+            "CONTROL: seed {seed:#x}: the query that states nothing refuses the reply"
+        );
+        assert_eq!(made, expected, "in the callback");
+        assert_eq!(later, expected, "by the keep");
+        assert_eq!(
+            replies_heard(&router),
+            vec![42, 42],
+            "only the query that accepts any key hears the replies"
+        );
+    });
+}
+
+/// An Err answer leaves as its query's Err, with its payload, made in the query's callback and by
+/// its keep alike, and the one Final after them. The CONTROL is the Put the callback makes first,
+/// which the router hears as a reply with no Err payload. Turned red by an Err answer the engine
+/// writes as nothing, or as a Put.
+#[test]
+fn an_err_answer_leaves_as_its_querys_err_in_its_callback_and_by_its_keep() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/err/**", move |engine, query, row| {
+            reply_own(engine, query, row, b"put").expect("a reply on the query's own key");
+            let err = wz_session_core::query_sink::ErrParts::new(None, None, b"in-turn");
+            engine
+                .reply_query(row, query.keyexpr, &err.into())
+                .expect("an Err answer in the callback");
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(43, "demo/err/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        let err = wz_session_core::query_sink::ErrParts::new(None, None, b"kept");
+        engine
+            .reply_query(held, "demo/err/a", &err.into())
+            .expect("an Err answer by the keep");
+        engine.release_query(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 4
+        });
+        sim.rest(&engine);
+        let responses = router.seen(|s| s.responses.clone());
+        assert_eq!(
+            responses.first(),
+            Some(&None),
+            "CONTROL: seed {seed:#x}: the Put is heard as a reply"
+        );
+        assert_eq!(
+            responses,
+            vec![None, Some(b"in-turn".to_vec()), Some(b"kept".to_vec())],
+            "each Err answer is heard as its Err, with its payload"
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "reply", "final"]
+        );
+    });
+}
+
+/// A release of a query its callback did not keep lets go of nothing, so the callback's own hold
+/// and a keep taken after it stand: the Final waits for the keep's release and leaves once. The
+/// CONTROL is the release of the keep, after which the Final leaves. Turned red by a release that
+/// lets go of a hold of the query whether or not a keep of it is held
+/// (`FinalHolds::release_kept`): the stray release takes the callback's hold, and the Final leaves
+/// while the query is kept.
+#[test]
+fn a_release_of_a_query_not_kept_takes_no_hold_of_its_callbacks() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/stray/**", move |engine, _query, row| {
+            engine.release_query(row);
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(44, "demo/stray/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        assert!(
+            router.seen(|s| s.answers.is_empty()),
+            "seed {seed:#x}: the Final waits for the keep taken after the stray release"
+        );
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        engine.release_query(held);
+        sim.steps_until(
+            &engine,
+            0,
+            "CONTROL: the final after the keep's release",
+            || router.seen(|s| s.answers.len()) >= 1,
+        );
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["final"]);
+    });
+}
