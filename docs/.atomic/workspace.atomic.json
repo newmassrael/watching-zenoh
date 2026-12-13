@@ -5971,6 +5971,37 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5577": {
+      "decision_summary": "Read an open that dials nothing as ended, so a lease door's accept is woken by every end of its opener.",
+      "changes_bullets": [
+        "test(capi-pico): Read an open that dials nothing as ended, not waited on."
+      ],
+      "verification_bullets": [
+        "deterministic red: without the wake connect the probe hung (exit 124); after: files::lease_door 3 passed; TSan hosted form 237 passed twice; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5578": {
+      "decision_summary": "Admit a test of several programs' sessions as that many programs, and take the permit as each dial test's first line.",
+      "changes_bullets": [
+        "test(capi-pico): Take the permit as the first line of each dial test.",
+        "test(capi-pico): Admit a test of two programs' sessions as two programs."
+      ],
+      "verification_bullets": [
+        "deterministic red on taskset -c 0 (D1-D3 -78, 2/2); after: 12 passed; TSan hosted form 237 passed twice; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "coop_sends_overlap TSan silence assert under investigation"
+      ]
     }
   },
   "inventory_entries": {
