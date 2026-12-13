@@ -6528,6 +6528,11 @@ layer_c0hb_host_bench_gates() {
     # cells read, the settings that refuse, the tolerance and its floor, over synthetic runs. The runs are any
     # build host's, under callgrind.
     _runci_leg opcount_agree.selftest -- python3 scripts/host-bench/opcount_agree.py --selftest
+    # The instructions an operation of the pico C library executes, each held to the least it was read at
+    # (scripts/lib/opcount_ratchet.py, deploy/opcount_ratchet.json): the judgement over synthetic runs, and the
+    # committed table with no figure raised unsaid. No run.
+    _runci_leg opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --selftest
+    _runci_leg opcount_ratchet --after opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --check
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
     # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
     # the sheriff over a made-up repository, and the committed register with every board's command. No run.

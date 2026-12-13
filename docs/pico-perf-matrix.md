@@ -469,6 +469,26 @@ PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin PICO_CMP_PERF_WORKLOADS=reserve PIC
 The Windows runner reads `commit_peak_kib` on its usage line and runs no reserve cell: its probe has no program
 transport, and its plan lists the message workloads alone.
 
+### 3.3 The counts are a ratchet
+
+`deploy/opcount_ratchet.json` holds each count of section 3.1 of wz's (the put, the get and the queryable that
+answers it, the four declarations, the open and the paced loop) to the least it was read at, with the commit of that
+reading and its instrument. zenoh-pico's figures are not in it: the gap to them is a goal (section 7), and a goal says
+nothing when a figure that was already short of it grows. `scripts/lib/opcount_ratchet.py` reads a run against it:
+
+```sh
+bx --command pico-opcount                                  # prints its full log's path
+python3 scripts/lib/opcount_ratchet.py --judge <full log>  # 0 held, 1 a cell rose, 3 a cell could not be judged
+python3 scripts/lib/opcount_ratchet.py --write <full log>  # a lower reading becomes the row
+```
+
+A cell above its row past the tolerance of section 3.1 is red. One inside it leaves the row where it was, so a drift
+of several landings is held against the figure it began at. A row goes up only by `--write --raise CELL --reason WHY
+--owner ID`, the owner an open debt of the store's inventory or a step of `deploy/size_register.toml`, and `--check`
+refuses a change whose table holds a higher figure than the one it began from without that. A reading of another
+instrument (valgrind, its CPUID, the C library, the compilers, the probes, `pico-compare.sh` or the run's settings)
+is not compared: the answer names what differs, and is no pass.
+
 ## 4. Reading a run
 
 A run is left in `target/pico-compare/perf-runs/host-<UTC time>/` under the artifact root:
