@@ -965,7 +965,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   lost would stand in the table under an id the application was never told of, and its withdrawal
   would report that id. `RowList::take_rows` (provided, `true` for a table whose rows were laid
   out when it was made) takes a first-use column's memory before its first value;
-  `apply_declared` of the subscriber and the queryable side asks it of the aliases (`LentAliases::take_rows`)
+  `apply_declared` of the subscriber and the queryable side asks it of the aliases (`DeclaredAliases::take_rows_lent`)
   before the repeat's key is made or its id bound, and refuses the repeat as a declaration the
   table has no room for (`count_refused`). The budget cannot refuse the alias's row: every alias
   is an id its kind's table holds, and both kinds have the same session bound, so the repeats a

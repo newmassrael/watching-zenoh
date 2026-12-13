@@ -437,6 +437,7 @@ ARM_READS = {
         "configs/**",
         "bx.toml",
         "scripts/requirements-*.txt",
+        "Cargo.toml",
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",

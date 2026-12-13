@@ -212,8 +212,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // session (the batch size only under the pico rule the ABI
     // states, `WiderInitAckBatch::Refuse`; zenoh adopts the
     // smaller batch) — `framing.error` drives Closing with
-    // `CloseReason::Invalid` (wire Close(INVALID)) and the
-    // typed outcome surfaces the reason to the open loop.
+    // `CloseReason::Invalid`, which `establishment-failure` says
+    // whether the peer reads, and the typed outcome surfaces the
+    // reason to the open loop.
     // Unlike the silent-drop admissions below, the reject must
     // advance the FSM: hanging until the handshake timeout
     // would mislabel a non-conforming peer as a silent one.

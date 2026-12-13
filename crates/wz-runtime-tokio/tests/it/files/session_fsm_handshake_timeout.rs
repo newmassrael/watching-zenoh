@@ -29,17 +29,46 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason, SessionActionsBinding,
-    SessionLinkActions,
+    SessionInitParams, SessionLinkActions,
 };
-use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
+use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
+    fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver,
+};
 
 fn fresh_setup() -> (
     Arc<SessionLinkActions>,
     SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
+    setup_of(
+        fixture_session_init_params(),
+        Arc::new(NoopOutboundDriver::default()),
+    )
+}
+
+/// The reason byte of each Close `recorder` was handed.
+fn closes_sent(recorder: &LifecycleRecordingDriver) -> Vec<u8> {
+    recorder
+        .snapshot()
+        .sends
+        .iter()
+        .filter(|(bytes, _)| {
+            bytes.first().map(|header| header & 0x1f) == Some(wz_codecs::wire_const::T_MID_CLOSE)
+        })
+        .map(|(bytes, _)| bytes[1])
+        .collect()
+}
+
+/// [`fresh_setup`] of a session of `params` over `outbound`.
+fn setup_of(
+    params: SessionInitParams,
+    outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
+) -> (
+    Arc<SessionLinkActions>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
+) {
+    let actions =
+        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (actions, engine)
@@ -67,51 +96,67 @@ fn drive_to_got_init_ack(engine: &mut SessionFsmUnicastMachine<SessionActionsBin
 //    fires while still in SentInitSyn -> Closing(Generic).
 #[test]
 fn init_ack_timeout_in_sent_init_syn_drives_closing_generic() {
-    let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let recorder = Arc::new(LifecycleRecordingDriver::default());
+        let (actions, mut engine) = setup_of(params, recorder.clone());
+        drive_to_sent_init_syn(&mut engine);
 
-    engine.process_event(E::InitAckTimeout);
+        engine.process_event(E::InitAckTimeout);
 
-    assert_eq!(
-        engine.get_current_state(),
-        S::Closing,
-        "init_ack.timeout in its arming state must drive SentInitSyn -> Closing"
-    );
-    let trace = actions.trace_snapshot();
-    assert_eq!(
-        actions.close_reason(),
-        Some(CloseReason::Generic),
-        "the timeout transition runs set_close_reason_generic, whose staged \
-         reason is the signal connect_and_open_session maps to HandshakeTimeout"
-    );
-    assert!(
-        trace.set_close_reason_count >= 1,
-        "set_close_reason_count must record the timeout close-reason action"
-    );
-    assert_eq!(
-        trace.record_established_at, 0,
-        "a handshake timeout must never have passed through Established"
-    );
+        assert_eq!(
+            engine.get_current_state(),
+            S::Closing,
+            "init_ack.timeout in its arming state must drive SentInitSyn -> Closing"
+        );
+        let trace = actions.trace_snapshot();
+        assert_eq!(
+            actions.close_reason(),
+            Some(CloseReason::Generic),
+            "the timeout transition runs set_close_reason_generic, whose staged \
+             reason is the signal connect_and_open_session maps to HandshakeTimeout"
+        );
+        assert!(
+            trace.set_close_reason_count >= 1,
+            "set_close_reason_count must record the timeout close-reason action"
+        );
+        assert_eq!(
+            trace.record_established_at, 0,
+            "a handshake timeout must never have passed through Established"
+        );
+        assert_eq!(
+            closes_sent(&recorder),
+            Vec::from_iter(close_the_peer_reads(failure, CloseReason::Generic)),
+            "{failure:?}: what the silent peer reads"
+        );
+    }
 }
 
 // ── Legit timeout path 2: InitAck arrived, but the peer never answers
 //    OpenSyn. open_ack.timeout fires in GotInitAck -> Closing(Generic).
 #[test]
 fn open_ack_timeout_in_got_init_ack_drives_closing_generic() {
-    let (actions, mut engine) = fresh_setup();
-    drive_to_got_init_ack(&mut engine);
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let recorder = Arc::new(LifecycleRecordingDriver::default());
+        let (actions, mut engine) = setup_of(params, recorder.clone());
+        drive_to_got_init_ack(&mut engine);
 
-    engine.process_event(E::OpenAckTimeout);
+        engine.process_event(E::OpenAckTimeout);
 
-    assert_eq!(
-        engine.get_current_state(),
-        S::Closing,
-        "open_ack.timeout in its arming state must drive GotInitAck -> Closing"
-    );
-    let trace = actions.trace_snapshot();
-    assert_eq!(actions.close_reason(), Some(CloseReason::Generic));
-    assert!(trace.set_close_reason_count >= 1);
-    assert_eq!(trace.record_established_at, 0);
+        assert_eq!(
+            engine.get_current_state(),
+            S::Closing,
+            "open_ack.timeout in its arming state must drive GotInitAck -> Closing"
+        );
+        let trace = actions.trace_snapshot();
+        assert_eq!(actions.close_reason(), Some(CloseReason::Generic));
+        assert!(trace.set_close_reason_count >= 1);
+        assert_eq!(trace.record_established_at, 0);
+        assert_eq!(
+            closes_sent(&recorder),
+            Vec::from_iter(close_the_peer_reads(failure, CloseReason::Generic)),
+            "{failure:?}: what the silent peer reads"
+        );
+    }
 }
 
 // ── R311fa staleness regression guard: a stale init_ack.timeout (armed in
