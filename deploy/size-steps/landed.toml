@@ -290,3 +290,265 @@ step = "GK5c"
 change = "I1645d7184b74f43d8b3f9545e09c3f61cd86a51c"
 commit = "6962fa0d4f"
 unmeasured = "read in one verdict with GK5a, GK5b and GK5c together, whose whole is nostd +0, pdef -249, api -299: no figure of its own"
+
+[[landed]]
+step = "AX-4g"
+change = "I89befb7b11035f9ee356930276a95480106c7b52"
+commit = "d8e5b24443"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "B1a"
+change = "Ib5c2741ecb752f29e83ad5d407240ae7a97e5cca"
+commit = "375a0a71bc"
+
+[[landed]]
+step = "B1b2"
+change = "I51dad01254262bbaaa9b564d6ed3cf4d570da294"
+commit = "bdcf494226"
+
+[[landed]]
+step = "D2-left"
+change = "Ibdef0c6dd5ecf082d74661abac8490971cba8f46"
+commit = "5e1bad6ecd"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "D5-left"
+change = "I1a851f94c3205c57362e336fcecb1b1ba8af0b84"
+commit = "6f27e81dfe"
+
+[[landed]]
+step = "S1R-6"
+change = "I74e4cd7144927ed74f2b923f12fe850a5eb2606b"
+commit = "6226aaedeb"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "S1R-8"
+change = "I6371fce54c388058f4b98221ea86d62c9462636c"
+commit = "f2e47d14a0"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "S1R-9"
+change = "I3f6a5631d16a996e47a15ddcf745f5cd3f291117"
+commit = "8b8d1d307a"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "S2-0"
+change = "I0900707f9b73abc9c9c906c8acf00d0ee186620a"
+commit = "691b3ee9fc"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "S2-1"
+change = "I70f07b91740c14bd3409d8abd102ac3fd3f9e2ef"
+commit = "dd35632ac9"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "S2-2"
+change = "I70f07b91740c14bd3409d8abd102ac3fd3f9e2ef"
+commit = "dd35632ac9"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "S2-3a"
+change = "I8f2392465e4dc130e290336b8752abedd7c40a61"
+commit = "935ae0eedb"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "S2-4"
+change = "Ie65c987fab7675210736ded916b52b106412888f"
+commit = "85c15c430e"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "abi-6a-1d"
+change = "If816ff2cf3146dff84ad97f1bce2ec4892c663ac"
+commit = "3e14e6fc53"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "abi-6a-2"
+change = "I301a2f1af250bbe7fcea14e4d47af2309fb318cd"
+commit = "a3ea3e00e2"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "census-A1p"
+change = "If2aa8d6bbf2fe4a92c8bf6c30e71b5c882e89a1a"
+commit = "a6f3a3ab95"
+
+[[landed]]
+step = "edge-AV2"
+change = "I3f1c4f874e0fd26877cac4d8cbe4b98439c78bf3"
+commit = "82e48cb638"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "edge-AV3"
+change = "Ib66e93247d309bd402ea2de2d2c0a0836bfab4e5"
+commit = "28a7c8feac"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "edge-DR1"
+change = "I4fbb8f86f50ceb5a6de23d66d64d417d454bd5dc"
+commit = "a6a6a3f730"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "edge-DR2"
+change = "I9f0655b5610ba887ae476cbcfee1d5213be1123a"
+commit = "2210b739ba"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "edge-DR3"
+change = "I2d132fc636d31db8935a33c27a94fc68a642a5b9"
+commit = "545c64bc13"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "edge-DR4"
+change = "I678f7091787b91f55941cd369898251d6174a4b0"
+commit = "aa4a7afc03"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "edge-DS1"
+change = "Ib1c268c34ba9b39abde1a8ec5ccf1f937209edfb"
+commit = "15fad70a19"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "edge-SW1"
+change = "I32875856d0bb200dac24c2f460e9122471164a93"
+commit = "d71ef680c6"
+
+[[landed]]
+step = "edge-SW2"
+change = "Ia332b6a6c0f0a0f4b4550812e4e2c75a6d5cc939"
+commit = "ff79a10176"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "heap-T1"
+change = "I2d06645790775f83362e3caba918e7afc0f414fc"
+commit = "604e5798df"
+unmeasured = "its figure is RAM and of no case here: read with its lane in run 20261211T103038, docs/size/steps/mcu-heap-over-pico.md 1.3"
+
+[[landed]]
+step = "heap-T2"
+change = "I356da5173e8d6160fd6bc541ee9adeeddec7b9a9"
+commit = "a2dc6cb74d"
+unmeasured = "its figure is RAM and of no case here: read with its lane in run 20261211T103038, docs/size/steps/mcu-heap-over-pico.md 1.3"
+
+[[landed]]
+step = "heap-T5"
+change = "Idab96c4e06920160be9458e4fb582dc226fcadcd"
+commit = "85809bbed8"
+unmeasured = "its figure is RAM and of no case here: read with its lane in run 20261211T103038, docs/size/steps/mcu-heap-over-pico.md 1.3"
+
+[[landed]]
+step = "img-S12"
+change = "I9d1904880f476c3d2e0b8ca740fee1f76c573ef9"
+commit = "3e9da54aae"
+
+[[landed]]
+step = "kx-C1"
+change = "I9cc152a4fddab0fbbe365b6563268f25d2a5489c"
+commit = "5effac71a9"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "kx-M1"
+change = "Ia20d88c726b1575baf9611727e91a5f3b4363e10"
+commit = "1424d0c3c2"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "ltx-R1"
+change = "I31119469b0dbfbe5b29cf13928c77b5bc4e1f21d"
+commit = "fcc563de26"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "ltx-R2"
+change = "I1c45540ec3ea687fea401256b0584ba6ee0517d2"
+commit = "1d31473a2f"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "ltx-R4"
+change = "Ife26e5228854aa7f5c2b701103a30db3717c7392"
+commit = "4dc692f645"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "ltx-R5"
+change = "I4e472cf0977ccdd6501c383d8a9bdd0920f3129f"
+commit = "88f4610102"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "ltx-S5"
+change = "I7ff1e79baefada298ba6602afda8c866c60b0cf4"
+commit = "108126ae9d"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "rem-E1"
+change = "Idc6d659117be714f07fc07df327ec2c81fc8f9e8"
+commit = "6c8371d491"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "rem-E2"
+change = "Ib255174d2a60988e0295c8fd6a26a153dc8fb2b4"
+commit = "73b0f97f1d"
+
+[[landed]]
+step = "rem-E3"
+change = "I1338c6cae5d01ab723207471564ead61620a445f"
+commit = "b05770a954"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "rem-E4"
+change = "I35cb4ffb372145fb92f4107e001df035fbcc91d4"
+commit = "03865bb1c4"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "rem-E5"
+change = "I19f7823c8be67c6016190c0a49019d80ab2be5df"
+commit = "e32afb88b5"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "rem-E6"
+change = "Idb989c112eb807d19a3e101495911617b4ccf294"
+commit = "3ff9942dcb"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "rem-P5"
+change = "Ib3d5eb9cdad36e8b5e0351e1ac66fbb19f6c4ff2"
+commit = "4b7ba0df89"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "rem-P5b"
+change = "I6a43a84ab4f3c6daa2fde282575df0e21bdb8d71"
+commit = "0d9ce17e95"
+unmeasured = "filed on 2026-12-13, after it landed: its design and the register hold no figure of its own"
+
+[[landed]]
+step = "sieve-W"
+change = "Id854b42c69e870b0ac9e192290e36efccfe01f20"
+commit = "0fd22e4b9e"

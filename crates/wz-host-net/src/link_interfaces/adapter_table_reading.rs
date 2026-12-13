@@ -1,6 +1,6 @@
 use super::{
-    adapter_first_ipv4_named, adapter_indices_of, adapter_local_addresses, adapter_names_for,
-    AdapterRow,
+    adapter_first_ipv4_named, adapter_index_of_name, adapter_indices_of, adapter_local_addresses,
+    adapter_names_for, adapter_unicast_of_name, AdapterRow, IfaceResolveError,
 };
 use std::net::IpAddr;
 
@@ -14,6 +14,7 @@ fn row(guid: &str, friendly: &str, description: &str, index: u32, addrs: &[&str]
         friendly_name: friendly.to_owned(),
         description: description.to_owned(),
         ipv6_if_index: index,
+        up: true,
         unicast: addrs.iter().map(|a| ip(a)).collect(),
     }
 }
@@ -116,5 +117,76 @@ fn an_address_names_the_adapters_that_carry_it() {
     assert_eq!(
         adapter_names_for(&table(), ip("0.0.0.0")),
         vec!["{LO}".to_owned(), "{ETH}".to_owned(), "{DOWN}".to_owned()]
+    );
+}
+
+/// An `#iface=` name is the adapters that answer to it by any of their three names and are up:
+/// every address of theirs in the table's order, and the index of the first that holds an IPv6 one.
+/// Turned red by a reading that takes the address or the index of an adapter that is down, or of
+/// one of the names alone.
+#[test]
+fn an_iface_name_takes_the_addresses_and_the_index_of_the_adapters_that_are_up() {
+    let mut rows = table();
+    rows.insert(
+        0,
+        AdapterRow {
+            up: false,
+            ..row("{OLD}", "Ethernet", "Old", 9, &["fe80::9", "10.0.0.9"])
+        },
+    );
+    rows.insert(
+        1,
+        row("{V4}", "Ethernet", "V4", 0, &["10.0.0.4", "224.0.0.251"]),
+    );
+    for name in ["{ETH}", "Intel(R) Ethernet"] {
+        assert_eq!(
+            adapter_unicast_of_name(&rows, name),
+            Ok(vec![ip("fe80::5"), ip("10.0.0.5"), ip("10.0.0.6")]),
+            "{name}"
+        );
+        assert_eq!(adapter_index_of_name(&rows, name), Ok(12), "{name}");
+    }
+    assert_eq!(
+        adapter_unicast_of_name(&rows, "Ethernet"),
+        Ok(vec![
+            ip("10.0.0.4"),
+            ip("fe80::5"),
+            ip("10.0.0.5"),
+            ip("10.0.0.6")
+        ]),
+        "the adapters that are up, a group's address left out"
+    );
+    assert_eq!(adapter_index_of_name(&rows, "Ethernet"), Ok(12));
+}
+
+/// A name no adapter has is not found, one whose adapters are all down is not up, and an adapter
+/// that is up with no address answers with none and has no index. Turned red by a name the table
+/// does not hold answered as one it could not read, which only warns.
+#[test]
+fn an_iface_name_with_nothing_to_join_on_says_why() {
+    let down = vec![AdapterRow {
+        up: false,
+        ..row("{OLD}", "Ethernet", "Old", 9, &["fe80::9", "10.0.0.9"])
+    }];
+    assert_eq!(
+        adapter_unicast_of_name(&down, "Ethernet"),
+        Err(IfaceResolveError::NotUp)
+    );
+    assert_eq!(
+        adapter_index_of_name(&down, "Ethernet"),
+        Err(IfaceResolveError::NotUp)
+    );
+    assert_eq!(
+        adapter_unicast_of_name(&table(), "eth0"),
+        Err(IfaceResolveError::NotFound)
+    );
+    assert_eq!(
+        adapter_index_of_name(&table(), "eth0"),
+        Err(IfaceResolveError::NotFound)
+    );
+    assert_eq!(adapter_unicast_of_name(&table(), "Wi-Fi"), Ok(Vec::new()));
+    assert_eq!(
+        adapter_index_of_name(&table(), "Wi-Fi"),
+        Err(IfaceResolveError::NotFound)
     );
 }
