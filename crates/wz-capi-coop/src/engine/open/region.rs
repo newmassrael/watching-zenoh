@@ -96,6 +96,15 @@ pub(in crate::engine) fn lend_session<
     let reserved = plan.reserved_over(per_link.is_some());
     #[cfg(not(feature = "app-transport"))]
     let reserved = plan.reserved_bytes();
+    // The rows of each of the application's tables the open commits, and whether that leaves any of
+    // them to commit later: a guarantee of every row is a block taken whole, as without it.
+    #[cfg(wz_rows_late)]
+    let rows_kept = resolve_limits(config)
+        .open_committed_rows()
+        .most()
+        .unwrap_or(usize::MAX);
+    #[cfg(wz_rows_late)]
+    let late = rows_kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM;
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key arena), the place its engine is written in,
     // the rows its application's half's description sizes after it and the arena of what the open
@@ -112,6 +121,8 @@ pub(in crate::engine) fn lend_session<
     ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
         app_row_bytes::<Abi>(),
         reserved.ok_or(ArenaRefused::TooLarge)?,
+        #[cfg(wz_rows_late)]
+        late,
         memory,
     )?;
     let mut arena = SessionArena::over(tail);
@@ -167,6 +178,27 @@ pub(in crate::engine) fn lend_session<
     // by what this hands back and then by the session's state; the application's half's rows are
     // the image's, after its head, of the bytes its description lays out, which stand as long.
     let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config), app_rows) };
+    // Where the memory commits its pages in parts, the rows are committed here, before any table
+    // adds one: every page before and after them was as the block was taken.
+    #[cfg(wz_rows_late)]
+    if let Some((block, account)) = state.late() {
+        let rows_at = (app_rows.as_ptr() as usize).wrapping_sub(block.as_ptr() as usize);
+        // SAFETY: the rows were lent above, in the block `account` is of, which the state's hold
+        // and then the session's keep as long as the tables.
+        let whole = unsafe {
+            RegistryRegion::commit_rows(
+                StateRegion::registry_at(state.as_ptr()),
+                (block, account),
+                rows_at,
+                rows_kept,
+            )
+        };
+        if !whole {
+            return Err(ArenaRefused::NoMemory {
+                bytes: state.block_bytes(),
+            });
+        }
+    }
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows
     // lie in the region, each in a field of it no other owner reaches.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
@@ -330,6 +362,8 @@ pub(in crate::engine) fn lend_session<
             plan,
             #[cfg(feature = "app-transport")]
             per_link.is_some(),
+            #[cfg(wz_rows_late)]
+            state.late().map(|(_, account)| account),
         );
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);

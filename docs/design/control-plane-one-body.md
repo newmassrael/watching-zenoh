@@ -1,5 +1,9 @@
 # The control plane as one non-generic body (lane CP)
 
+Status: being built, read in main's code on 2026-12-13: CP-1, the owed writer of CP-5, part of CP-6
+and the first part of CP-7 (`28258c7278`, `75ff393c8e`, `4bd9047b6e`) are on main; the rest of CP-5
+to CP-7 and CP-8 are left (section 4).
+
 The coordinator's decision of 2026-12-09, option (b): the session's control plane is separated from
 its data plane as a matter of structure, not of size levels. The control plane is made non-generic
 over the host's callback type, and over the link and clock types as well, so that it is compiled

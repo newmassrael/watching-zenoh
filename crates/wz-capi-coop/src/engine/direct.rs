@@ -14361,6 +14361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         // Let go of before the send, so the mark is cleared under the hold.
+        #[cfg(wz_put_marks)]
         let _put = PutOnRow::enter(&face.put_holds);
         Some(leg(FaceTx {
             held: Held::Alone {
@@ -15123,7 +15124,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// drops the publish on the face, untold, when it took none. A face that names no wait for its
     /// room is waited for. A build without the held-conduit wait (`tx-held-wait`) answers either
     /// profile as pico's. Where the faces share one send place no publish finds a face's held.
-    #[cfg(all(feature = "push", wz_put_marks))]
+    #[cfg(wz_put_marks)]
     fn behind_held_place(&self, row: &DirectFace<L, C, Abi>, at: usize) -> Behind<DroppedOn> {
         #[cfg(test)]
         self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
@@ -15805,6 +15806,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let face = self.direct.dial();
         // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
         let send = unsafe { face.site.hold_send() }?;
+        #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&face.put_holds);
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
         // on a face, so such a wait fails at once (`FacePlace::lend`).
@@ -15812,6 +15814,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
         };
+        #[cfg(wz_put_marks)]
         drop(put);
         drop(send);
         Some(answer)
@@ -15824,6 +15827,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "threads",
+        feature = "push",
         debug_assertions,
         not(any(feature = "listen", feature = "group")),
         not(wz_one_lock)
@@ -15867,6 +15871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let face = self.direct.get(at)?;
         // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
         let send = unsafe { face.site.hold_send() }?;
+        #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&face.put_holds);
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
         // on a face, so such a wait fails at once (`FacePlace::lend`).
@@ -15874,6 +15879,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
         };
+        #[cfg(wz_put_marks)]
         drop(put);
         drop(send);
         Some(answer)

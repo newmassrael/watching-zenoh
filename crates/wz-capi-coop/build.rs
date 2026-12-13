@@ -48,9 +48,11 @@
 //! send makes. Elsewhere every change finds the flag free and the place keeps none.
 //! A bare put whose plan stands is sent from what the take that found it standing prepared, with
 //! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
-//! reads it: where each face's place is apart, and in the send-lock form. A bare put a take sent to
-//! every group of a session whose put goes to its groups alone is sent so too, as the cfg
-//! `wz_prepared_group_puts` reads it: in the same two forms.
+//! reads it: where each face's place is apart, and in the send-lock form. Such a put sent while
+//! the program's batch window is open joins the frame its link holds open where `window-joins` is
+//! named, as the cfg `wz_window_joins` reads it. A bare put a take sent to every group of a session
+//! whose put goes to its groups alone is sent so too, as the cfg `wz_prepared_group_puts` reads it:
+//! in the same two forms.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -161,6 +163,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_puts)");
+    println!("cargo:rustc-check-cfg=cfg(wz_window_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_group_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_promises)");
@@ -248,6 +251,13 @@ fn main() {
     if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
     }
+    // Whether a session commits the rows past its tables' guaranteed counts as they are first used
+    // (`commit-rows`): where its open places its tables, as a table that takes its memory on use
+    // reserves none.
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
+    if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_COMMIT_ROWS") {
+        println!("cargo:rustc-cfg=wz_rows_late");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
     match link_supply(&policy) {
@@ -331,10 +341,17 @@ fn main() {
         }
     }
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
-    // (`src/engine/push/repeats.rs`), where a read task beside the program's calls reads a host's faces.
-    // A read team hands a Push with nothing of the session held instead, and a build whose faces
-    // join a second link keeps none, its peer naming keys over a link another read reads.
-    if pushes && threads && face_places && !face_joins && !set("CARGO_FEATURE_READ_TEAM") {
+    // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
+    // the program's calls steps a host's faces with the session's lock let go of. How a send holds
+    // its face (`face_places`, `send_lock`) is nothing to a run. A read team hands a Push with
+    // nothing of the session held instead, and a build whose faces join a second link keeps none,
+    // its peer naming keys over a link another read reads.
+    if pushes
+        && set("CARGO_FEATURE_PUSH_RUNS")
+        && (face_places || send_lock)
+        && !face_joins
+        && !set("CARGO_FEATURE_READ_TEAM")
+    {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the take of its plan prepared it, with nothing of the session taken but
@@ -342,6 +359,13 @@ fn main() {
     // holds beside the session's lock as zenoh-pico's transmit lock.
     if pushes && (face_places || send_lock) {
         println!("cargo:rustc-cfg=wz_prepared_puts");
+    }
+    // A put sent after its take while the program's batch window is open is appended to the frame
+    // its face's link holds open, with nothing asked of the link, where `window-joins` is named:
+    // under each face's own place, or under the session's send lock, which a send holds as it
+    // writes the window's frame either way.
+    if pushes && (face_places || send_lock) && set("CARGO_FEATURE_WINDOW_JOINS") {
+        println!("cargo:rustc-cfg=wz_window_joins");
     }
     // The same for a bare put a take sent to every group of a session none of whose faces is up:
     // under each group row's place where the places are apart, and under the send lock elsewhere.
@@ -400,8 +424,8 @@ fn main() {
     // face, not the one-lock form's flag, not one thread's one link), a publish marks the face's
     // row while its send holds the place, and a droppable publish that finds the place held tells
     // that send, which its queue profile answers, from a hold of the session's own, which it waits
-    // to be let go of.
-    if !one_lock && !(takes_faces && !face_places) && (threads || takes_faces) {
+    // to be let go of. A build without `push` has no publish to mark a row or to read the mark.
+    if pushes && !one_lock && !(takes_faces && !face_places) && (threads || takes_faces) {
         println!("cargo:rustc-cfg=wz_put_marks");
     }
     // Where a droppable send dropped behind another sender on one of a session's faces may be
@@ -491,14 +515,12 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_sets");
     }
     // The set of a face looked up for a dispatch to lend (`registry::face_set`): what a Push, a
-    // reply, a query, a token, an Interest, a member's row or an interceptor reads of the face it
-    // came over.
+    // reply, a query, an Interest, a member's row or an interceptor reads of the face it came over.
+    // A token's dispatch reads no set through it.
     let face_set_lends = pushes
         || queries
         || queryables
         || [
-            "CARGO_FEATURE_LIVELINESS",
-            "CARGO_FEATURE_LIVELINESS_GET",
             "CARGO_FEATURE_INTEREST_ANSWER",
             "CARGO_FEATURE_KEEPS_CLIENT_INTERESTS",
             "CARGO_FEATURE_INTERCEPTORS",

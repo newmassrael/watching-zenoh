@@ -1674,6 +1674,8 @@ pub(crate) mod hooked {
     use super::{host, member, sleep_on, word_key, Key, Member, Ordering};
     use crate::word::AtomicU32;
 
+    #[cfg(feature = "commit-rows")]
+    pub(crate) use super::host::{commit_pages, map_addresses};
     pub(crate) use super::host::{env_var, map_pages, page_bytes, resident_bytes, unmap_pages};
 
     /// The clock of `me`'s run, while it is under way.

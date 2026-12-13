@@ -1,8 +1,8 @@
 # D4r: the group's receive the link's receive
 
-Status: design, 2026-12-07; no code yet. Owner: the winsplit lane (branch `group-read-1207`).
-Code starts once D4c and D4d land (`d4a-one-send-place.md` 1) and lands before D5
-(`api-one-body-per-job.md` 3.4). Lines below are at `a4a4faa20f`; bytes are the main session's
+Status: built, 2026-12-13, and on main (`191e04dc2f`, `9e1a18174b`, `9d0d7aef2b`, `fc07446f91`):
+a member's datagram and a link's are walked by one body. Design of 2026-12-07, kept below as it was
+written; it asked for D4c and D4d first (`d4a-one-send-place.md` 1). Lines below are at `a4a4faa20f`; bytes are the main session's
 explain of 2026-12-07 at `8e0b3c7fac`, case `pico-api-coop-nostd`, each byte given to its job
 by `deploy/size_ledger.json`'s rows. Both are read again on the tip D4c and D4d land on before
 the first edit.

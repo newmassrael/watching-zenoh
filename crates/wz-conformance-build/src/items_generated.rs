@@ -48,6 +48,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("resource-snapshot", &["core", "pico", "c"]),
     ("pool-monitor", &["core"]),
     ("session-memory", &["core", "pico"]),
+    ("commit-rows", &["core", "pico"]),
     ("panic-report-formatted", &["core", "pico"]),
     ("declarations-synced-event", &["core", "pico"]),
     ("remote-declaration-watch", &["core", "pico"]),
@@ -178,8 +179,10 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("handshake-sieve", &["core", "pico", "c"]),
     ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
+    ("window-joins", &["core", "pico"]),
     ("prepared-group-puts", &["core", "pico"]),
     ("rx-key-plans", &["core", "pico"]),
+    ("push-runs", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
     ("reassembly-router", &["core", "pico", "c"]),
     ("handshake-regions", &["core", "pico"]),
@@ -204,6 +207,11 @@ pub const ARM: &[(&str, &[&str])] = &[
 pub const LIMITS: &[(&str, &str, u64)] = &[
     ("MAX_KEYEXPR_BYTES", "WZ_LIMIT_MAX_KEYEXPR_BYTES", 256),
     ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 11984),
+    (
+        "OPEN_COMMITTED_ROWS",
+        "WZ_LIMIT_OPEN_COMMITTED_ROWS",
+        4294967295,
+    ),
     ("MAX_SUBSCRIPTIONS", "WZ_LIMIT_MAX_SUBSCRIPTIONS", 100),
     ("MATCH_MEMO_SLOTS", "WZ_LIMIT_MATCH_MEMO_SLOTS", 8),
     (
@@ -261,6 +269,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
     ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
+    (
+        "HELD_COMMITTED_SLOTS",
+        "WZ_LIMIT_HELD_COMMITTED_SLOTS",
+        4294967295,
+    ),
     ("HELD_SAMPLES", "WZ_LIMIT_HELD_SAMPLES", 18),
     ("HELD_REPLIES", "WZ_LIMIT_HELD_REPLIES", 18),
     ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 18),
@@ -1099,6 +1112,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["at-open", "at-first-run"],
         "at-open",
     ),
+    (
+        "lease-expiry",
+        "WZ_POLICY_LEASE_EXPIRY",
+        &["after-last-receipt", "once-a-lease"],
+        "after-last-receipt",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1195,6 +1214,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
+    ("WZ_POLICY_LEASE_EXPIRY", "zenoh-pico", "once-a-lease"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

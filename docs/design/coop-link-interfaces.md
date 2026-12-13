@@ -17,12 +17,13 @@ is the design of that answer on the cooperative engine. It is a row of `tokio-en
 | `vsock/` | `Some(["vsock"])`, upstream's pseudo-interface | `None` |
 | `serial/` | the device's name, none for pins (`serial_interface_names`) | `None` |
 
-`None` is the fail-closed reading: a rule narrowed by `interfaces` applies to the link
-(`wz-router-core/src/interceptor/downsampling.rs`,
-`a_rule_narrowed_to_an_interface_is_fail_closed_on_an_unknown_subject`). So on the cooperative
-engine a deny rule narrowed to one NIC denies on every NIC, an allow rule narrowed to one NIC
-allows on every NIC, and a rule meant for a unix socket, a vsock or a serial link is never left
-out. That is a defect of the engine, not a policy: the facts exist on the host and the engine
+On `None` a rule that restricts applies to the link: a downsampling or low-pass rule narrowed by
+`interfaces` (`wz-router-core/src/interceptor/downsampling.rs`,
+`a_rule_narrowed_to_an_interface_is_fail_closed_on_an_unknown_subject`) and a deny rule. An allow
+rule does not (`wz-access-control/src/lib.rs`,
+`a_narrowed_allow_admits_no_face_it_cannot_judge`). So on the cooperative engine a deny rule
+narrowed to one NIC denies on every NIC, an allow rule narrowed to one NIC allows on none, and a
+deny meant for a unix socket, a vsock or a serial link is never left out. That is a defect of the engine, not a policy: the facts exist on the host and the engine
 does not ask for them.
 
 ## 2. Who knows the answer
@@ -92,8 +93,8 @@ would pull a host crate under the engine's links.
    `interfaces: vec![]`), whatever `#iface=` the group was joined on.
 
 What does not change: the rules read the subject as they do now (`LinkTx::with_subject`), a
-rule narrowed by `interfaces` on a link whose stack cannot answer still applies (fail-closed),
-and a build without `alloc` keeps no subject.
+rule narrowed by `interfaces` on a link whose stack cannot answer still applies unless it is an
+allow (fail-closed), and a build without `alloc` keeps no subject.
 
 ## 4. Steps, each a branch and a commit with its tests
 
@@ -152,7 +153,7 @@ The subject:
 - A group is judged by the link it runs over, as on the tokio engine:
   `LinkSubject::group(LinkKind::Udp, group.iface(), resolve)` (i1): kind `udp`, the NIC an
   `#iface=` names as written, the NICs that hold an address it names, and `None`
-  (undetermined, so every rule narrowed by `interfaces` applies) where the locator names none,
+  (undetermined, so every rule narrowed by `interfaces` but an allow applies) where the locator names none,
   since the kernel's route chooses then and nothing here reads it.
 - It has no zid, user or certificate. A member's zid is the one its JOIN states and no
   handshake checks, so a rule naming it would admit or deny by a claim; a rule scoped by a zid,

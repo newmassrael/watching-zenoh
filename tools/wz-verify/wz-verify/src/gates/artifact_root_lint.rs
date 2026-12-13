@@ -64,7 +64,7 @@ const EXEMPT: &[Exemption] = &[
     (
         "scripts/sweep-target.sh",
         None,
-        "reaps the checkout's own crates/target with cargo-sweep, whose stamp lives in the project directory; a developer's maintenance tool, never a lane",
+        "reaps the checkout's own target with cargo-sweep, whose stamp lives in the project directory; a developer's maintenance tool, never a lane",
     ),
     (
         "crates/wz-codegen-build/tests/provenance.rs",
@@ -336,16 +336,13 @@ const BAD: [(&str, &str); 8] = [
         "b.sh",
         "if [[ -x target/zenoh-pico-cli/z_put ]]; then :; fi\n",
     ),
-    (
-        "c.sh",
-        "L=\"${RUNCI_LOG_DIR:-crates/target/run-ci-logs}\"\n",
-    ),
+    ("c.sh", "L=\"${RUNCI_LOG_DIR:-target/run-ci-logs}\"\n"),
     (
         "d.sh",
         "CARGO_TARGET_DIR=\"$repo_root/deploy/mcu-x/target-two\" cargo build\n",
     ),
     ("e.py", "P = ROOT / \"target\" / \"zenohd\"\n"),
-    ("f.py", "C = pathlib.Path(\"crates/target/release/x.so\")\n"),
+    ("f.py", "C = pathlib.Path(\"target/release/x.so\")\n"),
     (
         "g.rs",
         "let p = project_root().join(\"target/zenohd/zenohd\");\n",
@@ -363,7 +360,7 @@ const GOOD: [(&str, &str); 7] = [
         "c.sh",
         "git status --porcelain -- . \":(exclude)target\"\nfind . -not -path \"*/target/*\"\n",
     ),
-    ("d.sh", "L=\"$(wz_artifact_dir crates/target/run-ci-logs)\"\n"),
+    ("d.sh", "L=\"$(wz_artifact_dir target/run-ci-logs)\"\n"),
     (
         "e.py",
         "P = artifact(\"target/zenohd\")\nif \"target\" in rel.parts: pass\nK = \"target/zenohd\"\n",

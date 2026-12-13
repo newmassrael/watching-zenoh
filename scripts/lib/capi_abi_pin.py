@@ -269,7 +269,7 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # uncompiled edit cannot pass. That is a REASON, not an oversight — and it
     # is a premise about the CALLER. On the lane it holds. Run straight from a
     # dev box it evaporates, and the gate then grades whatever `.so` happens to
-    # be lying in `crates/target/release/`: the local run that missed this
+    # be lying in `target/release/`: the local run that missed this
     # symbol read one built before the symbol existed.
     #
     # So the defect was the caller's, not this file's, and the rule it broke is
@@ -632,7 +632,7 @@ EXPECTED_SYMBOLS: dict[str, int] = {
 
 # A product, so it is where the artifact root rule puts it; the header below is
 # source and stays relative to the checkout.
-CDYLIB = artifact("crates/target/release/libwz_capi_dissect.so")
+CDYLIB = artifact("target/release/libwz_capi_dissect.so")
 
 # R2775 (open debt 804) — the header this revision is published in. Until this
 # round it published NO revision: the number existed only in the running

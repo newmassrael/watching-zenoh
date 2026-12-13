@@ -609,11 +609,7 @@ mod tests {
 
     /// The row of `zid` told as the first change.
     fn numbered(zid: u8) -> NumberedRow {
-        NumberedRow {
-            at: 0,
-            row: row(zid),
-            texts: LinkTexts::none(),
-        }
+        NumberedRow::new(0, row(zid), LinkTexts::none())
     }
 
     /// A watcher in a box of its own, told through `tell`.
@@ -739,12 +735,7 @@ mod tests {
         move || {
             plane.take_next(|| {
                 take_stamped(&mut *places.lock().unwrap()).map(|(at, kind, zid)| {
-                    let told = NumberedRow {
-                        at,
-                        row: row(zid),
-                        texts: LinkTexts::none(),
-                    };
-                    (kind, told)
+                    (kind, NumberedRow::new(at, row(zid), LinkTexts::none()))
                 })
             })
         }

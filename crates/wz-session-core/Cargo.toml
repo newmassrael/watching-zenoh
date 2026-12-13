@@ -1282,6 +1282,13 @@ resource-snapshot = []
 # the mark, which a build without it does not store.
 pool-monitor = []
 
+# commit-rows — a block a memory reserved whole commits the rows past each table's guaranteed count
+# (`OPEN_COMMITTED_ROWS`) as the table first adds a slot there (`late_commit`): a slot map of the
+# region policy keeps how far its rows are committed and asks where it adds a slot, a description
+# says which columns are such a map's rows (`bounded::commit_laid_out`), and a pool of chunks may be
+# held to the chunks committed. Off, nothing of it is built and a growth asks nothing.
+commit-rows = []
+
 # declarations-synced-event — the observer holds the sinks that are told, once, that the peer's
 # initial declarations are final. Heap closures, so it needs the heap; the host session raises the
 # event where it dispatches the peer's declarations.
@@ -1922,6 +1929,13 @@ link-loss-count = []
 # as zenoh-pico's link keeps none of them: named by the engines that answer a program's link
 # accessors (the pico ABI's `link-accessors`).
 row-said-at = []
+
+# `told-link-facts`: a change of a session's faces is told with what the link said beyond its row
+# (`face::NumberedRow::said`): the NICs, the name on the peer's certificate, the band and the
+# class its handshake settled, so the snapshot a watcher gathers of the rows says what the
+# snapshot of the standing face says. Off by default, as a watcher of rows reads none of them:
+# named by the engine whose watchers are told snapshots.
+told-link-facts = []
 
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress

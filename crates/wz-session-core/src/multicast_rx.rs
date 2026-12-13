@@ -668,7 +668,7 @@ where
                             // beacon must NOT re-announce: a consumer that builds
                             // per-peer state on arrival would rebuild it every join
                             // interval.
-                            if matches!(admission, JoinOutcome::Admitted) {
+                            if matches!(admission, JoinOutcome::Admitted | JoinOutcome::Returned) {
                                 on_event.event(IterationEvent::MulticastPeerArrived(
                                     MulticastPeerArrived {
                                         peer: MulticastPeerId::from_wire(
@@ -677,6 +677,7 @@ where
                                         // The role the judge admitted it by.
                                         whatami,
                                         locator: src,
+                                        after_gap: matches!(admission, JoinOutcome::Returned),
                                     },
                                 ));
                             }
@@ -2856,7 +2857,8 @@ mod batch_walk_tests {
         /// The member as the table holds it: its role, and whether a quiet 2 s loses it.
         fn stands(mut d: MulticastDispatcher<4>) -> (WhatAmI, bool) {
             let member = d.members().next().expect("the member stands");
-            let lost = d.sweep(2_010) != 0;
+            d.sweep(2);
+            let lost = d.walk_to(2_010, |_| {}, |_| {}) != 0;
             (member.whatami, lost)
         }
         let as_admitted = (WhatAmI::Peer, false);
@@ -3040,6 +3042,7 @@ mod batch_walk_tests {
         polls: usize,
         lost: Vec<MulticastPeerLostReason>,
         arrived: usize,
+        returned: usize,
     }
 
     impl Heard {
@@ -3047,6 +3050,9 @@ mod batch_walk_tests {
             match event {
                 IterationEvent::Poll(_) => self.polls += 1,
                 IterationEvent::MulticastPeerLost(lost) => self.lost.push(lost.reason),
+                IterationEvent::MulticastPeerArrived(arrived) if arrived.after_gap => {
+                    self.returned += 1;
+                }
                 IterationEvent::MulticastPeerArrived(_) => self.arrived += 1,
                 _ => {}
             }
@@ -3155,10 +3161,10 @@ mod batch_walk_tests {
             assert_eq!(
                 feed(&mut d, &local, &peer_join(&[0x22; 4]), 5),
                 Heard {
-                    arrived: 1,
+                    returned: 1,
                     ..Heard::default()
                 },
-                "{mode:?}: its next JOIN admits it again"
+                "{mode:?}: its next JOIN admits it again, told as its return after the gap"
             );
             assert_eq!(
                 feed(&mut d, &local, &frame_at(0, true), 6),
@@ -3588,9 +3594,10 @@ mod batch_walk_tests {
         let mut d = running::<4>();
         #[cfg(feature = "routing-namespace")]
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         #[cfg(not(feature = "routing-namespace"))]
         let _ = namespaced;

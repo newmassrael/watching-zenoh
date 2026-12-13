@@ -81,6 +81,9 @@ engine-coop = [
     "wz-capi-coop/router",
     # A node's links announce the bound its south partition gives each peer, as upstream's do.
     "wz-capi-coop/south-bound",
+    # Each link announces the region the document names the node by (`region_name`), as upstream's
+    # do.
+    "wz-capi-coop/region-name",
     # A listen locator the open does not require is listened on again behind the open, and a peer
     # left with nothing to open starts alone, as zenoh's open does, under the session's policy of
     # the same name, which zenoh's preset turns on.
@@ -109,6 +112,14 @@ engine-coop = [
     # (`transport/unicast/compression/enabled`), as upstream's default build and the tokio engine
     # run it.
     "wz-capi-coop/transport-compression",
+    # The QoS band and class an endpoint states (`?prio=1-7;rel=1`), offered in the handshake of
+    # its link, and the lean transport (`transport/unicast/lowlatency`), as upstream's default
+    # build runs both.
+    "wz-capi-coop/session-extqos",
+    # A transport's or a link's event says of it what the listing says, whose hash its key in the
+    # admin space is (`zenoh/src/api/admin.rs` @ `fn ke_link(link: &Link) -> OwnedKeyExpr {`).
+    "wz-capi-coop/told-link-facts",
+    "wz-capi-coop/transport-lowlatency",
     # One transport to a node, as upstream's transport manager holds one for each zid: a second
     # link to a node the session holds is refused with MAX_LINKS in its handshake, under the
     # session's `link-admission` policy, which the zenoh original turns on
@@ -155,6 +166,9 @@ engine-coop = [
     # Where the session's listeners are reached once bound, a port named 0 by the one the stack
     # chose, as upstream's runtime lists them after binding.
     "wz-capi-coop/host-locators",
+    # A listener's endpoint names its host by name or by address (`tcp/localhost:0`), as
+    # upstream's links resolve both.
+    "wz-capi-coop/listen-host-names",
     # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
     # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
     "wz-capi-coop/timestamping",
@@ -271,6 +285,7 @@ time-base = [
     "engine-coop",
     "dep:wz-node-time",
     "wz-node-time/time-base",
+    "wz-node-time/threads",
     "wz-capi-coop/time-base",
 ]
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:

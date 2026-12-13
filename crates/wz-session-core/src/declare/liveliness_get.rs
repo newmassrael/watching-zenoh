@@ -438,7 +438,9 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// nothing.
     pub fn has_room(&self) -> bool {
         self.pending.len() < self.finalized.free_slots()
-            && self.quota.admits(self.pending.len().saturating_add(1))
+            && self
+                .quota
+                .admits_in::<P>(self.pending.len().saturating_add(1))
     }
 
     /// Drop every pending get and every staged marker without firing anything: what the loss of

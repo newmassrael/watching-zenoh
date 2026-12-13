@@ -39,7 +39,8 @@ use wz_session_core::transport_refusal::Refusal;
 pub const HOST_ADDRESSES: usize = 4;
 
 /// What a place for a resolved address holds until one is written there; never dialled.
-const UNRESOLVED: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
+pub(crate) const UNRESOLVED: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
 
 /// What a dial of one endpoint is planned from, values of no type of the stack's: the endpoint's
 /// text, as the open wrote it in the session's row of endpoints to dial, and whether the network

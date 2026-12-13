@@ -256,6 +256,8 @@ impl Called {
             && same(offer.key, self.key)
     }
 
+    // Out of line: the place of every message, its offer and what is late are told by it.
+    #[inline(never)]
     fn of(message: &Message<'_, '_>) -> Self {
         Self {
             id: message.role(Role::Id).unwrap_or(0),
@@ -268,11 +270,17 @@ impl Called {
 
 /// The transfer `message` is of.
 fn offer_of(message: &Message<'_, '_>) -> Offer {
+    let Called {
+        id,
+        sender,
+        target,
+        key,
+    } = Called::of(message);
     Offer {
-        id: message.role(Role::Id).unwrap_or(0),
-        sender: message.role(Role::Sender),
-        target: message.role(Role::Target),
-        key: message.role(Role::Key),
+        id,
+        sender,
+        target,
+        key,
         total: message.role(Role::Total),
     }
 }
@@ -320,12 +328,16 @@ impl Endpoint<'_, '_> {
         Some((reply.class, reply.node, len))
     }
 
-    /// A reply of `class` about the transfer the place at `at` names.
-    fn reply_of(&self, at: usize, class: Class) -> Reply {
+    /// Say `class` with `result` about the transfer the place at `at` names, and what is asked of
+    /// its sender where that is for `refused`.
+    // Out of line: a place's machine asks for five replies, and each inlined copy carried the
+    // reading of the place's terms and the moves of the reply.
+    #[inline(never)]
+    fn say_of(&mut self, at: usize, class: Class, result: u64, refused: Option<Refusal>) {
         let Some(place) = self.places.held(at) else {
-            return Reply::NONE;
+            return;
         };
-        Reply {
+        let reply = Reply {
             class,
             id: place.terms.offer.id,
             target: place.terms.offer.target.unwrap_or(0),
@@ -333,18 +345,32 @@ impl Endpoint<'_, '_> {
             sender: place.terms.offer.sender.unwrap_or(0),
             receiver: self.options.me,
             node: place.terms.node,
-            room: self.place_bytes as u64,
+            result,
+            room: self.room_said(refused),
             piece_bytes: place.terms.piece_bytes,
             lease_ms: place.terms.lease_ms,
+            retry_ms: self.retry_said(refused),
             moved: place.arrived.bytes() as u64,
             reason: place.reason,
-            ..Reply::NONE
-        }
+        };
+        self.reply(reply);
     }
 
-    /// A reply of `class` to `message`, whose transfer no place names; its result is the caller's.
-    fn reply_to(&self, message: &Message<'_, '_>, from: Option<Node>, class: Class) -> Reply {
-        Reply {
+    /// Say `class` with `result` to `message`, whose transfer no place names, and what is asked of
+    /// its sender where that is for `refused`; `moved` is how many bytes are said to have come.
+    // Out of line: four handlers answer so, and each inlined copy carried the reading of the
+    // transfer's numbers and the moves of the reply.
+    #[inline(never)]
+    fn say_to(
+        &mut self,
+        message: &Message<'_, '_>,
+        from: Option<Node>,
+        class: Class,
+        result: u64,
+        refused: Option<Refusal>,
+        moved: u64,
+    ) {
+        self.reply(Reply {
             class,
             id: message.role(Role::Id).unwrap_or(0),
             target: message.role(Role::Target).unwrap_or(0),
@@ -352,9 +378,26 @@ impl Endpoint<'_, '_> {
             sender: message.role(Role::Sender).unwrap_or(0),
             receiver: self.options.me,
             node: from,
-            room: self.place_bytes as u64,
+            result,
+            room: self.room_said(refused),
+            retry_ms: self.retry_said(refused),
+            moved,
             ..Reply::NONE
+        });
+    }
+
+    /// The bytes of a message there is room for, as a reply says it: those of a place, or what a
+    /// refusal for want of room told.
+    fn room_said(&self, refused: Option<Refusal>) -> u64 {
+        match refused {
+            Some(Refusal::NoRoom { room }) => room,
+            _ => self.place_bytes as u64,
         }
+    }
+
+    /// When a transfer refused may be offered again, as its reply says it; 0 for one not refused.
+    fn retry_said(&self, refused: Option<Refusal>) -> u64 {
+        refused.map_or(0, |_| self.options.retry_min_ms)
     }
 
     /// Whether `message` is to this node and to no other, so that it is the one to answer.
@@ -365,19 +408,23 @@ impl Endpoint<'_, '_> {
 
     /// The place renamed by the pieces of another message that holds `message`'s name.
     fn renamed_place_of(&self, message: &Message<'_, '_>) -> Option<usize> {
-        let called = Called::of(message);
-        let renamed = |slot: &Option<PlaceSlot>| {
-            slot.as_ref()
-                .is_some_and(|place| place.renamed && place.named(&called))
-        };
-        self.places.iter().position(renamed)
+        self.place_called(message, true)
     }
 
     /// The place that names the transfer `message` is of.
     fn place_of(&self, message: &Message<'_, '_>) -> Option<usize> {
+        self.place_called(message, false)
+    }
+
+    /// The place whose terms are those of the transfer `message` is of, `renamed` or not.
+    #[inline(never)]
+    fn place_called(&self, message: &Message<'_, '_>, renamed: bool) -> Option<usize> {
         let called = Called::of(message);
-        let names = |slot: &Option<PlaceSlot>| slot.as_ref().is_some_and(|p| p.names(&called));
-        self.places.iter().position(names)
+        let is = |slot: &Option<PlaceSlot>| {
+            slot.as_ref()
+                .is_some_and(|place| place.renamed == renamed && place.named(&called))
+        };
+        self.places.iter().position(is)
     }
 
     /// Tell the machine of the place at `at` that `event` happened, and do what it asks for.
@@ -434,13 +481,7 @@ impl Endpoint<'_, '_> {
         let accepted = self.plan.result(OfferResult::Accepted).unwrap_or(0);
         if asked.has(Receiving::ANSWER_OFFER) {
             match offer_word_of(state) {
-                Some(OfferWord::Taken) => {
-                    let reply = self.reply_of(at, Class::Answer);
-                    self.reply(Reply {
-                        result: accepted,
-                        ..reply
-                    });
-                }
+                Some(OfferWord::Taken) => self.say_of(at, Class::Answer, accepted, None),
                 Some(OfferWord::Refused) => self.answer_refusal(at),
                 None => {}
             }
@@ -452,8 +493,7 @@ impl Endpoint<'_, '_> {
                 None => None,
             };
             if let Some(result) = result {
-                let reply = self.reply_of(at, Class::EndAnswer);
-                self.reply(Reply { result, ..reply });
+                self.say_of(at, Class::EndAnswer, result, None);
             }
         }
         for (duty, class, result) in [
@@ -461,8 +501,7 @@ impl Endpoint<'_, '_> {
             (Receiving::SEND_ABORT, Class::Abort, 0),
         ] {
             if asked.has(duty) {
-                let reply = self.reply_of(at, class);
-                self.reply(Reply { result, ..reply });
+                self.say_of(at, class, result, None);
             }
         }
     }
@@ -474,23 +513,14 @@ impl Endpoint<'_, '_> {
             return;
         };
         let refusal = place.refusal;
-        let Some(result) = self.plan.result(refusal.result()) else {
-            return;
-        };
-        let reply = self.reply_of(at, Class::Answer);
-        let room = match refusal {
-            Refusal::NoRoom { room } => room,
-            _ => reply.room,
-        };
-        self.reply(Reply {
-            result,
-            room,
-            retry_ms: self.options.retry_min_ms,
-            ..reply
-        });
+        if let Some(result) = self.plan.result(refusal.result()) {
+            self.say_of(at, Class::Answer, result, Some(refusal));
+        }
     }
 
     /// End the transfer of the place at `at` by `event`, for `why` and, to its sender, `reason`.
+    // Out of line: seven handlers end a transfer so.
+    #[inline(never)]
     fn fail(&mut self, at: usize, event: ReceivingEvent, why: Failure, reason: u64, now_ms: u64) {
         let Some(place) = self.places.held_mut(at) else {
             return;
@@ -517,20 +547,9 @@ impl Endpoint<'_, '_> {
         let Err(refusal) = refused else {
             return;
         };
-        let Some(result) = self.plan.result(refusal.result()) else {
-            return;
-        };
-        let reply = self.reply_to(message, from, Class::Answer);
-        let room = match refusal {
-            Refusal::NoRoom { room } => room,
-            _ => reply.room,
-        };
-        self.reply(Reply {
-            result,
-            room,
-            retry_ms: self.options.retry_min_ms,
-            ..reply
-        });
+        if let Some(result) = self.plan.result(refusal.result()) {
+            self.say_to(message, from, Class::Answer, result, Some(refusal), 0);
+        }
     }
 
     /// Whether `message` offers a transfer a place remembered there when it was given to another,
@@ -920,21 +939,15 @@ impl Endpoint<'_, '_> {
                     self.heard(at, now_ms);
                 }
                 if let Some(result) = self.plan.result(OfferResult::NotHeld) {
-                    let reply = self.reply_to(message, from, Class::EndAnswer);
-                    self.reply(Reply { result, ..reply });
+                    self.say_to(message, from, Class::EndAnswer, result, None, 0);
                 }
             }
             // A transfer this side has let go of, or never held: there is nothing more to say of
             // it, so its sender may end it as done.
             None => {
-                let reply = self.reply_to(message, from, Class::EndAnswer);
                 let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
                 let moved = message.role(Role::Moved).unwrap_or(0);
-                self.reply(Reply {
-                    result,
-                    moved,
-                    ..reply
-                });
+                self.say_to(message, from, Class::EndAnswer, result, None, moved);
             }
         }
     }
@@ -961,9 +974,8 @@ impl Endpoint<'_, '_> {
                 self.heard(at, now_ms);
             }
             if self.is_addressed(message) {
-                let reply = self.reply_to(message, from, Class::AbortAnswer);
                 let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
-                self.reply(Reply { result, ..reply });
+                self.say_to(message, from, Class::AbortAnswer, result, None, 0);
             }
             return;
         };

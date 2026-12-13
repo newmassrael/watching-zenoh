@@ -1374,6 +1374,21 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "Report the most memory a session holds, part by part, read off the layout its open reserved by: its state, its tables, its links' buffers and the places of its objects (zext_session_get_memory, zext_session_get_memory_row, wz-own doors)."
 
+# The memory a session's open and the process's first object reserve on a host is committed in two
+# steps: the addresses whole, and the rows of each table past a guaranteed count as the table first
+# adds a row there. wz's own, off in every original: without it the whole of a reservation is
+# committed at once, so a row within its limit never finds the system out of memory. A session whose
+# tables take their memory on use reserves none, and memory a program provides is laid whole.
+[[capability]]
+id = "commit-rows"
+kconfig = "WZ_CAP_COMMIT_ROWS"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+default = "off"
+abis = ["core", "pico"]
+implies = []
+help = "Commit the memory of a session's tables, and of the pools of the objects a program holds, past a guaranteed number of rows each (WZ_LIMIT_OPEN_COMMITTED_ROWS, WZ_LIMIT_HELD_COMMITTED_SLOTS) as the rows are first used, in chunks (wz-own). The addresses are reserved whole either way. A row past the guaranteed ones is refused with an out-of-memory error where the system has no page left for it, and one a peer asks for as at capacity. Off, the whole reservation is committed at once."
+
 # The report a panic of the C library on a host writes before it ends the process, formatted whole
 # with `core::fmt` (its message's arguments written out), for a debug build. The shipped library
 # is held to no panic reachable from what it is given, so a report only locates a defect, which the
@@ -3368,6 +3383,24 @@ implies = ["peer"]
 help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either."
 
 [[capability]]
+id = "window-joins"
+kconfig = "WZ_CAP_WINDOW_JOINS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico writes each put of a
+# batch through its transport's serialization of a message
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). It changes what
+# a put costs, never what reaches the peer, and is off in that preset all the same, its bodies
+# being the library's size. A behaviour of the cooperative engine's sends (wz-capi-coop's feature of
+# the same name, `wz_window_joins`): a library that sends no put under its face's place alone (no
+# peer, or one thread with every face under the session's lock) joins nothing whatever is named,
+# so it implies nothing. The tokio engine's runtime writes each link through a writer of its own.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies."
+
+[[capability]]
 id = "prepared-group-puts"
 kconfig = "WZ_CAP_PREPARED_GROUP_PUTS"
 default = "off"
@@ -3399,6 +3432,24 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A delivery plan in the row of each key a peer declared: a message that names the key by its alias reaches the subscribers the plan names, compiled again only after a subscriber came or went, and matches no subscriber's key (wz-own). Off, as zenoh-pico matches each subscription against the key of every message, the library carries no plan and each message walks the subscribers, which reaches the same subscribers in the same order."
+
+[[capability]]
+id = "push-runs"
+kconfig = "WZ_CAP_PUSH_RUNS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico reads each Push and
+# matches its key against its subscriptions (`vendor/zenoh-pico/src/session/subscription.c` @
+# `static z_result_t _z_subscription_get_infos(`), its receive cache off by default. A choice of
+# the build, which buys time per message at a cost in code and in what each link keeps: no image
+# that holds its size against zenoh-pico's carries it. A behaviour of the cooperative engine
+# (wz-capi-coop's feature of the same name), which hands the same subscriber the same samples in
+# the same order with it or without it. It implies the read task that hands the runs, which a
+# single-threaded build does not start.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multi-thread"]
+help = "The Pushes of one publisher on one link handed as a run: a message that begins with the bytes of one of the last its link handed is handed to the same subscriber with its own payload, its key not read and no subscriber matched, until a subscriber comes or goes or the peer sends anything but a put (wz-own). Off, as zenoh-pico reads each message and matches each subscription against its key, the library keeps none and reads each, which hands the same subscribers the same samples in the same order."
 
 [[capability]]
 id = "concurrent-reads"
@@ -4179,6 +4230,35 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
 
 [[limit]]
+id = "OPEN_COMMITTED_ROWS"
+kconfig = "WZ_LIMIT_OPEN_COMMITTED_ROWS"
+kind = "bound"
+open_count = true
+driven = "local"
+default = 4294967295
+storage = "quota"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+# Only an open that commits a block in two steps reads the count.
+read_by = "commit-rows"
+wire = "none"
+help = '''
+The rows of each table of a session whose memory is committed at its open
+(commit-rows): a declaration or a get that takes one of them never finds the
+system out of memory. The rest of a table, up to its own limit, is committed a
+chunk at a time as rows past these are first used, and one whose chunk the
+system refuses is refused with an out-of-memory error. The default guarantees
+every row. A page a guaranteed row shares with the rows after it is committed
+with it.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: a zenoh session and zenoh-pico take each entity's memory from the heap as it is declared, so neither guarantees a row before it is used."
+
+[[limit]]
 id = "MAX_SUBSCRIPTIONS"
 kconfig = "WZ_LIMIT_MAX_SUBSCRIPTIONS"
 kind = "bound"
@@ -4796,6 +4876,33 @@ allocates each session it opens.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a process opens: zenoh-pico allocates each session on its heap (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`) and reaches it from a weak handle there. The count binds a build on the fixed storage policy, whose table lies in static memory, two words a row under one lock (4 KiB on a 64-bit host); a build on the heap policy takes a row of the heap for an open that finds none vacant and keeps it for the next open, so nothing bounds its sessions but the heap, as zenoh-pico's. Two hundred fifty-six rows hold the sessions a host program opens at once, and the parallel run of a test suite, whose tests open their sessions side by side in one process, stays under them."
+
+[[limit]]
+id = "HELD_COMMITTED_SLOTS"
+kconfig = "WZ_LIMIT_HELD_COMMITTED_SLOTS"
+kind = "parameter"
+range = [0, 4294967295]
+default = 4294967295
+# The first object a program holds reserves the pools, before any config may be stated, so the
+# build alone decides it.
+storage = "build-constant"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The slots of each pool of the objects a program of the pico C ABI holds (its
+samples, queries, replies and payloads among them) whose memory is committed
+as the pools are reserved (commit-rows). The rest of a pool, up to its count,
+is committed a chunk at a time as slots past these are first taken, and an
+object whose chunk the system refuses is refused as one that finds its pool
+full is. The default guarantees every slot; a build without commit-rows
+commits the pools whole whatever it states.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh-pico allocates each object a program holds on its heap as it is made, and guarantees none before."
 
 [[limit]]
 id = "HELD_SAMPLES"
@@ -6076,8 +6183,10 @@ this session at a time, to name them by a short id of its own. Each member
 holds its own, and they are let go of when it leaves. One more is refused
 and counted, and a message that names it is dropped, as one naming an
 undeclared id is. The group's face reserves this many aliases for each of
-its MAX_GROUP_MEMBERS members when the session opens. The default is
-MAX_PEER_KEYEXPR_ALIASES, one peer's.
+its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
+zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
+A session with that policy off reserves MAX_PEER_KEYEXPR_ALIASES, one
+peer's, for the whole group. The default is MAX_PEER_KEYEXPR_ALIASES.
 '''
 
 [limit.upstream]
@@ -10168,6 +10277,43 @@ program declared meanwhile goes out in each link's first replay. A session
 whose read task starts with its open, and one the application drives, open
 their links at the open under either value.
 '''
+
+[[policy]]
+id = "lease-expiry"
+kind = "choice"
+kconfig = "WZ_POLICY_LEASE_EXPIRY"
+choices = ["after-last-receipt", "once-a-lease"]
+default = "after-last-receipt"
+upstream = "Ends a link whose peer has sent nothing for the lease since the last batch it read: a link's reader restarts a tracker on each batch, and the tracker, woken at its last restart plus the lease, finds no restart since and expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @ `bail!(\"{link}: expired after {} milliseconds\", lease_tracker.timeout().as_millis());`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: when a quiet peer's link is ended is what that peer sees of it.
+wire = "visible"
+since = 2
+help = '''
+When a link whose peer has gone quiet, or a group member that has, is let go for
+its lease. `after-last-receipt` is zenoh's: a message received stamps its time,
+the lease counts from the later of the establishment and the last message, and
+ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a
+lease after the judgment before, the establishment standing for the first one
+before (for a group, its first walk of the members), and a judgment keeps a peer
+heard since the one before and lets go of one that was not. A message received
+stamps its time under either value. So a peer is let go after between one and
+two leases of quiet. Either way the lease is the one the two ends adopted, or a
+member's capped by the group's; under `once-a-lease` a group judges its members
+together, the least of their leases apart.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico's lease task wakes once a lease, drops each peer it heard nothing from since its last
+# wake and marks the others unheard (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+# `return !peer->common._received;` and its filter's call, `_zp_unicast_peer_is_expired, NULL);`, made once a lease),
+# and a message read marks its peer heard (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `peer->common._received = true;`). Its group's lease task does the same to each member
+# (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `return !peer->common._received;`).
+zenoh-pico = "once-a-lease"
 
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its

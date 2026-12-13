@@ -191,11 +191,8 @@ where
         loopback: policy.multicast_loopback(),
     };
     let own = SessionDrive::zid(&**engine);
-    let admit = move |hello: &ScoutedHello| {
-        hello
-            .whatami
-            .is_some_and(|whatami| scouting.admits(&own, hello.zid.as_slice(), whatami))
-    };
+    let admit =
+        move |hello: &ScoutedHello| scouting.admits(&own, hello.zid.as_slice(), hello.whatami);
     Connecting::start::<S, K, L, C, Abi>(clock, ask, sockets, admit, open_wait, engine.clone())
         .map(Some)
 }

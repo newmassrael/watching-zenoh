@@ -194,7 +194,9 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
+    "window-joins",
     "prepared-group-puts",
+    "push-runs",
     "concurrent-reads",
     "reassembly-router",
     "engine-rows",
@@ -221,7 +223,7 @@ std = [
 # on zenoh-pico's single-threaded arm. A sender beside the read may not wait under its face's place,
 # so it names itself and has a chain its link found no room for kept for it
 # (`wz-session-core/tx-kept-chain`), which a session whose one thread runs its one link leaves out.
-threads = ["wz-session-core/tx-kept-chain"]
+threads = ["wz-session-core/tx-kept-chain", "wz-node-time?/threads"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
@@ -794,6 +796,10 @@ dial-address-reader = [
     "wz-runtime-coop/dial-address-reader",
     "wz-session-core/carries-dial-address-reader",
 ]
+# `listen-host-names`: an endpoint to listen on may name its host, bound on the first of the
+# addresses the host's resolver answers that takes the port, as zenoh's listener binds one. The
+# runtime's feature of the same name. Without it a listener's endpoint names an address.
+listen-host-names = ["listen", "wz-runtime-coop/listen-host-names"]
 # `handshake-regions`: the region extensions of the unicast establishment, the session core's
 # feature of the same name: the peer's region name and bound read, a malformed one refusing the
 # handshake, and the bound announced for the peer decided. Without it each is an extension the
@@ -928,6 +934,18 @@ handshake-sieve = [
 # Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
 # its form either way. Nothing the receive does for a message changes.
 face-send-places = []
+# `window-joins`: a put sent after its take while the program's batch window is open appended to
+# the frame its face's link holds open, with nothing asked of the link (`build.rs`,
+# `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's
+# own place (`face-send-places`) or the session's send lock (`threads` with the faces past the dial
+# role's). What reaches the peer is the same either way: the window's frame holds the put. A
+# behaviour zenoh-pico does not have: its batch writes every put through its transport's
+# serialization of a message. On in this crate's own build and named by the pico ABI's capability
+# of the same name, which the zenoh-pico preset leaves off: without it each put of the window is
+# sent as any send is, the link asked for its room, and the library links none of the join's bodies.
+# Under the send lock it also asks for a put its plan prepared before the put's way is read, as the
+# form of each face's own place always does (`Session::put_on_links`).
+window-joins = []
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
 # place (`face-send-places`), or the session's send lock where every face shares it (`build.rs`,
@@ -935,6 +953,14 @@ face-send-places = []
 # its faces is up. Without it each put to the groups is decided by a take of the session, and the
 # keep, its facts and the send from them are not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
 prepared-group-puts = []
+# The Pushes of one publisher on one link handed as a run (`build.rs`, `wz_push_runs`;
+# `docs/design/one-message-paths.md`, R1 and R2): a link's read knows a Push that repeats one of
+# the last it handed by the bytes before its payload, and hands it to that one's subscriber with no
+# key read, no row matched and no lock of the session's taken. Without it each Push is read and
+# matched, as zenoh-pico reads each, and the links' reads keep none. Named by the pico ABI's
+# capability of the same name, which the zenoh-pico preset leaves off. Only a build with a read
+# task beside the program's calls hands runs, so it asks for `threads`.
+push-runs = ["threads"]
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
@@ -1013,8 +1039,11 @@ raweth = ["group-host", "wz-runtime-coop/raweth", "wz-runtime-posix/raweth"]
 # the same counter, so the group's face reads each record under the tag of the member that sent it
 # (the session core's lent group walk, `MemberRecords`) and keys its aliases by tag and id; the walk
 # stays where the datagram lies. The face holds `MAX_MEMBER_KEYEXPRS` aliases for each of its
-# `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open. Off, which is pico's
-# default build, whose members declare no keyexpr on a group, the face holds one peer's aliases.
+# `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open, on a group whose session
+# keeps them (`GroupDeclarations::keeps_members_keyexprs`): zenoh's, and pico's whose
+# `multicast-declarations` policy is on. Off, which is pico's default build, whose members declare
+# no keyexpr on a group, and on a group of a session that keeps them not, the face holds one peer's
+# aliases.
 multicast-declarations = ["group", "wz-session-core/carries-multicast-declarations"]
 # The `tls/` link on a host (`tls::HostTls`): the secure channel `wz-tls-mbedtls` runs, made from
 # the PEM material a C ABI resolved, for both roles. The library is built from the pinned
@@ -1113,6 +1142,17 @@ link-accessors = [
     "link-interfaces",
     "peer-cert-names",
     "wz-session-core/row-said-at",
+]
+# A watcher of the faces' snapshots (`Session::watch_faces`) is told of each link what the
+# snapshot of the standing face says of it beyond its row (`wz-session-core`'s
+# `told-link-facts`): its NICs, the name on its peer's certificate, the band and the class its
+# handshake settled, kept in the face's place until its departure is told. Off, a change is told
+# by its row alone, as a watcher of rows reads it, and the place keeps none of them.
+told-link-facts = [
+    "connectivity",
+    "link-interfaces",
+    "peer-cert-names",
+    "wz-session-core/told-link-facts",
 ]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
 # (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
@@ -1432,6 +1472,11 @@ negotiated-axes = ["connectivity"]
 # face by the same partition. Off, a node's links announce none, as zenoh-pico's never do, and the
 # node still places its faces by the partition. The zenoh crate's coop engine turns it on.
 south-bound = ["router", "wz-runtime-coop/south-bound"]
+# The region the session names itself by (zenoh's `region_name`, `CoopConfig::region`), announced
+# in the Init of each unicast link it dials or takes, which a router that filters its south
+# subregions by `region_names` places it by. The open plan reads the key. Off, the config's field
+# holds no value, and a plan that names a region is refused.
+region-name = []
 # The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
 # each link the session dials or takes presents an ephemeral RSA key the open makes for the session
 # and learns its peer's, so a later link to the same peer is known by its key (the runtime's
@@ -1570,6 +1615,13 @@ tables-on-use = []
 # was laid out by, or the counts its tables take their rows under where they take them on use. Read
 # by a C ABI's report alone (`wz-capi-pico/session-memory`), so a build without one keeps neither.
 memory-rows = []
+# A session whose tables are placed at its open commits its block in two steps (`build.rs`,
+# `wz_rows_late`): the state, the arena and the rows of each of the application's tables the open's
+# limits guarantee (`OPEN_COMMITTED_ROWS`) at the open, the rest of each table a chunk at a time where
+# it adds a row (`wz_session_core::late_commit`). It needs a memory that reserves addresses apart from
+# pages (`ArenaMemory::reserve_late`, `HostPages`); every other memory's block is committed whole as
+# it is given, and a session whose tables take their memory on use reserves none of them.
+commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows"]
 # A session's links take their buffers of the heap as zenoh's pipeline shapes a link's, whatever the
 # tables' policy (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`

@@ -7066,6 +7066,71 @@ mod member_keyexprs {
         );
         SessionDrive::close(&*session);
     }
+
+    /// The first member declares as many keyexprs as one peer may, then the second declares one
+    /// and puts by it. A session that keeps its members' keyexprs (`GroupDeclarations::Mapped`)
+    /// holds the second member's too and the put arrives; one of zenoh-pico's default
+    /// (`GroupDeclarations::Entities`) holds one peer's for the whole group, so the put names an
+    /// id it does not hold and is dropped, while the member's put on the key itself, sent after it,
+    /// arrives. Turned red by a face that holds every member's whatever its session tells the
+    /// group, or by one that holds one peer's where the session keeps them.
+    #[test]
+    fn a_groups_face_holds_every_members_keyexprs_only_where_its_session_keeps_them() {
+        use wz_capi_port::group::GroupDeclarations;
+        use wz_session_core::caps;
+        use wz_session_core::push_build::build_push_literal;
+
+        let most = u16::try_from(caps::MAX_PEER_KEYEXPR_ALIASES).expect("the bound fits an id");
+        if caps::MAX_PEER_KEYEXPR_ALIASES > caps::MAX_MEMBER_KEYEXPRS {
+            // One member may not declare as many as one peer's bound: the face is never full.
+            return;
+        }
+        let declare = |id, key: &str| {
+            build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, id, key)
+                .expect("a keyexpr")
+        };
+        for (told, kept) in [
+            (GroupDeclarations::Mapped, true),
+            (GroupDeclarations::Entities, false),
+        ] {
+            let network = Arc::new(Network::default());
+            let mut config = member_config(1, GROUP);
+            for join in &mut config.groups {
+                join.declarations = told;
+            }
+            let session = open_member(&network, 1, config).expect("the member joins");
+            SessionDrive::start_read_task(&*session).expect("the read task starts");
+            let heard = subscribe(&session, "demo/alias/b");
+            let [(filling, _), (second, key)] = MEMBERS;
+            let mut datagram = beacon(filling);
+            for (sn, id) in (0u64..).zip(1..=most) {
+                let one = declare(id, &format!("demo/fill/{id}"));
+                datagram.extend_from_slice(&encode_frame_with_declare(sn, one, true));
+            }
+            hand_in(&network, 1, filling, &datagram);
+            let mut datagram = beacon(second);
+            datagram.extend_from_slice(&encode_frame_with_declare(0, declare(1, key), true));
+            hand_in(&network, 1, second, &datagram);
+            let by_id = build_push_aliased(1, None, b"by the id").expect("a put by the id");
+            hand_in(&network, 1, second, &encode_frame_with_push(1, by_id, true));
+            let by_key = build_push_literal(key, b"by the key").expect("a put by the key");
+            hand_in(
+                &network,
+                1,
+                second,
+                &encode_frame_with_push(2, by_key, true),
+            );
+            eventually("the second member's put on its key itself", || {
+                heard.lock().unwrap().iter().any(|put| put == b"by the key")
+            });
+            assert_eq!(
+                heard.lock().unwrap().iter().any(|put| put == b"by the id"),
+                kept,
+                "{told:?}: the put by the id the second member declared"
+            );
+            SessionDrive::close(&*session);
+        }
+    }
 }
 
 /// A session that joins two groups, each entity limited to a set of slots: the group in row `k`
