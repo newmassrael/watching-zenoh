@@ -8363,7 +8363,7 @@ def selftest() -> int:
     asked = [note for note in tighter if "taken back is" not in note]
     expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet, which keeps what "
            "its row owes",
-           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and "verdict" not in asked[0]
+           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and '"verdict":' not in asked[0]
            and len(tighter) == (1 if owes is None else 2)
            and (owes is None or json.dumps(release_row[ceiling.OWES]) in asked[0]))
     expect("a release DLL row held to WIN, or a like-for-like row held to no WIN, is a finding",

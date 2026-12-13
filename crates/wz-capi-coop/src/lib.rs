@@ -508,9 +508,9 @@ pub use engine::{
     HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead,
     LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
     OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session, SessionCompression,
-    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionSampleJudge,
-    SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StartRefused,
-    StepReport,
+    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion,
+    SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
+    SessionUsrPwd, StartRefused, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

@@ -6436,7 +6436,9 @@ impl TimeBasePair {
 
 /// How far a round of the `lease-expiry-close` family moves the program's time: an hour, past the
 /// lease the measured profile states (`PICO_LEASE_MS`, ten seconds by default), so each session
-/// finds its peer's lease expired once the word wakes it.
+/// judges its peer's lease once the word wakes it. The pico ABI judges once a lease
+/// (`lease-expiry = once-a-lease`): that judgment keeps a peer heard since the last, and the
+/// steps of the closing wait (`CLOSING_STEP_NS`) carry the time on to the next, which ends it.
 #[cfg(all(
     feature = "lease-expiry-close",
     feature = "time-base",

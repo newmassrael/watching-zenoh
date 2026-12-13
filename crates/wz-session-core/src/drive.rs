@@ -954,7 +954,10 @@ struct HeadGates {
 /// received, then the gates of [`refuse_frame`], a refusal reported to `on_event` as the copying
 /// path reports it. The path holds no decoded message, so the engine takes the event of a link
 /// that ends at once, before the report.
+// Hinted into its callers: what each does with the verdict folds into it, which comes to fewer bytes
+// than one body out of line and a call from each.
 #[cfg(feature = "codec-frame")]
+#[inline]
 fn admit_head_in_place<
     R: SessionRuntime,
     T: TimeSource,
@@ -3235,17 +3238,6 @@ impl<R: SessionRuntime, T: TimeSource + 'static> crate::switchboard::EventInject
     }
 }
 
-/// Merge two optional baseline stamps to the most recent one — the R84
-/// `max(established_at, <activity stamp>)` rule both wake computations
-/// apply.
-fn max_stamp(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    match (a, b) {
-        (None, None) => None,
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (Some(x), Some(y)) => Some(x.max(y)),
-    }
-}
-
 /// R311kx — absolute lease-expiry deadline (ms, the shared monotonic
 /// epoch): `max(established_at, last_inbound_at) + 1 +
 /// adopted_lease_ms`, the window counted from the end of the stamp's
@@ -3282,8 +3274,8 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeaseDeadlines {
-    /// The end of the millisecond of the later of the establishment and the last receipt, plus
-    /// the adopted lease.
+    /// When the adopted lease loses the peer, as the session's `lease-expiry` counts it from the
+    /// establishment and the last receipt (`LeaseExpiry::lost_at`).
     expiry: u64,
     /// When the watch of the peer's initial declarations ends, while it runs, in a build that keeps
     /// one (`declaration-sync-watch`).
@@ -3318,21 +3310,30 @@ fn lease_monitored<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkAction
 pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<LeaseDeadlines> {
-    let stamps = actions
+    use crate::session_actions::{word_stamp, LinkState};
+    let (established, heard) = actions
         .link
-        .stamps_while(crate::session_actions::LinkState::lease_armed)?;
+        .stamps_while(LinkState::lease_armed, LinkState::heard_words)?;
     // A stamp is a reading, which names the millisecond that has begun, and the receipt may have
     // come anywhere in it: counted from the stamp itself, the lease would expire up to a
     // millisecond before it has passed. It is counted from the end of that millisecond here, where
     // the deadline is read, and not where the stamp is written: the stamp stays the reading, which
-    // the keep-alive and the declaration watch count from too, and a receipt costs no more.
-    let expiry = max_stamp(stamps.established_at, stamps.last_inbound_at)?
-        .saturating_add(1)
-        .saturating_add(actions.adopted_lease_ms());
+    // the keep-alive and the declaration watch count from too, and a receipt costs no more. The
+    // session's `lease-expiry` reads it here too, so the receive path reads no rule.
+    let heard = word_stamp(heard)?;
+    // The establishment stands for the judgment before the first, as zenoh-pico's lease task
+    // first turns as the session opens: it is spawned with the session's tasks and is ready at
+    // once (`vendor/zenoh-pico/src/net/session.c` @
+    // `tasks[_Z_TRANSPORT_TASK_LEASE] = _zp_unicast_lease_task_fn;`). Without its stamp the word
+    // is the instant before the clock's first, which the judgments then count from.
     Some(LeaseDeadlines {
-        expiry,
+        expiry: actions.params.policy.lease_expiry().lost_at(
+            established,
+            heard,
+            actions.adopted_lease_ms(),
+        ),
         #[cfg(feature = "declaration-sync-watch")]
-        watch: actions.declaration_watch_deadline_after(stamps.established_at),
+        watch: actions.declaration_watch_deadline_after(word_stamp(established)),
     })
 }
 
@@ -3388,9 +3389,9 @@ pub(crate) struct KeepaliveDeadlines {
     /// The companion's: `None` on a link without one.
     #[cfg(feature = "link-wire-reports")]
     companion: Option<u64>,
-    /// The start of the link's tick these deadlines were read in, which the judge that ends it
-    /// finds unchanged: a second judge of the same tick finds it ended.
-    tick: Option<u64>,
+    /// The word of the start of the link's tick these deadlines were read in, which the judge that
+    /// ends it finds unchanged: a second judge of the same tick finds it ended.
+    tick: u64,
 }
 
 #[cfg(feature = "transport-keepalive")]
@@ -3413,15 +3414,13 @@ impl KeepaliveDeadlines {
 pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<KeepaliveDeadlines> {
-    let crate::session_actions::LinkStamps {
-        established_at: established,
-        keepalive_tick_at: tick,
-        ..
-    } = actions
+    use crate::session_actions::{word_stamp, LinkState};
+    let words = actions
         .link
-        .stamps_while(crate::session_actions::LinkState::keepalive_armed)?;
+        .stamps_while(LinkState::keepalive_armed, LinkState::line_words)?;
+    let (_, tick, line) = words;
     let interval = actions.keepalive_interval_ms();
-    let line = max_stamp(established, tick);
+    let line = word_stamp(line);
     // A driver whose hand-over is its write has every frame mark the tick (`emit_on_link`), so
     // the establishment and the tick are all the speech its line has, and no clock is read.
     #[cfg(not(feature = "link-wire-reports"))]
@@ -3443,7 +3442,8 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         } else {
             None
         };
-        let link = max_stamp(line, written).map(|b| b.saturating_add(interval));
+        // No stamp is below every stamp, so each `max` is the later of those there are.
+        let link = line.max(written).map(|b| b.saturating_add(interval));
         // The companion's line is its own last write and nothing the session marks: its frames
         // never mark the link's tick (`emit_on_link`), and the link's never stand in for it.
         let class = crate::reliability::Reliability::BestEffort;
@@ -3452,7 +3452,9 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
                 .as_deref()
                 .and_then(|driver| driver.ms_since_wire_write_for(class))
                 .map(|ago| now.saturating_sub(ago));
-            max_stamp(established, written).map(|b| b.saturating_add(interval))
+            word_stamp(words.0)
+                .max(written)
+                .map(|b| b.saturating_add(interval))
         } else {
             None
         };

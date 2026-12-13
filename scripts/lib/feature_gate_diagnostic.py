@@ -1238,6 +1238,12 @@ DEFERRED: dict[str, dict[str, str]] = {
             "twin, so the feature swaps an implementation rather than removing "
             "a path; there is no resolution error for rustc to annotate"
         ),
+        # `told-link-facts` gates the field `NumberedRow::said` and the METHOD that fills it: a
+        # row told is the same type in every build, so every path stays.
+        "told-link-facts": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "a variant or a field, with no `module::name` path to import"
+        ),
         # `row-said-at` names, in each row of a face's link, where the engine that made it keeps
         # what the link said (`face::SaidAt`). The type and its `NONE` are declared twice, under
         # the feature (a place and a generation) and under `not` (no field), so turning it off

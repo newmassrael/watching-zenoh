@@ -171,6 +171,64 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
     });
 }
 
+/// A watcher is told of a face that comes up, and of the same face as it goes, with what its link
+/// said beyond its row, as the snapshot of the standing face says it: the band and the class the
+/// dialled endpoint stated. CONTROL: the standing face's snapshot says them. Turned red by a
+/// snapshot gathered of the rows alone, or a place that lets go of them before the loss is told.
+#[cfg(all(
+    feature = "told-link-facts",
+    feature = "session-extqos",
+    feature = "push",
+    feature = "listen"
+))]
+#[test]
+fn a_watcher_is_told_what_the_link_of_the_face_said() {
+    use super::transport_mode::{dialler, listener};
+    fn qos() -> CoopConfig {
+        CoopConfig {
+            transport_mode: Some(crate::SessionTransport::Qos),
+            ..super::client_config()
+        }
+    }
+    type Said = (FaceEventKind, Option<(u8, u8)>, Option<bool>);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listening, endpoint) = listener(&sim, qos());
+        let told: Arc<Mutex<Vec<Said>>> = Arc::default();
+        let into = told.clone();
+        listening
+            .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, face: &FaceSnapshot| {
+                    let link = &face.links[0];
+                    into.lock()
+                        .unwrap()
+                        .push((kind, link.priorities, link.reliable));
+                },
+            )))
+            .expect("an open session watches its faces");
+        let client = dialler(
+            &sim,
+            &listening,
+            &format!("{endpoint}?prio=1-7;rel=1"),
+            qos(),
+        );
+        sim.turns_until("the face to be told", || !told.lock().unwrap().is_empty());
+        let said = (Some((1, 7)), Some(true));
+        let standing = listening.face_snapshots();
+        let link = &standing[0].links[0];
+        assert_eq!((link.priorities, link.reliable), said, "CONTROL");
+        wz_capi_port::SessionDrive::close(&*client);
+        sim.turns_until("the loss to be told", || told.lock().unwrap().len() >= 2);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                (FaceEventKind::Up, said.0, said.1),
+                (FaceEventKind::Down, said.0, said.1)
+            ]
+        );
+    });
+}
+
 /// Walking the faces a row at a time allocates nothing: a row and the texts it names are copied
 /// out in place under the session's lock, and handed out whole. Turned red by a walk that
 /// builds the face's snapshot or a list of them, which the control below shows allocates.
