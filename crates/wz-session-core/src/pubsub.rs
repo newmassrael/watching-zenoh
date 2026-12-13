@@ -1193,7 +1193,10 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
         }
         // The quota first, before the key gate numbers an entity or an id is taken: a refused
         // registration changes nothing.
-        if !self.quota.admits(self.subscribers.len().saturating_add(1)) {
+        if !self
+            .quota
+            .admits_in::<P>(self.subscribers.len().saturating_add(1))
+        {
             return Err(RegisterError::TableFull);
         }
         // The row's key, also before an entity or an id is taken: a pattern with no room where
@@ -1306,7 +1309,9 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
     /// many as its limit admits, or its storage has no row left. Asked before anything is taken
     /// for a declaration, so a full table refuses it with nothing spent.
     pub fn is_full(&self) -> bool {
-        !self.quota.admits(self.subscribers.len().saturating_add(1))
+        !self
+            .quota
+            .admits_in::<P>(self.subscribers.len().saturating_add(1))
             || self.subscribers.free_slots() == 0
     }
 
@@ -4616,7 +4621,7 @@ impl<P: Storage> PeerNaming<P> {
                 crate::row_pool::PeerSlot::Aliases,
                 id,
                 row,
-                |count| quota.admits(count),
+                |count| quota.admits_in::<P>(count),
             )
         };
     }
@@ -4873,7 +4878,7 @@ impl<P: Storage> InterestSide<P> {
         // The count is read in a statement of its own: the lent view it is read through would
         // otherwise be held to the end of the one below, across the push.
         let held = self.rows_ref(keys).len();
-        if !self.quota.admits(held.saturating_add(1)) {
+        if !self.quota.admits_in::<P>(held.saturating_add(1)) {
             return Err(Unkept::Full);
         }
         let Some(decl_id) = subs.take_entity_id() else {
@@ -10937,18 +10942,20 @@ mod entity_id_space_tests {
     /// A table holding as many subscriptions as its limit admits is full, and refuses the next;
     /// one taken out makes it not full again. The limit is the one its creator resolved: a table
     /// that was given none holds the build's growable bound, which no count reaches. A build that
-    /// keeps its own count alone has no other for a creator to resolve, and refuses the statement.
+    /// keeps its own count alone refuses the statement and holds a table to that count. Turned red
+    /// by a growable table whose count the build fixes and nothing compares.
     #[test]
     fn a_table_at_its_limit_is_full() {
         use crate::limit_binding::LimitSpec;
-        const MOST: usize = 2;
         let mut limits = crate::limits::SessionLimits::defaults();
-        let stated = limits.select_max_subscriptions(crate::limit_binding::Quota::at_most(MOST));
-        if crate::limits::MaxSubscriptions::DOMAIN.is_singleton() {
+        let stated = limits.select_max_subscriptions(crate::limit_binding::Quota::at_most(2));
+        let most = if crate::limits::MaxSubscriptions::DOMAIN.is_singleton() {
             assert!(stated.is_err(), "a build of one value refuses another");
-            return;
-        }
-        stated.expect("inside the build's domain");
+            caps::MAX_SUBSCRIPTIONS
+        } else {
+            stated.expect("inside the build's domain");
+            caps::MAX_SUBSCRIPTIONS.min(2)
+        };
         let mut table = SubscriberTable::<Tagged>::with_sink_backing();
         table.limit_to(limits.max_subscriptions_held());
         let mut held = 0;
@@ -10957,12 +10964,9 @@ mod entity_id_space_tests {
                 .register_sink(&alloc::format!("topic/{held}"), Locality::Any, Tagged(0))
                 .expect("a table that is not full takes one more");
             held += 1;
-            assert!(held <= caps::MAX_SUBSCRIPTIONS, "the bound is reached");
+            assert!(held <= most, "the bound is reached");
         }
-        assert!(
-            held >= MOST.min(caps::MAX_SUBSCRIPTIONS),
-            "full only at its bound"
-        );
+        assert_eq!(held, most, "full only at its bound");
         assert_eq!(
             table
                 .register_sink("topic/past", Locality::Any, Tagged(0))

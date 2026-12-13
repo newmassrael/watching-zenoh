@@ -87,24 +87,28 @@ fn a_reader_lends_as_many_locators_as_its_views_and_counts_the_rest() {
 }
 
 /// A locator of exactly `MAX_LOCATOR_LEN` bytes is lent and one a byte longer is skipped, never
-/// cut short, and counted. Turned red by a read that lends a locator the runtime limits refuse.
+/// cut short, and counted; where the limit is past what the codec reads of a locator, the longest
+/// it reads is lent and a Hello with a longer one is not taken. Turned red by a read that lends a
+/// locator the runtime limits refuse, or a codec that reads a longer one than the read allows for.
 #[test]
 fn a_locator_longer_than_the_limit_is_skipped_never_cut() {
-    if caps::MAX_LOCATOR_LEN + 1 > 127 {
-        // The test's Hello writes each length in one byte.
-        return;
-    }
-    let exact = "e".repeat(caps::MAX_LOCATOR_LEN);
-    let long = "l".repeat(caps::MAX_LOCATOR_LEN + 1);
-    let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
+    let most = caps::MAX_LOCATOR_LEN.min(WIRE_LOCATOR_MAX);
+    let exact = "e".repeat(most);
+    let long = "l".repeat(most + 1);
+    let both = hello_wire(0, &[0x11], &[&long, &exact]);
+    let mut bytes = alloc::vec![0; MARKS_BYTES + both.len()];
     let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
-    assert!(take(&mut table, &hello_wire(0, &[0x11], &[&long, &exact])));
+    let read = most < WIRE_LOCATOR_MAX;
+    assert_eq!(take(&mut table, &both), read, "the codec reads the longer");
+    if !read {
+        assert!(take(&mut table, &hello_wire(0, &[0x11], &[&exact])));
+    }
     let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
     let summary = table
         .first()
         .and_then(|hello| hello.read(&mut views))
         .expect("it reads");
-    assert_eq!((summary.kept, summary.skipped), (1, 1));
+    assert_eq!((summary.kept, summary.skipped), (1, usize::from(read)));
     assert_eq!(views[0], exact);
 }
 

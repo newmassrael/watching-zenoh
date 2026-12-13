@@ -2769,7 +2769,10 @@ impl<C, P: Storage, I: EntityIdSource> QueryableRegistry<C, P, I> {
             return Err(RegisterError::KeyexprTooLong);
         }
         // The quota before an id is taken: a refused registration changes nothing.
-        if !self.quota.admits(self.queryables.len().saturating_add(1)) {
+        if !self
+            .quota
+            .admits_in::<P>(self.queryables.len().saturating_add(1))
+        {
             return Err(RegisterError::TableFull);
         }
         // The row's key before an id is taken too: a pattern with no room where the registry keeps
