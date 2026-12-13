@@ -8803,6 +8803,50 @@
       "carry_forward_bullets": [
         "the two reading tests were not shown red"
       ]
+    },
+    "Round 5738": {
+      "decision_summary": "Root the cargo workspace at the repository root, so one manifest names every crate.",
+      "changes_bullets": [
+        "fix(size): Rewrite a base's manifest where its revision keeps it.",
+        "build: Name the root workspace in four tools main brought.",
+        "test(interop): Read a header arm's product under the root target.",
+        "build(ci): Build the stand-in check under the root target.",
+        "build(wz-verify): Register the scripts the root move changed.",
+        "fix(build): Copy a gitlink as the checkout holds it.",
+        "test(build): Assert a library is the same bytes built in two places.",
+        "docs(workspace): Name the root Cargo.toml, Cargo.lock and target/.",
+        "build(ci): Cache and keep products under the root target.",
+        "fix(wz-verify): Read wz's workspace at the repository root.",
+        "docs(workspace): Name the root manifest where comments cite it.",
+        "fix(crates): Name products under the root workspace's target."
+      ],
+      "verification_bullets": [
+        "the moved tree equals the tip verified before; the merge is made again with only its conflicts; the size script reads a base from either layout"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tools that name crates/Cargo.toml outside this repository must follow"
+      ]
+    },
+    "Round 5739": {
+      "decision_summary": "Build the reduced library forms again: the core's reader stands where every caller can reach it.",
+      "changes_bullets": [
+        "test(capi-coop): Compile a ping's helpers only where its tests are.",
+        "fix(capi-coop): Make a face's lent set only where a dispatch lends it.",
+        "fix(capi-coop): Mark a put's hold only where a build has puts.",
+        "fix(capi-coop): Make a step's hold a hold in a build without push."
+      ],
+      "verification_bullets": [
+        "cargo check of facade-coop and nine forms, clippy in two forms, 7 named tests, 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size not measured: the code of a build with push is unchanged"
+      ]
     }
   },
   "inventory_entries": {
