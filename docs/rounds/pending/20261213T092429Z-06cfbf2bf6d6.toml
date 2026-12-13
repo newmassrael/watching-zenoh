@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a whole JOIN or OAM past on an open link as the upstreams do, and ask which handshake step a message answers once.
+'''
+changes = '''
+- docs(wz-capi-coop): Say how long a link with no wait is waited on.
+- refactor(wz-session-core): Judge the awaited message once.
+- refactor(wz-session-core): Ask a control read's chain once.
+- fix(wz-session-core): Read past a JOIN or OAM on an open link.
+- test(wz-session-core): Read past a JOIN or OAM on an open link.
+'''
+verification = '''
+- named sets of the session core in two forms, the refused-control tests, 93 tests of the tokio engine's set, clippy in eight forms, fourteen static gates; size-verdict -320/-448/-464, RAM 0
+'''
+carry = '''
+- a build without codec-join still closes on a JOIN, which it has no reader of
+'''
