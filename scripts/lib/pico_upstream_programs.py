@@ -149,17 +149,23 @@ no row declares whose control fails its play is judged on pairs too, that play t
 control, since one failure does not tell a host that cannot carry it from a rare one: the control
 failing at a carrying host's rate leaves the library to the same rate test, PASS or FAIL; at the
 rate of a host that does not carry it, the scenario is NOT-MEASURED, with the counts a row would be
-read from. A declared scenario whose control does not build is read from that build, which every
-pair would make again: NOT-CARRIED where the host's compiler is declared to refuse the program
-(`HOST_CANNOT_COMPILE`), else NOT-MEASURED with the reason, and played in neither case. A scenario
-judged on pairs plays, in its turn, the fewest pairs any outcomes can decide it in
-(`deciding_pairs`), and a declared one is started only where the deadline leaves it those pairs, so
-none is left undecided after fewer for want of time; its further pairs play after every other
-scenario, each scenario an even share of the time the deadline leaves, up to `SEQUENTIAL_PAIRS`.
-Pairs that stop undecided (at the cap or at the deadline) are NOT-MEASURED, never a pass, with the
-counts and what stopped them. `--no-control` skips the control, for a narrowed run by hand and for a
-push, which then does not play a declared scenario (NOT-CARRIED) rather than read the host's failure
-as the library's.
+read from. One that zenoh-pico passes on some machines of a host and not on others is declared by its
+cause in zenoh-pico's text and by no host (`MACHINE_CANNOT_CARRY`), and judged the same way: it passes
+on one pair where the control and the library both pass, and FAILs on one where the library alone fails,
+no further pair played to excuse it; only a control that fails its play is followed by pairs, and one
+that fails at the rate of a machine that cannot carry it is NOT-CARRIED, the library still FAILing where
+it fails more often. Nothing read before a play says which machine is which, so what the machine gives is
+said beside the verdict (`machine_gives`). A declared scenario whose control does not build is read
+from that build, which every pair would make again: NOT-CARRIED where the host's compiler is
+declared to refuse the program (`HOST_CANNOT_COMPILE`), else NOT-MEASURED with the reason, and
+played in neither case. A scenario judged on pairs plays, in its turn, the fewest pairs any outcomes
+can decide it in (`deciding_pairs`), and a declared one is started only where the deadline leaves it
+those pairs, so none is left undecided after fewer for want of time; its further pairs play after
+every other scenario, each scenario an even share of the time the deadline leaves, up to
+`SEQUENTIAL_PAIRS`. Pairs that stop undecided (at the cap or at the deadline) are NOT-MEASURED,
+never a pass, with the counts and what stopped them. `--no-control` skips the control, for a
+narrowed run by hand and for a push, which then does not play a declared scenario (NOT-CARRIED)
+rather than read the host's failure as the library's.
 
 TIMING (`--measure N --measure-bound S`, with `--only`) is a diagnosis, not a verdict: each scenario
 named is played N times held to S seconds in the place of its own bound (no shorter), the control's
@@ -1698,6 +1704,9 @@ PERF_END_SITES = {
     "spin": ("tests/z_perf_rx.c", 110, "while (!test_end) {"),
     "socket": ("src/link/transport/udp/udp_multicast_posix.c", 169,
                "sock->_fd = socket(rep._iptcp->ai_family, rep._iptcp->ai_socktype, rep._iptcp->ai_protocol);"),
+    "windows_socket": ("src/link/transport/udp/udp_multicast_windows.c", 195,
+                       "sock->_sock._fd = socket(rep._ep._iptcp->ai_family, rep._ep._iptcp->ai_socktype, "
+                       "rep._ep._iptcp->ai_protocol);"),
 }
 
 
@@ -1707,22 +1716,45 @@ def _perf_end_site(name: str) -> str:
 
 
 def _perf_end() -> str:
-    flood, end, close, ends_on, spin, sock = (_perf_end_site(n) for n in
-                                              ("flood", "end", "close", "ends_on", "spin", "socket"))
+    flood, end, close, ends_on, spin, sock, windows = (_perf_end_site(n) for n in PERF_END_SITES)
     return (f"zenoh-pico's sender puts each length as fast as its loop turns ({flood}), nothing on the loopback "
             f"pacing it, and its one end packet the moment the last length's loop ends ({end}), droppable as "
             f"every put of the pair is, then closes its session ({close}); the receiver ends on that packet "
             f"alone ({ends_on}), its main thread spinning a core until it comes ({spin}), and reads the group "
-            f"on a socket that keeps the host's default receive buffer ({sock}, no SO_RCVBUF after it), where "
-            "Linux drops a datagram that finds the buffer full. A receiver still behind the last length's "
-            "flood loses the end packet and never ends: with zenoh-pico on both sides in the peer arm, each in "
-            "a namespace sandbox, the receiver ended 1 of 4 control plays of a Linux run of 2026-12-12, every "
-            "one counting each length from 65536 down to 8 and the other three hearing no end packet")
+            f"of UDP multicast on a socket that keeps the host's default receive buffer ({sock} and {windows}, no "
+            "SO_RCVBUF after either), where a datagram that finds the buffer full is dropped. A receiver still "
+            "behind the last length's flood loses the end packet and never ends. Whether it is behind is how the "
+            "machine ran the three threads the pair keeps busy at that moment, and no value read before a play "
+            "says it: with zenoh-pico on both sides the receiver ended 1 of 4 control plays of one Linux run of "
+            "2026-12-12 on one machine, the other three counting each length from 65536 down to 8 and hearing no "
+            "end packet, and 8 of 8 on the hosted runners of Nightly runs 48848967821 and 49079052221")
+
+
+# The scenarios zenoh-pico itself passes on some machines of a host and not on others, each with the cause in
+# zenoh-pico's own text: no row of `HOST_CANNOT_CARRY`, which speaks for every machine of its host and is to
+# be dropped where the control passes. Such a scenario is judged as one nothing is declared of: a control that
+# passes leaves the verdict to the library's one play, and one that fails its play to pairs; what the row
+# changes is that a machine the pairs read as one that cannot carry it is the cause's, not an unknown.
+MACHINE_CANNOT_CARRY = {
+    "tests/z_perf_tx": _perf_end(),
+    "tests/z_perf_rx": _perf_end(),
+}
+RMEM_DEFAULT = pathlib.Path("/proc/sys/net/core/rmem_default")
+
+
+def machine_gives() -> str:
+    """What this machine gives a scenario of `MACHINE_CANNOT_CARRY` as it starts, said beside its verdict so
+    the runs that carried it and those that did not can be compared: the receive buffer a socket has when its
+    program asks for none, the CPUs of this run, and how many threads wanted one over the last minute."""
+    try:
+        room = RMEM_DEFAULT.read_text(encoding="ascii").strip()
+    except OSError:
+        room = "unread"
+    load = f", {os.getloadavg()[0]:.1f} runnable on average over the last minute" if hasattr(os, "getloadavg") else ""
+    return f"a socket's default receive buffer is {room} bytes, {wz_jobs.cpus()} CPU(s){load}"
 
 
 HOST_CANNOT_CARRY = {
-    ("linux", "tests/z_perf_tx"): _perf_end(),
-    ("linux", "tests/z_perf_rx"): _perf_end(),
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
     ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
@@ -4715,8 +4747,9 @@ class Prebuilt:
 @dataclass
 class Paired:
     """The samples of a scenario judged on pairs, on a run with the control: one its host is declared
-    not to carry (`uncarried` the declaration's reason), or one no row declares whose control failed
-    its play (`uncarried` empty). The control and the library are played in alternate pairs
+    not to carry (`uncarried` the declaration's reason), or one no row of the host declares whose control
+    failed its play (`uncarried` empty; `cause` why some machines cannot carry it, of
+    `MACHINE_CANNOT_CARRY`, empty where none is known). The control and the library are played in alternate pairs
     (`Runner.pairs`), read by three tests: whether the control's failure rate is a carrying host's or
     not (`host`), whether the library fails more often than the control (`rates`), and, for a
     scenario no row declares, whether the library's own failure rate is a carrying host's (`library`).
@@ -4738,6 +4771,7 @@ class Paired:
     shown_control: str = ""
     unmeasured: str = ""
     stopped: str = ""
+    cause: str = ""
 
     @property
     def declared(self) -> bool:
@@ -4810,11 +4844,12 @@ def turn_bound(host_name: str, sc: Scenario | ScriptCase, sandboxed: bool, contr
     """How many times a run plays a scenario at most in its turn, and the longest each can take: with the
     control, the pairs that can decide it (`deciding_pairs`), which a scenario no row declares plays
     once its control failed; without it, or where the host has no control for it, the library's one play,
-    and none of a scenario the host is declared not to carry."""
+    and none of a scenario the host, or some machine of it, is declared not to carry."""
     declared = (host_name, sc.id) in HOST_CANNOT_CARRY
     if control and not (host_name == "windows" and needs_tls(sc)):
         return deciding_pairs(declared), plays_bound(sc, sandboxed, True)
-    return (0 if declared and not control else 1), plays_bound(sc, sandboxed, False)
+    unplayed = not control and (declared or sc.id in MACHINE_CANNOT_CARRY)
+    return (0 if unplayed else 1), plays_bound(sc, sandboxed, False)
 
 
 def seconds_of(bound: tuple[int, float]) -> int:
@@ -4996,6 +5031,11 @@ class Runner:
             self.line(sc, subject, f"NOT-CARRIED: this host cannot carry it, as the control reads every night "
                                    f"({uncarried}); not played without the control")
             return "NOT-CARRIED"
+        cause = MACHINE_CANNOT_CARRY.get(sc.id, "")
+        if cause and not self.control:
+            self.line(sc, subject, "NOT-CARRIED: some machines cannot carry it, and only the control says whether "
+                                   f"this one does ({cause}); not played without the control")
+            return "NOT-CARRIED"
         uncontrolled = self.uncontrolled(sc)
         need, left = self.reserve_s(sc, bool(uncontrolled)), self.left_s()
         if left is not None and left < need:
@@ -5012,11 +5052,13 @@ class Runner:
                 return self.unbuilt_verdict(sc, uncarried, *unbuilt)
             return self.opening(Paired(sc, uncarried), opened)
         elif self.control:
+            if cause:
+                say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {machine_gives()}")
             why, control_measured, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
             if why and control_measured:
                 # One failed play of the control does not say the host cannot carry it: the scenario is
                 # judged on pairs, its control's play the first pair's.
-                paired = Paired(sc, "")
+                paired = Paired(sc, "", cause=cause)
                 self.pair(paired, (why, shown))
                 return self.opening(paired, opened)
             self.line(sc, reference, "PASS" if not why else f"FAIL: {why}")
@@ -5170,14 +5212,18 @@ class Runner:
 
     @staticmethod
     def undeclared_verdict(paired: Paired) -> tuple[str, str]:
-        """The verdict of a scenario no row declares whose control failed its play, the library not
-        failing it more often: with the control failing at a carrying host's rate, the library PASSes
+        """The verdict of a scenario no row of the host declares whose control failed its play, the library
+        not failing it more often: with the control failing at a carrying host's rate, the library PASSes
         failing at that rate too and FAILs at the rate of a host that does not carry it; with the control
-        failing at the rate of a host that does not carry it, NOT-MEASURED, since no row declares it,
-        with the counts a row would be read from; else NOT-MEASURED, not decided."""
+        failing at the rate of a host that does not carry it, NOT-CARRIED where some machines are declared
+        not to (`Paired.cause`), else NOT-MEASURED, since nothing declares it, with the counts a row would
+        be read from; else NOT-MEASURED, not decided."""
         H0, H1 = sequential_rates.H0, sequential_rates.H1
         host, library, rates = paired.host.verdict(), paired.library.verdict(), paired.rates.verdict()
-        undeclared = "HOST_CANNOT_CARRY does not declare it"
+        undeclared = (f"MACHINE_CANNOT_CARRY declares it of some machines ({paired.cause})" if paired.cause
+                      else "HOST_CANNOT_CARRY does not declare it")
+        more = ("the library fails it no more often" if rates == H0
+                else "whether the library fails it more often is not decided")
         if host == H0 and library == H0:
             return "PASS", (f"zenoh-pico in its place failed it, at {HOST_CARRIES:.0%} or less on this host, and the "
                             f"library fails it at that rate too ({paired.counts()})")
@@ -5185,12 +5231,14 @@ class Runner:
             return "FAIL", (f"the library fails it at {HOST_CANNOT:.0%} or more where zenoh-pico in its place fails "
                             f"it at {HOST_CARRIES:.0%} or less on this host ({paired.counts()}); the last: "
                             f"{paired.last_library}")
+        if host == H1 and paired.cause:
+            return "NOT-CARRIED", (f"zenoh-pico in the library's place fails it at {HOST_CANNOT:.0%} or more on this "
+                                   f"machine ({paired.undecided()}; the last: {paired.last_control}), one of those "
+                                   f"that cannot carry it ({paired.cause}); {more}")
         if host == H1:
             return "NOT-MEASURED", (f"the control did not pass: zenoh-pico in the library's place fails it at "
                                     f"{HOST_CANNOT:.0%} or more on this host ({paired.undecided()}; the last: "
-                                    f"{paired.last_control}), so the host cannot carry it, and {undeclared}; "
-                                    + ("the library fails it no more often" if rates == H0
-                                       else "whether the library fails it more often is not decided"))
+                                    f"{paired.last_control}), so the host cannot carry it, and {undeclared}; {more}")
         return "NOT-MEASURED", (f"the control did not pass, and whether this host carries it is not decided "
                                 f"({paired.undecided()}; the control's last: {paired.last_control}); {undeclared}")
 
@@ -5865,8 +5913,9 @@ def say_tally(host, subject: Library, scenarios: list[Scenario | ScriptCase], ta
 
 def run_passed(tally: dict[str, int], scenarios: int) -> bool:
     """Whether a run passed: every scenario passed on the library or is one the host is declared not to
-    carry (`HOST_CANNOT_CARRY`), and at least one passed; a failure, a scenario not measured for any
-    other reason, and a run in which nothing passed (none played, or every one not carried) are not."""
+    carry (`HOST_CANNOT_CARRY`, `MACHINE_CANNOT_CARRY`), and at least one passed; a failure, a scenario
+    not measured for any other reason, and a run in which nothing passed (none played, or every one not
+    carried) are not."""
     return tally["PASS"] > 0 and tally["PASS"] + tally["NOT-CARRIED"] == scenarios
 
 
@@ -7124,6 +7173,45 @@ def selftest() -> int:
                nightly_tally["NOT-MEASURED"] == 1 and nightly.played == undeclared_pairs(10)
                and nightly.spent <= 10.5 * carried_s and "the pairs stopped after 10" in nightly.lines[-1]
                and "does not declare it" in nightly.lines[-1], (len(nightly.played), nightly.lines[-1:]))
+        # Red if a scenario only some machines carry plays more than one pair where both pass, is widened by
+        # pairs where the library alone fails, or excuses the library by how often the control fails.
+        perf_tx = by_id["tests/z_perf_tx"]
+        for host in HOSTS:
+            carries = Played(True, {"control": "", "subject": ""})
+            library_lost = Played(True, {"control": "", "subject": "the peer did not end"})
+            carries.host = library_lost.host = types.SimpleNamespace(name=host, width="w")
+            expect(f"a scenario some machines cannot carry passes on one pair where the control and the library both "
+                   f"pass on {host}", carries.scenario(perf_tx, []) == "PASS"
+                   and carries.played == ["control", "subject"], carries.played)
+            expect(f"a scenario some machines cannot carry fails on one pair where the control passes and the library "
+                   f"does not on {host}", library_lost.scenario(perf_tx, []) == "FAIL"
+                   and library_lost.played == ["control", "subject"], library_lost.played)
+        machine_lost = Played(True, {"control": "the peer did not end", "subject": ""})
+        expect("a scenario some machines cannot carry is not carried where the control fails the three pairs that "
+               "say so, naming the cause",
+               machine_lost.scenario(perf_tx) == "NOT-CARRIED" and machine_lost.played == undeclared_pairs(3)
+               and _perf_end() in machine_lost.lines[-1] and "no more often" in machine_lost.lines[-1],
+               (machine_lost.played, machine_lost.lines))
+        both_lost = Played(True, {"control": "the peer did not end", "subject": "the peer did not end"})
+        expect("a scenario some machines cannot carry that both fail every time is not carried, the library's rate "
+               "said undecided", both_lost.scenario(perf_tx) == "NOT-CARRIED"
+               and both_lost.played == undeclared_pairs(SEQUENTIAL_PAIRS) and "not decided" in both_lost.lines[-1],
+               (len(both_lost.played), both_lost.lines))
+        worse_there = Played(True, {"control": ["the peer did not end", ""], "subject": "the peer did not end"})
+        expect("a machine that cannot carry a scenario does not excuse a library that fails it more often",
+               worse_there.scenario(perf_tx) == "FAIL" and worse_there.played == undeclared_pairs(16)
+               and "more often" in worse_there.lines[-1], (len(worse_there.played), worse_there.lines))
+        once_lost = Played(True, {"control": ["the peer did not end"] + [""] * 99, "subject": ""})
+        expect("one failure of the control among passes leaves such a scenario to the rate of a host that carries it",
+               once_lost.scenario(perf_tx) == "PASS" and once_lost.played == undeclared_pairs(28),
+               (len(once_lost.played), once_lost.lines[-1:]))
+        unasked = Played(False, {"subject": "the peer did not end"})
+        expect("a run without the control does not play a scenario some machines cannot carry, and says why",
+               unasked.scenario(perf_tx) == "NOT-CARRIED" and unasked.played == []
+               and _perf_end() in unasked.lines[-1], (unasked.played, unasked.lines))
+        expect("the turn of a scenario some machines cannot carry is none without the control, and with it the pairs "
+               "that can decide it", all(turn_bound(host, perf_tx, False, False)[0] == 0
+                                         and turn_bound(host, perf_tx, False, True)[0] == 3 for host in HOSTS))
         unplayed = Played(True, {"control": "the router did not come up", "subject": ""}, unmeasured=("control",))
         expect("a control's play that measured nothing is no sample: the undeclared scenario is not measured, "
                "with no pairs", unplayed.scenario(carried) == "NOT-MEASURED" and unplayed.played == ["control"]
@@ -7501,13 +7589,17 @@ def selftest() -> int:
                                   and PROGRAMS[{"subject": sc.subject, "peer": sc.peer}[sc.fed_by].program].name
                                   == "z_perf_tx" and sc.subject.args == PERF_PEER
                                   and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf), perf)
-    # Red if the perf pair is declared on a host other than Linux, or for a reason other than the end
-    # packet its own text puts droppable and waits on.
-    perf_rows = {key: why for key, why in HOST_CANNOT_CARRY.items() if key[1].startswith("tests/z_perf_")}
-    expect("the perf pair is declared not carried on Linux alone, for the end packet its own text waits on",
-           perf_rows == {("linux", "tests/z_perf_tx"): _perf_end(), ("linux", "tests/z_perf_rx"): _perf_end()}
-           and all(_perf_end_site(name) in why for name in PERF_END_SITES for why in perf_rows.values()),
-           sorted(perf_rows))
+    # Red if the perf pair is declared by a host, whose every machine the row would then speak for, or for a
+    # reason other than the end packet its own text puts droppable and waits on.
+    expect("the perf pair, and it alone, is declared by its cause and by no host: the end packet its own text "
+           "waits on",
+           MACHINE_CANNOT_CARRY == {"tests/z_perf_tx": _perf_end(), "tests/z_perf_rx": _perf_end()}
+           and all(_perf_end_site(name) in _perf_end() for name in PERF_END_SITES)
+           and not any(sc_id in MACHINE_CANNOT_CARRY for _, sc_id in HOST_CANNOT_CARRY), sorted(MACHINE_CANNOT_CARRY))
+    expect("what a machine gives the perf pair is said with numbers where the host keeps them",
+           re.fullmatch(r"a socket's default receive buffer is (\d+|unread) bytes?, [1-9]\d* CPU\(s\)"
+                        r"(, \d+\.\d runnable on average over the last minute)?", machine_gives()) is not None
+           and (not sys.platform.startswith("linux") or "unread" not in machine_gives()), machine_gives())
     if (PICO / "CMakeLists.txt").is_file():
         shifted = {name: (path, line, text) for name, (path, line, text) in PERF_END_SITES.items()
                    if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
@@ -8280,7 +8372,8 @@ def selftest() -> int:
         expect("a list narrowed to a host library, asked for seconds, gives each id, the most its turn can take "
                "and what it took in the run the record holds",
                [row[0] for row in rows] == want_ids
-               and all(len(row) == 3 and (int(row[1]) > 0) == (("linux", row[0]) not in HOST_CANNOT_CARRY)
+               and all(len(row) == 3 and (int(row[1]) > 0) == (("linux", row[0]) not in HOST_CANNOT_CARRY
+                                                                and row[0] not in MACHINE_CANNOT_CARRY)
                        and row[2] == str(measured_seconds(seconds_record(), "linux", True, row[0]).get(Linux.width, ""))
                        for row in rows) and any(row[2] for row in rows), rows)
         expect("a list narrowed to a host library prints its ids alone on standard output, one a line, as its "
