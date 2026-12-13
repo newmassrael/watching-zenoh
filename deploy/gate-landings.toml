@@ -29,6 +29,7 @@
 "guarded-test.sh" = "4988"
 "host-tier.sh" = "4984"
 "jobs.py" = "5013"
+"kconfig_fragment.py" = "5566"
 "lane-forms.sh" = "5464"
 "lane_verdicts.py" = "5004"
 "leg_filter_gate.py" = "5143"
