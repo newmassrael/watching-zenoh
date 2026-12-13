@@ -9490,6 +9490,37 @@
       "carry_forward_bullets": [
         "the capability is at 75 KB of text against a target of 49 KB; the rest is in the register"
       ]
+    },
+    "Round 5778": {
+      "decision_summary": "Hold the foreign witnesses by name instead of by a count.",
+      "changes_bullets": [
+        "fix(gates): Hold the foreign witnesses of Layer A4 by name."
+      ],
+      "verification_bullets": [
+        "the two new witnesses named against the declared count; crossimpl_links selftest; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane A4 is run on main after the landing; a witness added and lost before the list is written is not seen yet"
+      ]
+    },
+    "Round 5779": {
+      "decision_summary": "Take several fragments beside a profile file, and run the upstream programs on a library built from one.",
+      "changes_bullets": [
+        "feat(tools): Run zenoh-pico's programs on a profile file's library.",
+        "feat(tools): Merge a profile file's own fragments after it."
+      ],
+      "verification_bullets": [
+        "package selftest with eight new cases; upstream programs selftest 398; a fragment test red before; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the programs were not run on a library built from a profile file"
+      ]
     }
   },
   "inventory_entries": {
