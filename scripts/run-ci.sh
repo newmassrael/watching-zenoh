@@ -19261,6 +19261,17 @@ layer_c2_cargo_clippy() {
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
         _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
+    # The session core in three forms far narrower than the workspace's default set, which turns the
+    # key expression wildcards and the link sets on for every member: the slot profile's group with
+    # no heap, a QoS handshake alone, and a group whose one declaration plane is the token's. An item
+    # left without a use, or a use left without its item, where those defaults are off stands in none
+    # of the sets above, and the lanes that build such forms (C1bb, C1ax, C1g) run after the push.
+    _runci_leg clippy-session-core-slot-group -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-slot,session-multicast,codec-join,codec-frame,codec-close,reassembly,transport-fragmentation --quiet -- -D warnings
+    _runci_leg clippy-session-core-extqos -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-extqos,codec-init-body,codec-push,codec-close --quiet -- -D warnings
+    _runci_leg clippy-session-core-token-group -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --quiet -- -D warnings
     _runci_leg zephyr-images-clippy -- _c2_zephyr_images
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
