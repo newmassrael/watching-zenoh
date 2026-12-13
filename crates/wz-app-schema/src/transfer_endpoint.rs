@@ -62,6 +62,8 @@
 //! sent and after it is received. A sample the caller's own node put is not to be handed back to
 //! it: a protocol whose two sides speak on one key does not always say which of them spoke.
 
+#[cfg(feature = "alloc")]
+mod parts;
 mod receiving;
 mod runs;
 mod sending;
@@ -102,6 +104,8 @@ use crate::transfer_options::{fit, Fit};
 
 pub use crate::transfer_options::{NewRefused, Options};
 
+#[cfg(feature = "alloc")]
+pub use parts::Parts;
 pub use receiving::{Failure, PlaceSlot};
 pub use sending::{MessageSlot, ReceiverSlot};
 
@@ -455,6 +459,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// `plan`, `options` and `storage`, judged fit for an endpoint: what [`Self::new_in`] makes
     /// one of, or why none is made. Nothing is written until it is made.
+    #[inline(never)]
     pub fn fit(
         plan: TransferPlan<'s>,
         options: Options,
@@ -472,6 +477,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// The endpoint `admitted` describes, written in `place` field by field, so it is never a
     /// value whole on the way there: an owner that keeps it in memory of its own makes it there
     /// without it passing through its frame.
+    #[inline(never)]
     pub fn new_in<'p>(
         place: &'p mut MaybeUninit<Self>,
         admitted: Admitted<'s, 'w>,
@@ -632,6 +638,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// No link reaches `node` any more, at `now_ms`: every transfer with it is over at once, as if
     /// it had given each up, and nothing more is awaited of it. `false` when none was with it.
+    #[inline(never)]
     pub fn node_gone(&mut self, node: Node, now_ms: u64) -> bool {
         self.tell_time(now_ms);
         let sent = self.receivers_gone(node);
@@ -640,6 +647,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Let what waited for `now_ms` happen.
+    #[inline(never)]
     pub fn poll(&mut self, now_ms: u64) {
         self.tell_time(now_ms);
         for at in 0..self.receivers.len() {
@@ -653,6 +661,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// When [`Self::poll`] next has something to do: at once where a message waits for a quiet
     /// time that begins when the endpoint is told the time.
+    #[inline(never)]
     pub fn next_due_ms(&self) -> Option<u64> {
         let receivers = (0..self.receivers.len()).filter_map(|at| self.receiver_wakes(at));
         let places = self.places.iter().flatten().filter_map(PlaceSlot::due_ms);

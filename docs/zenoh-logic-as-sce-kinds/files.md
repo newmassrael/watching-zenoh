@@ -124,6 +124,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/proto_wire.rs` | S11 | |
 | `crates/wz-app-schema/src/segment_profile.rs` | S10 | |
 | `crates/wz-app-schema/src/transfer_endpoint.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/parts.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/receiving.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/runs.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/sending.rs` | S11 | |

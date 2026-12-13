@@ -2802,3 +2802,30 @@ fn a_place_past_the_table_reads_as_an_empty_one() {
     assert_eq!(table, [Some(7), None, Some(10)]);
     assert_eq!(table.held_mut(usize::MAX), None);
 }
+
+/// The parts read from a text are the protocol it describes and as many slots as asked for, which
+/// an endpoint moves a message through; a text that is no protocol is refused as its reader refuses
+/// it. Turned red by a count given to another table, or a plan of another protocol.
+#[test]
+fn an_endpoint_is_made_of_parts_read_from_a_text() {
+    let mut parts = Parts::read(ASKED, 1, 2, 3).expect("a protocol");
+    let mut room = [0u8; 3 * 8];
+    let (plan, storage) = parts.lend(&mut room);
+    let held = (
+        storage.messages.len(),
+        storage.receivers.len(),
+        storage.places.len(),
+        storage.room.len(),
+    );
+    assert_eq!(held, (1, 2, 3, 24));
+    let mut endpoint = Endpoint::new(plan, options(7), storage).expect("an endpoint");
+    let sent = endpoint.send(b"whole", 1, None, &receivers(&[8, 9]));
+    assert_eq!(sent, Ok(0));
+    let more = endpoint.send(b"whole", 2, None, &receivers(&[8]));
+    assert_eq!(more, Err(SendRefused::NoRoom), "one message at once");
+    parts.release();
+
+    let refused = |text| Parts::read(text, 1, 1, 1).err();
+    assert_eq!(refused("{}"), TransferProtocol::parse("{}").err());
+    assert!(refused("{}").is_some());
+}

@@ -653,6 +653,7 @@ impl Endpoint<'_, '_> {
     /// The program's word on the transfer offered that holds `place`: it is taken, or refused for
     /// its cause and the place is free again. `false` when no transfer there awaits the program's
     /// word: none is offered there, the program has said, or its time is over.
+    #[inline(never)]
     pub fn admit(&mut self, place: usize, admission: Admission, now_ms: u64) -> bool {
         let Some(Some(slot)) = self.places.get_mut(place) else {
             return false;
@@ -1111,6 +1112,7 @@ impl Endpoint<'_, '_> {
 
     /// Give back the message received whole in `place`. `false` when there is none, or the program
     /// has still to judge it.
+    #[inline(never)]
     pub fn give_back(&mut self, place: usize, now_ms: u64) -> bool {
         let state = self
             .places
@@ -1136,6 +1138,7 @@ impl Endpoint<'_, '_> {
     /// The program's word, at `now_ms`, on the message received whole in `place` that it judges:
     /// kept, its sender is told it is there when it asked; rejected, it is given up as a failure
     /// and its sender told the reason.
+    #[inline(never)]
     pub fn judge(&mut self, place: usize, verdict: Verdict, now_ms: u64) -> Result<(), Unjudged> {
         let Some(Some(slot)) = self.places.get(place) else {
             return Err(Unjudged::NotJudging);
@@ -1160,6 +1163,7 @@ impl Endpoint<'_, '_> {
 
     /// Give up the message being received in the transfer `id` of `sender`, telling it `reason`.
     /// `false` when none is.
+    #[inline(never)]
     pub fn cancel_received(
         &mut self,
         id: u64,

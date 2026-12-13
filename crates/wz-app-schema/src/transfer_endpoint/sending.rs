@@ -123,6 +123,7 @@ impl<'w> Endpoint<'_, 'w> {
     /// Send `whole`, the message its protocol knows by `target` and, where its messages state one,
     /// the instance of it `key` names, to the receivers `to`, and answer the number its events name
     /// it by. The endpoint reads `whole` until [`Event::Over`].
+    #[inline(never)]
     pub fn send(
         &mut self,
         whole: &'w [u8],
@@ -213,6 +214,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Give up the message `handle`, telling its receivers `reason`. `false` when none is called
     /// that or it is over.
+    #[inline(never)]
     pub fn cancel(&mut self, handle: u32, reason: u64) -> bool {
         let called = |slot: &Option<MessageSlot<'_>>| {
             let is = |m: &MessageSlot<'_>| m.handle == handle;
