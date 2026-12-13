@@ -507,6 +507,31 @@ struct JoinedGroup {
     /// Whether the group is a shared-memory one for the node (`GroupJoin::is_shm`): the node
     /// sends a buffer to it as a descriptor and maps the descriptors its members send.
     reads_shm: bool,
+    /// The link the group runs over, which the node's rules judge a governed group by.
+    #[cfg(feature = "access-acl-multicast")]
+    link: wz_session_core::link::LinkSubject,
+}
+
+/// The link of a group joined with `opts`, as the rules read it: the NIC its `#iface=` names,
+/// the one its socket is bound with.
+#[cfg(feature = "access-acl-multicast")]
+fn joined_group_link(
+    opts: &wz_runtime_tokio::McastGroupOptions,
+) -> wz_session_core::link::LinkSubject {
+    wz_runtime_tokio::link_interfaces::multicast_link_subject(opts.as_socket_config().iface)
+}
+
+/// Hand `forwarder` the group the node joined, a face it forwards into, and the link the group
+/// runs over (`link`), which it judges a governed group by.
+fn hand_group(
+    forwarder: &RouterForwarder,
+    outbound: wz_runtime_tokio::multicast_glue::MulticastTxProducer,
+    reads_shm: bool,
+    #[cfg(feature = "access-acl-multicast")] link: wz_session_core::link::LinkSubject,
+) {
+    #[cfg(feature = "access-acl-multicast")]
+    forwarder.set_mcast_group_link(link);
+    forwarder.attach_mcast_group(outbound, reads_shm);
 }
 
 /// Join the group `join` names, as a router joins its group locator: either family, with the
@@ -550,6 +575,8 @@ async fn join_group(
         .find('#')
         .map_or("", |at| &join.endpoint[at..]);
     let locator = format!("udp/{}{tail}", std::net::SocketAddr::new(group, port));
+    #[cfg(feature = "access-acl-multicast")]
+    let link = joined_group_link(&opts);
     let face = wz_runtime_tokio::multicast_glue::spawn_router_mcast_group(
         group,
         port,
@@ -582,6 +609,8 @@ async fn join_group(
         locator,
         face,
         reads_shm: join.is_shm,
+        #[cfg(feature = "access-acl-multicast")]
+        link,
     })
 }
 
@@ -1078,9 +1107,19 @@ async fn run_router(
     // into the group goes out through the forwarder, which holds the group's producer.
     let (mcast_ingress, mcast_members, mcast_group_subs, group_stop) = match group {
         Some(JoinedGroup {
-            face, reads_shm, ..
+            face,
+            reads_shm,
+            #[cfg(feature = "access-acl-multicast")]
+            link,
+            ..
         }) => {
-            forwarder.attach_mcast_group(face.outbound, reads_shm);
+            hand_group(
+                &forwarder,
+                face.outbound,
+                reads_shm,
+                #[cfg(feature = "access-acl-multicast")]
+                link,
+            );
             (
                 Some(face.ingress),
                 Some(face.members),
@@ -1150,5 +1189,108 @@ async fn run_router(
     // its lease ran out.
     if let Some(group_stop) = group_stop {
         let _ = group_stop.stop().await;
+    }
+}
+
+#[cfg(all(test, feature = "access-acl-multicast"))]
+mod tests {
+    use super::*;
+    use wz_runtime_tokio::interceptor::{
+        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, InterceptorConfig,
+        InterceptorSink as _, Permission, SubjectSelector,
+    };
+    use wz_runtime_tokio::multicast_glue::MulticastTxTap;
+    use wz_session_core::limits::SessionLimits;
+
+    /// A group's parameters whose sends never wait long enough to fail a test.
+    fn patient_group() -> wz_session_core::multicast_params::MulticastParams {
+        use wz_session_core::session_init_params::TxQueueConf;
+        const AN_HOUR_US: u64 = 3_600_000_000;
+        let policy = SessionPolicy::defaults();
+        wz_session_core::multicast_params::MulticastParams {
+            whatami: WhatAmI::Router,
+            zid: [0x21; 16].into(),
+            lease_ms: 10_000,
+            join_interval_ms: 100,
+            seq_num_res: 0x02,
+            req_id_res: 0x02,
+            batch_size: 2_048,
+            is_qos: false,
+            compression: false,
+            tx_queue: TxQueueConf {
+                wait_before_drop_us: AN_HOUR_US,
+                wait_before_close_us: AN_HOUR_US,
+                ..TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD)
+            },
+            link_rx: Default::default(),
+            join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
+            max_sessions: None,
+            policy,
+            limits: SessionLimits::BUILD,
+        }
+    }
+
+    /// Whether a node that governs its group, joined on `lan7`, sends the group its own put on
+    /// `demo/x` under a rule of the egress flow that denies `demo/**` on the NIC `iface` alone.
+    fn sends_its_group_under_a_rule_on(iface: &str) -> bool {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
+            .expect("a build carrying access-acl-multicast admits it on");
+        let forwarder = RouterForwarder::for_node(
+            WhatAmI::Router,
+            Zid::from_slice(&[0x01; 16]),
+            wz_runtime_tokio::node_clock::TimestampingEnabled::default(),
+            &policy,
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        )
+        .share();
+        forwarder.set_interceptors(InterceptorConfig::default().with_acl(AclPolicy::new(
+            AclConfig {
+                default_permission: Permission::Allow,
+                rules: vec![AclRule {
+                    subject: SubjectSelector::Any,
+                    key_exprs: vec!["demo/**".to_owned()],
+                    messages: vec![AclMessage::Put],
+                    flow: AclFlow::Egress,
+                    permission: Permission::Deny,
+                    link_protocols: Vec::new(),
+                    interfaces: vec![iface.to_owned()],
+                    usernames: Vec::new(),
+                    cert_common_names: Vec::new(),
+                }],
+            },
+        )));
+        let Some(GroupLinkSpec::Udp { opts, .. }) =
+            ResolvedGroup::link_of("udp/239.7.7.1:7451#iface=lan7", &policy)
+        else {
+            panic!("a udp multicast endpoint names a UDP group");
+        };
+        let (producer, mut tap) = MulticastTxTap::attach(&patient_group());
+        hand_group(&forwarder, producer, false, joined_group_link(&opts));
+        forwarder
+            .publish_with(
+                "demo/x",
+                b"x",
+                &wz_session_core::publish_options::PublishOptions::put(),
+            )
+            .expect("the node publishes");
+        tap.try_next().is_some()
+    }
+
+    /// A node that governs its group judges what it sends the group by the NIC the group is joined
+    /// on: a rule narrowed to that NIC denies, and one narrowed to another NIC leaves the group
+    /// alone. Turned red by a node that hands its forwarder no link of its group (`hand_group`),
+    /// which then holds every narrowed rule as one that may judge the group.
+    #[test]
+    fn a_node_judges_its_governed_group_by_the_nic_the_group_is_on() {
+        assert!(
+            sends_its_group_under_a_rule_on("eth9"),
+            "a rule of another NIC leaves the group alone"
+        );
+        assert!(
+            !sends_its_group_under_a_rule_on("lan7"),
+            "a rule of the group's NIC denies"
+        );
     }
 }
