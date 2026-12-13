@@ -13,8 +13,7 @@
 //! pointers into the calls the engine makes is the one both C ABIs share
 //! (`wz_capi_coop::program_port`), and the links over it are the cooperative engine's
 //! (`wz_capi_coop::app_link`). This file is this ABI's names, result codes and ownership around
-//! them. The tokio engine carries none of it: a build of `app-transport` on it is refused by name
-//! (`src/lib.rs`).
+//! them.
 //!
 //! # Who owns the transport
 //!

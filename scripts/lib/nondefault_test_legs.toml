@@ -313,14 +313,6 @@
 "wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa os-host" = ""
 "wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa peer" = ""
 
-# The router on the tokio engine with nothing but `router-node`, the form the router pair's
-# engine arm U is built in: a router document that states nothing of the clock opens, which it
-# does only while the node carries the clock a router stamps with by default.
-"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe" = "wz-capi-c|hook|files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients|"
-"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe -default" = ""
-"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe engine-tokio" = ""
-"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe router-node" = ""
-
 # The router on the cooperative engine (`router-node` on `os-host`): the session itself routes
 # between the clients that dial it.
 "wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202" = "wz-capi-c|hook|files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients|"
@@ -4541,6 +4533,15 @@
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 session-step" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 time-base" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 unstable-api" = ""
+
+# What a peer sees of the library's defaults, over the program's transport on the program's time:
+# no default leg builds the four doors its world steps by.
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054" = "wz-capi-pico|hook|files::pico_defaults_on_the_wire::|"
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 app-transport" = ""
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 config-drive" = ""
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 object-pool" = ""
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 session-step" = ""
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 time-base" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d" = "wz-capi-pico|hook|files::placed_channel_doors::|"
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d app-transport" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d config-drive" = ""

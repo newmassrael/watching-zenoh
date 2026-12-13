@@ -1442,6 +1442,20 @@ What reaches the peer is the same with it and without, for less time each. The c
 policy: there is no difference in what a session sends or answers for one to choose.
 '''
 
+[[revision]]
+revision = 90
+major = 1
+records = ["pico-defaults-1215"]
+summary = '''
+`config.h` states `Z_FEATURE_RX_CACHE` 0 in every arm, as zenoh-pico's own default build does,
+where it stated 1. The sessions of this library keep no receive cache of the keys they matched, so
+the 1 named a cache the library never held; no delivery shows whether one is kept. No symbol,
+signature, layout or behaviour changes: a program reads another number where it reads the macro.
+A break, approved by the owner's delegate, 2026-12-14: The header's value was false: it stated a receive cache no session of the library keeps. The owner
+ruled on 2026-12-14 that the core's defaults are zenoh-pico's, whose default of this switch is 0;
+the delegate applied that ruling to this macro, which was not put to the owner by itself.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

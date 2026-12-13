@@ -4,11 +4,6 @@
 # deploy/wz-config.toml, crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml,
 # scripts/lib/pico_header_arms.toml and the zenoh-pico submodule's CMake and config.h.in.
 
-# The capabilities the c ABI carries on its cooperative engine alone (`coop_only_abis` in
-# deploy/wz-config.toml), which C1ch builds on `os-host`.
-"forms capi-c-coop" = "the c ABI's capabilities on its cooperative engine alone"
-"forms capi-c-coop coop-only" = "app-transport,config-drive,reassembly-router,session-step"
-
 # wz's pico C library of each header arm of zenoh-pico: the features the config.h
 # zenoh-pico's CMake renders from the arm's options (scripts/lib/pico_header_arms.toml)
 # states, as `wz-capi-pico-lib` forwards them. The lane that builds one holds the

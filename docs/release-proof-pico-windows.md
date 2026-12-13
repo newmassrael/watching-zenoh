@@ -299,7 +299,7 @@ zenoh-pico's source in `absent_reason`, and every reference built for Windows ha
 | `Z_FEATURE_QUERY` | on | yes | `wz-capi-pico/query` | L01, L03, L10 | proven | — |
 | `Z_FEATURE_QUERYABLE` | on | yes | `wz-capi-pico/queryable` | L01, L03, L10 | proven | — |
 | `Z_FEATURE_RAWETH_TRANSPORT` | off | no | `wz-capi-pico/raweth-transport` | — | n/a | zenoh-pico refuses it on Windows: `vendor/zenoh-pico/src/system/windows/network.c` @ `#error "Raw ethernet transport not supported yet on Windows port of Zenoh-Pico"` |
-| `Z_FEATURE_RX_CACHE` | off | yes | always | — | n/a | a receive-path memo with no behaviour of its own; what it buys is read in the performance cells (C02) |
+| `Z_FEATURE_RX_CACHE` | off | yes | n/a | — | n/a | a receive cache of matched keys, which no delivery shows; the library keeps none, as zenoh-pico's default build |
 | `Z_FEATURE_SCOUTING` | on | yes | `wz-capi-pico/scout` | L01, L03, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
 | `Z_FEATURE_SESSION_CHECK` | on | yes | always | L06, L10, L18, L25, L27 | proven | — |
 | `Z_FEATURE_SUBSCRIPTION` | on | yes | always | L01, L03, L10 | proven | — |

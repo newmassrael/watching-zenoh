@@ -12,6 +12,9 @@ use core::num::NonZeroU64;
 
 use crate::layout_table::{Cell, Layout};
 
+/// The most layouts, and the most channels, one protocol has.
+pub const MAX_CHANNELS: usize = 8;
+
 /// What a message of a transfer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
@@ -433,11 +436,16 @@ pub struct ClassPlan<'t> {
     pub roles: &'t Roles,
 }
 
+const _: () = assert!(Class::ALL.len() <= u8::BITS as usize);
+
 /// A transfer protocol as a node runs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransferPlan<'t> {
     /// The classes it has, by [`Class`].
     pub classes: [Option<ClassPlan<'t>>; Class::ALL.len()],
+    /// The classes each channel carries, a bit for each [`Class`]: a message is told among the
+    /// ones of its channel, so reading it costs those and not every class there is.
+    pub carried: [u8; MAX_CHANNELS],
     /// How many bytes every piece but the last has, when a piece says its index.
     pub piece_size: Option<PieceSize>,
     /// Where each piece stands, and what a piece out of its turn does.
@@ -494,6 +502,22 @@ impl<'t> TransferPlan<'t> {
     #[inline]
     pub fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {
         self.classes.get(class as usize)?.as_ref()
+    }
+
+    /// The rows of the classes the channel at `channel` carries, none where there is no such
+    /// channel.
+    #[inline]
+    pub fn carried_by(
+        &self,
+        channel: usize,
+    ) -> impl Iterator<Item = (Class, &ClassPlan<'t>)> + Clone {
+        let mut left = self.carried.get(channel).copied().unwrap_or(0);
+        core::iter::from_fn(move || {
+            let at = left.trailing_zeros() as usize;
+            let next = (*Class::ALL.get(at)?, self.classes.get(at)?.as_ref()?);
+            left &= left.wrapping_sub(1);
+            Some(next)
+        })
     }
 
     /// Whether every message of the protocol states `role`, so that two transfers that differ in

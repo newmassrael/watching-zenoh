@@ -202,6 +202,24 @@ impl HandshakeDeadlineTracker {
         }
     }
 
+    /// [`Self::poll`] for the link `actions` holds, whose `Closing` waits for the peer to read the
+    /// Close it was sent: a link closed with none (`establishment-failure = fin`) has nothing to
+    /// wait for and its `Closing` is due at `now_ms`, as zenoh-pico closes the socket of a failed
+    /// handshake at once.
+    // Gated as the bundle it reads is.
+    #[cfg(feature = "storage-profile")]
+    pub fn poll_link<R: crate::link::SessionRuntime, T: wz_runtime_core::TimeSource>(
+        &mut self,
+        state: SessionFsmUnicastState,
+        now_ms: u64,
+        actions: &crate::session_actions::SessionLinkActions<R, T>,
+    ) -> Option<(u64, SessionFsmUnicastEvent)> {
+        let (deadline_ms, event) = self.poll(state, now_ms)?;
+        let unheld =
+            state == SessionFsmUnicastState::Closing && actions.ends_establishment_silently();
+        Some((if unheld { now_ms } else { deadline_ms }, event))
+    }
+
     /// Return the in-flight handshake deadline for `state` as an absolute
     /// monotonic-ms instant plus the event to raise when it elapses, or
     /// `None` if `state` carries no host handshake deadline (Init / the
