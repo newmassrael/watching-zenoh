@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Count, for each capability of the engine, the lock forms a leg tests it in.
+'''
+changes = '''
+- feat(gates): Count each engine capability in each lock form.
+- fix(legs): Read only the statements of dependencies a form turns on.
+'''
+verification = '''
+- leg_forms and lock_form_gate selftests; the gate over this repository; 16 static gates
+'''
+carry = '''
+- 108 empty places are written as rows by name; the legs to fill them have an owner
+'''
