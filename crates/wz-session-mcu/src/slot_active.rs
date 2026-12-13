@@ -47,7 +47,7 @@ use crate::slot_schedule::{Outcome, RETRY_MS};
 use crate::slot_schedule::Schedule;
 
 #[cfg(feature = "query-get")]
-use crate::app_layer::{GetError, GetRequest};
+use crate::app_layer::GetError;
 #[cfg(feature = "query-get")]
 use crate::slot_querier::{Query, QueryState, ReplyLatest};
 #[cfg(feature = "query-get")]
@@ -153,15 +153,7 @@ impl<
         let (next_ask, pending) = {
             let (inner, state) = (&mut self.inner, self.state);
             let next = self.asks.poll(now_ms, &self.queries, |at, query| {
-                let request = GetRequest {
-                    keyexpr: query.key,
-                    parameters: &[],
-                    consolidation: None,
-                    target: None,
-                    timeout_ms: query.timeout_ms,
-                    qos: wz_session_core::sample::QosLevel::DEFAULT,
-                };
-                match inner.get(&request, ReplyLatest::new(state, at)) {
+                match inner.get(&query.request(), ReplyLatest::new(state, at)) {
                     Ok(_) => {
                         state.record_asked(at);
                         Outcome::Sent
