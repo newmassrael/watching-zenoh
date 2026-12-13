@@ -61,7 +61,7 @@ before submission: nothing of them has to wait for the integrator.
   7. where the item changes what the generator of out/** reads (`[actions.regen-codegen]`): that the
      generator takes it. The integrator runs it on the candidate, so a document it refuses returns
      the item, minutes after it was submitted. The evidence is a kept result of the action for the
-     item's inputs (`bx-fleet action lookup --dry-run`, which runs nothing), or the generated files
+     item's inputs, on this machine or at the fleet's site (`kept_result`), or the generated files
      in the item itself, none of them stale (`out_source_hash_gate.py`). With neither the item is
      refused, with the one command that gives the first. A lookup that cannot be made refuses nothing.
 
@@ -106,6 +106,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -138,6 +139,7 @@ from merge_keeps_parents_gate import (  # noqa: E402
     checkout_land_merges,
     end_group,
     remerge,
+    run_within,
 )
 from wz_config import read_decl_toml  # noqa: E402
 
@@ -171,6 +173,10 @@ REGEN = "regen-codegen"
 OUT_STALE = "scripts/lib/out_source_hash_gate.py"
 #: What `bx-fleet action lookup` ends with where it looked and nothing is kept.
 NOTHING_KEPT = 10
+#: The variable bx binds a call to one toolchain of the fleet by, and the line `bx --explain-toolchain`
+#: says the one it binds a call to that names none.
+TOOLCHAIN_VAR = "BX_TOOLCHAIN"
+CHOSEN = re.compile(r"^chosen (?:.* )?fingerprint=([0-9a-f]{16})(?: |$)", re.MULTILINE)
 #: Where the round descriptors an item carries are (`scripts/lib/round_descriptor.py`).
 ROUNDS_PENDING = "docs/rounds/pending/"
 #: The identity and dates of the trial commits that stack the queue's items: no host's identity,
@@ -411,8 +417,8 @@ class Report:
                        "landed as it is it returns every item after this one; a key a later release of bx "
                        "reads lands once the integrator runs that release")
         if self.ungenerated:
-            out.append(f"  NOT GENERATED: it changes {_some(self.ungenerated)}, which {REGEN} reads, and no kept "
-                       "result says the generator takes it")
+            out.append(f"  NOT GENERATED: it changes {_some(self.ungenerated)}, which {REGEN} reads, and no "
+                       "result kept on this machine or at the fleet's site says the generator takes it")
             out.append(f"  to land it: bx --action {REGEN}, once; where it passes, git restore -- out (the "
                        "integrator writes it) or commit it, and land again")
         out += [f"  {note}" for note in self.notes]
@@ -859,11 +865,40 @@ def declaration_refusal(text: str, reader: str | None) -> tuple[str, str]:
     return "\n".join(said[start:][:GATE_LINES_SHOWN]) or "bx-fleet decl validate refused it and said nothing", ""
 
 
-def ungenerated(root: Path, base: str, head: str, fleet: str | None,
+def kept_result(root: Path, fleet: str, bx: str, within: float) -> tuple[bool, str]:
+    """Whether a result of the generator is kept for the inputs of the checkout at `root`, on this
+    machine or at the fleet's site, and why that was not found out, or nothing.
+
+    The lookup is the one `bx --action` makes before it runs an action, bound as bx binds it: an
+    action's key names the fleet's toolchain, so a lookup that names none finds no result any run
+    kept, and an item whose generator passed was refused each time (2026-12-13). `bx --action
+    --dry-run` is not asked itself, since where nothing is kept it runs the generator on a machine of
+    the fleet, as a job that outlives the caller that gives it up. Each question is given `within` seconds."""
+    env = clean_env()
+    try:
+        if not env.get(TOOLCHAIN_VAR):
+            said = run_within([bx, "--explain-toolchain"], within, str(root), env)
+            chosen = CHOSEN.search(said.stdout.decode("utf-8", "replace"))
+            if chosen is None:
+                last = (said.stderr or said.stdout).decode("utf-8", "replace").strip().splitlines()[-1:]
+                return False, f"bx --explain-toolchain chose none: {last[0] if last else 'no word'}"
+            env[TOOLCHAIN_VAR] = chosen.group(1)
+        # No recheck: a hit drawn to be run again says nothing of the item.
+        done = run_within([fleet, "action", "lookup", REGEN, "--dry-run", "--bx", bx, "--products-site"], within,
+                          str(root), {**env, "BX_ACTION_RECHECK": "0"})
+    except (TookTooLong, OSError) as err:
+        return False, str(err)
+    if done.returncode in (0, NOTHING_KEPT):
+        return done.returncode == 0, ""
+    last = (done.stderr or done.stdout).decode("utf-8", "replace").strip().splitlines()[-1:]
+    return False, f"bx-fleet action lookup ended {done.returncode}: {last[0] if last else 'no word'}"
+
+
+def ungenerated(root: Path, base: str, head: str, fleet: str | None, bx: str | None,
                 within: float = GATE_SECS) -> tuple[list[str], str]:
     """The paths `head` changes since it left `base` that the generator of out/** reads, where nothing
-    shows that the generator takes them, and a note where that was not asked, or `fleet` (bx-fleet)
-    did not answer it in `within` seconds; each empty where there is none."""
+    shows that the generator takes them, and a note where `fleet` (bx-fleet) and `bx` could not be
+    asked it (`kept_result`, in `within` seconds a question); each empty where there is none."""
     if not _text(root, "ls-tree", "--name-only", head, "--", BX_TOML).strip():
         return [], ""
     text = _text(root, "cat-file", "blob", f"{head}:{BX_TOML}")
@@ -886,26 +921,14 @@ def ungenerated(root: Path, base: str, head: str, fleet: str | None,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
         return [], ""
     unasked = f"whether {REGEN} takes what the item changes was not asked, and the integrator finds out: "
-    if fleet is None:
-        return [], unasked + "no bx-fleet on PATH or at ~/.local/bin"
+    if fleet is None or bx is None:
+        return [], unasked + f"no {'bx-fleet' if fleet is None else 'bx'} on PATH or at ~/.local/bin"
     if _text(root, "rev-parse", "HEAD").strip() != _text(root, "rev-parse", f"{head}^{{commit}}").strip():
         return [], unasked + f"the checkout is not {head[:12]}'s"
-    try:
-        # No recheck: a hit drawn to be run again says nothing of the item.
-        done = subprocess.run([fleet, "action", "lookup", REGEN, "--dry-run"], cwd=root,
-                              env={**clean_env(), "BX_ACTION_RECHECK": "0"}, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                              timeout=within, check=False)
-    except subprocess.TimeoutExpired:
-        return [], unasked + f"bx-fleet action lookup did not end in {within:.0f} s"
-    except OSError as err:
-        return [], unasked + str(err)
-    if done.returncode == 0:
-        return [], ""
-    if done.returncode == NOTHING_KEPT:
-        return read, ""
-    said = [line for line in done.stdout.splitlines() if line.strip()]
-    return [], unasked + f"bx-fleet action lookup ended {done.returncode}: {said[-1] if said else 'no word'}"
+    kept, why = kept_result(root, fleet, bx, within)
+    if why:
+        return [], unasked + why
+    return ([] if kept else read), ""
 
 
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
@@ -938,7 +961,7 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
             notes += [unjudged] if unjudged else []
         if not (report.refused() or report.nothing or ledger_only):
             with stages.of("generated code"):
-                report.ungenerated, unasked = ungenerated(root, base, head, reader)
+                report.ungenerated, unasked = ungenerated(root, base, head, reader, bx)
             notes += [unasked] if unasked else []
         if not (report.refused() or report.nothing):
             report.gates, unrun = started.told(stages)
@@ -1468,36 +1491,56 @@ def selftest() -> int:
         at(gen)
         keyless = fx.commit({BX_TOML: regen.replace("cache = true\n", ""), "src/a": "1\n"})
         fleet = root / ".git" / "fx-fleet"
-        fleet.write_text(f'#!/bin/sh\n[ "$*" = "action lookup {REGEN} --dry-run" ] && [ "$BX_ACTION_RECHECK" = 0 ] '
-                         '|| exit 9\necho said\nexit "$(cat "$0.end")"\n', encoding="utf-8")
-        fleet.chmod(0o755)
+        # Keeps what it keeps under the fleet's toolchain, and answers a lookup that names none as bx-fleet does.
+        binder = root / ".git" / "fx-bx"
+        fleet.write_text(f'#!/bin/sh\n[ "$*" = "action lookup {REGEN} --dry-run --bx {binder} --products-site" ] '
+                         '&& [ "$BX_ACTION_RECHECK" = 0 ] || exit 9\necho said\n'
+                         f'[ "${TOOLCHAIN_VAR}" = 0123456789abcdef ] || exit {NOTHING_KEPT}\n'
+                         'exit "$(cat "$0.end")"\n', encoding="utf-8")
+        binder.write_text('#!/bin/sh\n[ "$*" = --explain-toolchain ] || exit 9\ncat "$0.said"\n', encoding="utf-8")
+        for program in (fleet, binder):
+            program.chmod(0o755)
+        # A lane's run is itself bound to one; the fixture's is asked for.
+        os.environ.pop(TOOLCHAIN_VAR, None)
+        chosen = ("toolchain host=m1 fingerprint=fedcba9876543210 asked=now\n"
+                  "chosen fingerprint=0123456789abcdef hosts=m2,m3 held_by=2 of=3\n")
 
-        def asked(commit: str, end: int, program: str | None = str(fleet)) -> tuple[list[str], str]:
+        def asked(commit: str, end: int, program: str | None = str(fleet), by: str | None = str(binder),
+                  said: str = chosen) -> tuple[list[str], str]:
             at(commit)
             Path(f"{fleet}.end").write_text(f"{end}\n", encoding="utf-8")
-            return ungenerated(root, gen, commit, program)
+            Path(f"{binder}.said").write_text(said, encoding="utf-8")
+            return ungenerated(root, gen, commit, program, by)
 
         # Red when an item whose documents no run of the generator took is submitted.
         expect("an item that changes what the generator reads, with no kept result, is not generated",
                asked(sources, NOTHING_KEPT) == (["src/a"], "") and asked(stale, NOTHING_KEPT) == (["src/a"], ""),
                (asked(sources, NOTHING_KEPT), asked(stale, NOTHING_KEPT)))
+        # Red when the lookup names no toolchain, which finds no result of any run.
         expect("a kept result, or the generated files in the item, is the evidence",
                asked(sources, 0) == ([], "") and asked(fresh, NOTHING_KEPT) == ([], ""),
                (asked(sources, 0), asked(fresh, NOTHING_KEPT)))
         # Red when a lookup that could not be made holds an item back.
         for what, got in (("that fails", asked(sources, 1)), ("the machine lacks", asked(sources, 0, None)),
-                          ("that does not start", asked(sources, 0, str(root / "nowhere")))):
+                          ("that does not start", asked(sources, 0, str(root / "nowhere"))),
+                          ("with no bx to bind it", asked(sources, 0, by=None)),
+                          ("no toolchain was chosen for", asked(sources, NOTHING_KEPT, said="no machine said one\n"))):
             expect(f"a lookup {what} is said, and refuses nothing",
                    got[0] == [] and "was not asked" in got[1], got)
+        os.environ[TOOLCHAIN_VAR] = "fedcba9876543210"
+        expect("a caller bound to a toolchain is not bound to another", asked(sources, 0) == (["src/a"], ""),
+               asked(sources, 0))
+        del os.environ[TOOLCHAIN_VAR]
         expect("an item that changes nothing the generator reads is not asked about, nor one no key is kept of",
                asked(other, 1) == ([], "") and asked(keyless, 1) == ([], ""), (asked(other, 1), asked(keyless, 1)))
         at(other)
-        elsewhere = ungenerated(root, gen, sources, str(fleet))
+        elsewhere = ungenerated(root, gen, sources, str(fleet), str(binder))
         expect("nor a commit the folder is not on", elsewhere[0] == [] and "the checkout is not" in elsewhere[1], elsewhere)
         at(sources)
         Path(f"{fleet}.end").write_text(f"{NOTHING_KEPT}\n", encoding="utf-8")
+        # The queue is not read (the binder answers no such question), which is said and refuses nothing.
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as why:
-            rc = run_check(root, None, False, False, sources, gen, (), str(fleet))
+            rc = run_check(root, str(binder), False, False, sources, gen, (), str(fleet))
         expect("the check refuses it, and gives the command", rc == EXIT_FAIL and "NOT GENERATED: it changes src/a" in
                why.getvalue() and f"bx --action {REGEN}" in why.getvalue(), (rc, why.getvalue()))
         at(gen)
