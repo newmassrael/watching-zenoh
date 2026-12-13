@@ -1304,6 +1304,16 @@ The options' base ends where link_history_ms begins, so a program built before i
 Off, as in the zenoh-pico preset, link_history_ms set is ZEXT_ERR_UNSUPPORTED.
 '''
 
+[[revision]]
+revision = 81
+major = 1
+records = ["close-tells-peers", "initial-final-every-peer-link"]
+summary = '''
+The close-tells-peers capability: a session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does, in a build with close-tells-peers (off by default, where the close writes nothing on its links, as zenoh-pico's does).
+
+The initial-final-every-peer-link capability: every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations, as zenoh's peer tells every new face, in a build with initial-final-every-peer-link (off by default, where the first transport is told none, as zenoh-pico pushes nothing to it).
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2528,3 +2538,13 @@ since = 78
 id = 144
 name = "rx-key-plans"
 since = 79
+
+[[capability]]
+id = 145
+name = "close-tells-peers"
+since = 81
+
+[[capability]]
+id = 146
+name = "initial-final-every-peer-link"
+since = 81

@@ -32,6 +32,7 @@ use wz_session_core::byte_run::RunRef;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 use wz_session_core::sample_kind::SampleKind;
 
+use crate::app_layer::GetRequest;
 use crate::latest::LatestSlots;
 use crate::slot_schedule::Periodic;
 
@@ -56,6 +57,19 @@ impl Query {
         timeout_ms: 1,
         reply_bytes: 1,
     };
+
+    /// The get each due query asks: its key and its timeout, the peer's defaults for the rest, and
+    /// the request QoS, which blocks, as `z_get` with its default options asks.
+    pub const fn request(&self) -> GetRequest<'static> {
+        GetRequest {
+            keyexpr: self.key,
+            parameters: &[],
+            consolidation: None,
+            target: None,
+            timeout_ms: self.timeout_ms,
+            qos: GetRequest::request_qos(),
+        }
+    }
 }
 
 impl Periodic for Query {
@@ -395,6 +409,23 @@ mod tests {
             timeout_ms: 500,
             reply_bytes,
         }
+    }
+
+    /// A querier's get asks its key with its timeout at the request QoS, which blocks. The CONTROL
+    /// is the wire's default, which drops. Turned red by a get that states the wire's default QoS.
+    #[test]
+    fn a_queriers_get_is_asked_at_the_request_qos() {
+        use wz_session_core::qos::CongestionControl;
+        use wz_session_core::sample::QosLevel;
+        assert_eq!(
+            QosLevel::DEFAULT.congestion(),
+            CongestionControl::Drop,
+            "CONTROL: the wire's default drops"
+        );
+        let request = query(4).request();
+        assert_eq!((request.keyexpr, request.timeout_ms), ("demo/q", 500));
+        assert_eq!(request.qos, GetRequest::request_qos());
+        assert_eq!(request.qos.congestion(), CongestionControl::Block);
     }
 
     /// A state of two queries over cells whose first two are a subscription's, attached.

@@ -96,6 +96,53 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
     });
 }
 
+/// A query no queryable of the session matches is answered by its Final alone, which its own
+/// dispatch lets go of: nothing read after it ends what it owes. The CONTROL is a query the
+/// queryable matches, answered by its reply and then its Final. Turned red by a Request's dispatch
+/// that leaves what it owes for a later record or event to end (`DirectSink::request`), whose
+/// Final then never leaves a link the router sends nothing more on.
+#[test]
+fn a_query_no_queryable_matches_is_ended_by_its_own_dispatch() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let asked = Arc::new(Mutex::new(0_usize));
+        let count = asked.clone();
+        declare(&engine, "demo/q/**", move |engine, query, row| {
+            *count.lock().unwrap() += 1;
+            reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(7, "demo/q/a"));
+        sim.steps_until(&engine, 0, "the matched query's reply and final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "final"],
+            "CONTROL: the matched query is answered, then finalled"
+        );
+        router.send(Command::Query(8, "demo/n/a"));
+        sim.steps_until(&engine, 0, "the unmatched query's final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "final", "final"],
+            "the unmatched query is answered by its Final alone, once"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            1,
+            "the unmatched query reached no callback"
+        );
+    });
+}
+
 /// A query names the queryable it is handed to by the one id the session declared it under: the
 /// id the router was told, the id the program names it by and the id its callback is handed are
 /// one, as upstream's dispatch hands each queryable its own (`zenoh/src/api/session.rs` @
