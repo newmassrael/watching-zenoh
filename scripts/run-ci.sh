@@ -3926,6 +3926,12 @@ layer_c0_test_discipline() {
     _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
     _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
         bash scripts/wz-verify.sh tool_install_inputs_gate
+    # A FUNCTION A SCRIPT CALLS IS DEFINED WHERE IT IS CALLED FROM. Bash looks a command up when it
+    # reaches it, so a definition deleted with its calls left ends with 127 in whichever lane runs
+    # one of them first. The commit hook and the check before a landing ask the same gate.
+    _runci_leg shell_call_defined_gate.selftest -- bash scripts/wz-verify.sh shell_call_defined_gate --selftest
+    _runci_leg shell_call_defined_gate --after shell_call_defined_gate.selftest -- \
+        bash scripts/wz-verify.sh shell_call_defined_gate --check
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
