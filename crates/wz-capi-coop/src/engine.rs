@@ -3037,9 +3037,9 @@ pub struct Session<
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
-    /// The numbering the session's gets write their consolidation in
-    /// ([`CoopConfig::wire_dialect`]).
-    #[cfg(feature = "query")]
+    /// The dialect the session's gets number their consolidation in, and the Final of a query no
+    /// row holds is sent in ([`CoopConfig::wire_dialect`]).
+    #[cfg(any(feature = "query", feature = "queryable"))]
     wire_dialect: WireDialect,
     /// Whether `handed` holds a leg, written under its lock: a publish that reads it clear takes
     /// no lock for the queue, which is otherwise two lock round trips on every put of a stream for
@@ -6289,7 +6289,7 @@ fn get_callback<Abi: EngineCallbacks>(row: CoopGet<Abi>) -> ReplyRow<Abi> {
 /// other part the same, so the two are laid out alike.
 #[cfg(any(feature = "query", feature = "queryable"))]
 unsafe trait HeldPast<'r> {
-    type Past;
+    type Past: 'r;
 }
 
 #[cfg(feature = "queryable")]
@@ -6305,19 +6305,26 @@ unsafe impl<'r> HeldPast<'r> for wz_session_core::reply::LentReply<'_> {
     type Past = wz_session_core::reply::LentReply<'r>;
 }
 
-/// `value`, read under the session's lock, held past it for as long as `_record`, the record it
-/// was read off, is lent: what a hand-out after the lock reads, the tables written in between.
+/// `value`, read under the session's lock, held past it where it lies for as long as `_record`,
+/// the record it was read off, is lent: what a hand-out after the lock reads, the tables written
+/// in between. Read there and not copied: a hand-out holds its frame under every callback.
 ///
 /// # Safety
 ///
-/// Nothing the value borrows is written or let go of while the result is held.
+/// `value` is not read, written or let go of but through the result while the result is held,
+/// and nothing it borrows is written or let go of meanwhile.
 #[cfg(any(feature = "query", feature = "queryable"))]
-unsafe fn past_the_lock<'r, T: HeldPast<'r>, R: ?Sized>(value: T, _record: &'r R) -> T::Past {
-    const { assert!(core::mem::size_of::<T>() == core::mem::size_of::<T::Past>()) };
-    let value = core::mem::ManuallyDrop::new(value);
-    // SAFETY: `HeldPast`'s contract lays the two out alike, and `value` is not dropped here, so
-    // it is moved once; what the result borrows is the caller's to keep where it lies.
-    unsafe { core::mem::transmute_copy::<core::mem::ManuallyDrop<T>, T::Past>(&value) }
+unsafe fn past_the_lock<'v, 'r: 'v, T: HeldPast<'r>, R: ?Sized>(
+    value: &mut T,
+    _record: &'r R,
+) -> &'v mut T::Past {
+    const {
+        assert!(core::mem::size_of::<T>() == core::mem::size_of::<T::Past>());
+        assert!(core::mem::align_of::<T>() == core::mem::align_of::<T::Past>());
+    }
+    // SAFETY: `HeldPast`'s contract lays the two out alike; the value stays where it lies, and
+    // the result is its one path, as long as the caller's contract says.
+    unsafe { &mut *core::ptr::from_mut(value).cast::<T::Past>() }
 }
 
 /// The latch an undeclaration said it waits on, before the row was retired, read where the row lies
@@ -15055,7 +15062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sole_reader = !core.engine.policy.concurrent_reads();
         #[cfg(any(feature = "query", feature = "queryable"))]
         let reply_keys = core.engine.config.reply_keys;
-        #[cfg(feature = "query")]
+        #[cfg(any(feature = "query", feature = "queryable"))]
         let wire_dialect = core.engine.config.wire_dialect;
         let longest_key = resolve_limits(&core.engine.config).max_keyexpr_bytes();
         // The slots the session's value names, at most the room's, which holds the build's; a
@@ -15161,7 +15168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).sample_judge).write(sample_judge);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
-            #[cfg(feature = "query")]
+            #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).wire_dialect).write(wire_dialect);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(wz_send_lock)]
@@ -15313,7 +15320,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     sample_judge: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
-                #[cfg(feature = "query")]
+                #[cfg(any(feature = "query", feature = "queryable"))]
                     wire_dialect: _,
                 sending_on: _,
                 #[cfg(wz_send_lock)]

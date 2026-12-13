@@ -742,12 +742,6 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         self.holds.iter().filter(|h| h.stage == Stage::Owed)
     }
 
-    /// The QoS the Final of a query of `qos` carries, in the dialect the table owes its Finals in
-    /// ([`Self::write_finals_in`]): what a Final no row holds is sent with.
-    pub fn final_qos(&self, qos: QosLevel) -> QosLevel {
-        self.dialect.final_qos(qos)
-    }
-
     /// Whether a Final is owed to any place ([`Self::owed_at`]).
     pub fn has_unsent(&self) -> bool {
         self.owed().next().is_some()

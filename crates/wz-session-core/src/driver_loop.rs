@@ -929,6 +929,13 @@ mod no_records {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwedToProjection;
 
+impl OwedToProjection {
+    /// Whether a Request or a Response is ever owed to its owned projection: never in a build that
+    /// keeps none, whose read owes the peer what it owes, so a caller whose read is out of line
+    /// keeps no arm for one.
+    pub const BUILT: bool = cfg!(all(feature = "alloc", not(feature = "rx-lent-only")));
+}
+
 /// One record of an inbound `Frame` decoded where the frame lies, with the
 /// frame's own reliability, SN and priority: what [`IterationEvent::InPlace`]
 /// carries.

@@ -52,16 +52,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut found) = hand.reply_face(face) else {
             return;
         };
-        let past;
         let projected;
-        let reply = match found.lend(record, &mut room) {
+        let mut lent = found.lend(record, &mut room);
+        let reply = match &mut lent {
             // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
-            // the pump the read holds through it, `room` stays in this frame, and the face's peer
-            // is neither written nor let go of while it runs (`replies`).
-            Ok(Some(reply)) => {
-                past = unsafe { super::past_the_lock(reply, record) };
-                past.record()
-            }
+            // the pump the read holds through it, `room` and `lent` stay in this frame,
+            // untouched, and the face's peer is neither written nor let go of while it runs
+            // (`replies`).
+            Ok(Some(reply)) => unsafe { super::past_the_lock(reply, record) }.record(),
             Ok(None) => return,
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 projected = found.project(record);
