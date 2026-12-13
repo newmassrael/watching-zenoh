@@ -166,7 +166,7 @@ impl<R: RxReassembly> FacePump<R> {
     /// less `now_ms`; `None` when nothing is armed. A deadline already past is a wait of 0.
     pub fn wait_ms(&mut self, now_ms: u64) -> Option<u64> {
         self.transport
-            .due_ms(&self.engine, &self.actions, now_ms)
+            .due_ms(&mut self.engine, &self.actions, now_ms)
             .map(|at| at.saturating_sub(now_ms))
     }
 

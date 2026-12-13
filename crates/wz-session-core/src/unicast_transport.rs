@@ -98,7 +98,7 @@ impl<Router> UnicastTransport<Router> {
     /// ([`TransportTimers::due_ms`]): how long an owner about to wait for input may wait.
     pub fn due_ms<R: SessionRuntime, T: TimeSource>(
         &mut self,
-        engine: &SessionEngine<R, T>,
+        engine: &mut SessionEngine<R, T>,
         actions: &SessionLinkActions<R, T>,
         now_ms: u64,
     ) -> Option<u64> {

@@ -75,32 +75,14 @@ impl TransportTimers {
         now_ms: u64,
         on_event: &mut F,
     ) {
-        // In Established the handshake tracker disarms and the lease's deadline applies: the later
-        // of the session's establishment and its last input, plus the adopted window.
-        if let Some((deadline_ms, event)) = self.handshake.poll(engine.get_current_state(), now_ms)
-        {
-            if now_ms >= deadline_ms {
-                crate::drive::step_session(engine, event);
-            }
-            actions.link.begin_due_read();
-            let due_ms = check_link_deadlines(engine, actions, now_ms, true, on_event);
-            actions.link.hold_due(due_ms.min(deadline_ms));
-            return;
-        }
-        if actions
-            .link
-            .held_due_ms()
-            .is_some_and(|due_ms| now_ms < due_ms)
-        {
-            return;
-        }
-        actions.link.begin_due_read();
-        let due_ms = check_link_deadlines(engine, actions, now_ms, false, on_event);
-        actions.link.hold_due(due_ms);
+        self.read_due(
+            engine,
+            actions,
+            now_ms,
+            Some(&mut |event: IterationEvent<'_, '_>| on_event.event(event)),
+        );
     }
-}
 
-impl TransportTimers {
     /// When the link `actions` holds is next due at `now_ms`, read where it lies: [`due_ms`],
     /// with the deadlines read and their earliest held first where the due is to be read anew, so
     /// that a wait begun then waits for what is due and not for a turn that only reads it. Nothing
@@ -109,41 +91,62 @@ impl TransportTimers {
     /// deadline is armed as `fire_due` arms it, from the first instant a state is seen.
     pub fn due_ms<R: SessionRuntime, T: TimeSource>(
         &mut self,
-        engine: &SessionEngine<R, T>,
+        engine: &mut SessionEngine<R, T>,
         actions: &SessionLinkActions<R, T>,
         now_ms: u64,
     ) -> Option<u64> {
         if actions.link.wait_due_ms() == DUE_READ_ANEW {
-            let handshake = self.handshake.poll(engine.get_current_state(), now_ms);
-            actions.link.begin_due_read();
-            let due = link_deadlines_ms(actions, handshake.is_some())
-                .min(handshake.map_or(u64::MAX, |(deadline_ms, _)| deadline_ms));
-            actions
-                .link
-                .hold_due(if due > now_ms { due } else { DUE_READ_ANEW });
+            self.read_due(engine, actions, now_ms, None);
         }
         due_ms(actions, now_ms)
     }
-}
 
-/// The first instant the link's lease (left out while a handshake deadline stands) or its
-/// keep-alive falls due, or the application layer's wake: `u64::MAX` with none armed. Read and not
-/// judged, so a deadline already past is named as it stands.
-fn link_deadlines_ms<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    handshake: bool,
-) -> u64 {
-    let mut due_ms = actions.app_wake_deadline_ms().unwrap_or(u64::MAX);
-    if !handshake {
-        if let Some(lease_ms) = crate::drive::lease_wake_deadline(actions) {
-            due_ms = due_ms.min(lease_ms);
-        }
+    /// The one read of the link's deadlines, the turn's and a waiter's: the handshake's deadline
+    /// armed, the deadlines read and their earliest held in the link's due. With `judge` what has
+    /// fallen due is judged and raised to it ([`Self::fire_due`]); with none a deadline reached
+    /// leaves the due to be read anew, for the turn to judge after the input the link holds
+    /// ([`Self::due_ms`]). Outside a handshake a turn before the held due reads nothing.
+    // Over no sink's type, so the turn and every waiter of every driver share one body. A hint and
+    // not `inline(never)`: forced out of line, it moved the inlining of the record walk beside it.
+    #[inline]
+    fn read_due<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        engine: &mut SessionEngine<R, T>,
+        actions: &SessionLinkActions<R, T>,
+        now_ms: u64,
+        judge: Option<&mut dyn EventSink>,
+    ) {
+        let judging = judge.is_some();
+        // In Established the handshake tracker disarms and the lease's deadline applies: the later
+        // of the session's establishment and its last input, plus the adopted window.
+        let handshake_ms = match self.handshake.poll(engine.get_current_state(), now_ms) {
+            Some((deadline_ms, event)) => {
+                if judging && now_ms >= deadline_ms {
+                    crate::drive::step_session(engine, event);
+                }
+                Some(deadline_ms)
+            }
+            None => {
+                if judging
+                    && actions
+                        .link
+                        .held_due_ms()
+                        .is_some_and(|due_ms| now_ms < due_ms)
+                {
+                    return;
+                }
+                None
+            }
+        };
+        actions.link.begin_due_read();
+        let due_ms = check_link_deadlines(engine, actions, now_ms, handshake_ms.is_some(), judge)
+            .min(handshake_ms.unwrap_or(u64::MAX));
+        actions.link.hold_due(if judging || due_ms > now_ms {
+            due_ms
+        } else {
+            DUE_READ_ANEW
+        });
     }
-    #[cfg(feature = "transport-keepalive")]
-    if let Some(keepalive_ms) = crate::drive::keepalive_wake_deadline(actions) {
-        due_ms = due_ms.min(keepalive_ms);
-    }
-    due_ms
 }
 
 /// When the link `actions` holds is next due, on the session's clock in milliseconds: the due its
@@ -164,31 +167,34 @@ pub fn due_ms<R: SessionRuntime, T: TimeSource>(
     }
 }
 
-/// Read the link's lease and keep-alive deadlines and judge each that has passed by `now_ms`,
-/// each by the deadlines read here, so the stamps are read once: the first instant either can
-/// fall due, `u64::MAX` when neither duty is armed, or 0 when one was judged, since a judge
-/// moves what the deadlines are read from (a tick ended, the machine told). The lease's is left
+/// Read the link's lease and keep-alive deadlines and, given `judge`, judge each that has passed
+/// by `now_ms`, each by the deadlines read here, so the stamps are read once: the first instant
+/// either can fall due, `u64::MAX` when neither duty is armed, or 0 when one has passed, since a
+/// judge moves what the deadlines are read from (a tick ended, the machine told) and one not
+/// judged here is the next turn's to judge. The lease's is left
 /// out while a handshake deadline stands. A session whose keep-alive worker has stopped (in
 /// Closing) arms no deadline and sends nothing after its Close. The application layer's wake is
 /// read with them and judged by none: what it adds is its instant.
-fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     actions: &SessionLinkActions<R, T>,
     now_ms: u64,
     handshake: bool,
-    on_event: &mut F,
+    mut judge: Option<&mut dyn EventSink>,
 ) -> u64 {
     // A wake past due is raised by the next turn's start (`UnicastTransport::begin_input`), which
     // a due at or before now asks for.
     let mut due_ms = actions.app_wake_deadline_ms().unwrap_or(u64::MAX);
-    let mut judged = false;
+    let mut reached = false;
     if !handshake {
         if let Some(deadlines) = lease_deadlines(actions) {
             let wake_ms = deadlines.wake();
             if now_ms >= wake_ms {
-                let outcome = judge_lease(actions, engine, now_ms, deadlines);
-                on_event.event(IterationEvent::Lease(outcome));
-                judged = true;
+                if let Some(sink) = &mut judge {
+                    let outcome = judge_lease(actions, engine, now_ms, deadlines);
+                    sink.event(IterationEvent::Lease(outcome));
+                }
+                reached = true;
             } else {
                 due_ms = due_ms.min(wake_ms);
             }
@@ -198,9 +204,11 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
     if let Some(deadlines) = keepalive_deadlines(actions) {
         match deadlines.earliest() {
             Some(deadline_ms) if now_ms >= deadline_ms => {
-                let outcome = judge_keepalive(actions, now_ms, deadlines);
-                on_event.event(IterationEvent::KeepAlive(outcome));
-                judged = true;
+                if let Some(sink) = &mut judge {
+                    let outcome = judge_keepalive(actions, now_ms, deadlines);
+                    sink.event(IterationEvent::KeepAlive(outcome));
+                }
+                reached = true;
             }
             Some(deadline_ms) => due_ms = due_ms.min(deadline_ms),
             None => {}
@@ -209,10 +217,12 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
     // A KeepAlive owed since its link had no room is tried at each turn, not woken for: a wake at
     // once would spin on a link whose room has not come back.
     #[cfg(feature = "transport-keepalive")]
-    if actions.send_owed_keep_alive() {
-        on_event.event(IterationEvent::KeepAlive(
-            crate::lease::KeepAliveCheckOutcome::Emitted,
-        ));
+    if let Some(sink) = judge {
+        if actions.send_owed_keep_alive() {
+            sink.event(IterationEvent::KeepAlive(
+                crate::lease::KeepAliveCheckOutcome::Emitted,
+            ));
+        }
     }
     // A retraction owed since its link had no room is not sent here. This step is the read's,
     // which in a runtime of face locks holds the reader's seat and the face's read slot and not
@@ -220,7 +230,7 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
     // take of the cache here races every declaration made beside the read. The keep-alive's turn
     // sends it (`crate::drive::check_keepalive_deadline`), and so does the next declaration or
     // retraction.
-    if judged {
+    if reached {
         0
     } else {
         due_ms

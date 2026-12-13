@@ -3490,7 +3490,7 @@ impl<
         if self.engine.is_in_final_state() {
             return Some(now_ms);
         }
-        let session = transport.due_ms(&self.engine, &self.actions, now_ms);
+        let session = transport.due_ms(&mut self.engine, &self.actions, now_ms);
         let runtime = self
             .runtime
             .time_to_next_timer_us()

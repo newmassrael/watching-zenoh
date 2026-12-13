@@ -8784,7 +8784,7 @@ mod unicast_transport {
         use crate::due_word::DUE_READ_ANEW;
 
         let (actions, _link) = bundle();
-        let engine = engine(&actions);
+        let mut engine = engine(&actions);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -8798,14 +8798,14 @@ mod unicast_transport {
             "CONTROL: the word alone is due at once"
         );
         assert_eq!(
-            transport.due_ms(&engine, &*actions, 5),
+            transport.due_ms(&mut engine, &*actions, 5),
             Some(30),
             "read in place, the first deadline"
         );
         assert_eq!(actions.link.wait_due_ms(), 30, "and held");
         actions.link.rearm();
         assert_eq!(
-            transport.due_ms(&engine, &*actions, 30),
+            transport.due_ms(&mut engine, &*actions, 30),
             Some(30),
             "a reached deadline is due now"
         );
