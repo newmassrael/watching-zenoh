@@ -6346,6 +6346,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5597": {
+      "decision_summary": "Call the decoder once per body.",
+      "changes_bullets": [
+        "refactor(capi-pico): Call each plane's C callback through one body.",
+        "test(capi-pico): Read a lent sample, query and reply via accessors."
+      ],
+      "verification_bullets": [
+        "named tests; clippy; size-verdict -112/-352/-160"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
