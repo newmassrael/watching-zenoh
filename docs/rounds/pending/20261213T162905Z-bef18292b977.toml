@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Refuse an item whose lanes no longer resolve their inputs.
+'''
+changes = '''
+- feat(landing): Ask the lanes' declaration before an item is submitted.
+- fix(lanes): Refuse a declaration the tree does not hold in any tier.
+'''
+verification = '''
+- land_preflight selftest with a workspace moved to the root; 4 to 5 s an item that changes the workspace or the lanes
+'''
+carry = '''
+- not seen in a real submission yet
+'''
