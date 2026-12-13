@@ -40,7 +40,7 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 # `--all-features` (`scripts/lib/doc_feature_sets.py`). A library has one engine and is for one
 # system (`src/lib.rs`), so the host's set gives up the Zephyr image, and the image's set gives
 # up the host and every capability `src/lib.rs` refuses beside `os-zephyr` alone: the host's
-# multicast scouting (and so `peer` and `multicast-transport`, which bring it), the planes that
+# multicast scouting, the listening role (`peer`, and so `multicast-transport`), the planes that
 # need a host's lock, clock or threads, and the links over the host's own sockets, ttys and FIFOs.
 # The image's set builds the library alone (`clippy-targets`): its tests are a host's programs, and
 # a host links no test of the image, whose lock, threads and tick rate are the board's
@@ -58,6 +58,7 @@ feature-sets = [
         "os-host",
         "single-thread",
         "scout",
+        "peer",
         "advanced",
         "admin-space",
         "clock-source",
@@ -217,7 +218,11 @@ os-host = [
 # Each shape of session a peer opens (the dial role, a listener that dials and one that does not, a
 # group's member) is a region the build lays out when it is compiled, as a client's dial role is;
 # only a config that may state a policy or a limit lays a session out at the open.
-peer = ["scout", "wz-capi-coop?/listen"]
+#
+# It brings no `scout`, as pico's two switches are apart: a peer answers no Scout and connects to
+# no node it was not told of, so a build without `scout` has the same peer, whose open that names
+# no locator is refused as pico's is (`_Z_ERR_SCOUT_NO_RESULTS`).
+peer = ["wz-capi-coop?/listen"]
 # `multicast-transport` (`Z_FEATURE_MULTICAST_TRANSPORT` with `Z_FEATURE_LINK_UDP_MULTICAST`,
 # open-debt item 913): `z_open` with a `listen` endpoint `udp/<group>:<port>#iface=<if>` joins
 # that group as the session's one transport, as pico's listen of a UDP endpoint with an

@@ -37,6 +37,7 @@
 //! the characterization table in `wz-capi-c` (`tests/open_refusals.rs`).
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+use wz_codecs::whatami::WhatAmIMatcher;
 use wz_node_time::node_clock::TimestampingEnabled;
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_session_core::ext_member;
@@ -90,6 +91,14 @@ pub struct EngineCarries {
     /// A session's own multicast scouting for the nodes it should connect to. Without it the
     /// session does not scout, whatever the document says.
     pub scout: bool,
+    /// The answer to a Scout of the session's group (`scouting/multicast/listen`). Without it the
+    /// plan of every role answers none, whatever the document says, as zenoh-pico's session
+    /// answers none.
+    pub scout_answer: bool,
+    /// A peer's or a router's connection to the nodes its scouting finds
+    /// (`scouting/multicast/autoconnect`). Without it their plans look for nobody, as those of a
+    /// document that names no role there; a client's still looks for its node.
+    pub scout_autoconnect: bool,
     /// The gossip of a peer's or a router's links. Without it the session holds no gossip policy.
     pub gossip: bool,
     /// A node that forwards between its faces ([`NodeRole`]), which is what carries out a south
@@ -162,6 +171,8 @@ impl EngineCarries {
     pub const NOTHING: Self = Self {
         peer: false,
         scout: false,
+        scout_answer: false,
+        scout_autoconnect: false,
         gossip: false,
         router_node: false,
         timestamping: false,
@@ -186,6 +197,8 @@ impl EngineCarries {
     pub const EVERYTHING: Self = Self {
         peer: true,
         scout: true,
+        scout_answer: true,
+        scout_autoconnect: true,
         gossip: true,
         router_node: true,
         timestamping: true,
@@ -319,7 +332,8 @@ pub struct SessionReach {
 /// A key whose capability the engine does not carry is [`KeyState::Unmapped`], and listed among
 /// [`OpenPlan::ignored`], so it is never read and then left undone. The keys that shape a multicast
 /// scout are [`KeyState::Inert`] for an engine that never scouts: there is no scout for them to
-/// shape, as there is none upstream when scouting is off. The certificate material's keys
+/// shape, as there is none upstream when scouting is off; so is the key of the answer to one
+/// (`scouting/multicast/listen`) for an engine that answers none. The certificate material's keys
 /// ([`TLS_MATERIAL_KEYS`]) are [`KeyState::Inert`] for an engine with neither a `tls/` nor a
 /// `quic/` link, whose plan leaves them unread as a zenoh build without those links does.
 pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
@@ -334,6 +348,16 @@ pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
         "routing/peer/mode" => E::CARRIES.peer_linkstate,
         "stats/filters" => E::CARRIES.stats_filters,
         "scouting/timeout" => return (!E::CARRIES.scout).then_some(KeyState::Inert),
+        "scouting/multicast/listen" => {
+            return (!(E::CARRIES.scout && E::CARRIES.scout_answer)).then_some(KeyState::Inert)
+        }
+        // A client's lookup reads whom it may connect to whatever a peer of the engine does, so
+        // only an engine of peers that look for nobody leaves the two keys unread in the role it
+        // opens a document that names none in.
+        "scouting/multicast/autoconnect" | "scouting/multicast/autoconnect_strategy" => {
+            let reads = E::CARRIES.scout && (E::CARRIES.scout_autoconnect || !E::CARRIES.peer);
+            return (!reads).then_some(KeyState::Inert);
+        }
         _ if path.starts_with("scouting/multicast/") => {
             return (!E::CARRIES.scout).then_some(KeyState::Inert)
         }
@@ -2062,7 +2086,15 @@ impl OpenPlan {
                 .map(|node| ScoutingPlan::resolve(node, role))
                 .transpose()
             {
-                Ok(plan) => plan.flatten(),
+                // What the engine does not carry of a node's scouting is what the document is read
+                // without: a peer that looks for nobody, a node that answers nobody.
+                Ok(plan) => plan.flatten().map(|mut plan| {
+                    plan.answers &= E::CARRIES.scout_answer;
+                    if !E::CARRIES.scout_autoconnect && role != WhatAmI::Client {
+                        plan.matcher = WhatAmIMatcher::empty();
+                    }
+                    plan
+                }),
                 Err(_) => return Err(OpenRefusal::Scouting),
             }
         } else {
@@ -2497,6 +2529,18 @@ mod tests {
     impl EngineBuild for NoLinkExpiry {
         const CARRIES: EngineCarries = EngineCarries {
             link_expiry: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
+    /// An engine whose peers use their scouting group for nothing, and whose clients look for their
+    /// node on it, as zenoh-pico's do.
+    enum NoPeerScouting {}
+
+    impl EngineBuild for NoPeerScouting {
+        const CARRIES: EngineCarries = EngineCarries {
+            scout_answer: false,
+            scout_autoconnect: false,
             ..EngineCarries::EVERYTHING
         };
     }
@@ -2963,6 +3007,61 @@ mod tests {
         }
         assert!(plan_of::<NoGossip>(WhatAmI::Peer, &[DIAL], &[], &off).is_ok());
         assert_eq!(OpenRefusal::GossipNotInBuild.key(), "scouting/gossip");
+    }
+
+    /// A peer's plan read for an engine whose peers use their group for nothing looks for nobody and
+    /// answers nobody, whatever its document says, and opens with nothing to dial as a peer alone
+    /// does; a client's still looks for its node. The CONTROL is the same documents on an engine
+    /// that carries both. The two keys a peer's plan then holds nothing of are inert. Turned red by
+    /// `resolve` leaving what the engine does not carry in the plan, or taking a client's lookup
+    /// out with a peer's.
+    #[test]
+    fn a_peers_scouting_the_engine_does_not_carry_is_no_part_of_its_plan() {
+        let stated = r#"{ scouting: { multicast: { enabled: true, listen: true,
+            autoconnect: ["router", "peer"] } } }"#;
+        let scouting = |plan: Result<OpenPlan, OpenRefusal>| {
+            plan.expect("a plan")
+                .scouting
+                .map(|plan| (plan.scouts(), plan.answers))
+        };
+        for role in [WhatAmI::Peer, WhatAmI::Router] {
+            let listen: &[&str] = &[BIND];
+            assert_eq!(
+                scouting(plan_of::<Everything>(role, &[], listen, stated)),
+                Some((true, true)),
+                "CONTROL: {role:?}"
+            );
+            assert_eq!(
+                scouting(plan_of::<NoPeerScouting>(role, &[], listen, stated)),
+                Some((false, false)),
+                "{role:?}"
+            );
+        }
+        assert_eq!(
+            scouting(plan_of::<NoPeerScouting>(WhatAmI::Client, &[], &[], stated)),
+            Some((true, false))
+        );
+        for key in [
+            "scouting/multicast/listen",
+            "scouting/multicast/autoconnect",
+            "scouting/multicast/autoconnect_strategy",
+        ] {
+            assert_eq!(engine_key_state::<Everything>(key), None, "CONTROL: {key}");
+            assert_eq!(
+                engine_key_state::<NoPeerScouting>(key),
+                Some(KeyState::Inert),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            engine_key_state::<NoPeerScouting>("scouting/multicast/address"),
+            None
+        );
+        assert_eq!(
+            mapped_keys_the_plan_does_not_read::<NoPeerScouting>(SessionReach::default(), &[]),
+            mapped_keys_the_plan_does_not_read::<Everything>(SessionReach::default(), &[]),
+            "a key the engine leaves out is inert, not mapped and unread"
+        );
     }
 
     /// An engine without scouting holds no scouting plan, so a client with nothing to dial has

@@ -282,8 +282,8 @@ MANIFEST_FEATURES = {
 # a type's footprint. The ones zenoh-c turns on by default are on in the default here too; the
 # others are off in both.
 CAPABILITY_FEATURES = frozenset({
-    "peer", "scout", "query", "queryable", "liveliness", "liveliness-get", "advanced", "group",
-    "gossip", "link-udp", "timestamping",
+    "peer", "scout", "peer-scouting", "query", "queryable", "liveliness", "liveliness-get",
+    "advanced", "group", "gossip", "link-udp", "timestamping",
     "auth_pubkey", "transport_multilink", "transport_quic", "transport_quic_datagram",
     "transport_tls", "transport_unixsock-stream", "transport_ws",
     "transport_serial", "transport_unixpipe", "transport_vsock", "stats",

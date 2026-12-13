@@ -63,6 +63,7 @@
         "local-queryable",
         "multicast-transport",
         "peer",
+        "peer-scouting",
         "query",
         "queryable",
         "resource-snapshot",
