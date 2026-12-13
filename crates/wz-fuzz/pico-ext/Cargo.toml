@@ -146,6 +146,12 @@ matching-links = ["wz-capi-pico/matching-links"]
 link-set-reads = ["wz-capi-pico/link-set-reads"]
 entity-link-table = ["wz-capi-pico/entity-link-table"]
 link-settings = ["wz-capi-pico/link-settings"]
+link-history-gate = ["wz-capi-pico/link-history-gate"]
+query-request-id = ["wz-capi-pico/query-request-id"]
+link-report = ["wz-capi-pico/link-report"]
+publication-targets = ["wz-capi-pico/publication-targets"]
+entropy-source = ["wz-capi-pico/entropy-source"]
+peer-slots = ["wz-capi-pico/peer-slots"]
 
 [dependencies]
 libfuzzer-sys = "0.4.10"
