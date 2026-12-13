@@ -101,6 +101,19 @@ name = "sender_cost"
 harness = false
 required-features = ["alloc"]
 
+# How many instructions each path a message takes through this crate runs (benches/message_ir.rs):
+# the instrument the level this crate is built at, and a rewrite of any of those paths, are judged
+# with. Counted under callgrind and not timed, so it answers on a machine doing other work.
+[[bench]]
+name = "message_ir"
+harness = false
+required-features = ["instance-key", "message-payload", "proto-text", "replay", "transfer-endpoint"]
+
+# That every path the instrument counts runs to its end.
+[[test]]
+name = "message_ir"
+required-features = ["instance-key", "message-payload", "proto-text", "replay", "transfer-endpoint"]
+
 [dependencies]
 # Every build links it: the message catalog's static tables, which an image with no allocator links,
 # are its, and its readers come in with `alloc`.
