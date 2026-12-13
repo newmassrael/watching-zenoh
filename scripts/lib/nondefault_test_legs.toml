@@ -2000,6 +2000,19 @@
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 listen" = ""
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 transport-shm" = ""
 
+# A publisher that joins a group and listens, its faces and groups under one send lock, sends its
+# puts as kept for the groups while no peer is up, and takes each put once one is
+# (`tests::host_app::puts_beside_a_group`).
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790" = "wz-capi-coop|hook|tests::host_app::puts_beside_a_group::|"
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 -default" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 app-transport" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 group" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 listen" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 prepared-group-puts" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 std" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 threads" = ""
+
 # Several joined groups bundled under one path (`link-tasks`, two groups beside the unicast
 # links): the path's task holds both groups' rows.
 "wz-capi-coop:tests::host_group::a_path_holds:171274a2" = "wz-capi-coop|hook|tests::host_group::a_path_holds|"

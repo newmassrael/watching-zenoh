@@ -908,10 +908,10 @@ handshake-sieve = [
 face-send-places = []
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
-# place (`face-send-places`), or the session's send lock where every face shares it and the
-# session's transport is its groups (`build.rs`, `wz_prepared_group_puts`). Without it each put to
-# the groups is decided by a take of the session, and the keep, its facts and the send from them are
-# not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
+# place (`face-send-places`), or the session's send lock where every face shares it (`build.rs`,
+# `wz_prepared_group_puts`). A session with groups beside its links keeps one only while none of
+# its faces is up. Without it each put to the groups is decided by a take of the session, and the
+# keep, its facts and the send from them are not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
 prepared-group-puts = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,

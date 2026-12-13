@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep a group's put beside the links under the one send lock, behind a switch that is off by default.
+'''
+changes = '''
+- feat(capi-coop): Keep a group's put beside links under one send lock.
+'''
+verification = '''
+- five named test sets; clippy in 13 forms; size-verdict 0/0/0, RAM 0; 14 static gates
+'''
+carry = '''
+- whether a shipped profile turns the switch on is judged by the package measurement under way
+'''
