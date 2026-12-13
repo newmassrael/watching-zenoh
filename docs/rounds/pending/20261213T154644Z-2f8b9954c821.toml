@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Declare the two lanes that build the demo twice.
+'''
+changes = '''
+- fix(gates): Declare the two lanes that build the demo twice.
+'''
+verification = '''
+- wz-verify lane_build_restore 6 and the repository judgement 1; 16 static gates
+'''
+carry = '''
+- the lane C0f itself was not run
+'''
