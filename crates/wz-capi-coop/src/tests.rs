@@ -495,6 +495,27 @@ enum Command {
     HoldCache(&'static [u8]),
 }
 
+/// The name [`Seen::declaration_order`] gives the declaration `body`: its kind, as zenoh names it,
+/// and `other` for a kind no test of the order reads.
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "push", feature = "listen", wz_initial_final)
+))]
+fn declaration_kind(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> &'static str {
+    use wz_codecs::declare::DeclareViewVariant as V;
+    match body {
+        V::CodecZenohDeclKexpr(_) => "keyexpr",
+        V::CodecZenohUndeclKexpr(_) => "undeclare-keyexpr",
+        V::CodecZenohDeclSubscriber(_) => "subscriber",
+        V::CodecZenohUndeclSubscriber(_) => "undeclare-subscriber",
+        V::CodecZenohDeclQueryable(_) => "queryable",
+        V::CodecZenohDeclToken(_) => "token",
+        V::CodecZenohUndeclToken(_) => "undeclare-token",
+        V::CodecZenohDeclFinal(_) => "final",
+        _ => "other",
+    }
+}
+
 /// What reached the router.
 #[derive(Default)]
 struct Seen {
@@ -510,6 +531,13 @@ struct Seen {
     /// The place among the declarations of each `DeclareFinal` of the initial interest the router
     /// was told: the count of declarations that had arrived with it, itself included.
     initial_finals: Vec<usize>,
+    /// The kind of every declaration the router was told, in the one order they arrived
+    /// (`declaration_kind`): what a test reads the whole wire order of a session's declarations by.
+    #[cfg(all(
+        feature = "liveliness",
+        any(feature = "push", feature = "listen", wz_initial_final)
+    ))]
+    declaration_order: Vec<&'static str>,
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
@@ -1108,6 +1136,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     let mut seen = counted.lock().unwrap();
                     if let Some(declare) = record.declare() {
                         seen.declares += 1;
+                        #[cfg(all(
+                            feature = "liveliness",
+                            any(feature = "push", feature = "listen", wz_initial_final)
+                        ))]
+                        seen.declaration_order.push(declaration_kind(&declare.body));
                         match &declare.body {
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(
                                 subscriber,
