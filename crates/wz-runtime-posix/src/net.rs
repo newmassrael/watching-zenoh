@@ -966,6 +966,131 @@ impl PosixUdpSocket {
     }
 }
 
+/// What a datagram of a burst ([`Rooms::take`]) is read with beside its header, which names both:
+/// the slot of the caller's buffer it is read into and the room its source is written to.
+#[cfg(all(
+    feature = "group-rx-burst",
+    not(feature = "group-destinations"),
+    any(target_os = "linux", target_os = "android")
+))]
+struct Room {
+    iov: libc::iovec,
+    src: RawAddr,
+}
+
+/// The headers and rooms of a group's burst of up to `N` datagrams in one `recvmmsg`
+/// ([`Rooms::take`]), on the stack of its caller.
+#[cfg(all(
+    feature = "group-rx-burst",
+    not(feature = "group-destinations"),
+    any(target_os = "linux", target_os = "android")
+))]
+struct Rooms<const N: usize> {
+    headers: [libc::mmsghdr; N],
+    rooms: [Room; N],
+}
+
+#[cfg(all(
+    feature = "group-rx-burst",
+    not(feature = "group-destinations"),
+    any(target_os = "linux", target_os = "android")
+))]
+impl<const N: usize> Rooms<N> {
+    /// Rooms that name nothing yet; the receive writes what each names.
+    #[inline(always)]
+    fn new() -> Self {
+        // SAFETY: an all-zero value of each field is a valid one: no name, no buffer, no
+        // message, a length of 0.
+        unsafe { core::mem::zeroed() }
+    }
+
+    /// Up to `N` datagrams of `socket` in one `recvmmsg` with `flags`: the `i`th into the
+    /// `i`th of the slots of `width` bytes `buf` is cut into, and told to `each` with `i` as
+    /// [`PosixUdpSocket::receive`] tells one, in the order taken. How many were taken: 0 when the
+    /// call answered "nothing yet" or was interrupted. With `MSG_WAITFORONE` the first waits and
+    /// the rest are taken only where queued already. A width of 0 is one room of no bytes, which
+    /// takes a datagram as cut whole.
+    #[inline(always)]
+    fn take(
+        &mut self,
+        socket: &PosixUdpSocket,
+        buf: &mut [u8],
+        width: usize,
+        flags: c_int,
+        mut each: impl FnMut(usize, Received),
+    ) -> Result<usize, PosixNetError> {
+        let fit = buf.len().checked_div(width).unwrap_or(1);
+        let mut slots = 0usize;
+        for (at, (header, room)) in self
+            .headers
+            .iter_mut()
+            .zip(self.rooms.iter_mut())
+            .enumerate()
+        {
+            if at >= fit {
+                break;
+            }
+            room.iov = libc::iovec {
+                iov_base: buf.as_mut_ptr().wrapping_add(at * width).cast(),
+                iov_len: width,
+            };
+            *room.src.size_mut() = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            let msg = &mut header.msg_hdr;
+            msg.msg_name = room.src.as_mut_ptr().cast();
+            msg.msg_namelen = room.src.size();
+            msg.msg_iov = &mut room.iov;
+            msg.msg_iovlen = 1;
+            slots += 1;
+        }
+        if slots == 0 {
+            return Ok(0);
+        }
+        // SAFETY: the first `slots` headers name buffers that are live and writable for the
+        // lengths they give, slots of `buf` and the rooms' sources, and the host writes no
+        // header past them.
+        let got = unsafe {
+            libc::recvmmsg(
+                socket.fd,
+                self.headers.as_mut_ptr(),
+                slots as libc::c_uint,
+                flags as _,
+                core::ptr::null_mut(),
+            )
+        };
+        if got < 0 {
+            return match errno() {
+                libc::EAGAIN | libc::EINTR => Ok(0),
+                other => Err(PosixNetError::Recv(other)),
+            };
+        }
+        let got = (got as usize).min(slots);
+        for (at, (header, room)) in self
+            .headers
+            .iter()
+            .zip(self.rooms.iter_mut())
+            .enumerate()
+            .take(got)
+        {
+            let len = header.msg_len as usize;
+            let msg = &header.msg_hdr;
+            *room.src.size_mut() = msg.msg_namelen;
+            let from = room
+                .src
+                .to_socket_addr()
+                .ok_or(PosixNetError::Recv(libc::EAFNOSUPPORT))?;
+            each(
+                at,
+                if msg.msg_flags & libc::MSG_TRUNC != 0 {
+                    Received::cut_to(len, from)
+                } else {
+                    Received::whole(len, from)
+                },
+            );
+        }
+        Ok(got)
+    }
+}
+
 impl DatagramSocket for PosixUdpSocket {
     type Error = PosixNetError;
 
@@ -1535,6 +1660,59 @@ mod tests {
             a.local(),
             "the source is the sender's address and port"
         );
+    }
+
+    /// One receive of several rooms takes the datagrams queued, each into its own slot in the order
+    /// they were sent, one longer than its slot told cut to it, and no more than the rooms; the
+    /// next takes what is left, and one with nothing queued takes none. Red when the body takes a
+    /// datagram a call where the host takes several (`recvmmsg`), writes two into one slot, or
+    /// tells a cut one whole.
+    #[cfg(all(
+        feature = "group-rx-burst",
+        not(feature = "group-destinations"),
+        any(target_os = "linux", target_os = "android")
+    ))]
+    #[test]
+    fn one_receive_of_several_rooms_takes_a_burst_into_its_slots() {
+        let (a, b) = pair();
+        for datagram in [&b"r1"[..], b"longer than a slot", b"r3", b"r4"] {
+            a.send_to(b.local(), datagram).expect("a send");
+        }
+        b.wait_readable(100);
+        let mut buf = [0u8; 8 * 3];
+        let mut told = alloc::vec::Vec::new();
+        let took = Rooms::<3>::new()
+            .take(&b, &mut buf, 8, libc::MSG_DONTWAIT, &mut |at, got| {
+                told.push((at, got));
+            })
+            .expect("no error");
+        assert_eq!(took, 3, "as many as the rooms");
+        assert_eq!(
+            told,
+            [
+                (0, Received::whole(2, a.local())),
+                (1, Received::cut_to(8, a.local())),
+                (2, Received::whole(2, a.local())),
+            ]
+        );
+        assert_eq!(&buf[..2], b"r1");
+        assert_eq!(&buf[8..16], b"longer t", "cut to its slot");
+        assert_eq!(&buf[16..18], b"r3");
+        told.clear();
+        let took = Rooms::<3>::new()
+            .take(&b, &mut buf, 8, libc::MSG_DONTWAIT, &mut |at, got| {
+                told.push((at, got));
+            })
+            .expect("no error");
+        assert_eq!(
+            (took, told.as_slice()),
+            (1, &[(0, Received::whole(2, a.local()))][..])
+        );
+        assert_eq!(&buf[..2], b"r4");
+        let took = Rooms::<3>::new()
+            .take(&b, &mut buf, 8, libc::MSG_DONTWAIT, &mut |_, _| {})
+            .expect("no error");
+        assert_eq!(took, 0, "nothing queued");
     }
 
     #[test]

@@ -121,8 +121,8 @@ deliberate difference, for the availability of the link.
 
 - `crates/wz-capi-coop/src/arena.rs`: the table is the pool (`reassembly_pool`), `chain_table`
   and its multiplication removed; `link_buffers` reports the pool.
-- `crates/wz-capi-pico/src/session_memory.rs`: the cooperative engine's `link reassembly` row is
-  based on `REASSEMBLY_CHAINS`, its count the pool.
+- `crates/wz-capi-coop/src/held_memory.rs`: the `reassembly buffers` row a session reports is the
+  plan's, based on `REASSEMBLY_CHAINS`, its count the pool.
 - `deploy/wz-config.toml`: the help of `REASSEMBLY_CHAINS` names the pool and what zenoh-pico
   does on a buffer it cannot allocate.
 - `crates/wz-session-core`: `start_waits_for_buffer`, the held fragment in the reassembling walk
@@ -146,6 +146,6 @@ read counts it in the engine (`DirectSink::hand`), the round form in the session
 
 ## 8. Measured
 
-The listener of the door test (`session_memory_door`, the build's limits): the `link reassembly`
+The listener of the door test (`session_memory_door`, the build's limits): the reassembly
 row is `REASSEMBLY_CHAINS` 3 x 4096 = 12,288 bytes and the door's total 176,176 bytes, against
 12,300,288 and 12,464,176 before.

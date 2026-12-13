@@ -611,6 +611,7 @@ mod tests {
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
         carried!(ReassemblyRouter, "carries-reassembly-router");
         carried!(MulticastSendHold, "carries-multicast-send-hold");
+        carried!(GroupTxCoalesce, "carries-group-tx-coalesce");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");
@@ -741,6 +742,21 @@ mod tests {
             Some("keep-each")
         );
         assert_eq!(original_default("crossing-links", Original::Zenoh), None);
+        // zenoh's transmit task takes a group's batch once nothing more was written; zenoh-pico
+        // writes it at each message outside a window, the default, and the zenoh-c ABI carries no
+        // capability that coalesces.
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::Zenoh),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::ZenohC),
+            None
+        );
         // zenoh-pico's peers share one transmit lock, so a droppable put that finds it held is
         // dropped for every face; zenoh queues it on each transport's own queue.
         assert_eq!(
@@ -870,6 +886,9 @@ mod tests {
                 .select_crossing_links(own_or_build(original, CrossingLinks::STATED))
                 .expect("inside the domain");
             build
+                .select_group_tx_coalesce(own_or_build(original, GroupTxCoalesce::STATED))
+                .expect("inside the domain");
+            build
                 .select_held_publish_drop(own_or_build(original, HeldPublishDrop::STATED))
                 .expect("inside the domain");
             assert_eq!(
@@ -907,6 +926,7 @@ mod tests {
                     "link-refusal",
                     "handshake-sieve",
                     "crossing-links",
+                    "group-tx-coalesce",
                     "held-publish-drop",
                 ]
                 .contains(policy),
