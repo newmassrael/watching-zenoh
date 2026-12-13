@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Ask of a change what it does to the citation ratchet before it lands.
+'''
+changes = '''
+- fix(verify): Take off a count main is off by, by its distance.
+- test(verify): Leave a count main is off by to main.
+- feat(verify): Ask a change what it does to the citation ratchets.
+'''
+verification = '''
+- 18 change_ tests green with the red control; clippy and 17 gates green; tools only, no image input.
+'''
+carry = '''
+- none
+'''
