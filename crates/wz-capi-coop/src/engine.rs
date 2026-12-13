@@ -2838,6 +2838,12 @@ pub struct Session<
     /// the wake's handles (`SessionWake::waker`).
     #[cfg(feature = "threads")]
     reader_wake: Option<core::task::Waker>,
+    /// How many reads wait on the session's wake now: what a group's send part reads to leave a
+    /// frame open for the messages after it, which the wake it rings has such a read send at its
+    /// next step (`direct::RowWake::reader_waits`). Counted around each wait that names the wake
+    /// (`direct::WakeWait`).
+    #[cfg(wz_tx_coalesce)]
+    readers_waiting: crate::atomic::AtomicUsize,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
     /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
@@ -3307,6 +3313,11 @@ pub(crate) struct Takes {
     /// counted before it with the session's lock let go of (`direct::AwaitedWalk`).
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
+    /// The droppable publishes that tried a face's or a group's row's send place and found it
+    /// held, each counted before it is answered by the place's holder
+    /// (`direct::Session::behind_held_place`).
+    #[cfg(all(feature = "push", wz_put_marks))]
+    pub(crate) puts_found_held: core::sync::atomic::AtomicUsize,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
     #[cfg(feature = "queryable")]
@@ -15367,6 +15378,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).reader_wake).write(reader_wake);
+            #[cfg(wz_tx_coalesce)]
+            addr_of_mut!((*at).readers_waiting).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
             #[cfg(wz_leaders)]
@@ -15518,6 +15531,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     plans: _,
                 #[cfg(feature = "threads")]
                     reader_wake: _,
+                #[cfg(wz_tx_coalesce)]
+                    readers_waiting: _,
                 #[cfg(wz_leaders)]
                     returned: _,
                 #[cfg(wz_leaders)]
