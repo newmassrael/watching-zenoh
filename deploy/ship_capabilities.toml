@@ -7,3 +7,4 @@
 # "A capability turned on").
 
 "face-send-places, push-runs, rx-key-plans" = "flash 13840, ram 0: the release carries every capability, and with push-runs alone a run of eight 8 B messages is received in 417 instructions a message where it took 2,506"
+"window-joins" = "flash 1444, ram 0: a put of the program's batch window joins the frame its link holds open with nothing asked of the link"

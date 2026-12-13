@@ -54,8 +54,10 @@ before submission: nothing of them has to wait for the integrator.
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
-     `abi`), whose words the landing files into rows that never change; and the size steps whose change
-     the item carries and files nowhere (`size_register_gate.py --unfiled`, gate `size`);
+     `abi`), whose words the landing files into rows that never change; the size steps whose change
+     the item carries and files nowhere (`size_register_gate.py --unfiled`, gate `size`); and what the
+     item puts into the tree that the gates the commit hook asks refuse (`wz-verify change`, gate
+     `change`), where a binary of them is kept;
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
      that file before it looks at any item, and refuses a key its release does not know, so a file
@@ -198,8 +200,8 @@ TRIAL_COMMIT_ENV = {
 class TipGate:
     """A gate of the pre-push hook the submitting folder can run on the item's commit: the hook's
     name of it, the script of the commit it runs, and its command, in which `{range}` is what the
-    item adds to main, `{base}` main's tip, `{head}` the commit. `clean`, where the gate reads the checkout, names the
-    paths that must be the commit's. `reads`, where the gate does not itself read only what the
+    item adds to main, `{start}` the commit of main that starts at, `{base}` main's tip, `{head}`
+    the commit. `clean`, where the gate reads the checkout, names the paths that must be the commit's. `reads`, where the gate does not itself read only what the
     item moves, names what it judges by: an item that moves none of it is not judged again. `binary`
     says it runs the binary of tools/wz-verify, which is not built to judge an item. `judge` names
     what judges the item where the gate did not: for a gate of the hook, the integrator. `each_merge`,
@@ -216,7 +218,8 @@ class TipGate:
     each_merge: float = 0.0
 
     def argv(self, base: str, range_: str, head: str) -> list[str]:
-        return [word.format(base=base, range=range_, head=head) for word in self.command]
+        start = range_.partition("..")[0]
+        return [word.format(base=base, start=start, range=range_, head=head) for word in self.command]
 
 
 #: What gate `lanes` is asked over: every workspace's manifest and lock, which say what package a name is, and
@@ -268,6 +271,12 @@ TIP_GATES = (
     TipGate("size", "scripts/lib/size_register_gate.py",
             ("python3", "-I", "-B", "scripts/lib/size_register_gate.py", "--unfiled", "{range}"),
             judge="Layer C0 judges it after the landing"),
+    # No gate of the pre-push hook: what the commit hook asks of each commit (change-gates.sh), asked of the
+    # whole item. A commit made where no binary of the gates was kept went past the hook unasked. What
+    # the commit the item left main at already has is main's.
+    TipGate("change", WZ_VERIFY,
+            ("bash", WZ_VERIFY, "--kept", "change", "{head}", "{start}"),
+            binary=True, judge="the lanes judge it after the landing"),
 )
 
 
@@ -1445,8 +1454,15 @@ def selftest() -> int:
         # Red when what main gained since the item's base is read as what the item removes.
         at(start)
         behind = fx.commit({"gate.sh": "", "b.txt": edit(body, 9, "behind")})
-        got, _ = tip_gates(root, main, behind, (gate("range", f'[ "$0" = "{start}..{behind}" ]'),))
+        got, _ = tip_gates(root, main, behind, (
+            gate("range", f'[ "$0" = "{start}..{behind}" ]'),
+            TipGate("start", "gate.sh", ("bash", "-c", f'[ "$0 $1" = "{start} {behind}" ]', "{start}", "{head}"))))
         expect("what an item behind main adds starts where it left main", got == [], got)
+        asked = next(g for g in TIP_GATES if g.name == "change")
+        # Red when what main already has at the item's start is laid on the item, or a build is made to ask.
+        expect("the gates the commit hook asks are asked of the item against where it left main",
+               asked.binary and asked.argv("b", "s..h", "h") == ["bash", WZ_VERIFY, "--kept", "change", "h", "s"],
+               asked.argv("b", "s..h", "h"))
         at(judged)
         (root / "b.txt").write_text("not the commit's\n", encoding="utf-8")
         got, said = tip_gates(root, start, judged, (gate("here", "exit 1", "b.txt"),

@@ -207,6 +207,20 @@ fn main() {
         println!("cargo:rustc-cfg=wz_place_one_body");
     }
 
+    // Whether a send made under promised room goes on to its end
+    // (`SessionLinkActions::promise_frames`): a chain longer than the link's ring is promised the
+    // room of its first fragment, and its place keeps the rest for the sender that comes back for
+    // it, which no other sender cuts.
+    println!("cargo:rustc-check-cfg=cfg(wz_chain_to_end)");
+    if on("CARGO_FEATURE_TX_KEPT_CHAIN")
+        && on("CARGO_FEATURE_ROOM_PROMISES")
+        && on("CARGO_FEATURE_TRANSPORT_FRAGMENTATION")
+        && on("CARGO_FEATURE_CODEC_PUSH")
+        && unicast_runtime_items
+    {
+        println!("cargo:rustc-cfg=wz_chain_to_end");
+    }
+
     // Whether a link's send place keeps a batch its link had no room to begin
     // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
     // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).
