@@ -45,6 +45,8 @@ use crate::sync::Mutex;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
 use wz_host_sync::CalledGuard;
+#[cfg(feature = "engine-host")]
+use wz_session_core::bounded::left_empty;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::cache_chunk::CacheTable;
 #[cfg(feature = "engine-host")]
@@ -1634,9 +1636,11 @@ impl State {
     /// sequenced source it meets ([`Self::stage_periodic`]); `contract` is
     /// [`Self::with_contract`]'s.
     ///
+    /// The place is zeroed memory, so a field whose empty state is zero is left as it lies.
+    ///
     /// # Safety
-    /// `hold`'s share and chunks stand while the state does, and nothing but the state reaches them
-    /// but a host reading a record the state keeps for it.
+    /// `place` is zero, and holds none. `hold`'s share and chunks stand while the state does, and
+    /// nothing but the state reaches them but a host reading a record the state keeps for it.
     #[cfg(feature = "engine-host")]
     pub(crate) unsafe fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
@@ -1648,9 +1652,10 @@ impl State {
         contract: AdvancedContract,
     ) -> &mut Self {
         let at = place.as_mut_ptr();
-        // SAFETY: each field is written once through a pointer to it, inside the place.
+        // SAFETY: each field is written once through a pointer to it, inside the place, or left as
+        // the zeroes its type is empty in.
         unsafe {
-            core::ptr::addr_of_mut!((*at).sources).write(Sources::new());
+            left_empty(core::ptr::addr_of_mut!((*at).sources));
             core::ptr::addr_of_mut!((*at).held).write(hold.held);
             #[cfg(any(test, feature = "callback-outlet"))]
             core::ptr::addr_of_mut!((*at)._own_hold).write(None);
@@ -1660,7 +1665,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).on_sample).write(OnSample::none());
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             core::ptr::addr_of_mut!((*at).miss_handlers).write(MissHandlers::default());
-            core::ptr::addr_of_mut!((*at).lost).write(0);
+            left_empty(core::ptr::addr_of_mut!((*at).lost));
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
@@ -1669,8 +1674,8 @@ impl State {
             core::ptr::addr_of_mut!((*at).on_job).write(None);
             core::ptr::addr_of_mut!((*at).contract).write(contract);
         }
-        // Every field is named here, so a field added to the state and not written above fails
-        // to compile rather than leaving its place unwritten.
+        // Every field is named here, so a field added to the state and neither written nor left
+        // empty above fails to compile.
         let _every_field_written = |state: &Self| {
             let Self {
                 sources: _,

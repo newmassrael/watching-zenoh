@@ -15,6 +15,7 @@
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 
+use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
 use wz_session_core::row_callback::CDrop;
 
@@ -23,9 +24,10 @@ use wz_session_core::row_callback::CDrop;
 pub type MissCallFn = unsafe extern "C" fn(event: *const c_void, context: *mut c_void);
 
 /// A program's miss callback as a listener holds it: its function, its context and the context's
-/// drop, run once, as the listener lets the callback go.
+/// drop, run once, as the listener lets the callback go. A row that keeps none keeps
+/// [`Self::NONE`], which is zeroed memory.
 pub struct MissCallback {
-    call: MissCallFn,
+    call: Option<MissCallFn>,
     context: *mut c_void,
     drop: Option<CDrop>,
 }
@@ -37,6 +39,13 @@ unsafe impl Send for MissCallback {}
 unsafe impl Sync for MissCallback {}
 
 impl MissCallback {
+    /// No callback: nothing to call or to let go of.
+    pub(crate) const NONE: Self = Self {
+        call: None,
+        context: core::ptr::null_mut(),
+        drop: None,
+    };
+
     /// The callback of `call` over `context`, let go of by `drop(context)`.
     ///
     /// # Safety
@@ -44,10 +53,15 @@ impl MissCallback {
     /// `drop(context)` runs, once, on any thread, after the last call.
     pub unsafe fn raw(call: MissCallFn, context: *mut c_void, drop: Option<CDrop>) -> Self {
         Self {
-            call,
+            call: Some(call),
             context,
             drop,
         }
+    }
+
+    /// The callback kept here, taken out: none is kept after.
+    fn take(&mut self) -> Self {
+        core::mem::replace(self, Self::NONE)
     }
 }
 
@@ -109,39 +123,30 @@ struct Row {
     calling: bool,
     /// Retracted while called: its call lets its callback go as it returns.
     leaving: bool,
-    callback: Option<MissCallback>,
-}
-
-impl Row {
-    const fn vacant() -> Self {
-        Self {
-            seq: 0,
-            taken: 0,
-            calling: false,
-            leaving: false,
-            callback: None,
-        }
-    }
+    callback: MissCallback,
 }
 
 /// The callbacks a retraction of every listener took out of the table, let go of by its caller
 /// once it left the column's turn.
-pub(crate) type Taken = [Option<MissCallback>; MAX_SAMPLE_MISS_LISTENERS];
+pub(crate) type Taken = [MissCallback; MAX_SAMPLE_MISS_LISTENERS];
 
 /// The listeners of one subscriber; see the module doc.
 pub(crate) struct MissListeners {
-    /// The order the next declaration takes.
-    next: UnsafeCell<u64>,
+    /// The order the last declaration took; zero before the first.
+    last: UnsafeCell<u64>,
     rows: [UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS],
 }
 
+// SAFETY: zeroes are no declaration made and rows of order zero, free, each callback of no function
+// (an `Option` of a function pointer is none when null) and no context.
+unsafe impl ZeroEmpty for MissListeners {}
+
 impl MissListeners {
     /// A table with every row free.
-    pub(crate) const fn new() -> Self {
-        Self {
-            next: UnsafeCell::new(1),
-            rows: [const { UnsafeCell::new(Row::vacant()) }; MAX_SAMPLE_MISS_LISTENERS],
-        }
+    #[cfg(test)]
+    pub(crate) fn new() -> Self {
+        // SAFETY: `ZeroEmpty`'s: a table of zeroes is valid, with every row free.
+        unsafe { core::mem::MaybeUninit::zeroed().assume_init() }
     }
 
     /// Declare `callback` in a free row: its name, or the callback handed back when every row is
@@ -165,28 +170,30 @@ impl MissListeners {
                 return Err(callback);
             };
             let row = &mut *row.get();
-            let seq = *self.next.get();
-            *self.next.get() = seq.wrapping_add(1).max(1);
+            let seq = (*self.last.get()).wrapping_add(1).max(1);
+            *self.last.get() = seq;
             row.taken = row.taken.wrapping_add(1);
             row.seq = seq;
-            row.callback = Some(callback);
+            row.callback = callback;
             Ok(ListenerName::of(index, row.taken))
         }
     }
 
     /// Retract the listener `name` names, if it still does: its callback, for the caller to let
-    /// go of once it left the turn, or none when a walk calls it now, whose call lets it go as it
-    /// returns.
+    /// go of once it left the turn, or [`MissCallback::NONE`] when a walk calls it now, whose call
+    /// lets it go as it returns.
     ///
     /// # Safety
     /// As [`Self::insert`]'s.
-    pub(crate) unsafe fn retract(&self, name: ListenerName) -> Option<MissCallback> {
-        let row = self.rows.get(name.index())?;
+    pub(crate) unsafe fn retract(&self, name: ListenerName) -> MissCallback {
+        let Some(row) = self.rows.get(name.index()) else {
+            return MissCallback::NONE;
+        };
         // SAFETY: the caller's.
         unsafe {
             let row = &mut *row.get();
             if row.seq == 0 || row.leaving || ListenerName::of(name.index(), row.taken) != name {
-                return None;
+                return MissCallback::NONE;
             }
             Self::leave(row)
         }
@@ -199,7 +206,7 @@ impl MissListeners {
     /// # Safety
     /// As [`Self::insert`]'s.
     pub(crate) unsafe fn retract_all(&self) -> Taken {
-        let mut taken: Taken = [const { None }; MAX_SAMPLE_MISS_LISTENERS];
+        let mut taken: Taken = [const { MissCallback::NONE }; MAX_SAMPLE_MISS_LISTENERS];
         for (row, out) in self.rows.iter().zip(taken.iter_mut()) {
             // SAFETY: the caller's.
             unsafe {
@@ -214,10 +221,10 @@ impl MissListeners {
 
     /// The row held, retracted: freed with its callback handed back, or marked leaving when a walk
     /// calls it now.
-    fn leave(row: &mut Row) -> Option<MissCallback> {
+    fn leave(row: &mut Row) -> MissCallback {
         if row.calling {
             row.leaving = true;
-            return None;
+            return MissCallback::NONE;
         }
         row.seq = 0;
         row.callback.take()
@@ -231,7 +238,7 @@ impl MissListeners {
     /// is what each listener's function reads for its call alone.
     pub(crate) unsafe fn tell(&self, event: *const c_void) {
         // SAFETY: the caller's.
-        let end = unsafe { *self.next.get() };
+        let last = unsafe { *self.last.get() };
         let mut from = 1u64;
         loop {
             // The next row by order, read with no reference kept: a call may write any row.
@@ -239,7 +246,7 @@ impl MissListeners {
             for (index, row) in self.rows.iter().enumerate() {
                 // SAFETY: the caller's.
                 let (seq, leaving) = unsafe { ((*row.get()).seq, (*row.get()).leaving) };
-                let due = seq >= from && seq < end && !leaving;
+                let due = seq >= from && seq <= last && !leaving;
                 if due && next.is_none_or(|(at, _)| seq < at) {
                     next = Some((seq, index));
                 }
@@ -255,11 +262,9 @@ impl MissListeners {
             let called = unsafe {
                 let row = &mut *row.get();
                 row.calling = true;
-                row.callback
-                    .as_ref()
-                    .map(|callback| (callback.call, callback.context))
+                (row.callback.call, row.callback.context)
             };
-            if let Some((call, context)) = called {
+            if let (Some(call), context) = called {
                 // SAFETY: `MissCallback::raw`'s contract; the walks of the column are one at a
                 // time, so no other call of it runs.
                 unsafe { call(event, context) };
@@ -273,7 +278,7 @@ impl MissListeners {
                     row.seq = 0;
                     row.callback.take()
                 } else {
-                    None
+                    MissCallback::NONE
                 }
             };
             drop(gone);
@@ -364,7 +369,7 @@ mod tests {
         assert_ne!(again, first, "the row taken again names another listener");
         // SAFETY: as above.
         assert!(
-            unsafe { table.retract(first) }.is_none(),
+            unsafe { table.retract(first) }.call.is_none(),
             "the old name retracts nothing"
         );
         // SAFETY: as above.

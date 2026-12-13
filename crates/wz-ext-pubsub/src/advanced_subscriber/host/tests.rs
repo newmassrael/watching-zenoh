@@ -2977,10 +2977,10 @@ fn shared_holding_back_in(
     let base_keyexpr = base;
     let layout = core::alloc::Layout::new::<super::Shared<Arc<wz_capi_port::PortEngine>>>();
     // SAFETY: a part is never of size zero.
-    let place = core::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })
+    let place = core::ptr::NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
         .expect("the test's heap")
         .cast::<super::Shared<Arc<wz_capi_port::PortEngine>>>();
-    // SAFETY: the block is valid for one `Shared`, holding none, never moved; the column's let-go
+    // SAFETY: the block is zero, valid for one `Shared`, holding none, never moved; the column's let-go
     // frees it, as a declaration's part is freed.
     unsafe {
         super::Shared::write_in(

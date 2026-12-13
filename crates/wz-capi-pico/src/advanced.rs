@@ -58,6 +58,7 @@ use wz_ext_pubsub::advanced_subscriber::{
     HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
     SubscriberCore, SubscriberDetection,
 };
+use wz_session_core::bounded::{left_empty, ZeroOption};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::WhatAmI;
 
@@ -592,30 +593,47 @@ pub(crate) unsafe fn declare_advanced_in(
     storage: Option<crate::history_storage::HistoryStorage>,
 ) -> Result<*mut AdvPubState, ZResult> {
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
-    let (publisher, block, cache) = Block::begin(
-        session,
-        keyexpr,
-        declared,
-        options,
-        clocks,
-        storage,
-        &mut adv_keyexpr,
-    )?;
-    let write_state = |at: NonNull<AdvPubState>| {
-        // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
-        unsafe { at.as_ptr().write(AdvPubState { publisher, block }) }
-    };
-    let write_kept = |at: NonNull<AdvPubKept>| {
-        // SAFETY: as above, for what the place keeps past the state.
-        unsafe { at.as_ptr().write(AdvPubKept::default()) }
-    };
-    // SAFETY: the slot hands a place valid for writes of an `AdvPubPlace`, holding none; the two
-    // writers write its state and what it keeps whole.
+    let mut made = None;
+    // SAFETY: the slot hands a place valid for writes of an `AdvPubPlace`, holding none. What it
+    // keeps past the state is written first, so the cache is declared in the memory it stays in;
+    // refused, that part is ended and nothing else was written. The two writers below write the
+    // state whole and find the kept part written.
     let state = unsafe {
-        slot.fill_in_place(|at| {
-            crate::object_slot::Answering::write_at(at, write_state, write_kept)
+        slot.try_fill_in_place(|at| {
+            let kept = core::ptr::addr_of_mut!((*at).kept).cast::<AdvPubKept>();
+            kept.write(AdvPubKept::default());
+            let begun = Block::begin(
+                session,
+                keyexpr,
+                declared,
+                options,
+                storage,
+                &mut adv_keyexpr,
+                &mut *core::ptr::addr_of_mut!((*kept).lent),
+            );
+            let publisher = match begun {
+                Ok((publisher, cache)) => {
+                    made = cache;
+                    publisher
+                }
+                Err(code) => {
+                    crate::advanced_block::end_kept(kept);
+                    return Err(code);
+                }
+            };
+            crate::object_slot::Answering::write_at(
+                at,
+                |at| {
+                    at.as_ptr().write(AdvPubState {
+                        publisher,
+                        block: Block::of(clocks),
+                    });
+                },
+                |_| {},
+            );
+            Ok(())
         })
-    }
+    }?
     .cast::<AdvPubState>();
     // SAFETY: `state` was filled just above and its owner holds it; the block and the publisher
     // are fields of their own.
@@ -624,7 +642,7 @@ pub(crate) unsafe fn declare_advanced_in(
             session,
             &*core::ptr::addr_of!((*state).publisher),
             adv_keyexpr.prefix(),
-            cache,
+            made,
             options,
             state,
         )
@@ -1198,7 +1216,7 @@ pub(crate) struct AdvSubKept {
     /// What gives back the bytes the program lent the part to hold samples back in
     /// (`zext_declare_advanced_subscriber`), run as the part's place goes back, before its hold
     /// ([`give_back_core`]); none for a part that holds them in its own span.
-    storage: Option<crate::lent::GiveBack>,
+    storage: ZeroOption<crate::lent::GiveBack>,
     /// The samples the subscriber lost that no miss listener could be told of, which its part
     /// counts here and `zext_advanced_subscriber_get_losses` reads: kept with the place, so it is read
     /// through the loaned subscriber whatever the engine does with the part.
@@ -1211,24 +1229,24 @@ pub(crate) struct AdvSubKept {
 }
 
 impl AdvSubKept {
-    /// `sample` kept with `engine`, with nothing lodged and no hold for it, written in `at`, where
-    /// it stays.
+    /// `sample` kept, with nothing lodged and no hold for it, written in `at`, where it stays; every
+    /// other field is left as the zeroes it is empty in.
     ///
     /// # Safety
-    /// `at` is valid for writes of a `Self`, aligned for it, and holds none.
+    /// `at` is zero, valid for writes of a `Self`, aligned for it, and holds none.
     unsafe fn write_in(at: NonNull<Self>, sample: SampleKept) {
         let at = at.as_ptr();
-        // SAFETY: the caller's: each field is written once through a pointer to it, not null as
-        // it is inside the place.
+        // SAFETY: the caller's: the one field written is written once through a pointer to it, not
+        // null as it is inside the place, and the others are left zero, which each is empty in.
         unsafe {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
-            core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
-            core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
-            core::ptr::addr_of_mut!((*at).storage).write(None);
-            core::ptr::addr_of_mut!((*at).losses).write(AtomicU64::new(0));
-            core::ptr::addr_of_mut!((*at).miss_row).write(AtomicU64::new(0));
+            left_empty(core::ptr::addr_of_mut!((*at).core));
+            left_empty(core::ptr::addr_of_mut!((*at).core_hold));
+            left_empty(core::ptr::addr_of_mut!((*at).storage));
+            left_empty(core::ptr::addr_of_mut!((*at).losses));
+            left_empty(core::ptr::addr_of_mut!((*at).miss_row));
         }
-        // Every field is named here, so a field added and not written above fails to compile.
+        // Every field is named here, so a field added and not named above fails to compile.
         let _every_field_written = |kept: &Self| {
             let Self {
                 sample: _,
@@ -1711,8 +1729,8 @@ unsafe fn declare_subscriber_state(
         unsafe { AdvSubKept::write_in(at, sample) };
     };
     let write = |at: *mut AdvSubPlace| {
-        // SAFETY: the slot hands a place valid for writes of an `AdvSubPlace`, holding none; the
-        // two writers write its state and what it keeps whole.
+        // SAFETY: the slot hands a zeroed place valid for writes of an `AdvSubPlace`, holding none;
+        // the two writers write its state and what it keeps whole.
         unsafe { crate::object_slot::Answering::write_at(at, write_state, write_kept) }
     };
     // SAFETY: `write` leaves a whole `AdvSubPlace` in the place it is handed.
@@ -1739,7 +1757,7 @@ unsafe fn declare_subscriber_state(
         (*kept)
             .core_hold
             .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state).hold());
-        (*kept).storage = lent_back;
+        (*kept).storage.set(lent_back);
         LentCore::new(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
             give_back_core,

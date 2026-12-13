@@ -25,7 +25,7 @@ use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
 #[cfg(feature = "advanced-time-grammar")]
 use wz_ext_pubsub::advanced_cache::ChosenTime;
 use wz_ext_pubsub::advanced_cache::{
-    CacheConfig, CacheIn, CacheMemory, CacheMemoryAt, CacheRows, Overflow, Retained,
+    CacheConfig, CacheIn, CacheMemory, CacheMemoryAt, Overflow, Retained,
 };
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
@@ -320,17 +320,10 @@ fn beacon_options() -> PublishOptions<'static> {
     options
 }
 
-/// The memory a cache was declared in before its publisher's place stands: its session's, which the
-/// session keeps, or one over the bytes a program lent it alone.
-enum MadeIn {
-    Session(CacheMemoryAt),
-    Lent(CacheMemory),
-}
-
-/// A cache as [`Block::begin`] makes it, and what gives the program's bytes back after it.
+/// A cache as [`Block::begin`] makes it, in the memory it lies in from its declaration on, and what
+/// gives the program's bytes back after it.
 pub(crate) struct MadeCache {
-    rows: CacheRows,
-    memory: MadeIn,
+    store: CacheIn,
     back: Option<GiveBack>,
 }
 
@@ -345,7 +338,7 @@ pub(crate) struct AdvPubKept {
     /// The memory over the program's bytes, whose chunks are let go of as the publisher is
     /// retracted, before the bytes are given back; a query still on its way then finds the cache
     /// empty.
-    lent: Option<CacheMemory>,
+    pub(crate) lent: Option<CacheMemory>,
     /// The publisher's key as the cache's answer names its samples, written before the queryable
     /// stands and kept until the place goes back, since a query on its way reads it after the
     /// publisher is retracted. It holds the key's text alone: the declaration goes with the key
@@ -373,8 +366,9 @@ impl crate::object_slot::KeptPast for AdvPubKept {
 /// answers named their samples with.
 ///
 /// # Safety
-/// `kept` is the kept part of a place going back, read by nothing any more, ended once.
-unsafe fn end_kept(kept: *mut AdvPubKept) {
+/// `kept` is the kept part of a place going back, or of one whose publisher was refused before it
+/// stood, read by nothing any more, ended once.
+pub(crate) unsafe fn end_kept(kept: *mut AdvPubKept) {
     // SAFETY: the caller's.
     unsafe {
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*kept).lent));
@@ -385,11 +379,17 @@ unsafe fn end_kept(kept: *mut AdvPubKept) {
 /// A cache of `config` in the memory `engine`'s session keeps for its caches, declared there before
 /// anything else is (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or it has no chunk
 /// free for the cache's queue), or over the bytes `storage` lends (`Z_EINVAL` for bytes too few
-/// for a sample, which are given back).
-fn cache_of(
+/// for a sample, which are given back). The memory over lent bytes is made in `lent_at`, where the
+/// place keeps it, so the cache reaches it there from the first.
+///
+/// # Safety
+/// `lent_at` lies in the place of the publisher the cache is of and holds none; the memory made
+/// there stands, unmoved, while the cache is reached.
+unsafe fn cache_of(
     engine: &EngineHold,
     config: CacheConfig,
     storage: Option<HistoryStorage>,
+    lent_at: &mut Option<CacheMemory>,
 ) -> Result<MadeCache, ZResult> {
     let Some(HistoryStorage {
         lent,
@@ -403,48 +403,20 @@ fn cache_of(
         // zenoh-pico's cache lets its own oldest sample go for a new one.
         let rows = memory.get().declare(config, Overflow::EvictOldest);
         return Ok(MadeCache {
-            rows: rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?,
-            memory: MadeIn::Session(memory),
+            store: CacheIn::new(rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?, memory),
             back: None,
         });
     };
     // SAFETY: the door's contract: the bytes are the library's until `back` gives them back,
-    // which goes after the memory let them go (`let_go_made`, `Block::retract`).
-    let memory = unsafe { CacheMemory::lent(lent.span()) }.ok_or(Z_EINVAL)?;
+    // which goes after the memory let them go (`let_go_of`).
+    let memory = lent_at.insert(unsafe { CacheMemory::lent(lent.span()) }.ok_or(Z_EINVAL)?);
+    let rows = memory.declare(config, overflow).ok_or(Z_EINVAL)?;
+    // SAFETY: the caller's: the memory stays where it was made just above while it is reached.
+    let memory = unsafe { CacheMemoryAt::new(NonNull::from(memory)) };
     Ok(MadeCache {
-        rows: memory.declare(config, overflow).ok_or(Z_EINVAL)?,
-        memory: MadeIn::Lent(memory),
+        store: CacheIn::new(rows, memory),
         back: Some(back),
     })
-}
-
-/// Let go of a cache no queryable answered out of yet, and then give the program's bytes back.
-fn let_go_made(made: MadeCache) {
-    let MadeCache { rows, memory, back } = made;
-    match memory {
-        MadeIn::Session(memory) => CacheIn::new(rows, memory).retract(),
-        MadeIn::Lent(memory) => memory.let_go(),
-    }
-    drop(back);
-}
-
-/// The cache `rows` as the block reaches it once its place stands: a memory over the program's
-/// bytes is moved into the place's kept part, where the cache's queryable reads it.
-///
-/// # Safety
-/// `place` is the object of a live advanced publisher's place, whose owner holds it, whose kept
-/// part holds no memory yet, and which stands while the cache is reached.
-unsafe fn placed(rows: CacheRows, memory: MadeIn, place: *mut AdvPubState) -> CacheIn {
-    let memory = match memory {
-        MadeIn::Session(memory) => memory,
-        // SAFETY: the caller's: the kept part lies in the place, is written here once, before the
-        // queryable that reads it stands, and stands as long as the place.
-        MadeIn::Lent(memory) => unsafe {
-            let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
-            CacheMemoryAt::new(NonNull::from((*kept).lent.insert(memory)))
-        },
-    };
-    CacheIn::new(rows, memory)
 }
 
 /// Let the samples of `cache` go, so their chunks and its queue's come back to the session's other
@@ -610,19 +582,22 @@ impl Block {
     /// an `@adv` key longer than a session stores is refused as a plain key of that length is.
     /// The bytes `storage` lends
     /// the cache are given back on every refusal, after the cache let them go. Answers the
-    /// publisher, the block with nothing declared beside it,
-    /// and the cache [`Self::declare_rest`] declares the queryable of, with the `@adv` key the rest
-    /// is declared on written in `adv_keyexpr`: the rest needs the publisher's place, which its
-    /// queryable and its heartbeat's job hold.
-    pub(crate) fn begin(
+    /// publisher and the cache [`Self::declare_rest`] declares the queryable of, with the `@adv`
+    /// key the rest is declared on written in `adv_keyexpr`: the rest needs the publisher's place,
+    /// which its queryable and its heartbeat's job hold. The memory over lent bytes is made in
+    /// `lent_at`, which the place ends, on a refusal too ([`end_kept`]).
+    ///
+    /// # Safety
+    /// `lent_at` is the kept part's of the place the publisher is declared for, holding none.
+    pub(crate) unsafe fn begin(
         session: PicoSession<'_>,
         keyexpr: &str,
         declared: PublisherQos,
         options: &BlockOptions<'_>,
-        clocks: SessionClocks,
         storage: Option<HistoryStorage>,
         adv_keyexpr: &mut AdvKey,
-    ) -> Result<(PlainPublisher, Self, Option<MadeCache>), ZResult> {
+        lent_at: &mut Option<CacheMemory>,
+    ) -> Result<(PlainPublisher, Option<MadeCache>), ZResult> {
         let zid = session.engine.session_zid();
         // `@adv/pub/<zid>/<eid|uhlc>/<meta|_>`, written in place: the entity id is the
         // publisher's, which does not exist before it is declared, and is digits that cannot change
@@ -657,7 +632,8 @@ impl Block {
             return Err(Z_EINVAL);
         }
         let cache = match options.cache {
-            Some(config) => Some(cache_of(session.engine, config, storage)?),
+            // SAFETY: the caller's.
+            Some(config) => Some(unsafe { cache_of(session.engine, config, storage, lent_at) }?),
             // Lent bytes and no cache to lend them to: the declaration's own refusal.
             None if storage.is_some() => return Err(Z_EINVAL),
             None => None,
@@ -665,23 +641,27 @@ impl Block {
         let publisher = match PlainPublisher::declare(session, keyexpr, declared, options.links) {
             Ok(publisher) => publisher,
             Err(code) => {
-                if let Some(cache) = cache {
-                    let_go_made(cache);
+                if let Some(MadeCache { store, back }) = cache {
+                    let_go_of(store, back);
                 }
                 return Err(code);
             }
         };
         write_adv_keyexpr(&mut *adv_keyexpr, publisher.entity_id(session.engine));
+        Ok((publisher, cache))
+    }
+
+    /// The block of a publisher just declared, with nothing declared beside it, on `clocks`.
+    pub(crate) fn of(clocks: SessionClocks) -> Self {
         let SessionClocks { clock, time } = clocks;
-        let block = Self {
+        Self {
             clock,
             time,
             next: None,
             ticker: None,
             cache: None,
             token: None,
-        };
-        Ok((publisher, block, cache))
+        }
     }
 
     /// What the block declares after the publisher, in zenoh-pico's order (the cache's queryable,
@@ -702,10 +682,7 @@ impl Block {
         options: &BlockOptions<'_>,
         place: *mut AdvPubState,
     ) -> Result<(), ZResult> {
-        if let Some(MadeCache { rows, memory, back }) = cache {
-            // SAFETY: the caller's: the place's kept part holds no memory before this, and the
-            // cache is reached by the block in the place and by the queryable that keeps it.
-            let store = unsafe { placed(rows, memory, place) };
+        if let Some(MadeCache { store, back }) = cache {
             // The key a sample holds is the publisher's own declaration, as pico's cached sample
             // copies it; a key whose declaration's count has no room keeps nothing.
             let key = publisher.key_copy(session.engine).ok();
