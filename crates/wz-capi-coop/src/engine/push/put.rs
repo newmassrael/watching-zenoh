@@ -2116,10 +2116,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         wait: &SendWait,
     ) -> Option<Result<usize, FanoutError>> {
-        if reached.is_every() {
+        if reached.is_every() || reached.is_empty() {
             return None;
         }
-        reached.last()?;
         let send = if wait.droppable() {
             self.try_send_held()?
         } else {
@@ -4268,7 +4267,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sender,
                 wait: Some(wait),
             };
-            self.legs_after_take(leg, fan, reached, reached.last())
+            self.legs_after_take(leg, fan, reached)
         };
         drop(send);
         if no_room.is_empty() {
@@ -4328,7 +4327,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wait: Some(wait),
                 };
                 let to = again.map_or(reached, Again::faces);
-                let sent = self.legs_after_take(leg, fan, to, to.last());
+                let sent = self.legs_after_take(leg, fan, to);
                 if sent.is_err() {
                     outcome = sent;
                 }
