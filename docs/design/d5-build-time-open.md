@@ -1,8 +1,7 @@
 # D5: the session laid out by the build, the open writing what it uses
 
-Status: design, 2026-12-02, base `origin/main` `2ba62534de`. The code sits on lane U1's branch
-`orw-s3-1130` once it merges (R1 and R1b there). Nothing here was built or measured by this lane.
-Every byte figure comes from one of two readings of the build `int-1202w2`:
+Status: built as section 9 reads it step by step. Sections 1 to 8 are the design as it was written
+on 2026-12-02, on `origin/main` `2ba62534de`, before any code. Every byte figure comes from one of two readings of the build `int-1202w2`:
 
 - the whole-image breakdown of that build (2026-12-02; not committed), which used the size
   ledger's explain run, `nm -S` and `objdump -d -l` of the cases `pico-api-coop-nostd` (the api
@@ -410,8 +409,8 @@ Read by the source at that commit, not by a build.
 | D5.3 (the image) | in: the open takes the session's image zeroed (`image::take`, `image::take_with_arena`), `SessionLent` gone; the lent and the region columns are one type | `crates/wz-capi-coop/src/engine/open/region.rs`, `open/on_use.rs`; `crates/wz-session-core/src/bounded.rs` (`SpanVec`, `SpanSlots`) |
 | D5.4 | in as a `const fn` of the limits (`region_plan`, `lay_out_open`) | `crates/wz-capi-coop/src/arena.rs`, `engine.rs` |
 | D5.5 | in for the pace (`PlacedRef<dyn Pace>`, no `Rc`); the member rows are MP11's (section 5) | `crates/wz-capi-coop/src/engine/group.rs` |
-| D5.6 | its first part in (`3420bdaa50`) | section 5 |
-| D5.1 | not in: the `counted` constructors still write each table's count at the open | `crates/wz-capi-coop/src/engine/registry/counted.rs`, `state_places.rs`, `registry/sets.rs`, `arena.rs`, `engine/group.rs`, `engine/gossip/held.rs` |
+| D5.6 | in: its first part (`3420bdaa50`), the rest as D5-L2a to D5-L2d (`d4c2907d5a`, `c18689d433`, `6a0db161c6`, `6f27e81dfe`) | section 5, below |
+| D5.1 | in since this reading, as D5-L1; it read: the `counted` constructors still write each table's count at the open | `crates/wz-capi-coop/src/engine/registry/counted.rs`, `state_places.rs`, `registry/sets.rs`, `arena.rs`, `engine/group.rs`, `engine/gossip/held.rs` |
 
 **Why the cells stand.** The open-close cell (sessions 21,312 B against 3,266; driver 2,304 against
 233) and the heap cell (4,590 against 1,521) are, after the steps above, the open still writing what

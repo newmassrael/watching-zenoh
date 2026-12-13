@@ -89,6 +89,15 @@ impl GroupDeclarations {
         self == Self::Mapped
     }
 
+    /// Whether the members of the group may declare keyexprs of their own for the session to hold,
+    /// each member's apart: on every group but one of [`Self::Entities`], zenoh-pico's default,
+    /// whose members declare none. zenoh reads what a member declares on that member's own face
+    /// whatever it announces itself (`zenoh/src/net/routing/gateway.rs` @
+    /// `tables.data.hats[region].mcast_groups.push(face);`), so its two keep them.
+    pub const fn keeps_members_keyexprs(self) -> bool {
+        !matches!(self, Self::Entities)
+    }
+
     /// Whether a liveliness subscriber asks the group for its members' tokens: with
     /// [`Self::Entities`] and [`Self::Mapped`], the groups whose session is told its entities.
     /// zenoh-pico sends the subscriber's `Interest` over whatever transport it holds, a group
@@ -321,6 +330,11 @@ mod tests {
             (GroupDeclarations::Entities, true, true, false, false, true),
             (GroupDeclarations::Mapped, true, true, true, true, true),
         ] {
+            assert_eq!(
+                told.keeps_members_keyexprs(),
+                told != GroupDeclarations::Entities,
+                "{told:?}: zenoh-pico's default group alone declares no keyexpr"
+            );
             assert_eq!(told.answers_interests(), answers, "{told:?}");
             assert_eq!(told.asks_queries(), queries, "{told:?}");
             assert_eq!(told.asks_for_liveliness(), liveliness, "{told:?}");

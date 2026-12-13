@@ -13219,6 +13219,63 @@ mod no_unicast_use {
         }
     }
 
+    /// A JOIN whose role bits name none of the three does not decode, as upstream's read of it
+    /// fails (`commons/zenoh-codec/src/transport/join.rs` @ `_ => return Err(DidntRead),`), and
+    /// ends the link. CONTROL: the same JOIN of each role is read past. Turned red by a role the
+    /// read does not judge.
+    #[cfg(feature = "codec-join")]
+    #[test]
+    fn a_join_of_no_role_ends_the_link() {
+        for join in joins() {
+            for (role, state) in [
+                (0b00, S::Established),
+                (0b01, S::Established),
+                (0b10, S::Established),
+                (0b11, S::Closing),
+            ] {
+                let mut join = join.clone();
+                join[2] = (join[2] & !0b11) | role;
+                assert_eq!(read(&ESTABLISHED, &join).0, state, "{join:02x?}");
+            }
+        }
+    }
+
+    /// An Init whose role bits name none of the three does not decode, as upstream's read of it
+    /// fails (`commons/zenoh-codec/src/transport/init.rs` @ `_ => return Err(DidntRead),`), and
+    /// ends the attempt at the step that awaits it: the InitAck a dialled session awaits and the
+    /// InitSyn an accepting one does. CONTROL: the same Init of each role takes the session to
+    /// its next step. Turned red by a role the read does not judge, which the session would keep
+    /// of its peer as no role at all.
+    #[test]
+    fn an_init_of_no_role_ends_the_attempt() {
+        use wz_codecs::wire_const::{FLAG_T_INIT_A, T_MID_INIT};
+        let ack = [
+            T_MID_INIT | FLAG_T_INIT_A,
+            0x09,
+            0x10,
+            0xAA,
+            0xBB,
+            0x03,
+            0x01,
+            0x02,
+            0x03,
+        ];
+        let mut awaited = Vec::from([(&ESTABLISHED[..2], Vec::from(ack), S::GotInitAck)]);
+        #[cfg(feature = "session-unicast-accept")]
+        awaited.push((
+            &[E::InboundStart],
+            Vec::from([T_MID_INIT, 0x09, 0x10, 0xAA, 0xBB]),
+            S::SentInitAck,
+        ));
+        for (steps, init, next) in awaited {
+            for (role, state) in [(0b00, next), (0b01, next), (0b10, next), (0b11, S::Closing)] {
+                let mut init = init.clone();
+                init[2] |= role;
+                assert_eq!(read(steps, &init).0, state, "{init:02x?}");
+            }
+        }
+    }
+
     /// In the establishment, where each step takes one message and no other, a whole one ends the
     /// attempt, as zenoh's handshake refuses it
     /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @

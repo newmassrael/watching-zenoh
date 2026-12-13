@@ -19,12 +19,17 @@ use wz_codecs::whatami::WhatAmI;
 
 use crate::caps;
 use crate::ext_admit::{ChainRules, ScoutingExtRule};
+use crate::limit_binding::Quota;
 use crate::limits::RuntimeLimits;
 use crate::scout_initiator::hello_advances_window;
 use crate::session_zid::{SessionZid, ZID_MAX};
 
 use super::read_hello;
 use super::window::HelloRecord;
+
+/// The longest locator a Hello read carries: the codec refuses the whole Hello past it, as
+/// upstream's, which reads a locator's length in one byte (`sources/codecs/locator.scxml`).
+const WIRE_LOCATOR_MAX: usize = 255;
 
 /// The bytes a variable-length integer takes for `value`: seven bits a byte.
 const fn vle_bytes(mut value: usize) -> usize {
@@ -383,10 +388,10 @@ impl HelloRecord for HelloTable<'_> {
 }
 
 /// How many locators the Hello `bytes` advertises, or `None` when it is no Hello a window takes:
-/// one that does not read, whose chain `chains` refuses as `rules` judge it, or that names a zid
-/// no node has.
+/// one that does not read, whose chain `chains` refuses as `rules` judge it, or that names no role
+/// or a zid no node has.
 fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule, rules: ChainRules) -> Option<usize> {
-    let hello = read_hello(bytes, chains, rules)?.body;
+    let hello = read_hello(bytes, chains, rules)?.1.body;
     SessionZid::new(hello.zid.into_inner().as_slice()).ok()?;
     Some(
         hello
@@ -535,8 +540,8 @@ pub struct TableHello<'a> {
 pub struct HelloSummary<'a> {
     /// Protocol version byte, verbatim from the wire.
     pub version: u8,
-    /// The peer's role, `None` for bits no role maps to.
-    pub whatami: Option<WhatAmI>,
+    /// The peer's role.
+    pub whatami: WhatAmI,
     /// The peer's zid, as the Hello carries it where the table keeps it: one that names a node,
     /// as a table takes no other ([`HelloRecord::stage`]).
     pub zid: &'a [u8],
@@ -572,16 +577,19 @@ impl<'a> TableHello<'a> {
         most: usize,
         lend: &mut dyn FnMut(usize, &'a str),
     ) -> Option<HelloSummary<'a>> {
-        let hello = read_hello(self.bytes, self.chains, self.rules)?.body;
+        let (whatami, hello) = read_hello(self.bytes, self.chains, self.rules)?;
+        let hello = hello.body;
         // Lent, not checked again: `stage` took the Hello only when its zid names a node.
         let zid: &'a [u8] = hello.zid.into_inner().as_slice();
-        let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
+        const LONGEST: Quota = RuntimeLimits::BUILD.max_locator_len();
+        // A bound no locator read can pass is compared with none.
+        const WIRE_HOLDS: bool = LONGEST.admits(WIRE_LOCATOR_MAX);
         let mut kept: usize = 0;
         let mut skipped: usize = 0;
         if let Some(list) = hello.locators.as_option() {
             for entry in list.inner().iter() {
                 let text: &'a str = entry.locator.into_inner().as_str();
-                if kept < most && locator_len.admits(text.len()) {
+                if kept < most && (WIRE_HOLDS || LONGEST.admits(text.len())) {
                     lend(kept, text);
                     kept = kept.saturating_add(1);
                 } else {
@@ -591,7 +599,7 @@ impl<'a> TableHello<'a> {
         }
         Some(HelloSummary {
             version: hello.version,
-            whatami: WhatAmI::from_wire(hello.cbyte),
+            whatami,
             zid,
             kept,
             skipped,

@@ -106,7 +106,7 @@ import upstream_release_distance as urd  # noqa: E402
 import wz_config  # noqa: E402
 import zenoh_c_archive_arm  # noqa: E402
 
-WORKSPACE_MANIFEST = ROOT / "crates" / "Cargo.toml"
+WORKSPACE_MANIFEST = ROOT / "Cargo.toml"
 PICO_URL = "https://github.com/eclipse-zenoh/zenoh-pico"
 ZENOH_C_URL = "https://github.com/eclipse-zenoh/zenoh-c"
 PICO_SOURCE = ROOT / "vendor" / "zenoh-pico"

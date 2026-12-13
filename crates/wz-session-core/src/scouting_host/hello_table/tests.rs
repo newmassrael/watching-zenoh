@@ -48,7 +48,7 @@ fn a_hello_is_kept_whole_and_read_back() {
     let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
     let summary = hello.read(&mut views).expect("it reads");
     assert_eq!(summary.version, wz_codecs::wire_const::PROTOCOL_VERSION);
-    assert_eq!(summary.whatami, WhatAmI::from_wire(1));
+    assert_eq!(summary.whatami, WhatAmI::Peer);
     assert_eq!(summary.zid, [0x42, 0x01]);
     assert_eq!((summary.kept, summary.skipped), (3, 0));
     assert_eq!(
@@ -87,24 +87,28 @@ fn a_reader_lends_as_many_locators_as_its_views_and_counts_the_rest() {
 }
 
 /// A locator of exactly `MAX_LOCATOR_LEN` bytes is lent and one a byte longer is skipped, never
-/// cut short, and counted. Turned red by a read that lends a locator the runtime limits refuse.
+/// cut short, and counted; where the limit is past what the codec reads of a locator, the longest
+/// it reads is lent and a Hello with a longer one is not taken. Turned red by a read that lends a
+/// locator the runtime limits refuse, or a codec that reads a longer one than the read allows for.
 #[test]
 fn a_locator_longer_than_the_limit_is_skipped_never_cut() {
-    if caps::MAX_LOCATOR_LEN + 1 > 127 {
-        // The test's Hello writes each length in one byte.
-        return;
-    }
-    let exact = "e".repeat(caps::MAX_LOCATOR_LEN);
-    let long = "l".repeat(caps::MAX_LOCATOR_LEN + 1);
-    let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
+    let most = caps::MAX_LOCATOR_LEN.min(WIRE_LOCATOR_MAX);
+    let exact = "e".repeat(most);
+    let long = "l".repeat(most + 1);
+    let both = hello_wire(0, &[0x11], &[&long, &exact]);
+    let mut bytes = alloc::vec![0; MARKS_BYTES + both.len()];
     let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
-    assert!(take(&mut table, &hello_wire(0, &[0x11], &[&long, &exact])));
+    let read = most < WIRE_LOCATOR_MAX;
+    assert_eq!(take(&mut table, &both), read, "the codec reads the longer");
+    if !read {
+        assert!(take(&mut table, &hello_wire(0, &[0x11], &[&exact])));
+    }
     let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
     let summary = table
         .first()
         .and_then(|hello| hello.read(&mut views))
         .expect("it reads");
-    assert_eq!((summary.kept, summary.skipped), (1, 1));
+    assert_eq!((summary.kept, summary.skipped), (1, usize::from(read)));
     assert_eq!(views[0], exact);
 }
 
@@ -182,14 +186,15 @@ fn a_hello_past_the_bytes_is_refused_and_counted() {
 }
 
 /// What a window does not take stages nothing: a Hello that does not decode, one naming a zero
-/// zid, and, for a lookup, one with no locator, which a survey takes. Turned red by a record that
-/// stages a Hello the window must not advance on.
+/// zid, one whose role bits name no role, and, for a lookup, one with no locator, which a survey
+/// takes. Turned red by a record that stages a Hello the window must not advance on.
 #[test]
 fn a_hello_the_window_does_not_take_stages_nothing() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
     let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert!(!table.stage(&[wz_codecs::wire_const::S_MID_HELLO, 0x09], false));
     assert!(!table.stage(&hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]), false));
+    assert!(!table.stage(&hello_wire(0b11, &[0x32], &["tcp/10.0.0.1:7447"]), false));
     let locatorless = hello_wire(0, &[0x33], &[]);
     assert!(!table.stage(&locatorless, true));
     assert!(table.stage(&locatorless, false));
@@ -509,9 +514,9 @@ fn a_lookups_record_holds_one_hello_of_the_builds_largest() {
 }
 
 /// A lookup's record does not advance its window on a Hello it cannot use or keep: one with no
-/// locator, one naming a zero zid, and one longer than its bytes, so the window waits for one it
-/// can keep; the CONTROL, a Hello that fits, is taken. Turned red by a record that keeps any of
-/// them.
+/// locator, one naming a zero zid, one whose role bits name no role, and one longer than its bytes,
+/// so the window waits for one it can keep; the CONTROL, a Hello that fits, is taken. Turned red by
+/// a record that keeps any of them.
 #[test]
 fn a_lookups_record_waits_past_a_hello_it_cannot_keep() {
     let mut record = FirstHello::new();
@@ -524,10 +529,11 @@ fn a_lookups_record_waits_past_a_hello_it_cannot_keep() {
     let unusable = [
         hello_wire(0, &[0x33], &[]),
         hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]),
+        hello_wire(0b11, &[0x32], &["tcp/10.0.0.1:7447"]),
         too_long,
     ];
     let unusable: Vec<&[u8]> = unusable.iter().map(|wire| &wire[..]).collect();
-    assert_eq!(read_first(&mut record, &unusable), 2, "the long one is not");
+    assert_eq!(read_first(&mut record, &unusable), 3, "the long one is not");
     assert!(record.hello().is_none());
     let fits = hello_wire(0, &[0x35], &["tcp/10.0.0.1:7447"]);
     assert_eq!(read_first(&mut record, &[&fits]), 1);

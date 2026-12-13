@@ -963,7 +963,7 @@ const _: () = {
 ///                        offsetof(z_get_options_t, accept_replies)); }
 /// EOF
 /// $ gcc -DZENOH_LINUX -DZ_FEATURE_UNSTABLE_API \
-///       -Icrates/target/debug/build/zenoh-pico-sys-*/out/include /tmp/off.c -o /tmp/off && /tmp/off
+///       -Itarget/debug/build/zenoh-pico-sys-*/out/include /tmp/off.c -o /tmp/off && /tmp/off
 /// 80 72
 /// ```
 ///

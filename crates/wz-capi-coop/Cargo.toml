@@ -194,6 +194,7 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
+    "window-joins",
     "prepared-group-puts",
     "push-runs",
     "concurrent-reads",
@@ -222,7 +223,7 @@ std = [
 # on zenoh-pico's single-threaded arm. A sender beside the read may not wait under its face's place,
 # so it names itself and has a chain its link found no room for kept for it
 # (`wz-session-core/tx-kept-chain`), which a session whose one thread runs its one link leaves out.
-threads = ["wz-session-core/tx-kept-chain"]
+threads = ["wz-session-core/tx-kept-chain", "wz-node-time?/threads"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
@@ -929,6 +930,18 @@ handshake-sieve = [
 # Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
 # its form either way. Nothing the receive does for a message changes.
 face-send-places = []
+# `window-joins`: a put sent after its take while the program's batch window is open appended to
+# the frame its face's link holds open, with nothing asked of the link (`build.rs`,
+# `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's
+# own place (`face-send-places`) or the session's send lock (`threads` with the faces past the dial
+# role's). What reaches the peer is the same either way: the window's frame holds the put. A
+# behaviour zenoh-pico does not have: its batch writes every put through its transport's
+# serialization of a message. On in this crate's own build and named by the pico ABI's capability
+# of the same name, which the zenoh-pico preset leaves off: without it each put of the window is
+# sent as any send is, the link asked for its room, and the library links none of the join's bodies.
+# Under the send lock it also asks for a put its plan prepared before the put's way is read, as the
+# form of each face's own place always does (`Session::put_on_links`).
+window-joins = []
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
 # place (`face-send-places`), or the session's send lock where every face shares it (`build.rs`,
@@ -1022,8 +1035,11 @@ raweth = ["group-host", "wz-runtime-coop/raweth", "wz-runtime-posix/raweth"]
 # the same counter, so the group's face reads each record under the tag of the member that sent it
 # (the session core's lent group walk, `MemberRecords`) and keys its aliases by tag and id; the walk
 # stays where the datagram lies. The face holds `MAX_MEMBER_KEYEXPRS` aliases for each of its
-# `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open. Off, which is pico's
-# default build, whose members declare no keyexpr on a group, the face holds one peer's aliases.
+# `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open, on a group whose session
+# keeps them (`GroupDeclarations::keeps_members_keyexprs`): zenoh's, and pico's whose
+# `multicast-declarations` policy is on. Off, which is pico's default build, whose members declare
+# no keyexpr on a group, and on a group of a session that keeps them not, the face holds one peer's
+# aliases.
 multicast-declarations = ["group", "wz-session-core/carries-multicast-declarations"]
 # The `tls/` link on a host (`tls::HostTls`): the secure channel `wz-tls-mbedtls` runs, made from
 # the PEM material a C ABI resolved, for both roles. The library is built from the pinned

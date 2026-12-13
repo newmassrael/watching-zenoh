@@ -441,7 +441,7 @@ def git_source(work: pathlib.Path) -> tuple[str, str]:
     repository's include SCE's own, down to one of tens of thousands of test files; the library reads
     none of them. Its URL and its commit."""
     head = git_out(["rev-parse", "HEAD"], ROOT).strip()
-    metadata = json.loads(subprocess.run(metadata_command(CRATES / "Cargo.toml", "--all-features"), cwd=CRATES,
+    metadata = json.loads(subprocess.run(metadata_command(ROOT / "Cargo.toml", "--all-features"), cwd=CRATES,
                                          capture_output=True, text=True, check=True).stdout)
     packages = [p for p in capi_library_build.build_normalization.graph_packages(metadata, WZ_CRATE)
                 if pathlib.Path(p["manifest_path"]).resolve().is_relative_to(ROOT.resolve())]
@@ -681,7 +681,7 @@ def main(argv: list[str]) -> int:
         target, presets = chosen[0], [pathlib.Path(p).resolve() for p in chosen[1:]]
         if lint_findings(FIXTURE):
             raise Refusal("the fixture does not pass --lint")
-        wz_lib = build(CRATES / "Cargo.toml", WZ_CRATE, WZ_LIBRARY, target, presets)
+        wz_lib = build(ROOT / "Cargo.toml", WZ_CRATE, WZ_LIBRARY, target, presets)
         if args.run:
             with tempfile.TemporaryDirectory() as tmp:
                 here = build(laid_out_fixture(pathlib.Path(tmp) / "here"), FIXTURE_CRATE, FIXTURE_LIBRARY, target,

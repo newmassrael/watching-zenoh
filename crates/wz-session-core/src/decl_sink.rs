@@ -350,7 +350,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
     /// the pair-local observer id for [`uninstall_decl`](Self::uninstall_decl);
     /// the id is consumed only on a successful install.
     pub fn install_decl(&mut self, sink: D) -> Result<u64, RegisterError> {
-        if !self.quota.admits(self.on_decl.len().saturating_add(1)) {
+        if !self
+            .quota
+            .admits_in::<P>(self.on_decl.len().saturating_add(1))
+        {
             return Err(RegisterError::TableFull);
         }
         let id = self.next_id;
@@ -367,7 +370,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
     /// [`install_decl`](Self::install_decl); the returned id feeds
     /// [`uninstall_undecl`](Self::uninstall_undecl).
     pub fn install_undecl(&mut self, sink: U) -> Result<u64, RegisterError> {
-        if !self.quota.admits(self.on_undecl.len().saturating_add(1)) {
+        if !self
+            .quota
+            .admits_in::<P>(self.on_undecl.len().saturating_add(1))
+        {
             return Err(RegisterError::TableFull);
         }
         let id = self.next_id;
