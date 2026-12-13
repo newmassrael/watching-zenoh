@@ -201,6 +201,7 @@ mod watched {
     /// the read walks the catch-up a declaration at a time and reads the link no further while it
     /// is owed. Turned red by a catch-up told in part or as a loss, or one a sample overtakes.
     #[test]
+    #[cfg(feature = "push")]
     fn a_catch_up_is_told_whole_and_in_order_before_what_follows() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -757,6 +758,7 @@ mod watched {
     /// What a peer declares is told in the order it arrived among the session's other deliveries:
     /// a declaration ahead of the sample the peer sent after it, each handed as it is read.
     #[test]
+    #[cfg(feature = "push")]
     fn a_declaration_is_told_ahead_of_the_sample_sent_after_it() {
         each_seed(|seed| {
             let sim = Sim::new(seed);

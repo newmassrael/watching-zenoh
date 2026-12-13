@@ -83,7 +83,8 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 /// message), a statement the engine does not carry out (a set of links) wz's
 /// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
 /// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
-/// than the link's queue), and any other refusal the generic error. A blocking publication its
+/// than the link's queue), and a publication to an engine built without the Push, and any other
+/// refusal the generic error. A blocking publication its
 /// link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
 /// pico's failed send too, the code pico's stream write answers when the stream did not take the
 /// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
@@ -98,7 +99,7 @@ fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
         Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
-        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain) => {
+        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush) => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
         Err(_) => Z_ERR_GENERIC,
@@ -136,6 +137,11 @@ mod publish_code_tests {
             publish_code(Err(FanoutError::RetriedChain)),
             crate::result::ZEXT_ERR_UNSUPPORTED,
             "a retry refused on a link is the code of a statement not carried out"
+        );
+        assert_eq!(
+            publish_code(Err(FanoutError::NoPush)),
+            crate::result::ZEXT_ERR_UNSUPPORTED,
+            "an engine built without the Push does not carry out a publication"
         );
     }
 
@@ -858,16 +864,8 @@ pub(crate) unsafe fn marshal_liveliness(
     );
     // SAFETY: the marshal is let go at the end of this call, before `sample` and the event's key.
     let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-    let sample_ptr = marshal.as_loaned();
-    // SAFETY + panic discipline identical to `hand_sample`:
-    // the marshal outlives the call, the borrowed sample is valid only for
-    // its duration, and an unwind out of the C callback would tear down the
-    // drive thread, so it is caught here.
-    crate::ffi::InCallback::run(&mut || {
-        let _ = crate::ffi::catch(|| unsafe {
-            call(sample_ptr.cast::<c_void>(), ctx);
-        });
-    });
+    // SAFETY: as `marshal_sample`'s.
+    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
 }
 
 /// A C liveliness subscriber's closure as the engine's row holds it, as a subscriber's is
@@ -956,18 +954,9 @@ pub(crate) unsafe fn marshal_sample(
 ) {
     // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` holds.
     let marshal = unsafe { SampleMarshal::lent(sample, shows_timestamp) };
-    let sample_ptr = marshal.as_loaned();
-    // SAFETY: `call` is the C callback; `marshal` outlives the call and the
-    // borrowed sample is valid only for its duration (pico contract).
-    // `context` travels with the drive dispatch. A panic unwinding OUT of
-    // the C callback across this `extern "C"` boundary is UB and would tear
-    // down the drive thread, so it is caught here — the drive loop survives
-    // a misbehaving callback.
-    crate::ffi::InCallback::run(&mut || {
-        let _ = crate::ffi::catch(|| unsafe {
-            call(sample_ptr.cast::<c_void>(), ctx);
-        });
-    });
+    // SAFETY: the caller's; the marshal outlives the call, and the borrowed sample is valid only
+    // for its length (pico's contract).
+    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
 }
 
 /// A C subscriber's closure as the engine's row holds it: its C function, context and drop,
@@ -6196,6 +6185,121 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
         drop(sink);
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
+    }
+
+    /// What a C callback read of the sample it was handed, through the program's accessors.
+    #[derive(Debug, Default, PartialEq)]
+    struct ReadSample {
+        calls: usize,
+        key: String,
+        payload: Option<Vec<u8>>,
+        attachment: Option<Vec<u8>>,
+        kind: z_sample_kind_t,
+        /// The packed id and the schema; `None` when the accessor lent the default encoding.
+        encoding: Option<(u32, Option<Vec<u8>>)>,
+        timestamp: Option<(u64, [u8; 16])>,
+        source: Option<([u8; 16], u32, u32)>,
+    }
+
+    unsafe extern "C" fn read_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        let read = &mut *context.cast::<ReadSample>();
+        read.calls += 1;
+        read.key = crate::keyexpr::keyexpr_str(z_sample_keyexpr(sample))
+            .expect("a key")
+            .to_owned();
+        read.payload = crate::bytes::bytes_ref(z_sample_payload(sample))
+            .map(|bytes| bytes.as_slice().to_vec());
+        read.attachment = crate::bytes::bytes_ref(z_sample_attachment(sample))
+            .map(|bytes| bytes.as_slice().to_vec());
+        read.kind = z_sample_kind(sample);
+        let encoding = z_sample_encoding(sample);
+        read.encoding = (!core::ptr::eq(encoding, crate::encoding::z_encoding_loan_default()))
+            .then(|| {
+                let hint = crate::encoding::encoding_view(encoding).expect("an encoding");
+                (hint.packed_id, hint.schema.map(<[u8]>::to_vec))
+            });
+        let timestamp = z_sample_timestamp(sample);
+        read.timestamp = (!timestamp.is_null()).then(|| {
+            (
+                z_timestamp_ntp64_time(timestamp),
+                z_timestamp_id(timestamp).id,
+            )
+        });
+        let info = sample_marshal(sample).expect("a sample").source_info_view();
+        read.source = (!info.is_null()).then(|| {
+            let id = z_source_info_id(info);
+            (id.zid.id, id.eid, z_source_info_sn(info))
+        });
+    }
+
+    /// A subscriber's row hands its C callback a sample whose accessors read what the record holds:
+    /// its key, payload, attachment, kind, encoding, timestamp and source, and, of a record that
+    /// carries none of them, the empty attachment, the default encoding and no timestamp or source;
+    /// a callback not to see timestamps is shown none. Turned red by a hand-out that passes the
+    /// program another pointer or context, or a sample marshal one of whose views reads another
+    /// part.
+    #[test]
+    fn a_subscriber_callback_reads_through_its_accessors_what_the_record_holds() {
+        let info = wz_session_core::sample::SourceInfo::new(&[0x21; 16], 7, 9);
+        let clock = [0x42_u8; 16];
+        let full = SampleRef {
+            attachment: Some(&b"attachment"[..]),
+            encoding: Some((11, Some(&b"schema"[..]))),
+            timestamp: Some((0x1234_5678, &clock[..])),
+            source_info: Some(&info),
+            ..SampleRef::new(
+                "demo/read/full",
+                b"payload",
+                SampleKind::Put,
+                Reliability::Reliable,
+            )
+        };
+        let bare = SampleRef::new(
+            "demo/read/bare",
+            b"",
+            SampleKind::Del,
+            Reliability::BestEffort,
+        );
+        let mut read = ReadSample::default();
+        let context = (&mut read as *mut ReadSample).cast::<c_void>();
+        let sink = subscriber_sink(CClosure::uncounted(context, Some(read_sample), None), None);
+        let hand = |sample: &SampleRef<'_>, shows_timestamp: bool| {
+            wz_session_core::callbacks::SampleCallback::hand(&sink, sample, shows_timestamp);
+            // SAFETY: the context is `read`, which the callback wrote and returned from.
+            unsafe { core::mem::take(&mut *context.cast::<ReadSample>()) }
+        };
+        assert_eq!(
+            hand(&full, true),
+            ReadSample {
+                calls: 1,
+                key: "demo/read/full".to_owned(),
+                payload: Some(b"payload".to_vec()),
+                attachment: Some(b"attachment".to_vec()),
+                kind: Z_SAMPLE_KIND_PUT,
+                encoding: Some((11, Some(b"schema".to_vec()))),
+                timestamp: Some((0x1234_5678, clock)),
+                source: Some(([0x21; 16], 7, 9)),
+            }
+        );
+        assert_eq!(
+            hand(&full, false).timestamp,
+            None,
+            "a callback not to see timestamps"
+        );
+        assert_eq!(
+            hand(&bare, true),
+            ReadSample {
+                calls: 1,
+                key: "demo/read/bare".to_owned(),
+                payload: Some(Vec::new()),
+                attachment: Some(Vec::new()),
+                kind: Z_SAMPLE_KIND_DELETE,
+                encoding: None,
+                timestamp: None,
+                source: None,
+            }
+        );
+        drop(sink);
     }
 
     /// A publisher, a querier, a matching listener, a liveliness token and a queryable each hold one

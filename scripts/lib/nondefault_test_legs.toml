@@ -1256,13 +1256,20 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
 
+# A node that joins one group opens with it, and one that joins a second is refused by name, which
+# only a build with the router, the reader and groups reaches.
+"wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea" = "wz-capi-coop|hook|open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name|"
+"wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea group" = ""
+"wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea router" = ""
+
 # A node that states the `govern-multicast` policy on beside a group is refused by the policy's
 # name, which only a build with the router, the reader and group governance reaches.
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729" = "wz-capi-coop|hook|open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them|"
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 access-acl-multicast" = ""
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 listen" = ""
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 open-plan" = ""
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 router" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729" = "wz-capi-coop|hook|open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy|"
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 access-acl-multicast" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 listen" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 router" = ""
 
 # A node's plan that states a namespace (`routing-namespace`) or an aggregation of its
 # declarations opens a node that keeps it.
@@ -1344,6 +1351,12 @@
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 interceptors" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 listen" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 liveliness-get" = ""
+
+# The access rules narrowed by the NICs the host's stack names, over loopback
+# (`tests::access_rules_host::`): a node's, which its router holds (`router`), beside a peer's.
+"wz-capi-coop:tests::access_rules_host:::5eda4f99" = "wz-capi-coop|hook|tests::access_rules_host::|"
+"wz-capi-coop:tests::access_rules_host:::5eda4f99 interceptors" = ""
+"wz-capi-coop:tests::access_rules_host:::5eda4f99 router" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b node-clock" = ""
 
@@ -1921,6 +1934,11 @@
 "wz-capi-coop:tests::host_unixpipe:::16b630d7 queryable" = ""
 "wz-capi-coop:tests::host_unixpipe:::16b630d7 unixpipe-host" = ""
 
+# The receive key plans of the cooperative engine (`rx-key-plans`): the turn of the count of
+# moves at a Push's lend forgets every face's plans, which only a build that keeps plans compiles.
+"wz-capi-coop:tests::in_place:::04c1d766" = "wz-capi-coop|hook|tests::in_place::|"
+"wz-capi-coop:tests::in_place:::04c1d766 rx-key-plans" = ""
+
 # The same with the lent-only receive the C library's final build selects (the session core's
 # `rx-lent-only`): what the engine's links carry is delivered lent, with no owned projection to
 # fall back on.
@@ -2366,6 +2384,29 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
+# A node's group as a face of its router (`tests::router_group::`): a node that listens for a
+# client and joins a group routes a put each way between them over the program's transport, and
+# one that joins a second group is refused by its row; a member's query reaches a client's
+# queryable through the node (`query`, `queryable`); a node that governs its group judges it by
+# the group's link (`access-acl-multicast`).
+"wz-capi-coop:tests::router_group:::70a0d5ca" = "wz-capi-coop|hook|tests::router_group::|"
+"wz-capi-coop:tests::router_group:::70a0d5ca access-acl-multicast" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca app-transport" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca group" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca query" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca queryable" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca router" = ""
+
+# A node's group under a member that names keys by the dictionary of key ids
+# (`tests::router_group::key_ids::`, `shared-key-ids`): the member names its put on the group
+# whole, so a client hears it through a node that holds no dictionary. A leg of its own, so that
+# the node's other group tests keep running in the form without the dictionary.
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c" = "wz-capi-coop|hook|tests::router_group::key_ids::|"
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c app-transport" = ""
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c group" = ""
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c router" = ""
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c shared-key-ids" = ""
+
 # The router role over each link of the host a node listens on (`tests::router_links::`): a node
 # holds the two clients that dial it and routes a put between them, over `tcp/`, a
 # `unixsock-stream/` path, `udp/` (`udp-listen`) and `quic/`, streamed and of datagrams alone
@@ -2667,9 +2708,11 @@
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
 # is built only with `router-node`, which no leg named, so its six tests were compiled by
-# none. The filter is the module path, so a test added there is covered.
-"wz-capi-core:drive::router_node:::3bd2a72b" = "wz-capi-core|hook|drive::router_node::|"
-"wz-capi-core:drive::router_node:::3bd2a72b router-node" = ""
+# none. The filter is the module path, so a test added there is covered. A node that governs its
+# group judges it by the NIC the group is joined on (`access-acl-multicast`).
+"wz-capi-core:drive::router_node:::896e84c3" = "wz-capi-core|hook|drive::router_node::|"
+"wz-capi-core:drive::router_node:::896e84c3 access-acl-multicast" = ""
+"wz-capi-core:drive::router_node:::896e84c3 router-node" = ""
 
 # Two multicast groups over the program's transport (`app-transport` beside the default `peer`
 # and `multicast-transport`).
@@ -2838,6 +2881,7 @@
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
+"wz-capi-pico:*:24b1f6a5 rx-key-plans" = ""
 "wz-capi-pico:*:24b1f6a5 scout-group-socket" = ""
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
 "wz-capi-pico:*:24b1f6a5 scouting-ext-read-past" = ""
@@ -3012,6 +3056,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
+"wz-capi-pico:--test-target=it:80ccec16 rx-key-plans" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scouting-ext-read-past" = ""
@@ -6230,6 +6275,20 @@
 # rest, read off their keys.
 "wz-session-control:change::tests:::fc6af907" = "wz-session-control|hook|change::tests::|"
 "wz-session-control:change::tests:::fc6af907 group" = ""
+
+# The receive key plans (`rx-key-plans`): a delivery plan in each alias row of a peer's,
+# read by the message that names the key by the alias, whose tests (the plan's compile, its count
+# of moves and its turn) only a build that keeps plans compiles; with the storage profile and the
+# receive of a Push the in-place path needs, and the door the turn's tests set the count by
+# (`test-doors`). The filter is EMPTY so a test added later is claimed without touching this row.
+"wz-session-core:*:4b477122" = "wz-session-core|hook||"
+"wz-session-core:*:4b477122 codec-declare" = ""
+"wz-session-core:*:4b477122 link-sets" = ""
+"wz-session-core:*:4b477122 pubsub-put" = ""
+"wz-session-core:*:4b477122 rx-key-plans" = ""
+"wz-session-core:*:4b477122 rx-push" = ""
+"wz-session-core:*:4b477122 storage-profile" = ""
+"wz-session-core:*:4b477122 test-doors" = ""
 
 # A group member's session with no unicast session: its link halves keep no batch their link
 # refused (`wz_link_keeps`), since the drive that offers a kept batch again is the unicast

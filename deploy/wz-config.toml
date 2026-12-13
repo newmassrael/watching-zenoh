@@ -3339,6 +3339,23 @@ implies = []
 help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies."
 
 [[capability]]
+id = "rx-key-plans"
+kconfig = "WZ_CAP_RX_KEY_PLANS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico matches the key of
+# each Push against its subscriptions (`vendor/zenoh-pico/src/session/subscription.c` @
+# `static z_result_t _z_subscription_get_infos(`), its receive cache off by default. A choice of
+# the build, which buys time per message at a cost in code: no image that holds its size against
+# zenoh-pico's carries it, and a profile that measures its time turns it on. A behaviour of the
+# cooperative engine (wz-capi-coop's feature of the same name), which reaches the same subscribers
+# in the same order with it or without it.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A delivery plan in the row of each key a peer declared: a message that names the key by its alias reaches the subscribers the plan names, compiled again only after a subscriber came or went, and matches no subscriber's key (wz-own). Off, as zenoh-pico matches each subscription against the key of every message, the library carries no plan and each message walks the subscribers, which reaches the same subscribers in the same order."
+
+[[capability]]
 id = "concurrent-reads"
 kconfig = "WZ_CAP_CONCURRENT_READS"
 # Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico runs one read

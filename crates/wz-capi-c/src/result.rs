@@ -25,13 +25,14 @@ pub type ZResult = i8;
 /// code of its own, so a caller can tell a person "larger than this session
 /// sends". A statement the engine does not honour (a set of links, a retry, the
 /// all-or-none form) is `Z_EUNAVAILABLE`, the code a node answers for a
-/// statement it does not carry, and so is a retry refused on a link.
+/// statement it does not carry, and so are a retry refused on a link and a
+/// publish to an engine built without the Push.
 pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
     match why {
         wz_capi_port::FanoutError::ExceedsCapacity => WZ_CAPI_C_E_VALUE_TOO_LARGE,
-        wz_capi_port::FanoutError::NotHonoured(_) | wz_capi_port::FanoutError::RetriedChain => {
-            Z_EUNAVAILABLE
-        }
+        wz_capi_port::FanoutError::NotHonoured(_)
+        | wz_capi_port::FanoutError::RetriedChain
+        | wz_capi_port::FanoutError::NoPush => Z_EUNAVAILABLE,
         // A congestion drop, which zenoh-c answers with success: its sessions run zenoh's queue
         // profile, which drops a message behind a held conduit only after waiting for room and
         // reports no such drop, so this is the code the drop would be given if one were.
@@ -243,6 +244,11 @@ mod tests {
             publish_refusal(FanoutError::NoRoom),
             Z_EGENERIC,
             "a blocking message refused for want of room is a failed put, never a success"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::NoPush),
+            Z_EUNAVAILABLE,
+            "an engine built without the Push does not carry a publish"
         );
     }
 

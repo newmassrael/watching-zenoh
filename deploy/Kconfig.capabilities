@@ -1259,6 +1259,13 @@ config WZ_CAP_WINDOW_JOINS
 	  A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies.
 	  Exported by: pico.
 
+config WZ_CAP_RX_KEY_PLANS
+	bool "rx-key-plans"
+	default n
+	help
+	  A delivery plan in the row of each key a peer declared: a message that names the key by its alias reaches the subscribers the plan names, compiled again only after a subscriber came or went, and matches no subscriber's key (wz-own). Off, as zenoh-pico matches each subscription against the key of every message, the library carries no plan and each message walks the subscribers, which reaches the same subscribers in the same order.
+	  Exported by: pico.
+
 config WZ_CAP_CONCURRENT_READS
 	bool "concurrent-reads"
 	default n

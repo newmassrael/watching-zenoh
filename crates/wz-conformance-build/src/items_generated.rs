@@ -176,6 +176,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("face-send-places", &["core", "pico"]),
     ("push-runs", &["core", "pico"]),
     ("window-joins", &["core", "pico"]),
+    ("rx-key-plans", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
     ("reassembly-router", &["core", "pico", "c"]),
     ("handshake-regions", &["core", "pico"]),

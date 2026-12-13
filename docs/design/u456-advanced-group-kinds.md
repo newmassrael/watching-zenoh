@@ -405,7 +405,7 @@ all in sessions.
 | U4-10 (U4f) | -600 to -1,200 | U4-3 | done (1.4) |
 | U4-11 | -1,800 to -3,000 | U6-1, U4-4 | done (1.4) |
 | U4-12 (U1 P2) | in U1 | U4-11, U1 P1 | partly (U1 5.14) |
-| U4-13 (B8c) | 0 | U4-1 | open |
+| U4-13 (B8c) | 0 | U4-1 | done |
 | U4-14 | not priced | none | done |
 | U4-15 | not priced | none | done |
 | U4-16 | not priced | none | done |
@@ -443,7 +443,7 @@ cooperative engine's form; what another engine still holds is named under "left"
 | step | state | commit | held by | left |
 |---|---|---|---|---|
 | U4-12 | open at this reading; partly at `9d23f37f95` | | | it is U1 P2 (`u1-one-session-core.md` 5.14): the lodge half is done, the host's bound (`EngineHolder` over `SessionApi`) is D3-8's |
-| U4-13 | open | | | waits on D3-4 |
+| U4-13 | done | `87a303e1fb` | `a_heap_cache_answers_as_a_cache_in_chunks_for_the_same_samples` (`crates/wz-ext-pubsub/src/advanced_cache/tests.rs`) | nothing of the row: the heap cache keeps each sample as the record a cache in chunks writes (`chunks::head_in`, `sample_head`), laid in one box (`struct HeapRecord {`), and `CachedSample`, `Held::of`, `SampleBody::to_cached` and `cache_sample` are gone; a host keeps a sample through `CacheStore::retain`. A heap record holds no `Retained`, which no host handed the heap cache (the C ABI's caches in chunks hold theirs beside the cache). Outside the row: `wz-capi-c`'s publication cache keeps a private sample struct of its own (`crates/wz-capi-c/src/zenoh_ext.rs` @ `struct CachedSample {`) |
 | U4-14 | done | `05c92e54e4` | `a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping` | nothing |
 | U4-15 | done | `8bbd3a75f5` | `a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number`, `the_doors_periodic_beacon_beats_before_the_first_sample` | nothing: the rule is data, `heartbeat_due` takes the contract (`AdvancedContract`) the door hands |
 | U4-16 | done | `0059fb36e1` | `a_heartbeat_whose_job_is_refused_refuses_the_declaration` | nothing |

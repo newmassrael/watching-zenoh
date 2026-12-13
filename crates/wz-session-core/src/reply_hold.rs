@@ -62,13 +62,23 @@ pub enum HoldRefused {
     TooLarge,
 }
 
+/// What a hold did with a reply it was offered ([`ReplyHold::offer`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offered {
+    /// Held as the latest of its key.
+    Held,
+    /// Older than what its key holds: nothing changed.
+    Stale,
+}
+
 /// What a consolidating get keeps of the replies it has seen, one per key.
 pub trait ReplyHold {
-    /// Whether `reply` is at least as recent as what is held for its key, or nothing is.
-    fn displaces(&self, reply: &ReplyRef<'_>) -> bool;
-    /// Hold `reply` as the latest of its key, in place of what was held for it. `whole` is
-    /// `false` where only its key and its stamp are read again.
-    fn hold(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused>;
+    /// Hold `reply` as the latest of its key, in place of what was held for it, where nothing is
+    /// held for its key or it is at least as recent as what is ([`stamp_at_least`]); a reply
+    /// older than what its key holds is [`Offered::Stale`] and changes nothing. One look for the
+    /// key answers both, so the key is found once. `whole` is `false` where only its key and its
+    /// stamp are read again.
+    fn offer(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<Offered, HoldRefused>;
     /// Hand every whole reply held to `each`, and hold nothing after.
     fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>));
 }
@@ -132,13 +142,11 @@ pub fn consolidate<H: ReplyHold + ?Sized>(
         forward(reply);
         return Consolidated::Forwarded;
     }
-    if !hold.displaces(reply) {
-        return Consolidated::Stale;
-    }
     let latest = mode == ConsolidationMode::Latest;
-    match hold.hold(reply, latest) {
-        Ok(()) if latest => Consolidated::Held,
-        Ok(()) => {
+    match hold.offer(reply, latest) {
+        Ok(Offered::Stale) => Consolidated::Stale,
+        Ok(Offered::Held) if latest => Consolidated::Held,
+        Ok(Offered::Held) => {
             forward(reply);
             Consolidated::Forwarded
         }
@@ -654,10 +662,6 @@ impl<'h, P: Storage> HeldView<'h, P> {
         None
     }
 
-    fn held(&self, chain: &HeldChain, key: &str) -> Option<&HeldReply<P>> {
-        self.find(chain, key).and_then(|(_, at)| self.row(at))
-    }
-
     /// A row for a new key: the first free row, else a row made now; `None` for a full hold. A
     /// row is made once, and from then on filled where it lies.
     fn take_free(&mut self) -> Option<u16> {
@@ -697,14 +701,22 @@ impl<'h, P: Storage> HeldView<'h, P> {
         }
     }
 
-    fn hold(
+    fn offer(
         &mut self,
         chain: &mut HeldChain,
         reply: &ReplyRef<'_>,
         whole: bool,
-    ) -> Result<(), HoldRefused> {
-        // The row of the key, else a free row, else a row made now.
+    ) -> Result<Offered, HoldRefused> {
+        // The row of the key, unless the reply is older than it, else a free row, else a row made
+        // now.
         let (at, found) = match self.find(chain, reply.keyexpr) {
+            Some((_, at))
+                if self
+                    .row(at)
+                    .is_some_and(|held| !stamp_at_least(reply.timestamp, held.stamp())) =>
+            {
+                return Ok(Offered::Stale);
+            }
             Some((before, at)) => (at, Some(before)),
             None => match self.take_free() {
                 Some(at) => (at, None),
@@ -733,7 +745,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
             }
             chain.last = at;
         }
-        Ok(())
+        Ok(Offered::Held)
     }
 
     fn drain(&mut self, chain: &mut HeldChain, each: &mut dyn FnMut(&ReplyRef<'_>)) {
@@ -780,14 +792,8 @@ pub struct HeldFor<'h, P: Storage> {
 }
 
 impl<P: Storage> ReplyHold for HeldFor<'_, P> {
-    fn displaces(&self, reply: &ReplyRef<'_>) -> bool {
-        self.hold
-            .held(self.chain, reply.keyexpr)
-            .is_none_or(|held| stamp_at_least(reply.timestamp, held.stamp()))
-    }
-
-    fn hold(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused> {
-        self.hold.hold(self.chain, reply, whole)
+    fn offer(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<Offered, HoldRefused> {
+        self.hold.offer(self.chain, reply, whole)
     }
 
     fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>)) {
@@ -1072,6 +1078,58 @@ mod tests {
         );
         assert!(hold.is_empty(), "a row half written is let go of");
         assert_eq!(hold.refused(), 3);
+    }
+
+    /// A hold with no free row still answers a key it holds: a reply older than what the key
+    /// holds is stale, neither refused nor counted, and a newer one is held in the key's own row,
+    /// the older reply's place, so no row is asked for. Turned red by an offer that asks for a
+    /// row before it reads the key's stamp (`HeldView::offer`): the hold refuses both as full.
+    #[test]
+    fn a_full_hold_answers_a_key_it_holds_by_its_stamp_alone() {
+        let mut hold = Hold::default();
+        let mut get = HeldChain::default();
+        let latest = ConsolidationMode::Latest;
+        let keys: Vec<std::string::String> = (0..caps::MAX_PENDING_REPLIES)
+            .map(|n| std::format!("k/{n}"))
+            .collect();
+        for key in &keys {
+            assert_eq!(
+                apply(&mut hold, &mut get, latest, &put(key, b"v1", 10)).0,
+                Consolidated::Held
+            );
+        }
+        assert_eq!(
+            apply(&mut hold, &mut get, latest, &put("k/new", b"x", 10)).0,
+            Consolidated::Refused(HoldRefused::Full),
+            "CONTROL: the hold has no free row"
+        );
+        assert_eq!(hold.refused(), 1);
+        assert_eq!(
+            apply(&mut hold, &mut get, latest, &put("k/0", b"v0", 5)),
+            (Consolidated::Stale, Vec::new()),
+            "an older reply of a held key is stale"
+        );
+        assert_eq!(
+            apply(&mut hold, &mut get, latest, &put("k/0", b"v2", 20)),
+            (Consolidated::Held, Vec::new()),
+            "a newer reply of a held key takes its row"
+        );
+        assert_eq!(hold.refused(), 1, "neither was refused");
+        let mut held = Vec::new();
+        hold.of(&mut get).drain(&mut |reply| {
+            if reply.keyexpr == "k/0" {
+                let mut bytes = Vec::new();
+                reply
+                    .payload
+                    .each(&mut |slice| bytes.extend_from_slice(slice));
+                held.push(bytes);
+            }
+        });
+        assert_eq!(
+            held,
+            std::vec![b"v2".to_vec()],
+            "the key holds the newer reply"
+        );
     }
 
     /// A get let go of hands back every row of its chain at once and no other get's: the rows

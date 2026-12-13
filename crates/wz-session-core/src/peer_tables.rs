@@ -374,6 +374,20 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
+#[cfg(feature = "storage-profile")]
+impl<P: Storage> PeerTables<P> {
+    /// Forget the delivery plan of every key this face's peer declared, each compiled again at its
+    /// next read: what the holder of the faces does for each face as the session's tables count
+    /// their moves from the start again
+    /// ([`crate::session_tables::SessionTables::turn_plans`]).
+    // Out of line: the holder's walk of its faces hands each face to a closure, which would
+    // otherwise carry this walk twice, in its body and in the shim that calls it.
+    #[inline(never)]
+    pub fn forget_plans(&self) {
+        self.subscribers.forget_plans(&self.keys);
+    }
+}
+
 impl<P: Storage> PeerTables<P> {
     /// The link this face came in on, as its peer's sides were told it
     /// (`Self::set_face_link`): [`crate::link_restriction::FaceLink::UNNAMED`] until it is said,
@@ -618,9 +632,10 @@ pub struct PeerPoolRows {
     pub interests: usize,
 }
 
-/// The kind of row of a table keyed by a peer's ids whose value is a key's place.
+/// The kind of row of the peer's keyexpr aliases: a key's place and, where the region policy keeps
+/// one, the key's delivery plan.
 #[cfg(feature = "peer-row-pools")]
-type KeyKind = Keyed<crate::key_arena::KeyRef>;
+type AliasKind = Keyed<crate::id_map::PeerAliasRow<crate::bounded::Region>>;
 
 /// The kind of row of the peer's subscribers, of its queryables and of its tokens.
 #[cfg(feature = "peer-row-pools")]
@@ -637,7 +652,7 @@ impl PeerPoolRows {
     pub const fn alias_bytes(&self) -> Option<usize> {
         #[cfg(feature = "peer-row-pools")]
         {
-            RowSpace::<KeyKind>::pool_bytes(self.aliases)
+            RowSpace::<AliasKind>::pool_bytes(self.aliases)
         }
         #[cfg(not(feature = "peer-row-pools"))]
         {
@@ -785,7 +800,7 @@ pub struct PeerPoolCounts {
 const fn peer_shape(place: usize) -> Option<&'static crate::row_pool::RowShape> {
     use crate::row_pool::RowKind;
     match place {
-        0 => Some(KeyKind::SHAPE),
+        0 => Some(AliasKind::SHAPE),
         1..=3 => Some(DeclarationKind::SHAPE),
         #[cfg(feature = "alloc")]
         4 | 5 => Some(RepeatKind::SHAPE),
@@ -1257,6 +1272,59 @@ mod tests {
             );
             tables.forget_peer();
         }
+    }
+
+    /// A key the peer declares has its delivery plan in its alias's row on a policy that keeps
+    /// plans, none on one that keeps none: the plan comes with the alias, a new one for a key
+    /// declared again under the same id, which names no row until it is read, and goes with the
+    /// alias when it is undeclared. Turned red by an alias row that carries no plan where the
+    /// policy keeps one, or a plan that outlives its alias.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_peers_alias_carries_its_keys_plan_and_takes_it_away() {
+        use crate::session_tables::Presence;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use wz_session_core_test_support as fx;
+
+        fn declare(tables: &mut PeerTables, body: DeclareOwnedVariant) {
+            tables.subscribers.absorb_declare(
+                &tables.keys,
+                &body,
+                None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            );
+        }
+
+        let kept = <<crate::bounded::Profile as Storage>::PlanPresence as Presence>::KEPT;
+        let mut tables = PeerTables::new();
+        declare(
+            &mut tables,
+            DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(1, "k/1")),
+        );
+        assert_eq!(
+            tables.subscribers.alias_plan(&tables.keys, 1).is_some(),
+            kept,
+            "the alias's row carries its key's plan where the policy keeps one"
+        );
+        declare(
+            &mut tables,
+            DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(1, "k/one")),
+        );
+        assert_eq!(
+            tables.subscribers.alias_plan(&tables.keys, 1).is_some(),
+            kept
+        );
+        declare(
+            &mut tables,
+            DeclareOwnedVariant::CodecZenohUndeclKexpr(fx::undecl_kexpr(1)),
+        );
+        assert!(
+            tables.subscribers.alias_plan(&tables.keys, 1).is_none(),
+            "the plan goes with its alias"
+        );
     }
 
     /// Each kind the peer declares is held to its own quota, as each preset bounds each kind's
@@ -1869,10 +1937,11 @@ mod lent_tests {
         // aliases' slot, or a table that holds no row.
         unsafe {
             (
-                PeerIds::find_lent(table, keys, PeerSlot::Aliases, id).map(|k| k.as_str().into()),
+                PeerIds::find_lent(table, keys, PeerSlot::Aliases, id)
+                    .map(|row| row.key().as_str().into()),
                 PeerIds::lend_ref(table, keys, PeerSlot::Aliases)
                     .find(id)
-                    .map(|k| k.as_str().into()),
+                    .map(|row| row.key().as_str().into()),
             )
         }
     }
@@ -1895,7 +1964,10 @@ mod lent_tests {
             let mut lent = unsafe { PeerIds::lend(&mut table, &keys, PeerSlot::Aliases) };
             for (id, text) in [(3, "demo/three"), (5, "demo/five")] {
                 let key = key_text_as::<Lent>(&keys, text).expect("room for the key");
-                assert!(lent.bind(id, key).is_ok(), "room for the row");
+                assert!(
+                    lent.bind(id, crate::id_map::AliasRow::new(key)).is_ok(),
+                    "room for the row"
+                );
             }
         }
         let text = |s: &str| Some(std::string::String::from(s));

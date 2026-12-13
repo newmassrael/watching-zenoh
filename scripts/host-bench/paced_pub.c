@@ -9,8 +9,8 @@
 // It uses only the zenoh-pico C API the upstream examples use, so the SAME source is built once against
 // zenoh-pico and once against libwz_capi_pico (scripts/pico-compare.sh nodrop).
 //
-//   paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-u] [-x] [-a START|-]
-//             [-M SECONDS]
+//   paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-K KEYS] [-b] [-d] [-u] [-x]
+//             [-a START|-] [-M SECONDS]
 //
 // The first put waits until the publisher's matching status says a subscriber is known (bench_api.h,
 // bench_wait_matching), up to -M SECONDS (10): a put before the subscriber's declaration reached the publisher
@@ -18,6 +18,11 @@
 // build never learns, it waits for a member's JOIN heard instead. A publisher none matched in time says so;
 // with -a - it is then not ready and exits 1, otherwise it puts anyway, and the subscriber's count shows what
 // was lost.
+//
+// With -K KEYS (2 to PACED_MAX_KEYS; 1, the default, is KEY alone) it declares a publisher on each of KEY/0 to KEY/KEYS-1 and puts on them in
+// turn, one put each, so every message names another declared key than the one before it: the worst shape for
+// a receiver that keeps the keys it saw last (zenoh-pico keeps Z_RX_CACHE_SIZE of them), which a subscriber on
+// KEY/* receives. The first put waits until each publisher is matched.
 //
 // -e connects to the subscriber's endpoint; -l listens on one instead, which is how both sides of a multicast
 // group are given it (udp/224.0.0.224:PORT#iface=lo: scripts/pico-compare.sh, PICO_CMP_TRANSPORT=multicast).
@@ -76,6 +81,8 @@
 
 #if Z_FEATURE_PUBLICATION == 1
 
+#define PACED_MAX_KEYS 64
+
 static void free_with_context(void *ptr, void *context) {
     (void)context;
     z_free(ptr);
@@ -106,11 +113,12 @@ int main(int argc, char **argv) {
     unsigned match_s = 10;
     int on_group = 0;
     int stop_on_signal = 0;
+    unsigned keys = 1;
 
     z_owned_config_t config;
     z_config_default(&config);
     int opt;
-    while ((opt = getopt(argc, argv, "k:e:l:m:s:r:t:g:a:M:bdwnux")) != -1) {
+    while ((opt = getopt(argc, argv, "k:K:e:l:m:s:r:t:g:a:M:bdwnux")) != -1) {
         switch (opt) {
             case 'u':
                 best_effort = 1;
@@ -150,6 +158,13 @@ int main(int argc, char **argv) {
             case 'k':
                 keyexpr = optarg;
                 break;
+            case 'K':
+                keys = (unsigned)strtoul(optarg, NULL, 10);
+                if (keys < 1 || keys > PACED_MAX_KEYS) {
+                    fprintf(stderr, "paced_pub: -K takes 1 to %d keys\n", PACED_MAX_KEYS);
+                    return 2;
+                }
+                break;
             case 'e':
                 BENCH_CONFIG_INSERT(config, Z_CONFIG_CONNECT_KEY, optarg);
                 on_group |= bench_endpoint_is_group(optarg);
@@ -171,7 +186,7 @@ int main(int argc, char **argv) {
                 seconds = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             default:
-                fprintf(stderr, "usage: paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-w] [-g MS] [-n] [-u] [-x] [-a START|-] [-M SECONDS]\n");
+                fprintf(stderr, "usage: paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-K KEYS] [-b] [-d] [-w] [-g MS] [-n] [-u] [-x] [-a START|-] [-M SECONDS]\n");
                 return 2;
         }
     }
@@ -192,12 +207,17 @@ int main(int argc, char **argv) {
     }
     const uint64_t opened_ns = bench_now_ns();
 
-    z_view_keyexpr_t ke;
-    if (z_view_keyexpr_from_str(&ke, keyexpr) < 0) {
-        printf("paced_pub: %s is not a key expression\n", keyexpr);
-        return 1;
+    // One key, or KEY/0 to KEY/KEYS-1 (-K): each name stays for the publisher declared on it.
+    static char names[PACED_MAX_KEYS][256];
+    for (unsigned k = 0; k < keys; k++) {
+        int written = keys == 1 ? snprintf(names[k], sizeof names[k], "%s", keyexpr)
+                                : snprintf(names[k], sizeof names[k], "%s/%u", keyexpr, k);
+        if (written < 0 || (size_t)written >= sizeof names[k]) {
+            printf("paced_pub: the key %s is too long\n", keyexpr);
+            return 1;
+        }
     }
-    z_owned_publisher_t pub;
+    z_owned_publisher_t pubs[PACED_MAX_KEYS];
     z_publisher_options_t opts;
     z_publisher_options_default(&opts);
     opts.congestion_control = drop ? Z_CONGESTION_CONTROL_DROP : Z_CONGESTION_CONTROL_BLOCK;
@@ -209,29 +229,38 @@ int main(int argc, char **argv) {
         return 2;
 #endif
     }
-    if (z_declare_publisher(z_loan(s), &pub, z_loan(ke), &opts) < 0) {
-        printf("paced_pub: unable to declare the publisher\n");
-        return 1;
+    for (unsigned k = 0; k < keys; k++) {
+        z_view_keyexpr_t ke;
+        if (z_view_keyexpr_from_str(&ke, names[k]) < 0) {
+            printf("paced_pub: %s is not a key expression\n", names[k]);
+            return 1;
+        }
+        if (z_declare_publisher(z_loan(s), &pubs[k], z_loan(ke), &opts) < 0) {
+            printf("paced_pub: unable to declare the publisher on %s\n", names[k]);
+            return 1;
+        }
     }
-    switch (bench_wait_matching(z_loan(s), z_loan(pub), match_s, on_group)) {
-        case BENCH_MATCHED:
-        case BENCH_MEMBER_HEARD:
-            break;
-        case BENCH_NO_MATCHING_STATUS:
-            printf("paced_pub: the library keeps no matching status, so the first put waits for no subscriber\n");
-            break;
-        case BENCH_LISTENER_REFUSED:
-            printf("paced_pub: the publisher's matching listener was refused\n");
-            if (start_on_input) return 1;
-            break;
-        default:
-            if (on_group) {
-                printf("paced_pub: no member of the group was heard in %u s\n", match_s);
-            } else {
-                printf("paced_pub: no subscriber matched the publisher in %u s\n", match_s);
-            }
-            if (start_on_input) return 1;
-            break;
+    for (unsigned k = 0; k < keys; k++) {
+        switch (bench_wait_matching(z_loan(s), z_loan(pubs[k]), match_s, on_group)) {
+            case BENCH_MATCHED:
+            case BENCH_MEMBER_HEARD:
+                break;
+            case BENCH_NO_MATCHING_STATUS:
+                printf("paced_pub: the library keeps no matching status, so the first put waits for no subscriber\n");
+                break;
+            case BENCH_LISTENER_REFUSED:
+                printf("paced_pub: the publisher's matching listener was refused\n");
+                if (start_on_input) return 1;
+                break;
+            default:
+                if (on_group) {
+                    printf("paced_pub: no member of the group was heard in %u s\n", match_s);
+                } else {
+                    printf("paced_pub: no subscriber matched the publisher on %s in %u s\n", names[k], match_s);
+                }
+                if (start_on_input) return 1;
+                break;
+        }
     }
 
     uint8_t *value = (uint8_t *)z_malloc(len);
@@ -250,6 +279,7 @@ int main(int argc, char **argv) {
     const double per_slot = rate / 1000.0;
     double owed = 0.0;
     unsigned long sent = 0, failed = 0, late = 0;
+    unsigned next_key = 0;
     uint64_t slot = 0;
     if (start_ns != 0 && !at_once) {
         const uint64_t ready = bench_now_ns();
@@ -284,7 +314,9 @@ int main(int argc, char **argv) {
         for (unsigned long i = 0; i < n; i++) {
             z_owned_bytes_t p;
             z_bytes_clone(&p, z_loan(payload));
-            if (z_publisher_put(z_loan(pub), z_move(p), NULL) == 0) {
+            const unsigned k = next_key;
+            next_key = next_key + 1 == keys ? 0 : next_key + 1;
+            if (z_publisher_put(z_loan(pubs[k]), z_move(p), NULL) == 0) {
                 sent++;
             } else {
                 failed++;
@@ -305,7 +337,9 @@ int main(int argc, char **argv) {
 
     // A sleep to an instant: a grace that outlasts a subscriber's window runs to seconds, past usleep's range.
     if (grace_ms > 0) bench_sleep_until_ns(bench_now_ns() + (uint64_t)grace_ms * 1000000ULL);
-    if (!keep_publisher) z_drop(z_move(pub));
+    if (!keep_publisher) {
+        for (unsigned k = 0; k < keys; k++) z_drop(z_move(pubs[k]));
+    }
     z_drop(z_move(s));
     z_drop(z_move(payload));
     return 0;

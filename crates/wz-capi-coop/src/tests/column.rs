@@ -381,6 +381,7 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
 /// subscriber's own, and nothing is handed the side row itself. Turned red by a side delivery that
 /// bypasses the walk (the side row's sink called, which calls nothing).
 #[test]
+#[cfg(feature = "push")]
 fn a_side_rows_sample_is_walked_through_its_subscribers_column() {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
