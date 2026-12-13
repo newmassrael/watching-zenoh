@@ -173,10 +173,11 @@ impl<R: SessionRuntime, D: PlaceWire> MulticastReplyEnqueue for GroupTxCore<R, D
 /// as the group is left, after the transmit state whose driver sends on it ([`GroupLink::at`]).
 pub struct GroupLinkCell<T> {
     transport: RefCell<T>,
-    opened: Cell<Opened>,
-    /// Whether the session that held the transport ended ([`GroupLink::end`]): written by the
-    /// session's reader as the session ends, with no hold of the half that sends, and read by
-    /// whoever holds that half, which carries nothing from then, though it is let go of only by
+    open: Cell<bool>,
+    /// Whether the session that held the transport ended ([`GroupLink::end`]), or a send of the
+    /// half that sends found the link lost: written by the session's reader as the session ends,
+    /// with no hold of that half, or by the holder whose send the carrier did not outlast, and read
+    /// by whoever holds that half, which carries nothing from then, though it is let go of only by
     /// its holder. One word of loads and stores alone, which every target the shell runs on has.
     ended: AtomicBool,
 }
@@ -186,7 +187,7 @@ impl<T: GroupTransport> GroupLinkCell<T> {
     pub fn new(transport: T) -> Self {
         Self {
             transport: RefCell::new(transport),
-            opened: Cell::new(Opened::Never),
+            open: Cell::new(false),
             ended: AtomicBool::new(false),
         }
     }
@@ -194,33 +195,15 @@ impl<T: GroupTransport> GroupLinkCell<T> {
 
 impl<T> GroupLinkCell<T> {
     /// Whether the transport carries what is sent on it: opened by its session, which has not
-    /// ended.
+    /// ended, and not found lost by a send.
     fn carries(&self) -> bool {
-        self.opened.get() == Opened::Open && !self.ended.load(Ordering::Acquire)
+        self.open.get() && !self.ended.load(Ordering::Acquire)
     }
-}
 
-impl<T> GroupLinkCell<T> {
-    /// The transport open where `open`, else shut: closed where it was opened once.
-    fn shut(&self, open: bool) {
-        self.opened.set(match (open, self.opened.get()) {
-            (true, _) => Opened::Open,
-            (false, Opened::Never) => Opened::Never,
-            (false, _) => Opened::Closed,
-        });
+    /// Nothing sent on the transport is carried from here on.
+    fn end(&self) {
+        self.ended.store(true, Ordering::Release);
     }
-}
-
-/// Where a link's transport is between its session's open and its holder's let go: one word, so
-/// a link let go of still says it carried (`GroupLink::lost`) and one never opened says it did not.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Opened {
-    /// Never opened: it lost nothing.
-    Never,
-    /// Opened, and not let go of.
-    Open,
-    /// Opened once, and let go of or failed to open again.
-    Closed,
 }
 
 /// A handle on the [`GroupLinkCell`] a holder placed: what the group's session task opens, reads
@@ -269,7 +252,14 @@ impl<T> GroupLink<T> {
     /// [`Self::is_open`] answers so, though the half that sends is let go of (`close`) only by
     /// its holder. What the session's reader marks as the session ends, with no hold of that half.
     pub fn end(&self) {
-        self.cell().ended.store(true, Ordering::Release);
+        self.cell().end();
+    }
+
+    /// Whether the link was lost: its session ended, at its open or after it, or a send found its
+    /// carrier down. Nothing sent on it leaves from then, let go of or not. One whose session is
+    /// not opened yet has lost nothing.
+    pub fn lost(&self) -> bool {
+        self.cell().ended.load(Ordering::Acquire)
     }
 
     /// The side of the transport the group's driver sends through.
@@ -306,6 +296,11 @@ impl<T: GroupTransport> GroupPort for GroupSender<T> {
         }
         let mut transport = cell.transport.try_borrow_mut().ok()?;
         let sent = transport.try_send_to_group(datagram);
+        // A send that lost the link answers for it at once, ahead of the session's step that reads
+        // the carrier: its caller is told by this very send.
+        if sent == GroupSend::Lost {
+            cell.end();
+        }
         Some(sent)
     }
 }
@@ -319,48 +314,26 @@ impl<T: GroupTransport> GroupSender<T> {
 }
 
 impl<T: GroupTransport> GroupLink<T> {
-    /// Whether the transport carried and lost its link: its session ended, or its socket failed
-    /// while it was open (its carrier is down), so nothing sent on it leaves from then, let go of
-    /// or not. One never opened has lost nothing. A transport its holder is writing through at
-    /// this moment is read as not lost; the write that holds it answers for itself.
-    // Out of line: each answer of a put on a group reads it.
-    #[inline(never)]
-    pub fn lost(&self) -> bool {
-        let cell = self.cell();
-        let opened = cell.opened.get();
-        if opened == Opened::Never {
-            return false;
-        }
-        cell.ended.load(Ordering::Acquire)
-            || (opened == Opened::Open
-                && cell
-                    .transport
-                    .try_borrow()
-                    .is_ok_and(|transport| !transport.carrier_up()))
-    }
-
     /// Let the transport go if it was opened and is not let go of yet, whether its session ended
     /// or not: what the holder of the half that sends does once, however often it is asked.
     pub fn let_go(&mut self) {
-        if self.cell().opened.get() == Opened::Open {
+        if self.cell().open.get() {
             self.close();
         }
     }
 }
 
 impl<T: GroupTransport> GroupTransport for GroupLink<T> {
-    // Out of line: each holder that opens a group's link inlined the transport's open.
-    #[inline(never)]
     fn open(&mut self) -> bool {
         let opened = self.cell().transport.borrow_mut().open();
-        self.cell().shut(opened);
+        self.cell().open.set(opened);
         opened
     }
 
     // Out of line: each holder that lets a group's link go inlined the transport's close.
     #[inline(never)]
     fn close(&mut self) {
-        self.cell().shut(false);
+        self.cell().open.set(false);
         self.cell().transport.borrow_mut().close();
     }
 
@@ -536,7 +509,11 @@ mod tests {
         fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
             let mut wire = self.0.borrow_mut();
             if wire.fail {
-                return GroupSend::Failed;
+                return if wire.down {
+                    GroupSend::Lost
+                } else {
+                    GroupSend::Failed
+                };
             }
             if wire.room == 0 {
                 return GroupSend::Full;
@@ -1331,37 +1308,45 @@ mod tests {
         assert_eq!(taken(&wire), ["join", "first"], "nothing after the end");
     }
 
-    /// A link that carried is lost once its carrier is down or its session ended, let go of or
-    /// not, and one never opened has lost nothing, its session ended or not. The CONTROL is the
-    /// opened link with its carrier up. Turned red by `GroupLink::lost` reading only the session's
-    /// end, reading the link's open flag for its end, or reading a link never opened as lost.
+    /// A link is lost once a send finds its carrier down or its session ended, let go of or not,
+    /// and it carries nothing from then: its carrier up again does not bring it back. The CONTROLs
+    /// are the opened link, the one whose datagram alone failed, and one its session has not opened
+    /// yet. Turned red by `GroupSender::send_now` leaving a link its send lost for the session's
+    /// step to end, by one that ends it at a datagram's loss alone, or by `GroupLink::lost` reading
+    /// the link's open flag.
     #[test]
-    fn a_link_is_lost_once_its_carrier_is_down_or_its_session_ended() {
-        let (wire, other) = (wire(8), wire(8));
-        let placed = joined(&wire, &SessionLimits::defaults());
+    fn a_link_is_lost_once_a_send_finds_its_carrier_down_or_its_session_ended() {
+        let sent_wire = wire(8);
+        let placed = joined(&sent_wire, &SessionLimits::defaults());
         let link = placed.link();
         assert!(!link.lost(), "CONTROL: open, its carrier up");
-        wire.borrow_mut().down = true;
-        assert!(link.lost(), "its carrier is down");
-        wire.borrow_mut().down = false;
-        assert!(!link.lost(), "its carrier is up again");
-        link.end();
-        assert!(link.lost(), "its session ended");
+        sent_wire.borrow_mut().fail = true;
+        let _ = push_put(&placed.core, "alone");
+        assert!(!link.lost(), "CONTROL: the datagram alone was lost");
+        sent_wire.borrow_mut().down = true;
+        let _ = push_put(&placed.core, "refused");
+        assert!(link.lost(), "its send found the carrier down");
+        assert!(!link.is_open(), "a lost link carries nothing");
+        {
+            let mut wire = sent_wire.borrow_mut();
+            wire.fail = false;
+            wire.down = false;
+        }
+        let before = taken(&sent_wire);
+        let _ = push_put(&placed.core, "after");
+        assert_eq!(taken(&sent_wire), before, "nothing leaves a lost link");
         let mut held = link;
         held.let_go();
-        assert!(link.lost(), "a link let go of after its end stays lost");
+        assert!(link.lost(), "a link let go of after its loss stays lost");
 
+        let other = wire(8);
         let socket = Socket::join(&other).expect("the stack's table is free");
-        other.borrow_mut().down = true;
         let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
         // SAFETY: the box does not move and outlives the handle, which nothing else holds.
         let unopened = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
-        assert!(!unopened.lost(), "a link not opened has lost nothing");
+        assert!(!unopened.lost(), "CONTROL: one not opened has lost nothing");
         unopened.end();
-        assert!(
-            !unopened.lost(),
-            "a link never opened lost nothing, its session ended or not"
-        );
+        assert!(unopened.lost(), "its session ended");
     }
 
     /// A group's counts reach its partitions of a node's registry only from the moment the

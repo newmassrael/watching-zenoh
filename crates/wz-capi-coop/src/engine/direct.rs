@@ -14294,16 +14294,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_leg_held(&self, group: &GroupTxOf<L, C>, at: usize, put: GroupPut<'_>) -> GroupsSent {
         #[cfg(test)]
         self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-        let sent = if self.closed.load(Ordering::Acquire) {
-            GroupsSent::NONE
-        } else {
-            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-            let live = group.is_live();
-            let sent = group.publish(put);
-            GroupsSent::row(sent, live && sent.is_ok())
-        };
-        group.left();
-        sent
+        if self.closed.load(Ordering::Acquire) {
+            group.left();
+            return GroupsSent::NONE;
+        }
+        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        group.publish(put)
     }
 
     /// `put` on each group's row `reached` names (the groups the take that decided the put read it
@@ -14458,10 +14454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let group = unsafe { parts.parts_mut() }.tx().group()?;
             #[cfg(test)]
             self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-            let live = group.is_live();
-            let sent = group.publish(put);
-            group.left();
-            Some(GroupsSent::row(sent, live && sent.is_ok()))
+            Some(group.publish(put))
         });
         match lent {
             Lend::Lent(Some(sent)) => sent,

@@ -1685,6 +1685,7 @@ impl GroupTransport for AppGroupTransport {
         match held.send_datagram(datagram) {
             Ok(taken) if taken == datagram.len() => GroupSend::Sent,
             Ok(0) => GroupSend::Full,
+            Err(_) if !held.carries() => GroupSend::Lost,
             Ok(_) | Err(_) => GroupSend::Failed,
         }
     }
@@ -3063,6 +3064,27 @@ mod tests {
             None,
             "a send that could not go ends nothing"
         );
+    }
+
+    /// A send refused on a link the program closed loses the group's link, and one refused on a
+    /// link it still carries (the CONTROL) loses the datagram alone. Turned red by a send that
+    /// answers every refusal as the datagram's loss.
+    #[test]
+    fn a_group_send_the_program_refuses_loses_the_link_once_it_closed_it() {
+        let (script, transport) = transport();
+        let mut group = AppGroupTransport::join(
+            &session(&transport, 64),
+            &AppWaits::new(Arc::clone(&transport)),
+            "udp/239.7.7.7:7447#iface=lan7",
+        )
+        .expect("joined");
+        let handle = group.held.as_ref().unwrap().handle;
+        *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(1)];
+        assert_eq!(group.try_send_to_group(b"part"), GroupSend::Failed);
+        assert!(group.carrier_up(), "CONTROL: the program carries the link");
+        transport.event(handle, ProgramEvent::Closed).unwrap();
+        assert_eq!(group.try_send_to_group(b"late"), GroupSend::Lost);
+        assert!(!group.carrier_up(), "the link is lost");
     }
 
     #[test]

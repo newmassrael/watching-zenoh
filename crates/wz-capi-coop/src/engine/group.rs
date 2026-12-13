@@ -129,6 +129,7 @@ use wz_session_core::session_actions::EgressVerdict;
 
 use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
+use super::room_wait::GroupsSent;
 
 /// The fixed rows of each group's member table (`MAX_GROUP_MEMBERS`). Where what the peers add is
 /// held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held is turned
@@ -2532,11 +2533,34 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// seated, a session that ended) is sent nothing. A group whose link was lost, before the put
     /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
     /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not seated yet lost nothing.
-    pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
-        if !self.is_live() {
-            return self.sent_unless_lost(0);
+    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not seated yet lost nothing. The
+    /// group took the put where its link was open, still is and the send did not fail. The send is
+    /// then ended as every holder of the row's place ends one (`Self::left`).
+    // Out of line: inlined in the walk of the faces, the put's bytes would be counted by a writer of
+    // their own.
+    #[inline(never)]
+    pub(super) fn publish(&self, put: GroupPut<'_>) -> GroupsSent {
+        let Some(link) = self.link else {
+            return GroupsSent::NONE;
+        };
+        let sent = if link.is_open() {
+            let sent = self.write_put(put);
+            GroupsSent::row(sent, sent.is_ok())
+        } else {
+            GroupsSent::NONE
+        };
+        self.left();
+        // Read once behind the send, which answers for the loss before it and by it alike.
+        if link.lost() {
+            GroupsSent::row(Err(FanoutError::LinkLost), false)
+        } else {
+            sent
         }
+    }
+
+    /// Write `put` on the group's open link ([`Self::publish`]).
+    #[inline]
+    fn write_put(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2604,17 +2628,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             |message| self.push(message),
         )
         .map_err(|_| FanoutError::ExceedsCapacity)?;
-        self.sent_unless_lost(0)
-    }
-
-    /// `sent`, or the group's lost link where the send that was just made lost it
-    /// (`Self::link_lost`).
-    fn sent_unless_lost(&self, sent: usize) -> Result<usize, FanoutError> {
-        if self.link_lost() {
-            Err(FanoutError::LinkLost)
-        } else {
-            Ok(sent)
-        }
+        Ok(0)
     }
 }
 
@@ -2660,11 +2674,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }) {
             Some(PushOutcome::Pushed) => {
                 reservation.commit();
-                self.sent_unless_lost(0)
+                Ok(0)
             }
-            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => {
-                self.sent_unless_lost(0)
-            }
+            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => Ok(0),
             Some(PushOutcome::Refused(_)) | None => Err(FanoutError::ExceedsCapacity),
         }
     }
@@ -2689,12 +2701,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             );
         self.left();
         pushed
-    }
-
-    /// Whether the group's link carried and was lost (`GroupLink::lost`): its socket refused a
-    /// send for good, or its session ended. A join whose link went before it was seated has none.
-    fn link_lost(&self) -> bool {
-        self.link.is_some_and(|link| link.lost())
     }
 
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's

@@ -1375,8 +1375,6 @@ pub struct HostGroupTransport<S: MulticastSocket> {
     receive: Option<HostGroupReceive<S>>,
     /// The group's carrier, which the receive half holds too, wherever it is taken.
     carrier: Carrier,
-    /// The refusal of a send that ended the link (`Self::failure`).
-    failure: Option<S::Error>,
 }
 
 /// Whether a group's link still carries: the one state its send half and its receive half answer
@@ -1488,33 +1486,23 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
             group,
             carrier: receive.carrier.clone(),
             receive: Some(receive),
-            failure: None,
         }
     }
 
     /// A refused send of its socket, read by the one table of refused datagram sends: one that
     /// loses the datagram alone (no room, too long) leaves the group as it was, and any other ends
-    /// its link, kept as the link's failure (`Self::failure`) and logged; `true` when it did.
-    fn refused(&mut self, error: S::Error) -> bool {
-        let ends = !S::found_no_room(&error) && S::lost_datagram(&error).is_none();
+    /// its link; `true` when it did.
+    fn refused(&self, error: &S::Error) -> bool {
+        let ends = !S::found_no_room(error) && S::lost_datagram(error).is_none();
         if ends {
             wz_session_core::diag_warn!(
                 "group {}: its socket refused a send for good, which ends the link: {}",
                 AddrText(self.group),
-                CallText(error)
+                CallText(*error)
             );
-            self.failure = Some(error);
             self.carrier.fail();
         }
         ends
-    }
-
-    /// The refusal of a send that ended the link, as the host's socket gave it: a refusal the one
-    /// table of refused datagram sends does not read as the loss of the datagram alone. `None`
-    /// while every send it made left or lost its datagram alone; a receive that failed ends the
-    /// link too, and is its receive half's to report.
-    pub fn failure(&self) -> Option<S::Error> {
-        self.failure
     }
 
     /// How many datagrams the reader dropped as sent to no group of this link's: none in a build
@@ -1840,11 +1828,10 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
     fn send_to_group(&mut self, datagram: &[u8]) {
         // Best-effort, as a multicast send is: the next beacon or retransmission is the retry. A
         // send refused for good ends the link all the same.
-        let Some(socket) = &self.write else {
-            return;
-        };
-        if let Err(e) = socket.send_to(self.group, datagram) {
-            let _ = self.refused(e);
+        if let Some(socket) = &self.write {
+            if let Err(e) = socket.send_to(self.group, datagram) {
+                let _ = self.refused(&e);
+            }
         }
     }
 
@@ -1855,14 +1842,13 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
         match socket.send_to(self.group, datagram) {
             Ok(()) => GroupSend::Sent,
             Err(e) if S::found_no_room(&e) => GroupSend::Full,
+            Err(e) if self.refused(&e) => GroupSend::Lost,
             Err(e) => {
-                if !self.refused(e) {
-                    wz_session_core::diag_warn!(
-                        "group {}: its socket failed a send: {}",
-                        AddrText(self.group),
-                        CallText(e)
-                    );
-                }
+                wz_session_core::diag_warn!(
+                    "group {}: its socket failed a send: {}",
+                    AddrText(self.group),
+                    CallText(e)
+                );
                 GroupSend::Failed
             }
         }
@@ -1952,7 +1938,6 @@ wz_runtime_coop::with_heap_link_seams! {
                     group,
                     carrier,
                     receive: None,
-                    failure: None,
                 },
             }
         }
@@ -3300,18 +3285,12 @@ mod tests {
             emits.carrier_up(),
             "CONTROL: a datagram too long is lost alone"
         );
-        assert_eq!(emits.failure(), None, "CONTROL: no failure kept");
         assert_eq!(emits.try_send_to_group(b"next"), GroupSend::Sent);
         emits.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
-        assert_eq!(emits.try_send_to_group(b"refused"), GroupSend::Failed);
+        assert_eq!(emits.try_send_to_group(b"refused"), GroupSend::Lost);
         assert!(
             !emits.carrier_up(),
             "a data emit refused for good ends the link"
-        );
-        assert!(
-            matches!(emits.failure(), Some(PosixNetError::Send(_, code)) if code == libc::EACCES),
-            "the refusal's code is kept: {:?}",
-            emits.failure()
         );
 
         let (mut beacons, to) = open();
@@ -3320,11 +3299,6 @@ mod tests {
         assert!(
             !beacons.carrier_up(),
             "a beacon refused for good ends the link"
-        );
-        assert!(
-            matches!(beacons.failure(), Some(PosixNetError::Send(_, code)) if code == libc::EACCES),
-            "the beacon's refusal is kept: {:?}",
-            beacons.failure()
         );
     }
 
