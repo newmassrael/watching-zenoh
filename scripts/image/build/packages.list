@@ -10,6 +10,7 @@ g++
 gcc
 gcc-arm-none-eabi
 gcc-multilib
+gdb
 git
 jq
 libbz2-dev
