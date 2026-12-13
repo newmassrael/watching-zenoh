@@ -14147,13 +14147,18 @@ layer_c1co_pico_client_dials_a_listener() {
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
-    # and a build that stopped linking them would fail to compile or to run them.
-    local door
+    # and a build that stopped linking them would fail to compile or to run them. The supervisor's
+    # doors run on the model checker's clock (`model`, `tests/supervision_doors.rs`).
+    local door features
     for door in supervision_doors event_log_doors; do
+        features="os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot"
+        if [ "$door" = supervision_doors ]; then
+            features+=",model"
+        fi
         _runci_leg "observation-plane-os-host.${door//_/-}" -- \
             _runci_guarded_test "C1co observation plane os-host ${door}" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot" \
+            --features "$features" \
             --test "$door"
     done
     _runci_legs_close
