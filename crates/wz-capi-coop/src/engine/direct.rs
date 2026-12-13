@@ -3992,11 +3992,31 @@ pub(super) struct GroupRowHold<
     C: ClockSource + 'static,
     Abi: EngineCallbacks,
 > {
-    send: DirectSend<'a, L, C, Abi>,
+    /// Let go of in the hold's own drop, as the lock under it is.
+    send: ManuallyDrop<DirectSend<'a, L, C, Abi>>,
     /// The session's send lock the hold was taken after, let go of after the place
     /// (`Session::group_row_place`).
     #[cfg(wz_send_lock)]
-    _lock: Option<super::SendHeld<'a>>,
+    lock: ManuallyDrop<Option<super::SendHeld<'a>>>,
+}
+
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Drop
+    for GroupRowHold<'_, L, C, Abi>
+{
+    // Out of line, as `LiveCore`'s drop is: a look of a group's row ends its hold at several
+    // places, each a copy of both let-goes inlined.
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: this is the hold's drop, so the place is let go of once and nothing reads it
+        // after; it goes before the lock, which was taken before it.
+        unsafe { ManuallyDrop::drop(&mut self.send) };
+        // SAFETY: as the place's, once and last.
+        #[cfg(wz_send_lock)]
+        unsafe {
+            ManuallyDrop::drop(&mut self.lock)
+        };
+    }
 }
 
 #[cfg(all(feature = "group", wz_send_lock))]
@@ -4005,7 +4025,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 {
     /// The hold, keeping `lock`, the session's send lock it was taken after, until it drops.
     pub(super) fn keeping(mut self, lock: super::SendHeld<'a>) -> Self {
-        self._lock = Some(lock);
+        self.lock = ManuallyDrop::new(Some(lock));
         self
     }
 }
@@ -5277,9 +5297,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // `GroupRowHold::tx`, and puts nothing into the parts.
         let send = unsafe { self.site.hold_send_under(key) }?;
         Some(GroupRowHold {
-            send,
+            send: ManuallyDrop::new(send),
             #[cfg(wz_send_lock)]
-            _lock: None,
+            lock: ManuallyDrop::new(None),
         })
     }
 
