@@ -294,10 +294,11 @@ pub struct QueryOptionsOf<'a> {
     /// the mirror of zenoh-c's `z_get_options_t.{priority, congestion_control,
     /// is_express}` / zenoh-pico's identically-named fields.
     ///
-    /// `None` elides the ext, and so does a value equal to
-    /// [`QosLevel::DEFAULT`] — the suppression lives in
-    /// `build_request_query_with_meta`, so "options default" and "no options"
-    /// are wire-identical. Set via [`Self::with_priority`] /
+    /// `None` asks at the request default of the options' dialect
+    /// ([`Self::effective_qos`]), which waits for room as upstream's does, so a
+    /// default query carries the ext. A value equal to [`QosLevel::DEFAULT`],
+    /// a stated `Drop`, is the one the wire leaves out: the suppression lives
+    /// in `build_request_query_with_meta`. Set via [`Self::with_priority`] /
     /// [`Self::with_congestion_control`] / [`Self::with_express`], which merge
     /// per-field through [`QosLevel`]'s SSOT masks, or wholesale via
     /// [`Self::with_qos`].
@@ -581,7 +582,7 @@ impl<'a> QueryOptionsOf<'a> {
     /// the packed QoS byte and PRESERVING any congestion / express bits a prior
     /// setter attached. Mirror of `z_get_options_t.priority`.
     pub fn with_priority(mut self, priority: Priority) -> Self {
-        self.qos = Some(self.qos_base().with_priority(priority));
+        self.qos = Some(self.effective_qos().with_priority(priority));
         self
     }
 
@@ -589,25 +590,31 @@ impl<'a> QueryOptionsOf<'a> {
     /// bit (3) and PRESERVING the priority / express bits. Mirror of
     /// `z_get_options_t.congestion_control`.
     pub fn with_congestion_control(mut self, congestion: CongestionControl) -> Self {
-        self.qos = Some(self.qos_base().with_congestion(congestion));
+        self.qos = Some(self.effective_qos().with_congestion(congestion));
         self
     }
 
     /// Set the query's express flag, merging it into bit 4 and PRESERVING the
     /// priority / congestion bits. Mirror of `z_get_options_t.is_express`.
     pub fn with_express(mut self, express: bool) -> Self {
-        self.qos = Some(self.qos_base().with_express(express));
+        self.qos = Some(self.effective_qos().with_express(express));
         self
     }
 
-    /// The base byte the three per-field QoS setters merge into: whatever a
-    /// prior setter attached, else the wire DEFAULT ([`QosLevel::DEFAULT`] =
-    /// 0x05 = Data / Drop / no-express) rather than the zeroed
-    /// `Control`-priority `QosLevel::default()`. Same choice, and same trap
-    /// avoided, as `PublishOptions::qos_base`: starting from raw 0 would
-    /// silently demote an unset priority to `Control`.
-    fn qos_base(&self) -> QosLevel {
-        self.qos.unwrap_or(QosLevel::DEFAULT)
+    /// The wire dialect these options are written in: zenoh's, whose request default they read
+    /// for a QoS left unstated. An ABI of another dialect describes its query with parts of its
+    /// own.
+    pub const DIALECT: crate::wire_dialect::WireDialect = crate::wire_dialect::WireDialect::Zenoh;
+
+    /// The QoS the query is asked at: the one stated, else the request default of
+    /// [`Self::DIALECT`] ([`WireDialect::request_qos`](crate::wire_dialect::WireDialect::request_qos)),
+    /// which blocks. The Final that ends the query is sent at the query's QoS, so a query asked
+    /// at the wire's default (`Drop`) is one whose Final a full link may drop, and its asker is
+    /// then never told its query ended. The three per-field setters merge into this, so a
+    /// priority stated alone keeps the blocking congestion, as upstream's builder, which starts
+    /// from `QoSType::REQUEST`, keeps it.
+    pub fn effective_qos(&self) -> QosLevel {
+        self.qos.unwrap_or(Self::DIALECT.request_qos())
     }
 
     /// Pin the reply target hint. `Some(target)` flips the Q_T flag
@@ -1201,10 +1208,11 @@ impl<'a> QueryOptionsOf<'a> {
                 )),
             },
             timeout_ms: self.effective_timeout_ms(),
-            // Ungated, like the field. The DEFAULT suppression lives one layer
-            // down in `build_request_query_with_meta` so both this path and any
-            // direct `QueryMetadata` construction get it.
-            qos: self.qos,
+            // Ungated, like the field. Stated even where the caller left it, as
+            // upstream's get states `QoSType::REQUEST`; a stated DEFAULT is left
+            // off one layer down in `build_request_query_with_meta`, so both this
+            // path and any direct `QueryMetadata` construction get it.
+            qos: Some(self.effective_qos()),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.wire_ts_stack.clone().or_else(|| self.ts_stack.clone()),
         }
@@ -1219,10 +1227,10 @@ impl<'a> QueryOptionsOf<'a> {
             parameters: self.parameters.as_deref().unwrap_or(&[]),
             anyke: self.anyke,
             consolidation: self.wire_consolidation(),
-            dialect: crate::wire_dialect::WireDialect::Zenoh,
+            dialect: Self::DIALECT,
             target: self.effective_target(),
             timeout_ms: self.effective_timeout_ms(),
-            qos: self.qos.unwrap_or(QosLevel::DEFAULT),
+            qos: self.effective_qos(),
             value: match (&self.payload, &self.encoding) {
                 (None, None) => None,
                 (payload, encoding) => Some((
@@ -1339,7 +1347,9 @@ impl QueryAsk<'_> {
             parameters: (!parameters.is_empty()).then_some(Cow::Owned(parameters)),
             source_info: parts.source_info.cloned(),
             timeout_ms: parts.timeout_ms,
-            qos: (parts.qos != QosLevel::DEFAULT).then_some(parts.qos),
+            // Left unset only where it is the default the options read for none, so a query
+            // that states `Drop` keeps it.
+            qos: (parts.qos != QueryOptions::DIALECT.request_qos()).then_some(parts.qos),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.own_ts_stack.cloned(),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1708,6 +1718,81 @@ mod tests {
         }
     }
 
+    /// A query asked with nothing stated is asked at the request default of the options' dialect,
+    /// which blocks, and its Request carries that QoS, so the Final that ends it is sent blocking
+    /// too and a full link holds it rather than dropping it. The CONTROL is the wire's default,
+    /// which drops. Turned red by `effective_qos` reading the wire's default for an unset QoS,
+    /// or by `query_metadata` or `query_parts` reading the field and not `effective_qos`.
+    #[test]
+    fn a_query_asked_with_default_options_blocks_and_its_request_says_so() {
+        let request = QueryOptions::DIALECT.request_qos();
+        assert_eq!(request.congestion(), CongestionControl::Block);
+        assert_eq!(
+            QosLevel::DEFAULT.congestion(),
+            CongestionControl::Drop,
+            "CONTROL: the wire's default drops"
+        );
+        let opts = QueryOptions::get();
+        assert_eq!(opts.qos, None, "nothing is stated");
+        assert_eq!(opts.effective_qos(), request);
+        assert_eq!(opts.query_metadata().qos, Some(request));
+        assert_eq!(opts.query_parts().qos, request);
+        #[cfg(feature = "codec-request")]
+        {
+            let wire = crate::request_build::build_request_query_with_meta(
+                9,
+                crate::wire_key::WireKey::literal("demo/q").expect("a literal key"),
+                &opts.query_metadata(),
+            )
+            .expect("the Request is built");
+            assert_eq!(
+                crate::declare_ext_qos::read_request_qos(&wire),
+                request,
+                "the Request carries the request default"
+            );
+        }
+    }
+
+    /// A query that states `Drop` is asked at `Drop`, on the Request and in the options an
+    /// engine keeps of it, and a field stated alone keeps the rest of the request default. The
+    /// CONTROL is the default, which the kept options leave unset. Turned red by kept options
+    /// that read a stated `Drop` as the unset default, or by a setter merging into the wire's
+    /// default.
+    #[test]
+    fn a_query_that_states_drop_is_asked_at_drop() {
+        let dropped = QueryOptions::get().with_congestion_control(CongestionControl::Drop);
+        assert_eq!(dropped.effective_qos(), QosLevel::DEFAULT);
+        assert_eq!(dropped.query_parts().qos, QosLevel::DEFAULT);
+        let kept = dropped.ask().to_owned_options();
+        assert_eq!(kept.effective_qos(), QosLevel::DEFAULT, "the kept options");
+        assert_eq!(
+            QueryOptions::get().ask().to_owned_options().qos,
+            None,
+            "CONTROL: the default is kept unset"
+        );
+        assert_eq!(
+            QueryOptions::get()
+                .with_priority(Priority::RealTime)
+                .effective_qos(),
+            QosLevel::from_parts(Priority::RealTime, CongestionControl::Block, false),
+            "a priority stated alone keeps the request's congestion"
+        );
+        #[cfg(feature = "codec-request")]
+        {
+            let wire = crate::request_build::build_request_query_with_meta(
+                9,
+                crate::wire_key::WireKey::literal("demo/q").expect("a literal key"),
+                &dropped.query_metadata(),
+            )
+            .expect("the Request is built");
+            assert_eq!(
+                crate::declare_ext_qos::read_request_qos(&wire),
+                QosLevel::DEFAULT,
+                "the Request is read as one that drops"
+            );
+        }
+    }
+
     /// What an engine is asked of options is what they state: the parts are theirs, the replies it
     /// accepts are read as they read them in each dialect, and the options an engine keeps past
     /// the call ask the same, with the flag in their own parameters and no report. Turned red by
@@ -1776,8 +1861,9 @@ mod tests {
     }
 
     /// A door that fills a query's slots itself states none the build composes no reading of, as
-    /// options state none, and an ask given a payload keeps the encoding it states. Turned red by
-    /// a slot `composed` leaves, or by a payload that drops the encoding.
+    /// options state none, and an ask given a payload keeps the encoding it states. The request
+    /// QoS is the one slot options state where their caller states nothing, so the door states it
+    /// too. Turned red by a slot `composed` leaves, or by a payload that drops the encoding.
     #[test]
     fn a_query_filled_by_hand_states_what_the_build_composes() {
         use crate::query_parts::{QueryAsk, QueryParts};
@@ -1785,6 +1871,7 @@ mod tests {
             target: Some(QueryTarget::All),
             consolidation: Some(ConsolidationMode::Monotonic),
             timeout_ms: 7,
+            qos: QueryOptions::DIALECT.request_qos(),
             ..QueryParts::PLAIN
         }
         .composed();

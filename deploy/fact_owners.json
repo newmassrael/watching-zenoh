@@ -613,8 +613,7 @@
       "to": "docs/c-abi-architecture.md section 5 step 6c",
       "sites": [
         "Again.faces",
-        "Fan.no_room",
-        "ToPublish::DroppedOn.faces"
+        "Fan.no_room"
       ]
     },
     {
@@ -1155,6 +1154,7 @@
     "wz-capi-coop::arena::PlaceTables.handle",
     "wz-capi-coop::arena::PlaceTables.lookup",
     "wz-capi-coop::arena::TransportTables.cells",
+    "wz-capi-coop::engine::ToPublish::DroppedOn.faces",
     "wz-capi-coop::engine::open::region::FormBeside.cells",
     "wz-capi-coop::engine::open::region::StateTables.cache",
     "wz-capi-coop::engine::router_role::HostAs::Liveliness.heard",
