@@ -231,6 +231,8 @@ impl TwoClients {
             SESSION_HOST,
             |config| {
                 config.max_faces = 2;
+                config.batch_size =
+                    u16::try_from(super::SHORT_BATCH).expect("a batch a wire length holds");
                 // A blocking put's wait, spent well within the lease, and the session kept past
                 // an expiry of what its links owe: a client the listener sends nothing to closes
                 // its link once the lease is out, and upstream's expiry closes the session, either
@@ -281,13 +283,23 @@ impl TwoClients {
     /// A put of the listener's on `key` to both clients under `congestion`, with nothing for its
     /// own subscribers.
     fn put_to_both(&self, key: &str, congestion: CongestionControl) -> Result<usize, FanoutError> {
+        self.put_bytes_to_both(key, congestion, b"v")
+    }
+
+    /// [`Self::put_to_both`] of `payload`.
+    fn put_bytes_to_both(
+        &self,
+        key: &str,
+        congestion: CongestionControl,
+        payload: &[u8],
+    ) -> Result<usize, FanoutError> {
         let id = |byte| padded(config_zid(byte).expect("the config's id"));
         let set = [id(0xc1), id(0xc2)];
         let nodes = TargetNodes::new(&set).expect("a set of nodes");
         self.listener.publish_on_wire_all(
             key,
             &WireKey::literal(),
-            b"v",
+            payload,
             &PublishOptions::put()
                 .with_locality(Locality::Remote)
                 .with_congestion_control(congestion)
@@ -309,6 +321,90 @@ impl TwoClients {
         }
         (answered, None)
     }
+}
+
+/// A put to both clients longer than any link's ring holds is heard by both, blocking and
+/// droppable: each link is asked for the room of the chain's first frame, and the put goes on to
+/// the end of both chains. Turned red by a promise asked for every frame of the chain
+/// (`SessionLinkActions::promise_frames`), which no link gives: the blocking put is refused as
+/// expired and the droppable one dropped, with both links empty.
+#[test]
+fn a_put_to_a_set_longer_than_a_links_ring_is_heard_by_each() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        let long = super::longer_than_a_ring();
+        let puts = [
+            ("demo/set/long/block", CongestionControl::Block),
+            ("demo/set/long/drop", CongestionControl::Drop),
+        ];
+        for (n, (key, congestion)) in puts.into_iter().enumerate() {
+            assert_eq!(world.put_bytes_to_both(key, congestion, &long), Ok(0));
+            sim.turns_until("both clients to hear the long put", || {
+                world.heard() == [n + 1, n + 1]
+            });
+        }
+        assert_eq!(world.keys(0), puts.map(|(key, _)| key.to_owned()));
+        assert_eq!(world.keys(1), puts.map(|(key, _)| key.to_owned()));
+    });
+}
+
+/// A put to both clients longer than a link's ring, the second client's connection lost while its
+/// link holds the chain in the middle: the put goes on to the first client, which hears it whole
+/// and a plain put after it, and is answered as sent, the second link being a lost one and not a
+/// failure of the put. CONTROL: the connection was lost inside the put. Turned red by a lost link
+/// that ends the put or fails it (`LinkLeg::send_under_promise_at`).
+#[test]
+fn a_long_put_to_a_set_goes_on_to_the_others_when_a_link_is_lost_in_its_chain() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        let lost = world.reads_at[1];
+        let watch = EngineHold::clone(world.listener.holder());
+        let in_the_put = Arc::new(AtomicUsize::new(0));
+        let inside = Arc::clone(&in_the_put);
+        sim.cut_the_next_write(lost, 2 * super::SHORT_BATCH);
+        sim.beside_withheld_room(move || {
+            inside.fetch_add(1, Ordering::Relaxed);
+            end_stream_beside(lost);
+            for _ in 0..10_000 {
+                if watch.faces_up() < 2 {
+                    break;
+                }
+                turn_beside();
+            }
+            assert!(watch.faces_up() < 2, "CONTROL: the listener lost the face");
+        });
+        assert_eq!(
+            world.put_bytes_to_both(
+                "demo/set/long",
+                CongestionControl::Block,
+                &super::longer_than_a_ring()
+            ),
+            Ok(0)
+        );
+        assert_eq!(
+            in_the_put.load(Ordering::Relaxed),
+            1,
+            "CONTROL: the link was lost inside the put"
+        );
+        world
+            .listener
+            .publish_on_wire_all(
+                "demo/set/after",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            )
+            .expect("CONTROL: the first link carries a put after the long one");
+        sim.turns_until("the first client to hear both puts", || {
+            world.keys(0) == ["demo/set/long", "demo/set/after"]
+        });
+        sim.turns_to_rest();
+        assert_eq!(world.heard(), [2, 0], "the lost client heard neither");
+    });
 }
 
 /// A droppable put to both clients made while another sender holds one client's face's send
@@ -386,6 +482,24 @@ fn a_blocking_put_to_a_set_whose_wait_is_spent_is_heard_by_none() {
             answered,
             "the client whose link had room heard none of the expired put ({expired})"
         );
+    });
+}
+
+/// A put whose links all promised it room only on the last pass of its wait has longer chains to
+/// bring to their end, so the pass that begins it is not its last. The first client's link takes
+/// nothing more, so nothing but the passes' own answers ends the wait. CONTROL: a send that finds
+/// room on the pass after has one. Turned red by a wait that ends once it is spent whatever its
+/// last pass began (`SendWait::turned_to_the_end`), which leaves the rest of a chain unsent.
+#[test]
+fn a_put_begun_on_the_last_pass_of_its_wait_goes_on_past_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        sim.withhold_room(world.reads_at[0]);
+        let (_, refused) = world.block_until_refused("demo/set/begun");
+        assert!(refused.is_some(), "CONTROL: the link is full");
+        assert_eq!(world.listener.passes_after_the_turn(1, 1), 1);
+        assert_eq!(world.listener.passes_after_the_turn(1, 3), 3);
     });
 }
 

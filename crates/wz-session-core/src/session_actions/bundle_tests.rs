@@ -345,6 +345,9 @@ struct CountingLink {
     oversize: AtomicBool,
     /// Whether the link answers that it has no room for a frame.
     full: AtomicBool,
+    /// Whether the link promises the room of one frame at most.
+    #[cfg(wz_chain_to_end)]
+    promises_one: AtomicBool,
     /// Whether the link drops each write for want of room, writing nothing.
     refuses: AtomicBool,
     /// The bytes of each write the link took, in order.
@@ -402,6 +405,17 @@ impl BoxedLinkDriver for CountingLink {
             (Reliability::BestEffort, Some(apart)) => apart,
             _ => self.link_mtu(),
         }
+    }
+
+    #[cfg(wz_chain_to_end)]
+    fn try_reserve_rooms_for(
+        &self,
+        _class: Reliability,
+        _priority: crate::qos::Priority,
+        frames: usize,
+    ) -> Option<crate::link::RoomPermit> {
+        let fits = frames <= 1 || !self.promises_one.load(Ordering::SeqCst);
+        fits.then(crate::link::RoomPermit::trivial)
     }
 
     fn wait_for_room_for(
@@ -2868,7 +2882,7 @@ mod egress_gate {
     /// another form, or by a promise that keeps a put the gate refused.
     #[test]
     fn a_put_promised_room_from_its_parts_is_written_as_the_owned_one() {
-        use crate::session_actions::{PushParts, PushPromise};
+        use crate::session_actions::{Probed, PushParts, PushPromise};
 
         const LONG: &[u8] = &[0x5a; 70_000];
         let meta = crate::metadata::PushMetadata::default();
@@ -2883,7 +2897,7 @@ mod egress_gate {
             let (actions, link) = established_bundle();
             let asked = Asked::default();
             actions.set_egress_gate(Some(gate(&asked)));
-            let Some(Ok(PushPromise::Held(room))) =
+            let Some(Ok(PushPromise::Held(mut room))) =
                 actions.promise_push(key, parts, SEND, EgressAsk::Admission)
             else {
                 panic!("the link promises the put room");
@@ -2897,7 +2911,10 @@ mod egress_gate {
                 "asked once, as a Push of its literal"
             );
             assert_eq!(written(&link), 0, "CONTROL: a promise writes nothing");
-            assert_eq!(actions.send_promised_push(key, parts, room), Some(Ok(())));
+            assert_eq!(
+                actions.send_promised_push(key, parts, &mut room),
+                Some(Ok(Probed::Sent))
+            );
             assert!(
                 asked_of(&asked).is_empty(),
                 "the send asks the gate nothing"
@@ -2936,6 +2953,96 @@ mod egress_gate {
         }
     }
 
+    /// A put of more frames than its link promises together is promised the room of its first frame
+    /// where its sender comes back for the rest, begins under it, and goes on to its end once the
+    /// link has room again, in the frames an unbroken send leaves: written from its parts and as
+    /// the owned message alike. Meanwhile the link promises another sender nothing. CONTROL: a
+    /// sender that does not come back is promised every frame or none. Turned red by a promise
+    /// that asks every frame of a sender that comes back, a chain its place cuts where the link
+    /// has no room, or room promised behind the chain (`SessionLinkActions::promise_frames`).
+    #[cfg(wz_chain_to_end)]
+    #[test]
+    fn a_put_promised_its_first_frame_goes_on_to_its_end() {
+        use crate::session_actions::{Probed, PushParts, PushPromise};
+
+        const LONG: &[u8] = &[0x5a; 200_000];
+        let meta = crate::metadata::PushMetadata::default();
+        let key = NamedKey::literal("lab/open/a").expect("a key");
+        let parts_of = |value: &'static [u8]| PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value,
+            meta: &meta,
+            head: None,
+        };
+        let push = crate::push_build::build_push_literal("lab/open/a", LONG).expect("a push");
+        let frames = |link: &CountingLink| link.frames.lock().expect("no write panicked").clone();
+        let (unbroken, whole) = established_bundle();
+        assert_eq!(
+            unbroken.send_network_message_reserved_chain(
+                NetworkMessage::Push(Box::new(push.clone())),
+                SEND.reliable,
+                SEND.express,
+                SEND.priority,
+                crate::link::RoomPermit::trivial()
+            ),
+            Ok(())
+        );
+        assert!(written(&whole) > 2, "CONTROL: a chain of three or more");
+
+        for owned in [false, true] {
+            let (actions, link) = established_bundle();
+            link.promises_one.store(true, Ordering::SeqCst);
+            assert!(
+                matches!(
+                    actions.promise_push(key, parts_of(LONG), SEND, EgressAsk::Admission),
+                    Some(Ok(PushPromise::NoRoom))
+                ),
+                "CONTROL: a sender that does not come back"
+            );
+            actions.set_chain_sender(7);
+            let Some(Ok(PushPromise::Held(mut room))) =
+                actions.promise_push(key, parts_of(LONG), SEND, EgressAsk::Admission)
+            else {
+                panic!("the link promises the put its first frame");
+            };
+            let mut frames_room = actions
+                .promise_frames(SEND.reliable, SEND.priority, 4)
+                .expect("the link sends")
+                .expect("the link promises the message its first frame");
+            let mut send = || {
+                if owned {
+                    Some(actions.send_promised_message(
+                        &push,
+                        SEND.reliable,
+                        SEND.express,
+                        SEND.priority,
+                        &mut frames_room,
+                    ))
+                } else {
+                    actions.send_promised_push(key, parts_of(LONG), &mut room)
+                }
+            };
+            link.full.store(true, Ordering::SeqCst);
+            assert_eq!(send(), Some(Ok(Probed::NoRoom)));
+            assert_eq!(written(&link), 1, "the first frame, under its room");
+            actions.set_chain_sender(8);
+            assert!(
+                matches!(
+                    actions.promise_push(key, parts_of(b"v"), SEND, EgressAsk::Admission),
+                    Some(Ok(PushPromise::NoRoom))
+                ),
+                "no room is promised behind the chain"
+            );
+            actions.set_chain_sender(7);
+            link.full.store(false, Ordering::SeqCst);
+            assert_eq!(send(), Some(Ok(Probed::Sent)));
+            assert!(
+                frames(&link) == frames(&whole),
+                "the frames of an unbroken send, owned: {owned}"
+            );
+        }
+    }
+
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
     /// send write the message as the same send of a message that carried that QoS would.
     #[cfg(wz_egress_qos)]
@@ -2951,7 +3058,9 @@ mod egress_gate {
         use crate::qos::Priority;
         use crate::query_parts::{GetParts, QueryParts};
         use crate::sample::QosLevel;
-        use crate::session_actions::{EgressAsk, EgressVerdict, PushParts, PushPromise, SendAs};
+        use crate::session_actions::{
+            EgressAsk, EgressVerdict, Probed, PushParts, PushPromise, SendAs,
+        };
         use crate::wire_key::WireKey;
 
         /// The QoS the gate gives: a band and a flag no send below names of itself.
@@ -3033,12 +3142,15 @@ mod egress_gate {
                 meta: &meta,
                 head: None,
             };
-            let Some(Ok(PushPromise::Held(room))) =
+            let Some(Ok(PushPromise::Held(mut room))) =
                 actions.promise_push(key, parts, sent_as(qos), EgressAsk::Admission)
             else {
                 panic!("the link promises the put room");
             };
-            assert_eq!(actions.send_promised_push(key, parts, room), Some(Ok(())));
+            assert_eq!(
+                actions.send_promised_push(key, parts, &mut room),
+                Some(Ok(Probed::Sent))
+            );
         }
 
         fn get(actions: &Actions, qos: Option<QosLevel>) {
