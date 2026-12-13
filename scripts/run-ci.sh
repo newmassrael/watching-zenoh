@@ -13893,6 +13893,58 @@ layer_z8_upstream_suite() {
     _runci_legs_close
 }
 
+# ─── Layer Z8c — upstream's own tests against the family on the cooperative engine ──────────
+#
+# Layer Z8's test bridge with the family's `zenoh` on the cooperative engine
+# (`z8_upstream_suite.py measure --engine coop`): the same files, dealt into the same shards, graded
+# against a table of their own, `docs/z8-expected-coop.tsv`, which holds what that engine does. It is
+# a lane of its own so that a row of one engine moves neither the other's verdict nor its key. A
+# measurement reads the graph of each row before it compiles any, and one whose `zenoh` is not the
+# cooperative engine's alone fails the lane with nothing measured; the report names its engine and
+# the gate grades it against that engine's table alone. The examples bridge runs the default arm
+# only, in Layer Z8.
+#
+# The fleet's planner runs a shard of the rows with `WZ_Z8C_PART`, a hosted matrix with
+# `WZ_Z8C_SHARD` of `WZ_Z8C_SHARDS`; unset, the lane runs every row.
+layer_z8c_upstream_suite_coop() {
+    # Opt-in on a machine, as Layer Z8 is and for its reasons.
+    if [[ "$ONLY_LAYER" != "Z8c" && "${WZ_RUN_LAYER_Z8C:-0}" -ne 1 ]]; then
+        _runci_skip not-asked "Layer Z8c SKIP (opt-in: needs the network and an hour; --layer Z8c or WZ_RUN_LAYER_Z8C=1)"
+        return 0
+    fi
+    local part="${WZ_Z8C_PART:-}"
+    if [[ -n "${WZ_Z8C_SHARD:-}${WZ_Z8C_SHARDS:-}" ]]; then
+        if [[ -z "${WZ_Z8C_SHARD:-}" || -z "${WZ_Z8C_SHARDS:-}" ]]; then
+            echo "  Z8c FAIL: WZ_Z8C_SHARD and WZ_Z8C_SHARDS name a shard together, and only one is set" >&2
+            return 1
+        fi
+        if [[ -n "$part" ]]; then
+            echo "  Z8c FAIL: WZ_Z8C_PART ($part) and WZ_Z8C_SHARD/WZ_Z8C_SHARDS both name the part to run" >&2
+            return 1
+        fi
+        part="shard-${WZ_Z8C_SHARD}-of-${WZ_Z8C_SHARDS}"
+    fi
+    local names
+    names="$(bash scripts/wz-verify.sh z8_expectation_gate --names --engine coop)" || return 1
+    if [[ -n "$part" ]]; then
+        # The names are words by construction, so they are left to split.
+        # shellcheck disable=SC2086
+        names="$(python3 scripts/lib/z8_upstream_suite.py part-rows --engine coop --part "$part" $names)" || return 1
+        echo "Layer Z8c: part $part runs ${names:-no row of the table}"
+    fi
+    # With no name `measure` runs every file, and a part that ran none would be a pass of nothing.
+    if [[ -z "$names" ]]; then
+        echo "  Z8c FAIL: ${part:-the lane} holds no row of docs/z8-expected-coop.tsv" >&2
+        return 1
+    fi
+    _runci_legs_open Z8c || return 1
+    # The names are words by construction (file stems), so they are left to split.
+    # shellcheck disable=SC2086
+    _runci_leg measure -- python3 scripts/lib/z8_upstream_suite.py measure --engine coop $names
+    _runci_leg expectation --after measure -- python3 scripts/lib/z8_expectation_gate.py --engine coop --check "${Z8_OUT:-$WZ_ARTIFACTS/target/z8-suite-coop}/report.tsv"
+    _runci_legs_close
+}
+
 # ─── Layer Zpu — zenoh-pico's own programs on the library, on Linux ─────────
 #
 # zenoh-pico's API tests, its other test programs, its examples and its test scripts on the POSIX
@@ -30627,6 +30679,7 @@ run_layer C1tw layer_c1tw_twin_jobs || overall=1
 run_layer C1uw layer_c1uw_unwind_frames_in_the_debug_file || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
+run_layer Z8c layer_z8c_upstream_suite_coop || overall=1
 run_layer Zpu layer_zpu_pico_upstream_linux || overall=1
 run_layer C1co layer_c1co_pico_client_dials_a_listener || overall=1
 run_layer C1p32 layer_c1p32_pico_i686 || overall=1
