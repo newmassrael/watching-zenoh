@@ -781,6 +781,21 @@
 "wz-capi-coop:*:6788cc2e" = "wz-capi-coop|lane||"
 "wz-capi-coop:*:6788cc2e host-sys" = ""
 
+# The engine's suite where its links take their buffers of their pipeline (`link-pipeline`), under
+# the one send lock of a build of threads: a wait for a link's room and a chain's are met by lanes of
+# the queue's own size, not by the one batch of a link of the arena. Scope `lane`: its tests ran 14
+# to 110 s beside other runs on a 32-core host (2026-12-14).
+"wz-capi-coop:*:749d0e91" = "wz-capi-coop|lane||"
+"wz-capi-coop:*:749d0e91 -default" = ""
+"wz-capi-coop:*:749d0e91 key-matching-listener" = ""
+"wz-capi-coop:*:749d0e91 link-pipeline" = ""
+"wz-capi-coop:*:749d0e91 listen" = ""
+"wz-capi-coop:*:749d0e91 push" = ""
+"wz-capi-coop:*:749d0e91 query" = ""
+"wz-capi-coop:*:749d0e91 queryable" = ""
+"wz-capi-coop:*:749d0e91 std" = ""
+"wz-capi-coop:*:749d0e91 threads" = ""
+
 # The cooperative engine's two ends of a query, against a router stand-in on its own thread:
 # the queryable answers outside the session's lock and a kept query holds its Final; a get's
 # leg ends with its Final, its deadline, its cancelled token or its lost link. Their tests
