@@ -50,7 +50,9 @@ before submission: nothing of them has to wait for the integrator.
      (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
      scripts/lib the item changes or that declare they read a path it changes, each an arm that
      builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
-     changes meets the module that reads it before the landing and not in a lane after it; and what
+     changes meets the module that reads it before the landing and not in a lane after it; whether
+     the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
+     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
      `abi`), whose words the landing files into rows that never change; and the size steps whose change
      the item carries and files nowhere (`size_register_gate.py --unfiled`, gate `size`);
@@ -217,6 +219,10 @@ class TipGate:
         return [word.format(base=base, range=range_, head=head) for word in self.command]
 
 
+#: What gate `lanes` is asked over: every workspace's manifest and lock, which say what package a name is, and
+#: the two files it holds to each other.
+LANES_READS = (":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", "scripts/lib/lanes.toml", "scripts/run-ci.sh")
+
 #: 1b and 1d are not here: they read what the integrator files on the candidate.
 TIP_GATES = (
     TipGate("0m", "scripts/lib/merge_keeps_parents_gate.py",
@@ -238,6 +244,11 @@ TIP_GATES = (
             reads=("crates", "docs/deterministic-tests", "tools/wz-verify"), binary=True),
     TipGate("1h", "scripts/lib/capi_library_build.py",
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
+    # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
+    # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
+    # the whole tree, and the leg of Layer C0 that says so runs after the landing.
+    TipGate("lanes", "scripts/lib/lanes_gate.py", ("python3", "-I", "-B", "scripts/lib/lanes_gate.py", "--check"),
+            clean=(".",), reads=LANES_READS, judge="Layer C0 judges it after the landing"),
     # No gate of the hook: the arms of the gate modules the item changes, or that declare they read
     # a path it changes, each an arm that builds nothing (changed_gate_selftests.py). Without it a
     # table changed by one commit met the module that reads it only in a lane after the landing.
@@ -1368,6 +1379,41 @@ def selftest() -> int:
         got, said = tip_gates(root, judged, here, tuple(g for g in TIP_GATES if g.name == "1c"))
         expect("gate 1c judges an item, one that moves no Rust source among them", (got, said) == ([], []),
                (got, said))
+        at(judged)
+        # Gate `lanes` on a workspace moved to the root: the real check, on a tree of one lane.
+        import lanes_gate
+
+        of_tree = ("import sys\nfrom pathlib import Path\n"
+                   f"sys.path.insert(0, {str(Path(lanes_gate.__file__).parent)!r})\nimport lanes_gate\n"
+                   "sys.exit(lanes_gate.check(Path(__file__).resolve().parents[2]))\n")
+        manifest = '[workspace]\nmembers = ["app"]\n'
+        lock = 'version = 3\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n'
+        declared = 'schema = "wz-lanes/7"\n\n[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\npackages = ["crates:app"]\n'
+        in_crates = fx.commit({
+            "scripts/lib/lanes_gate.py": of_tree, "scripts/lib/lanes.toml": declared,
+            "scripts/run-ci.sh": "layer_a_x() {\n    cargo test -p app\n}\nrun_layer A layer_a_x || overall=1\n",
+            "crates/Cargo.toml": manifest, "crates/Cargo.lock": lock, "crates/app/src/lib.rs": "\n",
+            "crates/app/Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n'})
+        lane_gate = tuple(g for g in TIP_GATES if g.name == "lanes")
+        got, said = tip_gates(root, judged, in_crates, lane_gate, 600.0)
+        expect("CONTROL: an item whose lanes name what the tree holds passes gate lanes",
+               len(lane_gate) == 1 and got == [] and said == [], (got, said))
+        to_root = {"crates/Cargo.toml": None, "crates/Cargo.lock": None, "Cargo.lock": lock,
+                   "Cargo.toml": manifest.replace('"app"', '"crates/app"')}
+        moved = fx.commit(to_root)
+        got, said = tip_gates(root, in_crates, moved, lane_gate, 600.0)
+        # Red when a manifest is not what the gate is asked over, or the gate is not among TIP_GATES.
+        expect("an item that moves a workspace and leaves what the lanes declare of it is refused",
+               [g.name for g, _ in got] == ["lanes"] and "package `crates:app` is a local package of no workspace"
+               in got[0][1] and said == [], (got, said))
+        beside = fx.commit({"b.txt": edit(body, 9, "beside")})
+        got, said = tip_gates(root, moved, beside, lane_gate, 600.0)
+        expect("CONTROL: an item that moves none of what it reads is not asked, whatever main holds",
+               got == [] and said == [], (got, said))
+        at(in_crates)
+        followed = fx.commit({**to_root, "scripts/lib/lanes.toml": declared.replace("crates:app", ".:app")})
+        got, said = tip_gates(root, in_crates, followed, lane_gate, 600.0)
+        expect("and one whose declaration follows the workspace passes", got == [] and said == [], (got, said))
         at(judged)
         # The binary of tools/wz-verify: asked of the store, never built to judge an item.
         store = root / ".git" / "fx-entry"
