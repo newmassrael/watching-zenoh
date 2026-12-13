@@ -34,6 +34,8 @@ impl EngineBuild for TokioEngine {
     const CARRIES: EngineCarries = EngineCarries {
         peer: cfg!(feature = "peer"),
         scout: cfg!(feature = "scout"),
+        scout_answer: cfg!(feature = "peer"),
+        scout_autoconnect: cfg!(feature = "peer"),
         gossip: cfg!(feature = "gossip"),
         router_node: cfg!(feature = "router-node"),
         timestamping: cfg!(feature = "timestamping"),
@@ -112,7 +114,7 @@ impl IntoArguments for OpenPlan {
                 shm_clients: abi.shm_clients,
                 local_delivery: abi.local_delivery,
                 liveliness_to_self: abi.liveliness_to_self,
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 scouting: self.scouting,
                 initial_interest: abi.initial_interest,
                 reply_keys: abi.reply_keys,

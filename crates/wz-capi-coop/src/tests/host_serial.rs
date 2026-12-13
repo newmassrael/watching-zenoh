@@ -4,7 +4,7 @@
 //! Two sessions over a serial wire: one listens on a tty and one dials another, the host's links
 //! composed with `serial/` links as `host_serial` composes them for every ABI (placed in
 //! `SerialPlace`, wrapped by `with_serial`), and a put of the dialler reaches the listener's
-//! subscriber. Each session is stepped by its read task, as an ABI's session is.
+//! subscriber. Each session is driven as a program of its build drives it (`Driven`).
 //!
 //! A `serial/` endpoint names a device by its path, and one pty pair has one path (the slave), so
 //! the wire is two pty pairs whose masters a thread of the test pumps into each other. Each slave
@@ -12,20 +12,20 @@
 //! early is not echoed or rewritten by the line discipline. Linux only, as the pty calls are.
 
 use std::ffi::CStr;
-use std::ops::Deref;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::driven::Driven;
 use super::{client_config, config_zid, host_links, HostLinks, LOOPBACK};
 use crate::host_serial::{with_serial, SerialPlace, WithSerial};
 use crate::{ComposedLinks, CoopConfig, EngineHold, OpenError, Session};
@@ -55,30 +55,6 @@ fn open_on(config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
         config,
         policy,
     )
-}
-
-/// A session whose read task is running, closed when it is let go of.
-struct Stepped(EngineHold<Engine>);
-
-impl Stepped {
-    fn new(engine: EngineHold<Engine>) -> Self {
-        SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        Self(engine)
-    }
-}
-
-impl Deref for Stepped {
-    type Target = Engine;
-
-    fn deref(&self) -> &Engine {
-        &self.0
-    }
-}
-
-impl Drop for Stepped {
-    fn drop(&mut self) {
-        SessionDrive::close(&*self.0);
-    }
 }
 
 /// The panic message of a failed libc call: what was called and the OS's reason.
@@ -236,50 +212,54 @@ fn write_all(fd: RawFd, mut bytes: &[u8], stop: &AtomicBool) {
 fn a_put_crosses_a_serial_wire_between_two_sessions() {
     const KEY: &str = "demo/serial/x";
     let (_wire, listened, dialled) = Wire::join(Pty::open(), Pty::open());
-    let listener = Stepped::new(
+    let listener = Driven::open(move || {
         open_on(CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
             listen: vec![format!("serial/{listened}#baudrate=115200")],
             ..client_config()
         })
-        .expect("the listener opens on its tty"),
-    );
+        .expect("the listener opens on its tty")
+    });
     let heard = Arc::new(AtomicUsize::new(0));
     let bytes = Arc::new(AtomicUsize::new(0));
     let (count, size) = (heard.clone(), bytes.clone());
-    listener
-        .declare_entity_on_wire(
-            KEY,
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    size.store(sample.payload.len(), Ordering::SeqCst);
-                    count.fetch_add(1, Ordering::SeqCst);
-                }),
-            ),
-        )
-        .expect("the listener declares the subscriber");
-    let dialler = Stepped::new(
+    listener.call(move |engine| {
+        engine
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        size.store(sample.payload.len(), Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+    });
+    let dialler = Driven::open(move || {
         open_on(CoopConfig {
             endpoints: vec![format!("serial/{dialled}#baudrate=115200")],
             zid: config_zid(0xc1),
             ..client_config()
         })
-        .expect("the dialler reaches the listener over the wire"),
-    );
-    let remote = PublishOptions::put().with_locality(Locality::Remote);
+        .expect("the dialler reaches the listener over the wire")
+    });
     let stalled = Instant::now() + STALL;
     while heard.load(Ordering::SeqCst) == 0 {
         assert!(
             Instant::now() < stalled,
             "STALL: no put reached the listener"
         );
-        dialler
-            .publish_on_wire_all(KEY, &WireKey::literal(), b"serial", &remote)
-            .expect("a put the link carries");
+        dialler.call(|engine| {
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            engine
+                .publish_on_wire_all(KEY, &WireKey::literal(), b"serial", &remote)
+                .expect("a put the link carries");
+        });
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(bytes.load(Ordering::SeqCst), 6, "the payload arrived whole");
@@ -304,11 +284,12 @@ fn a_pin_pair_names_no_tty_of_the_host() {
 /// a link holds its line (`SerialListener::asked_when_ready` false then), or by a port that gives
 /// no wait and is not let sleep on the session's wake (`Listening::asleep`), either of which
 /// keeps every read off its kept set.
+#[cfg(feature = "threads")]
 #[test]
 fn a_serial_listener_s_read_waits_on_its_kept_set_between_puts() {
     const KEY: &str = "demo/serial/kept";
     let (_wire, listened, dialled) = Wire::join(Pty::open(), Pty::open());
-    let listener = Stepped::new(
+    let listener = Driven::open(move || {
         open_on(CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
@@ -317,8 +298,8 @@ fn a_serial_listener_s_read_waits_on_its_kept_set_between_puts() {
             lease_ms: 60_000,
             ..client_config()
         })
-        .expect("the listener opens on its tty"),
-    );
+        .expect("the listener opens on its tty")
+    });
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -334,15 +315,15 @@ fn a_serial_listener_s_read_waits_on_its_kept_set_between_puts() {
             ),
         )
         .expect("the listener declares the subscriber");
-    let dialler = Stepped::new(
+    let dialler = Driven::open(move || {
         open_on(CoopConfig {
             endpoints: vec![format!("serial/{dialled}#baudrate=115200")],
             zid: config_zid(0xc1),
             lease_ms: 60_000,
             ..client_config()
         })
-        .expect("the dialler reaches the listener over the wire"),
-    );
+        .expect("the dialler reaches the listener over the wire")
+    });
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     let stalled = Instant::now() + STALL;
     while heard.load(Ordering::SeqCst) == 0 {

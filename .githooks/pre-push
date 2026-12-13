@@ -23,7 +23,7 @@
 # 1f (the fleet's planner reads the plan the push lands), 1g (each test module the
 # landing carries is in the layer its table says), 1h (the pico ABI crate's `pinning-lock`
 # names every feature of the crate), 1i (a script a ported gate keeps changes with
-# its port) and 2 (SSOT):
+# its port), 1j (no capability macro a profile turned on without a record) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -690,6 +690,25 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
+# ─── gate 1j — a capability macro an arm turns on landed with its record ───
+# grades: pushed-range
+# A profile of the release library that turns a capability on moves a public macro (ZEXT_FEATURE_*),
+# and the landing's `abi-file` action writes the baselines only for a candidate that holds a pending
+# record. A profile that landed with none left main's baselines behind its headers, and the next
+# candidate that held a record was refused for it. Here each landing's own profiles are read against
+# the baselines of the commit for main, after the filing: no compiler and no header. Read from the
+# two commits, not from the checkout (`capi_abi_baseline_gate.py --macros <base>..<commit>`).
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1j] main has no tip on origin to read the landing's profiles from;" >&2
+        echo "          their capability macros were NOT read." >&2
+    elif ! _prepush_judged python3 -I -B scripts/lib/capi_abi_baseline_gate.py --macros "$main_base..$main_sha"; then
+        echo "pre-push: [gate 1j] the commit for main moves a capability macro with no record (above)." >&2
+        echo "          It lands with a pending record that names the capability (docs/abi/pending/)." >&2
+        _prepush_refuse
+    fi
+fi
+
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
 # grades: worktree
 # Fast and load-bearing: catches a bypassed typed-mutate primitive (raw
@@ -723,7 +742,7 @@ if ! _prepush_judged python3 -I scripts/lib/validate_once.py; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i and 2 record their refusals (item 742); they are settled here,
+# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j and 2 record their refusals (item 742); they are settled here,
 # before the exit 0 below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."

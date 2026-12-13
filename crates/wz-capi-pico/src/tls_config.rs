@@ -121,13 +121,9 @@ impl<'a> LocatorTls<'a> {
             malformed: false,
         };
         for pair in pairs(parts.config) {
-            let (key, value) = match pair {
-                Ok(pair) => pair,
-                Err("") => continue,
-                Err(_) => {
-                    read.malformed = true;
-                    break;
-                }
+            let Ok((key, value)) = pair else {
+                read.malformed = true;
+                break;
             };
             #[cfg(all(feature = "link-settings", feature = "link-tls"))]
             if let Some(slot) = crate::endpoint::STREAM_BUFFER_KEYS

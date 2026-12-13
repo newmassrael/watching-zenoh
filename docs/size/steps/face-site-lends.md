@@ -67,3 +67,31 @@ placing's drop, 211, is no body of its own any more.
 The ask had one asker, a router's leg that tried the place. The leg waits for the place
 (`docs/design/t5-router-on-coop.md` R10), so the site's waker, its bit, the look each let go made
 and `wake_asked` are gone, with the two tests above. Not measured yet.
+
+## 4. site-R1: the row a step turns, handed to its sink (built)
+
+A step finds the row it turns once, under its hold, and then asked it again by its place for every
+record it read: whether the link owes answers it had no room for, where a Request is kept, where a
+refused Final is kept, whether the read stops before its next record. Each was a find in the
+session's table of rows, with its check of the place, of a row the step already held.
+
+The step's sink (`DirectSink`) now holds that row, and the four questions are asked of it
+(`Session::owes_of`, `Session::reads_stop_for_room`, `Session::keep_refused_final`). A link that
+joined the face of another row hands its records to that face, so its sink finds that one row, once
+a sink (`DirectSink::row_of`). A send that names a face by its place alone still asks by the place
+(`Session::face_owes`).
+
+The question a record asks is one body out of line (`DirectSink::owes_room`). Left to the compiler
+the cheaper body was copied into its four callers, and the whole image read +0 / +240 / -64 B
+against the three figures below.
+
+Measured against the commit before it (`b4325cde89`), the whole image's flash:
+pico-client-coop-nostd +0, pico-default -672, pico-api-coop-nostd -1,088. RAM is unchanged in each.
+
+## 5. The five commits before it
+
+The batch a session advertises in one body and the claim of a link's buffers in one body are the
+parts of LR-4 and LR-5 that landed before LR-1 (`docs/design/d6-one-lock.md` 14.4), with three
+commits that are no step. The five were read in one verdict, against `daa3f9916c`:
+pico-client-coop-nostd -560, pico-default -1,180, pico-api-coop-nostd -1,884, RAM unchanged in
+each. How much of it is either body's is not known.

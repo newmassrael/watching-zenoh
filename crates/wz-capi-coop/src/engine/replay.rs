@@ -67,8 +67,6 @@ use wz_session_control::{Change, ControlMsg};
 use wz_session_core::declare_form::GroupDeclaration;
 #[cfg(wz_initial_final)]
 use wz_session_core::extbound::INITIAL_INTEREST_ID;
-#[cfg(feature = "group")]
-use wz_session_core::lent_control::declare_kexpr;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::link_life::LinkPhase;
 #[cfg(feature = "interest-answer")]
@@ -1833,11 +1831,10 @@ impl InterestAnswer for MemberAnswer<'_, '_> {
     fn keyexpr(&mut self, id: ExprId, key: &str) {
         let form = self.answering.form.get();
         let asks = self.asked.keyexprs && self.answering.told.declares_keyexprs();
-        // A keyexpr the wire cannot carry is answered with nothing, as it was announced.
-        let carried = core::num::NonZero::new(id).filter(|&mapping_id| {
-            asks && self.asked.meets(key) && declare_kexpr(form, mapping_id, key).is_ok()
-        });
-        if let Some(mapping_id) = carried {
+        // A keyexpr the wire cannot carry is answered with nothing, as it was announced
+        // (`Self::reply`).
+        let asked = core::num::NonZero::new(id).filter(|_| asks && self.asked.meets(key));
+        if let Some(mapping_id) = asked {
             self.reply(MulticastReply::Declaration(
                 DeclarationReply::Keyexpr {
                     interest_id: self.asked.id,

@@ -404,6 +404,9 @@ pub mod quic;
 pub mod scout;
 #[cfg(feature = "open-plan")]
 pub mod secure_material;
+// What the open of a peer or a router waits for once its session reads.
+#[cfg(all(feature = "open-plan", feature = "listen"))]
+pub mod start_window;
 // A node that is found: the Scouts of the session's scouting group answered by its read.
 #[cfg(feature = "scout-answer")]
 pub mod scout_answer;

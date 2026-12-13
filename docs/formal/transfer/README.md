@@ -3,7 +3,7 @@
 A promise, a protocol that refines it, and their configurations, in the form of
 `docs/formal/README.md` (SCE ADR 0115: a promise module at level 1, a protocol at level 2, a
 configuration per part that must fail without it, progress with the fairness it stands on). The
-model is of the transfer endpoint (`crates/wz-app-frame/src/transfer_endpoint.rs`): the receiver's
+model is of the transfer endpoint (`crates/wz-app-schema/src/transfer_endpoint.rs`): the receiver's
 place, as the machine `sources/session/transfer_receiving.scxml` and the host
 `transfer_endpoint/receiving.rs` keep it, and one receiver's part of a message being sent
 (`sources/session/transfer_peer.scxml`, the host `transfer_endpoint/sending.rs`).
@@ -25,6 +25,9 @@ invariant violated, 13 a property violated), found each configuration as it expe
 
 The states of a violating run are those TLC had found when it stopped, and depend on its workers.
 
+The runs of "Each check has a run that fails it" below, and `Refines` in `TransferProtocol_live.cfg`,
+were added on 2026-12-14 by following the model's steps by hand, and TLC has not run them yet.
+
 ## Files
 
 | File | What it is |
@@ -32,9 +35,10 @@ The states of a violating run are those TLC had found when it stopped, and depen
 | `TransferService.tla` | The promise: a message is handed to the receiving program whole at most once, and never after its sender was told it is not there; its sender is told one end of it, released only of a message handed over and not held only of one that was not. |
 | `TransferProtocol.tla` | The protocol: the sender's messages one after another, an endpoint made again whose ids start over, the receiver's one place (free, receiving, judged, kept, returned, failed, lost), and a network that loses and reorders. Refines the promise (`Refines`) and states `AtMostOnce`, `OneMessage`, `ReleasedIsHeld`, `NotHeldIsNot`, `FailedNotReleased`, and the progress `TransferEnds` and `JudgingEnds` under `LiveSpec`. |
 | `TransferProtocol.cfg`, `TransferProtocol_judges.cfg` | Hold: two messages of two pieces, two offers and two ends asked at most, an endpoint made again between them or not; the second with the receiving program judging each message. |
-| `TransferProtocol_live.cfg` | Holds under `LiveSpec`: every message sent comes to an end, none is judged for ever. |
-| `TransferProtocol_live_without_fairness.cfg` | Fails: `TransferEnds` without the fairness of `LiveSpec`. |
+| `TransferProtocol_live.cfg` | Holds under `LiveSpec`: every message sent comes to an end, none is judged for ever; and `Refines`. |
+| `TransferProtocol_live_without_fairness.cfg`, `TransferProtocol_live_without_fairness_judging.cfg` | Fail: `TransferEnds` and `JudgingEnds` without the fairness of `LiveSpec`. |
 | `TransferProtocol_without_*.cfg` | One part taken out each; below. |
+| `TransferProtocol_mutant_asks_past_max.cfg` | Fails: a mutant in place of one step; below. |
 
 ## Time, as the conditions it guarantees
 
@@ -85,8 +89,21 @@ message it is of, and that keeps what renaming kept before. Renaming makes that 
 protocol with no offer, which the model does not cover, it gives the other message a place of its
 own.
 
+## Each check has a run that fails it
+
+SCE's judge refuses a check no run shows can fail. `ReleasedIsHeld` and `FailedNotReleased` fail in
+the runs of the parts above; the others have each a run of their own:
+
+| Check | Run | What breaks it | Promise |
+|---|---|---|---|
+| `OneMessage` | `TransferProtocol_without_quiet_restart_joined.cfg` | an endpoint made again offers under the former's id while the place still joins the former's message; its second piece, overtaking its first, completes it | broken |
+| `AtMostOnce` | `TransferProtocol_without_quiet_restart_twice.cfg` | the same, and then the new message's first piece starts over, completed by the former's second: each is handed over twice | broken |
+| `NotHeldIsNot` | `TransferProtocol_without_quiet_time_held.cfg` | a place forgets a message it handed over while an offer of it is on its way; the offer opens it again, and its end finds no piece | broken |
+| `TypeOK` | `TransferProtocol_mutant_asks_past_max.cfg` | `GiveUpEndCountsAsk` in place of `GiveUpEnd`: an ask counted past the most it makes | kept: no step and no clause reads the count once the sender is done |
+| `JudgingEnds` | `TransferProtocol_live_without_fairness_judging.cfg` | nothing in place: `Spec`, without the fairness of `LiveSpec` | kept: the promise is of safety |
+
 A counterexample the model finds is first written as a deterministic test of the endpoint
-(`crates/wz-app-frame/src/transfer_endpoint/tests.rs`, the simulated network `Net`), and then fixed.
+(`crates/wz-app-schema/src/transfer_endpoint/tests.rs`, the simulated network `Net`), and then fixed.
 
 ## Found
 

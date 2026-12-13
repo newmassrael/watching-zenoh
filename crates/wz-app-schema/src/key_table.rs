@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::keyexpr_canon::validate_keyexpr;
 
-use crate::e2e_profile::read_name;
+use crate::e2e_profile::read_own_name;
 use crate::json_doc::{read_json, DocError, Pointer, Refused};
 use crate::refusal;
 
@@ -60,20 +60,11 @@ impl KeyTable {
     #[inline(never)]
     fn read(root: &Json5Value) -> Result<Self, Refused> {
         let doc = Pointer::text("");
-        let entries = doc.object(root)?;
-        doc.check_keys(entries, "name, keys")?;
-        let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
+        let body = doc.members(root, "name, keys")?;
+        let name = read_own_name(&body)?;
         let path = doc.key(KEYS_KEY);
-        let members = path.object(doc.required(entries, KEYS_KEY)?)?;
-        if members.is_empty() || members.len() > MAX_KEYS {
-            return Err(refusal![
-                path,
-                "a key table has 1 to ",
-                MAX_KEYS,
-                " keys, this one has ",
-                members.len()
-            ]);
-        }
+        let members = path.object(body.required(KEYS_KEY)?)?;
+        path.check_count(members.len(), MAX_KEYS, "a key table", "keys")?;
         let mut keys: Vec<(u64, String)> = Vec::with_capacity(members.len());
         for (number, key) in members {
             let here = path.key(number);
@@ -112,12 +103,8 @@ fn check_key(key: &str, path: &Pointer<'_>) -> Result<(), Refused> {
         ]);
     }
     if key.contains('*') {
-        return Err(refusal![
-            path,
-            "`",
-            key,
-            "` is a pattern: a message is put on a literal key"
-        ]);
+        let why = "` is a pattern: a message is put on a literal key";
+        return Err(path.refuse_named("`", key, why));
     }
     Ok(())
 }

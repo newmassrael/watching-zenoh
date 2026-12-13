@@ -955,9 +955,10 @@ fn the_two_agree_on_the_scouting_namespaces_extensions() {
 
 /// An InitSyn and a Hello whose two role bits are `0b11`, which name no role: pico reads both, the
 /// bits as a role none of its three values is, and wz refuses both as zenoh's decoders do
-/// (`commons/zenoh-codec/src/transport/init.rs` and `commons/zenoh-codec/src/scouting/hello.rs` @
-/// `_ => return Err(DidntRead),`). CONTROL: the same two of each of the three roles are read by
-/// both. Turned red by a wz decoder that hands the bits on unjudged.
+/// (`commons/zenoh-codec/src/transport/init.rs` @ `_ => return Err(DidntRead),` and
+/// `commons/zenoh-codec/src/scouting/hello.rs` @ `_ => return Err(DidntRead),`). CONTROL: the same
+/// two of each of the three roles are read by both. Turned red by a wz decoder that hands the bits
+/// on unjudged.
 // wz-proves: codec-init-body codec-parity partial
 // wz-proves: codec-hello codec-parity partial
 #[test]

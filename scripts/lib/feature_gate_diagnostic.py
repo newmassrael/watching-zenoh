@@ -533,6 +533,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-concurrent-reads",
             "carries-reassembly-router",
             "carries-access-acl-multicast",
+            "carries-group-tx-coalesce",
         )
     } | {
         # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read
@@ -725,6 +726,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
         )
         for f in (
             "adminspace-core",
+            # The metrics leg's registry encoder, which writes what its holder hands it: the
+            # statements of the leg's body and the tests of them.
+            "adminspace-stats",
             "adminspace-introspection-handlers",
             "adminspace-plugins-handlers",
             # `adminspace-router-linkstate` LEAVES this list by the route the runtime's row

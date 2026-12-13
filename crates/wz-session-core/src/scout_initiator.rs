@@ -204,13 +204,17 @@ pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored 
             };
             // A Hello the cycle COULD read and still declined; see the precondition above. The
             // L flag clear and an empty list are the same statement, so the decoded
-            // list is what is counted. Any other Hello is one the caller's own decoder refused.
+            // list is what is counted. Any other Hello is one the caller's own decoder refused, a
+            // zid no node has and role bits that name no role among them.
             let advertised = hello
                 .body
                 .locators
                 .as_option()
                 .map_or(0, |list| list.inner().len());
-            if advertised == 0 && SessionZid::new(hello.body.zid.inner().as_slice()).is_ok() {
+            if advertised == 0
+                && SessionZid::new(hello.body.zid.inner().as_slice()).is_ok()
+                && crate::inbound::refuse_undefined_role(hello.body.whatami()).is_ok()
+            {
                 ScoutRxIgnored::LocatorlessHello
             } else {
                 ScoutRxIgnored::Undecodable
@@ -415,6 +419,27 @@ mod tests {
             classify_ignored_scout_rx(OUR_ZID, &hello_datagram_naming(&[0, 0], &[])),
             ScoutRxIgnored::Undecodable,
         );
+    }
+
+    /// The same refusal of a locator-less Hello whose role bits name no role. CONTROL: each role
+    /// the bits name is a peer with nothing to dial. Turned red by a verdict that reads the zid
+    /// alone.
+    #[test]
+    fn a_locator_less_hello_of_no_role_is_undecodable() {
+        for (role, verdict) in [
+            (0b00, ScoutRxIgnored::LocatorlessHello),
+            (0b01, ScoutRxIgnored::LocatorlessHello),
+            (0b10, ScoutRxIgnored::LocatorlessHello),
+            (0b11, ScoutRxIgnored::Undecodable),
+        ] {
+            let mut hello = hello_datagram(&[]);
+            hello[2] = (hello[2] & !0b11) | role;
+            assert_eq!(
+                classify_ignored_scout_rx(OUR_ZID, &hello),
+                verdict,
+                "role {role:#04b}"
+            );
+        }
     }
 
     /// The verdict the owned read of the scouting namespace gives, which the views keep.
