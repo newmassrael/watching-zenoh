@@ -51,7 +51,11 @@
 # it. That build is one more receipt of the base's tree, under the fingerprint its compiler gives it
 # (the fingerprint's rustc lines), so it needs no key of its own. The base built by its own
 # toolchain gives the toolchain's share, one line per image, which is said and not judged; a share
-# that cannot be read is said so, and the verdict goes on (scripts/lib/size_verdict.py share).
+# that cannot be read is said so, and the verdict goes on (scripts/lib/size_verdict.py share). The
+# newer compiler may warn of code the base wrote for the older one, and wz's workspace denies every
+# warning; so that base alone is built with its denied lints as warnings, its manifest written and
+# taken back with the toolchain file, and its receipt says so and stands for no head
+# (scripts/lib/size_verdict.py, "A base a new compiler would refuse").
 #
 # HEAD must be committed (a dirty tree has no tree id to key a receipt by) with its submodules at
 # the commit's pointers (`bx-wt submodules .` puts them there). The merge base is measured in the
@@ -93,17 +97,17 @@ die() { echo "size-verdict: $*" >&2; exit 2; }
 # bx's word on each machine's tools and on the machines that take a run of an image, each asked once
 # in a verdict when a plan needs it.
 versions="" candidates=""
-# Whether the base worktree holds the head's rust-toolchain.toml now (build_side), so an exit takes
-# it back.
-toolchain_written=0
-restore_toolchain() {
-    if [ "$toolchain_written" -eq 1 ]; then
-        git -C "$BASE_WT" checkout -q -- rust-toolchain.toml
-        toolchain_written=0
+# Whether the base worktree holds the head's rust-toolchain.toml and its own manifest with its lints
+# as warnings now (build_side), so an exit takes both back.
+base_rewritten=0
+restore_base() {
+    if [ "$base_rewritten" -eq 1 ]; then
+        git -C "$BASE_WT" checkout -q -- rust-toolchain.toml crates/Cargo.toml
+        base_rewritten=0
     fi
 }
 ship_values=""
-trap 'restore_toolchain; rm -f "$versions" "$candidates" "$ship_values"' EXIT
+trap 'restore_base; rm -f "$versions" "$candidates" "$ship_values"' EXIT
 
 base_rev="" head_rev=""
 cases=()
@@ -180,15 +184,16 @@ print('FP comment', hashlib.sha256(comment.encode()).hexdigest()[:16])
 EOF
 }
 
-# build_receipt <dir> <image> <host> <why>: build <dir>'s HEAD tree's <image> through bx on <host> ('-'
+# build_receipt <dir> <image> <host> <why> [warned]: build <dir>'s HEAD tree's <image> through bx on <host> ('-'
 # where bx places it; never this machine, where a heavy build is not pinned) and keep its receipt
 # under its fingerprint, its first line the machine bx says it ran on ('.' this one). 0: kept; 1: the
-# build ran and failed; 3: bx placed nothing, and $not_placed says why.
+# build ran and failed; 3: bx placed nothing, and $not_placed says why. [warned] says <dir>'s denied
+# lints are warnings, which the fingerprint then states.
 # <image> is one of the four, or the DLL of the capabilities $ship_common alone (ship_verdict).
 not_placed=""
 ship_common=""
 build_receipt() {
-    local dir="$1" c="$2" host="$3" why="$4" tree log full where rec place=() reason=() program floor want
+    local dir="$1" c="$2" host="$3" why="$4" lints="${5:-}" tree log full where rec place=() reason=() program floor want
     tree="$(git -C "$dir" rev-parse 'HEAD^{tree}')"
     case "$host" in
         -) ;;
@@ -229,7 +234,11 @@ build_receipt() {
     rm -f "$log"
     [ -n "$full" ] && [ -f "$full" ] || { echo "size-verdict: bx named no log for $c" >&2; return 1; }
     rec="$(mktemp)"
-    { printf 'HOST %s\n' "${where:--}"; grep -E '^(SYM [0-9]+|RSEC|PSEC|CAP|FP) ' "$full" || true; } >"$rec"
+    {
+        printf 'HOST %s\n' "${where:--}"
+        grep -E '^(SYM [0-9]+|RSEC|PSEC|CAP|FP) ' "$full" || true
+        [ -z "$lints" ] || printf 'FP lints %s\n' "$lints"
+    } >"$rec"
     if ! python3 "$ROOT/scripts/lib/size_verdict.py" keep --receipts "$RECEIPTS" --tree "$tree" \
             --image "$c" "$rec" >/dev/null; then
         rm -f "$rec"
@@ -263,9 +272,10 @@ toolchain_moved=0
 # build_side <side> <image> <host> <why> [own]: build the base's or the head's <image> (build_receipt).
 # HEAD is built where it is checked out; a base, and a head given by --head, in the base worktree,
 # moved to it under that worktree's lock, so two base worktrees are read side by side. When the
-# toolchain moved, a base is built with the head's rust-toolchain.toml, unless [own] asks for its own.
+# toolchain moved, a base is built with the head's rust-toolchain.toml and its own denied lints as
+# warnings, unless [own] asks for its own toolchain, which took its code as it is.
 build_side() {
-    local side="$1" c="$2" host="$3" why="$4" toolchain="${5:-head}" rev rc=0
+    local side="$1" c="$2" host="$3" why="$4" toolchain="${5:-head}" rev lints="" rc=0
     if [ "$side" = head ] && [ -z "$head_rev" ]; then
         build_receipt "$ROOT" "$c" "$host" "$why" || return $?
         return 0
@@ -279,11 +289,13 @@ build_side() {
     (cd "$MAIN_CHECKOUT" && bx-wt submodules "$BASE_WT" >/dev/null) \
         || die "could not put $BASE_WT's submodules at $rev's pointers"
     if [ "$side" = base ] && [ "$toolchain_moved" -eq 1 ] && [ "$toolchain" = head ]; then
-        toolchain_written=1
+        base_rewritten=1 lints=warned
         git show "$head:rust-toolchain.toml" >"$BASE_WT/rust-toolchain.toml"
+        git show "$rev:crates/Cargo.toml" | python3 "$ROOT/scripts/lib/size_verdict.py" warned \
+            >"$BASE_WT/crates/Cargo.toml" || die "could not write the manifest of $rev with its lints as warnings"
     fi
-    build_receipt "$BASE_WT" "$c" "$host" "$why" || rc=$?
-    restore_toolchain
+    build_receipt "$BASE_WT" "$c" "$host" "$why" "$lints" || rc=$?
+    restore_base
     flock -u 9
     return "$rc"
 }

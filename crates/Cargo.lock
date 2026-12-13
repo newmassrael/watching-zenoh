@@ -4005,6 +4005,7 @@ dependencies = [
  "wz-host-test-support",
  "wz-node-time",
  "wz-open-plan",
+ "wz-platform",
  "wz-router-core",
  "wz-runtime-posix",
  "wz-runtime-tokio",
@@ -4061,6 +4062,7 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-ext-pubsub",
+ "wz-host-sync",
  "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
@@ -4555,6 +4557,7 @@ name = "wz-mesh-client"
 version = "0.1.0"
 dependencies = [
  "sce-rust-mesh",
+ "wz-host-sync",
  "wz-host-test-support",
  "zenoh",
 ]
@@ -4803,6 +4806,7 @@ dependencies = [
  "wz-command-seal",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-host-sync",
  "wz-link-cause",
  "wz-node-time",
  "wz-open-plan",
@@ -4948,6 +4952,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
  "wz-ext-pubsub",
+ "wz-host-sync",
  "wz-session-core",
  "zenoh-core",
  "zenoh-result",
@@ -5005,6 +5010,7 @@ dependencies = [
  "tempfile",
  "wz-admin",
  "wz-codegen-build",
+ "wz-host-sync",
  "wz-host-test-support",
  "wz-node-time",
  "wz-platform",
@@ -5183,6 +5189,7 @@ dependencies = [
  "wz-capi-port",
  "wz-codegen-build",
  "wz-driver-tokio",
+ "wz-host-sync",
  "wz-host-test-support",
  "wz-node-time",
  "wz-open-plan",

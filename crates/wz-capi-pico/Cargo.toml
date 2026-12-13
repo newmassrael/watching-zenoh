@@ -430,12 +430,12 @@ resource-snapshot = [
     "wz-node-time/resource-snapshot",
     "wz-capi-coop?/resource-snapshot",
 ]
-# `session-memory`: the most memory a session holds, part by part, computed from the limits it
-# opened under (`zext_session_get_memory`, `zext_session_get_memory_row`). wz's own, which
+# `session-memory`: the most memory a session holds, part by part, read off the layout its open
+# reserved by (`zext_session_get_memory`, `zext_session_get_memory_row`). wz's own, which
 # zenoh-pico has not, so off as the reference build is, and part of the unstable surface. The
-# tables' rows are `wz-session-core`'s; the rows of the handle and of each link are this ABI's and
-# read what the engine is opened with, and nothing of it is linked into a build without it.
-session-memory = ["unstable-api"]
+# session's rows are the engine's (`wz-capi-coop/memory-rows`); those of the process's machines are
+# this ABI's, and nothing of either is linked into a build without it.
+session-memory = ["unstable-api", "wz-capi-coop?/memory-rows"]
 # `panic-report-formatted`: the report the library's panic handler on a host writes before it ends
 # the process (`wz-cdylib-runtime`, `panicked`) carries the panic's message formatted with its
 # arguments by `core::fmt`, for a debug build. Off, the report is the place the panic was raised
@@ -1095,6 +1095,20 @@ multicast-send-hold = [
     "wz-capi-coop?/multicast-send-hold",
     "wz-session-core/carries-multicast-send-hold",
 ]
+# `group-tx-coalesce`: a message a session sends on a group may leave its frame open for the
+# messages after it, the frame sent at the next step of the session's waiting reader, as zenoh's
+# transmit task takes a batch. Off in a build that names nothing and in the zenoh-pico preset: each
+# message leaves in a datagram of its own unless the program opened a batch window, as zenoh-pico's
+# group send writes. A session's group coalesces only while its policy of the same name is on.
+group-tx-coalesce = [
+    "wz-capi-coop?/group-tx-coalesce",
+    "wz-session-core/carries-group-tx-coalesce",
+]
+# `group-rx-burst`: a group's joined socket read in bursts, one call of a host that can
+# (`recvmmsg` on Linux and Android) taking up to the `GROUP_RECEIVE_BURST` limit's datagrams.
+# Off in a build that names nothing and in the zenoh-pico preset: a group's socket is read a
+# datagram a call, as zenoh-pico's link reads it.
+group-rx-burst = ["wz-capi-coop?/group-rx-burst"]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
 # subscriber goes). On in a build that names nothing, which has had it with `advanced`, and off in
@@ -1114,7 +1128,9 @@ advanced-source-retention = [
 # wait passed, which the cooperative engine keeps (`wz-capi-coop/link-history-gate`). Off by
 # default, as zenoh-pico gates no link. The subscriber's gate watches the session's faces and reads
 # the node each sample came over, so it selects the connectivity plane and `link-peer`, and
-# `advanced`, whose entities it gates.
+# `advanced`, whose entities it gates. The history of a new link is asked of its node alone, which
+# the cooperative engine does with its `get-to-peer`, selected here: without it the engine refuses
+# the get, so no history comes and the publisher's gate stands closed for its whole wait.
 link-history-gate = [
     "advanced",
     "connectivity",
@@ -1122,6 +1138,7 @@ link-history-gate = [
     "wz-ext-pubsub/link-history-gate",
     "wz-capi-port/link-history-gate",
     "wz-capi-coop?/link-history-gate",
+    "wz-capi-coop?/get-to-peer",
 ]
 # `advanced-node-clock`: the node clock an advanced publisher stamps from, a hybrid logical clock
 # under the `clock-quality-stamping` policy, which zenoh-pico's publisher does not hold (it stamps
@@ -1730,6 +1747,8 @@ pinning-lock = [
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
+    "group-tx-coalesce",
+    "group-rx-burst",
     "multicast-beside-unicast",
     "group-shared-port",
     "session-groups",
@@ -2119,8 +2138,6 @@ libc = "0.2"
 # same Win32 functions: libc carries none of them. Already in this workspace's graph
 # (the async runtime reaches it), so this adds no new third-party crate; each feature
 # below is one namespace the file calls into, and nothing else is enabled.
-# `Storage_FileSystem` and `System_IO` open and read the PEM files a `tls/` config names
-# (`read_file`), as the C runtime's `fopen` that zenoh-pico's Mbed TLS reads them with.
 # `Security_Cryptography` is the process's random number generator `random_fill` draws from
 # (`ProcessPrng`). The process heap, standard error and the debugger's line are the runtime
 # crate's calls (`wz-cdylib-runtime`), which names their namespaces itself.
@@ -2130,8 +2147,6 @@ features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

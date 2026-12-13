@@ -63,6 +63,12 @@ impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
         self.grown.rows().len().saturating_add(self.fixed.made())
     }
 
+    /// Whether a fixed row is still to be made, which is the next a table made on use adds
+    /// ([`Self::grow_with`]): never in a table built with its rows.
+    pub(crate) fn has_fixed_left(&self) -> bool {
+        <G::Fixed<T, N> as FixedRows<T>>::ON_USE && self.fixed.made() < N
+    }
+
     /// Row `index`, or `None` past the last, or where it is not made.
     pub(crate) fn get(&self, index: usize) -> Option<&T> {
         // A fixed row first: no index under `N` reaches a grown row, and a table that does not grow
@@ -110,7 +116,7 @@ impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
         &mut self,
         init: impl FnOnce(&mut MaybeUninit<T>),
     ) -> Option<usize> {
-        if <G::Fixed<T, N> as FixedRows<T>>::ON_USE && self.fixed.made() < N {
+        if self.has_fixed_left() {
             // SAFETY: `init` writes a whole row, the caller's contract.
             return unsafe { self.fixed.make_with(init) };
         }

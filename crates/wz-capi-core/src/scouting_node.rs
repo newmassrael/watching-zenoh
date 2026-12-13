@@ -37,6 +37,7 @@ use std::net::IpAddr;
 
 use tokio::sync::Notify;
 
+use wz_host_sync::ThreadRole;
 use wz_routing_graph::{AutoConnect, Zid};
 use wz_runtime_tokio::accept_loop::DialIntentSender;
 use wz_runtime_tokio::policy::SessionPolicy;
@@ -414,22 +415,21 @@ impl ScoutStream {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         // Taken on the caller's thread: the scout's thread scouts inside it.
         let caller = CallerSpan::current();
-        let thread = std::thread::Builder::new()
-            .name("wz-scout".to_owned())
-            .spawn(move || {
-                runtime.block_on(caller.carry(async move {
-                    let Some(link) = ScoutLink::bind_for_scout(&plan, &policy).await else {
-                        return;
-                    };
-                    tokio::select! {
-                        _ = link.scout_each(what, None, TokioTime::new(), |delivery| {
-                            each(delivery.hello);
-                            true
-                        }) => {}
-                        _ = stopped => {}
-                    }
-                }));
-            })?;
+        static SCOUT: ThreadRole = ThreadRole::new("zext-scout");
+        let thread = SCOUT.builder().spawn(move || {
+            runtime.block_on(caller.carry(async move {
+                let Some(link) = ScoutLink::bind_for_scout(&plan, &policy).await else {
+                    return;
+                };
+                tokio::select! {
+                    _ = link.scout_each(what, None, TokioTime::new(), |delivery| {
+                        each(delivery.hello);
+                        true
+                    }) => {}
+                    _ = stopped => {}
+                }
+            }));
+        })?;
         Ok(Self {
             stop: Some(stop),
             thread: Some(thread),
