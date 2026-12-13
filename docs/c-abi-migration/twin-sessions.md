@@ -836,7 +836,7 @@ MC4b; the fold goes largest first by an explain of this lane's tree. Asked of ma
   `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast multicast_dispatch::tests`
   and with `--features session-multicast,transport-qos`;
   `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join multicast_rx::tests`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --test it --no-default-features --features session-multicast,storage-profile,codec-join,codec-frame,codec-close,reassembly,transport-fragmentation multicast_in_place_reassembly`
+  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --test wz_session_core_it --no-default-features --features session-multicast,storage-profile,codec-join,codec-frame,codec-close,reassembly,transport-fragmentation multicast_in_place_reassembly`
   (the file's gate asks for no `alloc`);
   `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features session-multicast --all-targets -- -D warnings`,
   with `session-multicast,transport-qos`, and `--no-default-features --features session-multicast,alloc,codec-frame`;
