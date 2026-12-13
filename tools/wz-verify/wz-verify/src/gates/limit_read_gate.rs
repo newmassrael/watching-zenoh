@@ -121,14 +121,9 @@ pub const ALLOWED: &[Site] = &[
         "the limit of a build without the capability that reads it (`instance-key`): no runtime row exists then, so the build's INSTANCES_PER_MESSAGE is the bound every reader of the row takes",
     ),
     Site::new(
-        "crates/wz-capi-pico/src/scout.rs",
-        "MOST",
-        "a constant that sizes the frame z_scout lays a scout's window in: the window's table of Hellos and the build's whole multicast batch; a scout through zext_scout_in is lent storage sized by its own limits",
-    ),
-    Site::new(
-        "crates/wz-capi-pico/src/scout.rs",
-        "buffer_bytes",
-        "the buffer a scout's window reads each datagram into: z_scout's frame is sized for the build's PICO_MULTICAST_BATCH_BYTES (MOST), so it keeps the build's value beside the stated one where the profile grows and a statement could raise the batch past the frame",
+        "crates/wz-ext-pubsub/src/advanced_subscriber/host.rs",
+        "AFTER_LINK_ASKS",
+        "a constant that sizes the array a subscriber's deferred gets are kept in: one place for each face the build holds, each a get a link's history gate may ask",
     ),
     Site::new(
         "crates/wz-ext-pubsub/src/advanced_subscriber/host.rs",

@@ -408,6 +408,51 @@ tokens is without `liveliness` (`decl_watch::hears`): the build has nothing to t
 `slot_observer::OtherPeers::answers` has a default (`false`), so a build where another crate
 unified `declare-queryable` in still compiles the engine's `OtherPeers`. Estimate -3K to -5K.
 
+### T13: input sections sorted by alignment (owner decision 2026-12-13)
+
+**Read.** A change that moved no code (the push cut's tip, 2026-12-12) moved the no_std library's
+`.rodata` by 8 bytes: the same 11-byte table lay at another offset, and the padding before the
+next 4- and 8-byte aligned sections moved with it. The order of a library's input sections is
+the order the code generator emits them in, and that follows the crates' metadata hashes (v0
+mangling's disambiguators), which a change of the feature graph moves. A base and a head built
+again from the same tree read the same bytes, and the same base with a commit that touches only
+documentation read them too, so the reading is the order and not noise.
+
+**What was done** (`feat(capi): Lay out each library's input sections by alignment`).
+`crates/.cargo/capi-sort-sections.toml` gives GNU ld `--sort-section=alignment`, which sorts every
+wildcard of its default script largest alignment first. Rust gives every item a size that is a
+multiple of its alignment, so in that order an input section is padded only where its own size
+asks it, and the size of an output section no longer follows the order of its inputs. The size
+gate links every library and every zenoh-pico reference with it (`GATE_RUSTFLAGS`,
+`reference_build`); a release names the file (`capi_library_build.RELEASE_FORM`); and
+`link_findings` refuses a library linked by GNU ld without it and one given it that another
+linker wrote: mold ignores the option, lld applies it under a linker script alone, and the
+library holds no mark of it (`UNMARKED_FORM`). The MCU images Layer Q reads are linked by
+rust-lld under `link.x`, which applies it, and their build scripts name it beside `--icf=all`.
+
+**Measured** (pc6, GNU ld 2.42, rust-lld 23.1.5; `-C metadata` added to move every hash): the
+size gate's three images, base `e16d44c414` against head `6e6de330f3`, text, `.rodata`,
+`.data.rel.ro` and `.data` together.
+
+| image | as linked | sorted | `.rodata` alone sorted | another hash, sorted |
+|---|---|---|---|---|
+| pico-client-coop-nostd | 203,247 / 203,255 | 203,183 / 203,183 | 203,234 / 203,234 | same |
+| pico-default | 496,303 / 496,319 | 496,158 / 496,174 | 496,273 / 496,289 | same |
+| pico-api-coop-nostd | 604,713 / 604,721 | 604,643 / 604,659 | 604,661 / 604,661 | same |
+
+As linked, another hash moved the api library's text by 16; sorted, no image moved under another
+hash. Sorting `.rodata` alone left text to its order, and was not taken. The 16 bytes of text the
+head keeps sorted are one function's code (`SendPass::new::call` of
+`Session::behind_waiting_sends`): the same instructions allocated otherwise by the code generator.
+`.bss` falls by 16, 72 and 64. The Layer Q image `mcu-qemu-demo`: thumbv7m text 21,040 to
+21,024, `.rodata` 1,784 to 1,772, `.bss` 270,120 to 270,112; thumbv7em text 21,080 to 21,064,
+the same `.rodata` and `.bss`; thumbv6m text 17,952 to 17,920, `.rodata` 1,576 to 1,572, `.bss`
+12,072 to 12,064.
+
+**Where it does not reach.** A Windows library is linked by lld-link, which has no such option;
+mold ignores it and no case here is linked by mold. The order of the functions the run-text list
+places is its own: each line names a function's own section, which no sort moves.
+
 ## 3. Features the shipped profile enables that the ABI does not reach
 
 Resolved with `cargo tree -e features` for `os-posix,link-udp`: `wz-session-core` got

@@ -8,7 +8,7 @@
 # is carried into the port and the digest written here in the same commit.
 script	data	digest
 scripts/lib/armed_oracle_census.py	-	b506aad19a4235e6f3e620da3a69abcc39f37655e9b06edc473065df7964cdf6
-scripts/lib/artifact_root.py	-	0afb27879f04a45306ff9b98fdf2acd7e95b66bb4743d3ee8d56af83e5eb843d
+scripts/lib/artifact_root.py	-	a99722cd20d19464ec4efe504848cbfb33c4bfd490eca08e07c9db89833a3971
 scripts/lib/atom_test_graph.py	-	da13cec7b7144fb0f87c4d23731457ccd8cf95cc1a7c697b2f965fc6ab93d5e4
 scripts/lib/atomic_ledger.py	-	c8efc95d488a14c9580113eef48074b020a0e7476befa7dd8cbd2774ccece397
 scripts/lib/capi_abi_pin.py	EXPECTED_VERSION,EXPECTED_SYMBOLS	ae56a223ff81f915e3883f30251ae9e6c18f049327123511ddb8209ddd3eea6e

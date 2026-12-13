@@ -15,7 +15,9 @@
 //! writes is under ([`IMPLEMENTED_ITEMS`]): a method of `faces::FaceSession`, an item of
 //! `faces::WireParts`, a field of `transport::state::TransportState`; and whether
 //! `udp_link::DatagramSocket` declares `Waits`, the heap form's alone (`alloc` without
-//! `session-slot`), under the key `heap_waits`. An engine's or a shell's own features cannot say
+//! `session-slot`), under the key `heap_waits`; and whether `transport::state::PumpPlace` carries
+//! the word a placed link counts its promises of room in (`promises`), under the key
+//! `room_promises`. An engine's or a shell's own features cannot say
 //! it for the same reason, since any crate of the graph can turn this crate's on; a direct
 //! dependent reads each as `DEP_WZ_RUNTIME_COOP_<KEY>` (`1` declared, `0` not).
 
@@ -40,12 +42,15 @@ fn main() {
     }
     let heap_waits = set("CARGO_FEATURE_ALLOC") && !set("CARGO_FEATURE_SESSION_SLOT");
     println!("cargo:heap_waits={}", u8::from(heap_waits));
-    // A stream link's promise of room (`room-promises`) is the heap form's alone: its permit
-    // shares the link's count by reference, and the slot form links no heap.
+    // A stream link's promise of room (`room-promises`) is the heap form's alone. Its count lies
+    // in a word of the row that holds the link (`TransportState::place_wire`'s `PumpPlace`), so
+    // a dependent that places links reads whether to lend one as the key `room_promises`.
     println!("cargo:rustc-check-cfg=cfg(wz_room_promises)");
-    if heap_waits && set("CARGO_FEATURE_ROOM_PROMISES") {
+    let room_promises = heap_waits && set("CARGO_FEATURE_ROOM_PROMISES");
+    if room_promises {
         println!("cargo:rustc-cfg=wz_room_promises");
     }
+    println!("cargo:room_promises={}", u8::from(room_promises));
     println!("cargo:rustc-check-cfg=cfg(wz_wrap_actions)");
     println!("cargo:rerun-if-env-changed={WRAP_ACTIONS}");
     if std::env::var(WRAP_ACTIONS).is_ok_and(|declared| declared == "1") {
