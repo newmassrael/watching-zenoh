@@ -1755,9 +1755,6 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         if !self.waits {
             return false;
         }
-        let Some(socket) = &*self.read else {
-            return false;
-        };
         let deadline_us = since_us.saturating_add(timeout_us);
         let mut left_us = timeout_us;
         loop {
@@ -1766,34 +1763,62 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 return false;
             }
             if arms_again(self.armed_ms, ms) {
+                let Some(socket) = &*self.read else {
+                    return false;
+                };
                 if !socket.set_receive_timeout(ms) {
                     return false;
                 }
                 self.armed_ms = Some(ms);
             }
-            match self.keeping.recv_waiting(socket, self.rx.as_mut_slice()) {
-                Ok(Some(got))
-                    if got.cut
-                        || self.keeping.dropped()
-                        || self.own.is_some_and(|own| sent_by_own(own, got.from)) =>
-                {
-                    left_us = deadline_us.saturating_sub(now_us());
-                }
-                Ok(Some(got)) => {
-                    self.kept = Some((got.len, got.from));
+            match self.read_socket(true) {
+                SocketRead::Dropped => left_us = deadline_us.saturating_sub(now_us()),
+                SocketRead::Member(len, from) => {
+                    self.kept = Some((len, from));
                     return true;
                 }
                 // The time ran out, or a signal cut the wait short: the read goes on.
-                Ok(None) => return false,
-                Err(e) => {
-                    wz_session_core::diag_warn!(
-                        "group {}: its socket failed a receive: {}",
-                        AddrText(self.group),
-                        CallText(e)
-                    );
-                    self.carrier.fail();
-                    return false;
-                }
+                SocketRead::Nothing | SocketRead::Failed => return false,
+            }
+        }
+    }
+
+    /// Read the joined socket once into the buffer, waiting for the socket's receive timeout where
+    /// `wait`: a datagram the group's own send socket sent, one cut to the buffer and one sent to
+    /// another group are told apart from a member's, as zenoh-pico's link drops its own too, and a
+    /// receive that failed ends the group's link.
+    // Out of line: the wait, the read after a wait and the step's receive are this one body, each
+    // of which carried the judgement of the datagram and of the failure.
+    #[inline(never)]
+    fn read_socket(&mut self, wait: bool) -> SocketRead {
+        let Some(socket) = &*self.read else {
+            return SocketRead::Failed;
+        };
+        let buf = self.rx.as_mut_slice();
+        let got = if wait {
+            self.keeping.recv_waiting(socket, buf)
+        } else {
+            self.keeping.try_recv(socket, buf)
+        };
+        match got {
+            Ok(Some(got))
+                if got.cut
+                    || self.keeping.dropped()
+                    || self.own.is_some_and(|own| sent_by_own(own, got.from)) =>
+            {
+                SocketRead::Dropped
+            }
+            Ok(Some(got)) => SocketRead::Member(got.len, got.from),
+            // Nothing queued, the time ran out, or a signal cut the read short.
+            Ok(None) => SocketRead::Nothing,
+            Err(e) => {
+                wz_session_core::diag_warn!(
+                    "group {}: its socket failed a receive: {}",
+                    AddrText(self.group),
+                    CallText(e)
+                );
+                self.carrier.fail();
+                SocketRead::Failed
             }
         }
     }
@@ -1809,34 +1834,18 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         if self.kept.is_some() {
             return ReadyRead::Kept;
         }
-        let Some(socket) = &*self.read else {
-            return ReadyRead::Unread;
-        };
-        match self.keeping.try_recv(socket, self.rx.as_mut_slice()) {
-            Ok(Some(got)) => {
-                // The buffer no longer holds what the last receive lent.
-                self.lent = None;
-                if got.cut
-                    || self.keeping.dropped()
-                    || self.own.is_some_and(|own| sent_by_own(own, got.from))
-                {
-                    ReadyRead::Nothing
-                } else {
-                    self.kept = Some((got.len, got.from));
-                    ReadyRead::Kept
-                }
+        let read = self.read_socket(false);
+        if matches!(read, SocketRead::Member(..) | SocketRead::Dropped) {
+            // The buffer no longer holds what the last receive lent.
+            self.lent = None;
+        }
+        match read {
+            SocketRead::Member(len, from) => {
+                self.kept = Some((len, from));
+                ReadyRead::Kept
             }
-            // Nothing queued, or a signal cut the read short.
-            Ok(None) => ReadyRead::Nothing,
-            Err(e) => {
-                wz_session_core::diag_warn!(
-                    "group {}: its socket failed a receive: {}",
-                    AddrText(self.group),
-                    CallText(e)
-                );
-                self.carrier.fail();
-                ReadyRead::Unread
-            }
+            SocketRead::Dropped | SocketRead::Nothing => ReadyRead::Nothing,
+            SocketRead::Failed => ReadyRead::Unread,
         }
     }
 
@@ -1845,44 +1854,35 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     /// socket sent. `false` when none is queued, the half was released, or the receive failed.
     fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         // A datagram kept lies in the receive buffer still: it is lent again from there.
-        if let Some((len, from)) = self.kept.take() {
-            f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
-            self.lent = Some((len, from));
-            return true;
-        }
-        let Some(socket) = &*self.read else {
-            return false;
+        let kept = self.kept.take();
+        let (len, from) = match kept {
+            Some(held) => held,
+            None => loop {
+                match self.read_socket(false) {
+                    SocketRead::Member(len, from) => break (len, from),
+                    SocketRead::Dropped => {}
+                    // Nothing queued: the next step reads again.
+                    SocketRead::Nothing | SocketRead::Failed => return false,
+                }
+            },
         };
-        // Dropped here, as zenoh-pico's link drops it too.
-        let own = self.own;
-        loop {
-            match self.keeping.try_recv(socket, self.rx.as_mut_slice()) {
-                Ok(Some(got))
-                    if got.cut
-                        || self.keeping.dropped()
-                        || own.is_some_and(|own| sent_by_own(own, got.from)) => {}
-                Ok(Some(got)) => {
-                    f(
-                        self.rx.as_slice().get(..got.len).unwrap_or_default(),
-                        got.from,
-                    );
-                    self.lent = Some((got.len, got.from));
-                    return true;
-                }
-                // Nothing queued, or a signal cut the read short: the next step reads again.
-                Ok(None) => return false,
-                Err(e) => {
-                    wz_session_core::diag_warn!(
-                        "group {}: its socket failed a receive: {}",
-                        AddrText(self.group),
-                        CallText(e)
-                    );
-                    self.carrier.fail();
-                    return false;
-                }
-            }
-        }
+        f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
+        self.lent = Some((len, from));
+        true
     }
+}
+
+/// What one read of a group's joined socket came to (`HostGroupReceive::read_socket`).
+#[cfg(all(feature = "host-multicast", not(feature = "group-rx-burst")))]
+enum SocketRead {
+    /// A member's datagram: its length in the buffer and where it was sent from.
+    Member(usize, SocketAddr),
+    /// One the reader drops.
+    Dropped,
+    /// Nothing queued, or the time ran out.
+    Nothing,
+    /// The receive failed, which ended the link, or the half was released.
+    Failed,
 }
 
 // A build with `group-rx-burst` reads, on a host whose sockets take several datagrams in one call,

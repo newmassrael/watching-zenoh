@@ -10130,6 +10130,8 @@ def cmd_check() -> int:
     elif KCONFIG_REQUIRED:
         findings.append("kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
                         "so the stand-in builds' environments cannot be judged")
+    else:
+        print("  wz-config: the stand-in builds and the comparison profile SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     if shutil.which("rustc") is None:
         findings.append("rustc is absent, so the platform triples cannot be checked against it")
     else:
@@ -10153,8 +10155,6 @@ def cmd_check() -> int:
     if stand_ins_judged:
         print(f"  wz-config: {len(stand_in_builds())} stand-in build(s) keep every policy's default in "
               f"the domain they carry")
-    else:
-        print("  wz-config: the stand-in builds and the comparison profile SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     return 0
 
 

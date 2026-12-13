@@ -227,6 +227,11 @@ does not yet hold it:
   landing, and the integrator's clone does not share the submitter's receipt store; both are
   asked in `postsubmit.bx-request.md` (1). A run is idempotent per tip: a tip with a record is
   not judged again unless `--again` asks.
+- **Some units.** `scripts/postsubmit.sh --only <unit>[,<unit>...]` judges the units named at the
+  newest tip of main, through the same steps and into the same store, and writes no record of the
+  tip. It is how a lane whose runs cost hours is judged by hand: Layer Vasan's parts are verdicts
+  of their own (`runci_plan.VERIFY_PARTED`), so `--only Vasan` runs the parts whose inputs moved
+  and a red one leaves the others their green.
 - **Selection.** A tip's run selects every D and E lane of G(tip), both tiers, whose digest holds
   no pass in the store, rather than comparing with the last tip it judged. The two select the
   same lanes when every tip was judged; when one was not (a run skipped, a clone new), the

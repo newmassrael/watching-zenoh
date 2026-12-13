@@ -795,6 +795,25 @@ two fifths of zenoh-pico's or under it. Two do not: the group's arms (1,600 B ov
 step (4,664 B over), which holds what zenoh-pico's lease task does not do, the life read, told and
 carried out by duties (`LinkDuties`), and the reading of what the look came to.
 
+**The 5,891 B of the life's own step, by what they are for** (`Session::look` without the group's
+arms 4,669, the rest of `SessionState::look` 1,222):
+
+| part | B | whose |
+|---|---:|---|
+| a link judged by the node it reached, and the face that stands by (`read_node`, `settled_without_link`, the dial's checks) | 794 | an ability zenoh-pico has not |
+| the link and the dial read without waiting (`read_face` without the node, the rest of `look_input`) | 696 | the reader that never waits; zenoh-pico blocks in its handshake and its reopen |
+| the life told and its answer carried out (`tell`, `carry`'s own lines) | 716 | the lease task's work |
+| the life's timers and wakes (`after_look`, `arm_life`) | 237 | the lease task's work |
+| the replay's due turn (`carry_look`) | 398 | the declarations' replay, which zenoh-pico's row above counts |
+| what a face's end says to its watchers (`end_closed_facts` and what it reads) | 367 | the events zenoh-pico's row above counts |
+| a refusal kept, at three places, and read at the end | 318 | LR-2 |
+| the look's own lines, the let-go's glue, the same finds and walks again (`retracting`, `end_with_links`) | 2,040 | LR-1, LR-2 |
+| not told apart | 325 | |
+
+Of the 4,664 B over zenoh-pico's 1,227, 1,490 are the first two rows: no copy, and they stay here while
+the reader never waits. 765 are work zenoh-pico does in functions the rows above count. The other 2,409 are the
+same work in more bytes, and these steps'.
+
 ### 14.2 What repeats
 
 1. **Among the four bodies.** Entering, finding, holding and leaving are 4,516 B of the 27,266 (the
@@ -852,13 +871,19 @@ instructions a message not above their parent's. It is reached by the end this n
 
 ### 14.4 The target of the four bodies, and the steps
 
-| body | now | target | by |
-|---|---:|---:|---|
-| `Session::look` | 9,083 | 8,100 | LR-1, LR-2 |
-| `SessionState::look` | 7,329 | 6,000 | LR-1 to LR-4 |
-| `session_turn` | 6,161 | 5,000 | LR-1, LR-5 |
-| `pump` | 4,693 | 4,500 | LR-1 |
-| **sum** | **27,266** | **23,600** | |
+| body | before | target | after LR-1 to LR-5 | by |
+|---|---:|---:|---:|---|
+| `Session::look` | 9,083 | 8,100 | 8,139 | LR-1, LR-2 |
+| `SessionState::look` | 7,329 | 6,000 | 5,813 | LR-1 to LR-4 |
+| `session_turn` | 6,161 | 5,000 | 5,089 | LR-1, LR-5 |
+| `pump` | 4,693 | 4,500 | 4,523 | LR-1 |
+| **sum** | **27,266** | **23,600** | **23,564** | |
+
+Against the main these steps were measured over, which already held one body of LR-4 and of a link's
+claim, the four lost 3,359 B (of 26,923) and the api image 5,144 of flash, its RAM unmoved: what went
+out of line is in the image once, and is counted there. `link_wait`, which `pump` calls, lost 433 of it. The target of
+section 14.3 is not claimed: the whole image lost less than the 5,634 B entering and leaving were to
+give, and no reading by line of this image says how much of it was theirs.
 
 With the group's arms at zenoh-pico's 2,814, which is the group's lane's
 (`docs/size/steps/group-face-kind.md` 7), the sum is 22,000 against zenoh-pico's 21,635.
@@ -871,7 +896,26 @@ With the group's arms at zenoh-pico's 2,814, which is the group's lane's
 | LR-4 | `own_batch_advertisement` one body | five copies | the Init's and the mtu's tests unchanged | 400 to 800 |
 | LR-5 | the due jobs taken at one place of their loop, the wait's dues read once in a wait, a link's buffers claimed by one body | the second `take_next_due`, the second `dues`, the second claim | a job that stops another still finds it not started; the wait's tests unchanged | 500 to 1,000 |
 
-LR-1 and LR-2 count some of the same finds, so their estimates do not add. The steps touch no
+LR-1 and LR-2 count some of the same finds, so their estimates do not add. One measurement judged
+the five, so they land as LR-1, with the others carried in it.
+
+| step | what stands | what was left |
+|---|---|---|
+| LR-1 | one body each for a hold's let-go (the session's with the send lock, a group's row's with its place), `live_to_send`, `hold_face`, `retracting`, `end_with_links` and a kept wait taken out; a row's kind read as one bit | the once-taken rows' `get` where a walk reads every row, the members' chain step, the face plane's hold and the walk of the placed faces |
+| LR-2 | a refusal kept by one body, why a link ended read once in a look, and one place reached where a link comes up and one where it is lost | the row lent to the life's duties: a duty takes the whole state to change, so a row borrowed from that state cannot be held across it. Each find left is a call to the table's one body and a look at what it gave |
+| LR-3 | the facts built in the face's place, `names_into` gone; what a link said beyond its row is written there by the same hold | nothing |
+| LR-4 | one body, by another lane's change (`refactor(session-core): Keep one body of the batch a session advertises`) | nothing |
+| LR-5 | one take of a due job in its loop and one read of the dues in a wait; the claim of a link's buffers is one body by another lane's change (`refactor(runtime-coop): Claim a link's buffers through one body`) | nothing |
+
+What was left is LR-6. Read in the image of 14.1 with a call counted 20 B, its ceiling is 1,270 B
+(`get` 477, the members' chain step 287, the face plane's hold 263, `placed` 240); its low figure is a
+fifth of that, what estimates of this kind came to (`docs/size/steps/step-choice.md` 2). The ceiling of
+14.3 also counted the unlock (524), the slot map's `next` (410) and the row pool's (255), and each of those is
+one body out of line already: what stands at their sites is the call and its arguments. So no more
+bodies taken out of line reach 17,200; what is left of entering and leaving is the holds themselves, which
+`one-message-paths.md` R2 takes once a run and not once a message.
+
+The steps touch no
 declaration's, send's or group's own body: what the same reading found there (`planned_told`'s entry
 in nine bodies, 1,221 B; a token told three times in `call_pinned`, 310 B beyond one; the told
 sets' walks, 833 B beyond one of each; the group's duties three times in one body, 294 B) is their lanes'.

@@ -462,6 +462,8 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// Drop every published record unwritten: the link has ended.
+    #[cold]
+    #[inline(never)]
     pub fn discard(&self) {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         if let RegionBytes::Lanes(lanes) = &self.bytes {

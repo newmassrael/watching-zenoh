@@ -1446,7 +1446,8 @@ pub trait BoxedLinkDriver {
     /// and TLS links size their MTU when they are made
     /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @
     /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). A driver that
-    /// wraps another forwards it.
+    /// wraps another forwards it. Asked by a build that carries such a rule
+    /// alone (`tcp-mss-batch`).
     fn tcp_connection(&self) -> Option<crate::session_init_params::TcpConnection> {
         None
     }
