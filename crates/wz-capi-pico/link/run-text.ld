@@ -549,6 +549,7 @@ SECTIONS
     *(.text._RNvM*NtCs*_12wz_capi_coop6engineINtB*_7Session*E19write_filter_active* .text.unlikely._RNvM*NtCs*_12wz_capi_coop6engineINtB*_7Session*E19write_filter_active*)
     *(.text._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E12snapshot_get* .text.unlikely._RNvM*NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E12snapshot_get*)
     *(.text._RNvM*NtCs*_15wz_session_core15session_actionsINtB*_18SessionLinkActions*E14admit_open_ack* .text.unlikely._RNvM*NtCs*_15wz_session_core15session_actionsINtB*_18SessionLinkActions*E14admit_open_ack*)
+    *(.text._RNvM*NtCs*_15wz_session_core15session_actionsINtB*_18SessionLinkActions*E14dispatch_asked* .text.unlikely._RNvM*NtCs*_15wz_session_core15session_actionsINtB*_18SessionLinkActions*E14dispatch_asked*)
     *(.text._RNvM*NtCs*_15wz_session_core15session_actionsINtB*_18SessionLinkActions*E23init_ack_zid_acceptable* .text.unlikely._RNvM*NtCs*_15wz_session_core15session_actionsINtB*_18SessionLinkActions*E23init_ack_zid_acceptable*)
     *(.text._RNvM*NtCs*_15wz_session_core8endpointNtB*_12EndpointView9host_port .text.unlikely._RNvM*NtCs*_15wz_session_core8endpointNtB*_12EndpointView9host_port)
     *(.text._RNvM*NtNtCs*_12wz_capi_coop6engine11faces_addedINtB*_7Session*E12dial_besides* .text.unlikely._RNvM*NtNtCs*_12wz_capi_coop6engine11faces_addedINtB*_7Session*E12dial_besides*)

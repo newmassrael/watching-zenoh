@@ -10907,7 +10907,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::dispatch_network_message_in`] for a send at `stage`, a send of the caller's own
-    /// (`Fresh`) the one that may be deferred and asks for room as the session's owner named.
+    /// (`Fresh`) the one that may be deferred and asks for room as the session's owner named
+    /// (`Self::dispatch_asked`).
     #[cfg(wz_data_send)]
     #[inline(always)]
     fn dispatch_network_message_at(
@@ -10915,76 +10916,58 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        self.dispatch_network_message_in(
-            DispatchPass {
-                stage,
-                own: stage == DispatchStage::Fresh,
-            },
-            &message,
-        )
-    }
-
-    /// Every send of a network message, at the stage `pass` names, through the one copy of
-    /// [`Self::dispatch_pass`].
-    ///
-    /// A send of the caller's own (`DispatchPass::own`) on a session whose owner named another way
-    /// to ask for room than [`RoomAsk::Waits`] is made as that way asks. A typed sender answers
-    /// `Ok` for a message that left and maps every pass that did not fail to it, so the probe's
-    /// `Dispatched::NoRoom` is answered as the refusal [`SendWireError::NoRoom`] here, where the
-    /// message is still unsent, and a chain the probe met goes round as a send that waits.
-    #[cfg(wz_data_send)]
-    #[inline(never)]
-    fn dispatch_network_message_in(
-        &self,
-        pass: DispatchPass,
-        message: &crate::transport_tx::OutboundMessage<'_>,
-    ) -> Result<Dispatched, SendWireError> {
         #[cfg(feature = "alloc")]
         {
-            let mut pass = pass;
-            let ask = if pass.own {
-                self.room_ask()
-            } else {
-                RoomAsk::Waits
-            };
-            let mut asked = ask != RoomAsk::Waits;
-            if asked {
-                pass = DispatchPass {
-                    stage: if ask == RoomAsk::Tries {
-                        DispatchStage::Probe
-                    } else {
-                        DispatchStage::Spent
-                    },
-                    own: false,
-                };
-            }
-            loop {
-                let sent = self.dispatch_pass(pass, message);
-                let again = match sent {
-                    Ok(Dispatched::NoRoom) if asked => {
-                        crate::runtime_cell::FlagCell::store(
-                            &self.room_refused,
-                            true,
-                            Ordering::Relaxed,
-                        );
-                        return Err(SendWireError::NoRoom);
-                    }
-                    #[cfg(feature = "transport-fragmentation")]
-                    Ok(Dispatched::Chain) => asked,
-                    _ => false,
-                };
-                if !again {
-                    return sent;
-                }
-                asked = false;
-                pass = DispatchPass {
-                    stage: DispatchStage::Fresh,
-                    own: true,
-                };
-            }
+            self.dispatch_asked(stage, &message)
         }
         #[cfg(not(feature = "alloc"))]
-        self.dispatch_pass(pass, message)
+        {
+            let own = stage == DispatchStage::Fresh;
+            self.dispatch_network_message_in(DispatchPass { stage, own }, &message)
+        }
+    }
+
+    /// Every send of a network message at `stage`, for the sender that names no way to ask for
+    /// room of its own: the one place the session's owner's way ([`RoomAsk`]) is read.
+    ///
+    /// A send of the caller's own on a session whose owner named another way than
+    /// [`RoomAsk::Waits`] is made as that way asks. A typed sender answers `Ok` for a message
+    /// that left and maps every pass that did not fail to it, so the probe's `Dispatched::NoRoom`
+    /// is answered as the refusal [`SendWireError::NoRoom`] here, where the message is still
+    /// unsent, and a chain the probe met goes round as a send that waits.
+    // Out of line, and the passes it makes are calls: a pass inlined here was compiled once for
+    // each answer of the owner's on the images that lend.
+    #[cfg(all(wz_data_send, feature = "alloc"))]
+    #[inline(never)]
+    fn dispatch_asked(
+        &self,
+        stage: DispatchStage,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+    ) -> Result<Dispatched, SendWireError> {
+        let own = stage == DispatchStage::Fresh;
+        let ask = if own { self.room_ask() } else { RoomAsk::Waits };
+        let asked = match ask {
+            RoomAsk::Waits => {
+                return self.dispatch_network_message_in(DispatchPass { stage, own }, message);
+            }
+            RoomAsk::Tries => DispatchStage::Probe,
+            RoomAsk::Spent => DispatchStage::Spent,
+        };
+        let pass = DispatchPass {
+            stage: asked,
+            own: false,
+        };
+        match self.dispatch_network_message_in(pass, message) {
+            Ok(Dispatched::NoRoom) => {
+                crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
+                Err(SendWireError::NoRoom)
+            }
+            #[cfg(feature = "transport-fragmentation")]
+            Ok(Dispatched::Chain) => {
+                self.dispatch_network_message_in(DispatchPass { stage, own }, message)
+            }
+            sent => sent,
+        }
     }
 
     /// Transport-framing chokepoint for every outbound network message —
@@ -11022,15 +11005,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// message's background push re-enters here as `Scheduled`
     /// (`Self::run_block_first_job`), which is neither observed again nor
     /// scheduled again; a lend-only build schedules none.
-    // One call, the one in [`Self::dispatch_network_message_in`].
     #[cfg(wz_data_send)]
-    #[inline(always)]
+    #[inline(never)]
     // The encoder is handed over by reference through [`as_encoder`], as a trait object: a
     // closure of its own for each kind of message sent made a copy of this body (some 7 KB on a
     // host build, eight copies; 1.3 KB on the slot profile, three), differing in nothing but the
     // call that writes the message. The stack bound follows the call through the pointer by the
     // rule of `stack_call_contracts.json` that claims its site.
-    fn dispatch_pass(
+    fn dispatch_network_message_in(
         &self,
         pass: DispatchPass,
         message: &crate::transport_tx::OutboundMessage<'_>,
