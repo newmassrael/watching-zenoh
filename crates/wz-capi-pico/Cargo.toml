@@ -1188,6 +1188,12 @@ transport-qos = ["wz-capi-coop?/transport-qos"]
 # read slot alone (docs/design/session-pico-preset.md, stage 1); with the switch each face keeps
 # its own place and the plans its sends are written from.
 face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
+# `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
+# its peer declared reaches the subscribers the plan in the alias's row names, compiled again only
+# after a subscriber came or went, and matches no subscriber's key. Off, as zenoh-pico matches each
+# subscription against the key of every Push (`vendor/zenoh-pico/src/session/subscription.c` @
+# `_z_subscription_get_infos(`), the library carries no plan, and each Push walks the subscribers.
+rx-key-plans = ["wz-capi-coop?/rx-key-plans"]
 # `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
 # `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
 # reader's seat and leads the next read, while the read before it steps the faces it claimed, so
@@ -1606,6 +1612,7 @@ pinning-lock = [
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
+    "rx-key-plans",
     "concurrent-reads",
     "reassembly-router",
     "config-document",

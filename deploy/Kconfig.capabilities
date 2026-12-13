@@ -1195,6 +1195,13 @@ config WZ_CAP_FACE_SEND_PLACES
 	  Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either.
 	  Exported by: pico.
 
+config WZ_CAP_RX_KEY_PLANS
+	bool "rx-key-plans"
+	default n
+	help
+	  A delivery plan in the row of each key a peer declared: a message that names the key by its alias reaches the subscribers the plan names, compiled again only after a subscriber came or went, and matches no subscriber's key (wz-own). Off, as zenoh-pico matches each subscription against the key of every message, the library carries no plan and each message walks the subscribers, which reaches the same subscribers in the same order.
+	  Exported by: pico.
+
 config WZ_CAP_CONCURRENT_READS
 	bool "concurrent-reads"
 	default n

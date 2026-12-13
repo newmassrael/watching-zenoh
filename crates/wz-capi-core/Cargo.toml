@@ -543,6 +543,10 @@ interface-list-no-heap = []
 # each link through a writer of its own whatever is named, so the feature only carries the
 # capability's name.
 face-send-places = []
+# The receive key plans (`wz-capi-pico/rx-key-plans`): this engine's runtime keeps its own receive
+# path, which reads no plan of the cooperative engine's, so the feature only carries the
+# capability's name.
+rx-key-plans = []
 # Reads of one session from several threads at once (`wz-capi-pico/concurrent-reads`): this
 # engine's runtime reads its links on tasks of its own whatever is named, as zenoh does, so the
 # policy's domain holds zenoh's `on`, which a build of zenoh's preset states.
