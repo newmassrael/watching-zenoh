@@ -363,6 +363,8 @@ needed_by       = ["abi-file"]
 # machine without it cannot install this entry, and one that holds the entry can make the lane's
 # venv too; `runci_plan.py --check` refuses this table without it. bx reads `needed_by` and
 # `packages` as one line of strings each, as it reads `install_inputs`.
+# It names no hook: `path` is a venv's python, and bx puts the directory of a hook's tool first on
+# the hook's PATH (`[tools.kconfiglib-hooks]`).
 [platform.linux.tools.kconfiglib]
 version_file    = "scripts/requirements-kconfig.txt"
 version_pattern = '^kconfiglib==([0-9.]+)'
@@ -374,6 +376,34 @@ install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provi
 install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt"]
 packages        = ["python3-venv"]
 needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "no_panic_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
+
+# THE SAME PIN FOR THE HOOKS of the landing queue's integrator, which merges in an account of its own
+# and on no machine chosen by `needed_by`: bx builds there the tools a hook is named for, before each
+# git command that may run the hook (bx RFC 0024, 4.4d). `git merge` runs commit-msg, and the merge
+# driver of the generated files (`[land.merge.derived]`) runs wz_config.py and wz_package.py in it;
+# pre-push's gate 0m makes a pushed merge again with the same driver, at the pushed tree's pin.
+# Without it each item whose generated files met another's was returned as a conflict on
+# "kconfiglib is not installed".
+#
+# An entry of its own because of where `path` stands. A hook's PATH begins with that directory, and
+# the venv's bin holds a python3 without the machine's modules: named for the hooks, the entry above
+# had pre-commit's planner check end on "No module named 'yaml'" (2026-12-13). Here `path` is the one
+# file of its directory (scripts/provision-kconfiglib-hooks.sh). Moving the entry above to such a
+# path instead would leave every machine of the fleet without the tool until it was provisioned
+# again. bx does not look at `packages` for a hook's tool, so the integrator's machine needs
+# python3-venv from its owner. derived_merge.py --check holds the hooks named, the pin and that no
+# hook's tool brings a python.
+[platform.linux.tools.kconfiglib-hooks]
+version_file    = "scripts/requirements-kconfig.txt"
+version_pattern = '^kconfiglib==([0-9.]+)'
+path            = "~/.local/share/kconfiglib-hooks/{version}/door/kconfig-python"
+version_args    = ["-m", "pip", "show", "kconfiglib"]
+check           = "Version: {version}"
+prefix_link     = "~/.local/share/kconfiglib-hooks/{version}"
+install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib-hooks.sh"
+install_inputs  = ["scripts/provision-kconfiglib-hooks.sh", "scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt"]
+packages        = ["python3-venv"]
+needed_by       = [".githooks/commit-msg", ".githooks/pre-push"]
 
 # THE JAVA RUNTIME AND TLC the trace checker of docs/formal/api-trace runs on
 # (`scripts/lib/api_trace_check.py`): its selftest judges every recorded trace with TLC and gives no
@@ -511,9 +541,11 @@ install = "Bx-Fetch 'https://github.com/eclipse-zenoh/zenoh/releases/download/1.
 needed_by = ["pico_upstream_windows_run.py"]
 
 # What the caller's environment gives a run (bx RFC 0002, 6.7): a declared command takes no arguments, so
-# the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py).
+# the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py), and
+# so does the commit a Windows run builds from: bx sends that machine the files and no `.git`, so the
+# caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
 [env]
-pass = ["WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
+pass = ["WZ_BUILD_SOURCE", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
 
 # ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
@@ -1571,7 +1603,6 @@ paths  = [
     "crates/wz-conformance-build/src/items_generated.rs",
     "crates/wz-conformance-build/statement_vectors.json",
     "crates/wz-fuzz/Cargo.lock",
-    "crates/wz-host-sync/src/limits_generated.rs",
     "crates/wz-msvc-asan-probe/Cargo.lock",
     "crates/wz-quic/src/limits_generated.rs",
     "crates/wz-session-core/src/caps_binding_generated.rs",

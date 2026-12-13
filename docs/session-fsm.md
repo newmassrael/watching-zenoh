@@ -265,7 +265,8 @@ Established
   │       Fragment     → reassembly FSM (sibling SCXML, prose at docs/reassembly-fsm.md)
   │       KeepAlive    → resets Lease.last_seen
   │       Close        → parent transition to Closing(reason, peer-sent)
-  │       OAM          → diagnostic event (OQ-W5)
+  │       Join, OAM    → read past, the lease refreshed; one that does not decode
+  │                      is a framing error (wire-spec-subset §4.2)
   │
   ├── TxSchedule    — drains outbound Frame / Fragment batches per QoS band
   │       state: Idle, Batching, Flushing

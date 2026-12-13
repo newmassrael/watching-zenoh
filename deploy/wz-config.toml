@@ -3324,6 +3324,22 @@ implies = ["peer"]
 help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either."
 
 [[capability]]
+id = "prepared-group-puts"
+kconfig = "WZ_CAP_PREPARED_GROUP_PUTS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset, which keeps no put for a later one.
+# A choice of the build, which buys time per put to the groups at a cost in code: no image that
+# holds its size against zenoh-pico's carries it, and a profile that measures its time turns it on.
+# A behaviour of the cooperative engine (wz-capi-coop's feature of the same name), which sends each
+# put to the same groups, named and stated as a take sends it, with it or without it. The tokio
+# engine's runtime keeps its own send path whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library where the session's transport is its groups (wz-own). Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it."
+
+[[capability]]
 id = "rx-key-plans"
 kconfig = "WZ_CAP_RX_KEY_PLANS"
 default = "off"

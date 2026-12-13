@@ -21,74 +21,50 @@
 //! connect out to the replay tool inverts who has to be reconfigured. So this
 //! dials, and the peer it dials is any zenoh peer that accepts the link.
 //!
-//! # Why the emission runs on a blocking thread
+//! # Why it opens as a peer on the zenoh API
 //!
-//! [`crate::play`] is the single driver of a plan, and it is synchronous
-//! because the delay belongs to the sink -- the contract [`crate::Sink`]
-//! states. A synchronous wait on a runtime worker would stall the writer task
-//! that has to put the previous sample on the wire, so `play` runs under
-//! `spawn_blocking` while the session FSM is driven on the runtime. Duplicating
-//! `play` as an async loop was the alternative and it is worse: the dry run and
-//! the live run would then iterate the plan in two places, and the property
-//! this crate sells is that `--dry-run` prints what a live run does.
+//! The session is the zenoh API's on the cooperative engine, opened from a
+//! configuration this module writes, so the tool runs no runtime of its own:
+//! [`crate::play`] is synchronous, the delay belongs to the sink, and each
+//! put returns once the session has taken it. It announces itself as a peer
+//! because a replay is a data source that a router treats as an ordinary peer,
+//! which is what the captured publisher was. A peer's open waits for the
+//! declarations of the node it dials, so a subscriber that node holds is known
+//! before the first sample is put.
 
-use std::sync::Arc;
+use zenoh::qos::CongestionControl;
+use zenoh::{Config, Session, Wait};
 
-use wz::runtime_tokio::observer::ApplicationLayerObserver;
-use wz::runtime_tokio::runtime_impl::TokioTime;
-use wz::runtime_tokio::sample::SampleKind;
-use wz::runtime_tokio::session::{PublishOptions, TokioSession};
-use wz::runtime_tokio::session_glue::{
-    drive_session_until_terminal, IterationEvent, SessionInitParams, SessionTimeouts, WhatAmI,
-};
-use wz::runtime_tokio::session_open::{
-    connect_and_open_session, DialConfig, OpenedSessionParts, DEFAULT_OPEN_TICK_MS,
-};
-use wz::runtime_tokio::Reliability;
 use wz_session_core::locator::parse_any_locator;
-use wz_session_core::policy::SessionPolicy;
 
 use crate::{play, Plan, Sink};
 
-/// Inbound-poll bound for the drive loop, the same guard every acceptor in this
-/// workspace runs with: a handshake regression fails fast instead of hanging.
-const DRIVE_MAX_ITERS: usize = 10_000;
-
-/// The zid this tool announces. Fixed rather than random for the reason every
+/// The id this tool announces. Fixed rather than random for the reason every
 /// mutation in this crate is seeded: a replay a reader cannot repeat is a
-/// report nobody can act on, and the zid is what a capture of the replay
+/// report nobody can act on, and the id is what a capture of the replay
 /// identifies the sender by.
-const REPLAY_ZID: [u8; 4] = [0x77, 0x7A, 0x72, 0x70];
+const REPLAY_ZID: &str = "777a7270";
 
-/// A sink that publishes onto an Established session.
-///
-/// Holds the session rather than the actions handle because `publish` is the
-/// seam that builds a `NetworkMessage` and routes it -- reaching past it to the
-/// action sender would be a second encoding of a Put.
-struct LiveSink {
-    session: TokioSession,
+/// A sink that publishes onto an open session.
+struct LiveSink<'a> {
+    session: &'a Session,
     /// Named in the error a failed emission returns, so a reader learns WHICH
     /// sample the peer refused rather than only that one was refused.
     emitted: usize,
 }
 
-impl Sink for LiveSink {
+impl Sink for LiveSink<'_> {
     fn emit(&mut self, delay_millis: u64, keyexpr: &str, payload: &[u8]) -> Result<(), String> {
-        // The sink honours the delay, per the trait's contract. A blocking
-        // sleep is correct HERE and only here: this runs under
-        // `spawn_blocking`, off the runtime's workers, so the writer task
-        // draining the previous sample is not held up by it.
         if delay_millis > 0 {
             std::thread::sleep(std::time::Duration::from_millis(delay_millis));
         }
-        let mut opts = PublishOptions::default().with_reliability(Reliability::Reliable);
-        opts.kind = SampleKind::Put;
-        self.session.publish(keyexpr, payload, opts).map_err(|e| {
-            format!(
-                "emission {} to `{keyexpr}` was refused: {e:?}",
-                self.emitted
-            )
-        })?;
+        // Block, not drop: a replay reports how many samples reached the wire,
+        // and one the session dropped on a full queue would be counted as sent.
+        self.session
+            .put(keyexpr.to_owned(), payload.to_vec())
+            .congestion_control(CongestionControl::Block)
+            .wait()
+            .map_err(|e| format!("emission {} to `{keyexpr}` was refused: {e}", self.emitted))?;
         log::info!(
             "wz-replay: emitted {} `{keyexpr}` {} byte(s)",
             self.emitted,
@@ -104,8 +80,8 @@ impl Sink for LiveSink {
 pub enum LiveError {
     /// The `--connect` value is not a locator this build can dial.
     Locator(String),
-    /// The runtime could not be built.
-    Runtime(String),
+    /// The configuration of the session refused a key this module wrote.
+    Config(String),
     /// The peer did not complete a session handshake.
     Open(String),
     /// A sample was refused. Carries the index, so the reader knows where the
@@ -117,7 +93,7 @@ impl core::fmt::Display for LiveError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Locator(why) => write!(f, "--connect: {why}"),
-            Self::Runtime(why) => write!(f, "could not build a runtime: {why}"),
+            Self::Config(why) => write!(f, "the session's configuration: {why}"),
             Self::Open(why) => write!(f, "the peer did not open a session: {why}"),
             Self::Emission(at, why) => {
                 write!(f, "stopped at emission {at}: {why}")
@@ -128,187 +104,82 @@ impl core::fmt::Display for LiveError {
 
 /// Dial `connect`, open a session, and play `plan` into it.
 ///
-/// Returns how many emissions reached the wire. The count is what the caller
-/// prints; a short one beside a longer plan is the signal that the peer refused
-/// something, and [`LiveError::Emission`] says where.
+/// Returns how many emissions reached the session. The count is what the
+/// caller prints; a short one beside a longer plan is the signal that the peer
+/// refused something, and [`LiveError::Emission`] says where.
 pub fn run(connect: &str, plan: Plan) -> Result<usize, LiveError> {
-    let locator = parse_any_locator(connect)
+    parse_any_locator(connect)
         .map_err(|e| LiveError::Locator(format!("`{connect}` is not a locator: {e:?}")))?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| LiveError::Runtime(e.to_string()))?;
-    runtime.block_on(async move { play_into_session(locator, plan).await })
-}
-
-async fn play_into_session(
-    locator: wz_session_core::locator::AnyLocator,
-    plan: Plan,
-) -> Result<usize, LiveError> {
-    let clock = TokioTime::new();
-    let cfg = DialConfig::default();
-    // R2455 — dismantling an `OpenedSession` goes through `into_parts`.
-    let OpenedSessionParts {
-        mut engine,
-        actions,
-        inbound,
-        writer_handle,
-        clock: _,
-    } = connect_and_open_session(
-        locator,
-        session_init_params(&resolve_policy()).map_err(|e| {
-            LiveError::Open(format!("no OS entropy for the cookie signing key: {e}"))
-        })?,
-        &cfg,
-        clock,
-        None,
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await
-    .map_err(|e| LiveError::Open(format!("{e:?}")))?
-    .into_parts();
+    let session = zenoh::open(replay_config(connect)?)
+        .wait()
+        .map_err(|e| LiveError::Open(e.to_string()))?;
     log::info!(
-        "wz-replay: session Established; replaying {} emission(s)",
+        "wz-replay: session open; replaying {} emission(s)",
         plan.emissions.len()
     );
-
-    let observer = Arc::new(wz::runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(actions.clone(), observer, Arc::new(clock));
-
-    // The emission runs OFF the runtime's workers; see this module's header.
-    let sink_session = session.clone();
-    // APPLICATION, and `spawn_blocking` rather than `spawn`: the emission is a
-    // synchronous `play` over the plan, so it must not occupy a worker at all.
-    // This is the one caller that spends a subsystem's `max_blocking_threads` —
-    // that ceiling is per runtime, so naming the subsystem is what turns the
-    // configured number into a dial. zenoh spends its own the same way
-    // (`ZRuntime::Application.spawn_blocking`,
-    // `io/zenoh-transport/src/common/shm/interop.rs`
-    // @ `ZRuntime::Application.spawn_blocking(`).
-    let emitting =
-        wz::runtime_tokio::runtime_pool::WzRuntime::Application.spawn_blocking(move || {
-            let mut sink = LiveSink {
-                session: sink_session,
-                emitted: 0,
-            };
-            play(&plan, &mut sink)
-        });
-
-    let mut driver = inbound;
-    let actions_for_loop = actions.clone();
-    let session_for_dispatch = session.clone();
-    let timeouts = SessionTimeouts::from_build();
-    // RACED against the drive loop rather than sequenced after it, because the
-    // two are mutually necessary: the FSM has to keep running for the writer to
-    // put a Push on the wire, and the loop only ends when the session does.
-    // Whichever finishes first ends the steady state, which is the same shape
-    // the e2e harness uses for SIGTERM.
-    let played = tokio::select! {
-        done = emitting => match done {
-            Ok(Ok(n)) => Ok(n),
-            Ok(Err((at, why))) => Err(LiveError::Emission(at, why)),
-            Err(e) => Err(LiveError::Runtime(format!("the emission task failed: {e}"))),
-        },
-        outcome = drive_session_until_terminal(
-            &mut driver,
-            &actions_for_loop,
-            &mut engine,
-            Some(DRIVE_MAX_ITERS),
-            &clock,
-            &timeouts,
-            |event: IterationEvent<'_, '_>| {
-                session_for_dispatch.dispatch_iteration_event(event);
-            },
-        ) => Err(LiveError::Open(format!(
-            "the session ended before the replay finished: {outcome:?}"
-        ))),
+    let mut sink = LiveSink {
+        session: &session,
+        emitted: 0,
     };
-
-    // Teardown, in the order the e2e harness established: drop every action
-    // sender clone so the writer observes its channel close, then await the
-    // drain. A wall-clock tail window would cut a writer still making progress.
-    drop(session);
-    drop(actions_for_loop);
-    drop(actions);
-    writer_handle.drain().await;
-    played
+    let played = play(&plan, &mut sink).map_err(|(at, why)| LiveError::Emission(at, why));
+    // The close sends what the session still holds before it ends the link, so
+    // a count returned here is a count the peer was sent.
+    let closed = session.close().wait();
+    let sent = played?;
+    closed.map_err(|e| LiveError::Open(format!("the session did not close: {e}")))?;
+    Ok(sent)
 }
 
-/// The handshake parameters this tool opens with.
-///
-/// The same shape every wz peer in this workspace announces. `WhatAmI::Peer`
-/// rather than Client because a replay is a data source that a router treats as
-/// an ordinary peer, which is what the captured publisher was.
-/// R311y820 — FALLIBLE: the cookie signing key is drawn from OS entropy rather
-/// than written as `vec![0xAB; 32]`, a literal this repository publishes.
-///
-/// `policy` is the snapshot the session's machines read and its queue is made
-/// from ([`resolve_policy`]).
-fn session_init_params(
-    policy: &SessionPolicy,
-) -> Result<SessionInitParams, wz::runtime_tokio::session_glue::EntropyUnavailable> {
-    Ok(SessionInitParams {
-        whatami: WhatAmI::Peer,
-        zid: REPLAY_ZID.into(),
-        seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-        req_id_res: 2,
-        batch_size: 65535,
-        lease_ms: 10_000,
-        keep_alive: wz::runtime_tokio::session_glue::KeepAliveConf::default(),
-        initial_sn: 0,
-        cookie: Vec::new(),
-        tx_queue: wz::runtime_tokio::session_glue::TxQueueConf::of_snapshot(
-            policy,
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz::runtime_tokio::session_glue::LinkRxConf::default(),
-        policy: *policy,
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-        cookie_signing_key: wz::runtime_tokio::session_glue::SigningKey::from_entropy(
-            &mut wz::runtime_tokio::session_glue::OsEntropy,
-        )?
-        .into(),
-        region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
-    })
-}
-
-/// The snapshot of the replay's session. The tool opens that session from a
-/// configuration of its own, so it is the session's creator, and this is where
-/// it resolves the snapshot: zenoh's own values, the replay being a zenoh peer
-/// on this runtime's zenoh API, until it reads a run-time document.
-fn resolve_policy() -> SessionPolicy {
-    SessionPolicy::of_original(wz_session_core::policy::Original::Zenoh)
+/// The configuration of the replay's session: a peer with the fixed id that
+/// dials `connect` once and listens on nothing, scouts nothing, and fails its
+/// open when that endpoint does not answer, so an unreachable destination is a
+/// refusal the caller can retry and report rather than a session that puts
+/// into no link.
+fn replay_config(connect: &str) -> Result<Config, LiveError> {
+    let mut config = Config::default();
+    for (key, value) in [
+        ("mode", String::from("\"peer\"")),
+        ("id", format!("\"{REPLAY_ZID}\"")),
+        ("connect/endpoints", format!("[\"{connect}\"]")),
+        ("connect/timeout_ms", String::from("0")),
+        ("connect/exit_on_failure", String::from("true")),
+        ("listen/endpoints", String::from("[]")),
+        ("scouting/multicast/enabled", String::from("false")),
+    ] {
+        config
+            .insert_json5(key, &value)
+            .map_err(|e| LiveError::Config(format!("{key}: {e}")))?;
+    }
+    Ok(config)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::policy::TxNoProgressDeadline;
 
-    /// The replay's session reads the snapshot it is handed and not the build:
-    /// each value of `tx-no-progress-deadline` the build's domain holds,
-    /// selected and handed in, is the value the session's snapshot and its
-    /// queue carry.
+    /// The configuration is a peer's that dials the one endpoint once, listens
+    /// on nothing and scouts nothing, under the fixed id. Turned red by a key
+    /// left at zenoh's peer default (a listener on every interface, a dial
+    /// retried without end, multicast scouting).
     #[test]
-    fn the_replay_session_carries_the_snapshot_it_is_handed() {
-        let mut built = 0;
-        for on in [false, true] {
-            let mut policy = SessionPolicy::defaults();
-            if policy
-                .select_tx_no_progress_deadline(TxNoProgressDeadline::from(on))
-                .is_err()
-            {
-                // The build's domain leaves this value out: no creator can hand it.
-                continue;
-            }
-            let params = session_init_params(&policy).expect("OS entropy");
-            assert_eq!(params.policy, policy);
-            assert_eq!(params.tx_queue.no_progress_us.is_some(), on, "{on}");
-            built += 1;
+    fn the_replay_session_dials_its_destination_once_and_listens_on_nothing() {
+        let config = replay_config("tcp/127.0.0.1:7447").expect("the keys are zenoh's");
+        let read = |key: &str| config.get_json(key).expect(key).replace(' ', "");
+        assert_eq!(read("mode"), "\"peer\"");
+        assert_eq!(read("connect/endpoints"), "[\"tcp/127.0.0.1:7447\"]");
+        assert_eq!(read("connect/timeout_ms"), "0");
+        assert_eq!(read("connect/exit_on_failure"), "true");
+        assert_eq!(read("listen/endpoints"), "[]");
+        assert_eq!(read("scouting/multicast/enabled"), "false");
+    }
+
+    /// A destination that is not a locator is refused before any session is
+    /// opened, by the value the operator typed.
+    #[test]
+    fn a_destination_that_is_not_a_locator_is_refused_by_its_text() {
+        match run("not a locator", Plan::default()) {
+            Err(LiveError::Locator(why)) => assert!(why.contains("not a locator"), "{why}"),
+            other => panic!("expected a locator refusal, got {other:?}"),
         }
-        assert!(built >= 1, "the build's domain holds at least its default");
     }
 }

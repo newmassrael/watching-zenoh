@@ -561,6 +561,10 @@ interface-list-no-heap = []
 # each link through a writer of its own whatever is named, so the feature only carries the
 # capability's name.
 face-send-places = []
+# A bare put to the groups kept for the puts after it (`wz-capi-pico/prepared-group-puts`): this
+# engine's runtime keeps its own send path, which reads no kept put of the cooperative engine's,
+# so the feature only carries the capability's name.
+prepared-group-puts = []
 # The receive key plans (`wz-capi-pico/rx-key-plans`): this engine's runtime keeps its own receive
 # path, which reads no plan of the cooperative engine's, so the feature only carries the
 # capability's name.

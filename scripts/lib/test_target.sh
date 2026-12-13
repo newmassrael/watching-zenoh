@@ -41,6 +41,30 @@ WZ_TEST_TARGET=()
 # `--exact "${WZ_TEST_PREFIX}<test>"` after `--`.
 WZ_TEST_PREFIX=""
 
+# _wz_tt_named <crate> <path>: the name of the test target whose source root is <path> (from the
+# crate's root), as its `[[test]]` table names it, else the one cargo gives it (the file's name, or
+# the folder's of a `main.rs`). A merged target is named after its crate, so that a run of several
+# packages, which prints a test by its executable's name alone, says whose test it is.
+_wz_tt_named() {
+    local crate="$1" path="$2" named
+    named="$(awk -v want="$path" '
+        /^\[\[test\]\][[:space:]]*$/ { if (inside && got == want) { print name; exit } inside = 1; name = ""; got = ""; next }
+        /^\[/ { if (inside && got == want) { print name; exit } inside = 0; next }
+        inside && /^name[[:space:]]*=/ { name = $0; sub(/^[^"]*"/, "", name); sub(/".*$/, "", name) }
+        inside && /^path[[:space:]]*=/ { got = $0; sub(/^[^"]*"/, "", got); sub(/".*$/, "", got) }
+        END { if (inside && got == want) print name }
+    ' "$_wz_tt_root/crates/$crate/Cargo.toml" 2>/dev/null | head -n 1)"
+    if [[ -n "$named" ]]; then
+        printf '%s\n' "$named"
+    elif [[ "$path" == */main.rs ]]; then
+        path="${path%/main.rs}"
+        printf '%s\n' "${path##*/}"
+    else
+        path="${path##*/}"
+        printf '%s\n' "${path%.rs}"
+    fi
+}
+
 # `WZ_TEST_TARGET` is `--test <target>` alone: what a command that BUILDS a test target and runs
 # none (`cargo clippy`, `check`, `build`, `doc`) writes, since a filter is `cargo test`'s alone. A
 # merged target holds many files, so it is the whole target that such a command builds.
@@ -50,7 +74,7 @@ wz_test_args() {
     local file target
     WZ_TEST_PREFIX=""
     if [[ -f "$dir/$name.rs" ]]; then
-        WZ_TEST_TARGET=(--test "$name")
+        WZ_TEST_TARGET=(--test "$(_wz_tt_named "$crate" "tests/$name.rs")")
         WZ_TEST_ARGS=("${WZ_TEST_TARGET[@]}")
         [[ -n "$within" ]] && WZ_TEST_ARGS+=("$within")
         return 0
@@ -58,6 +82,7 @@ wz_test_args() {
     for file in "$dir"/*/files/"$name".rs; do
         [[ -f "$file" ]] || continue
         target="$(basename "$(dirname "$(dirname "$file")")")"
+        target="$(_wz_tt_named "$crate" "tests/$target/main.rs")"
         WZ_TEST_TARGET=(--test "$target")
         WZ_TEST_ARGS=(--test "$target" "files::${name}::${within}")
         WZ_TEST_PREFIX="files::${name}::"

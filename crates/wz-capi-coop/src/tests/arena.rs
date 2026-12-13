@@ -3145,6 +3145,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_port_rows(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
+    // Links over a program's transport, which keep their queues in a table of the arena.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_program_queues(true);
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);

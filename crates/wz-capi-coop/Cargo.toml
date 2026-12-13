@@ -191,6 +191,7 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
+    "prepared-group-puts",
     "concurrent-reads",
     "reassembly-router",
     "engine-rows",
@@ -513,6 +514,10 @@ router = [
     # A group the session joins is a face of its router (`group`), the engine naming what the
     # group is sent through.
     "wz-router-core/router-multicast-faces",
+    # A node passes a current interest of its south on to its gateway and ends it once that
+    # answers, or at the bound it states (`NodeAsk::interest_timeout`). Without it a client's
+    # interest is ended from the node's own tables, before its gateway has said what it knows.
+    "wz-router-core/routing-interest-pending-gc",
     # The router tells the nodes it federates with what each member of its group declared, so
     # it reads each member's keyexprs apart, as the tokio engine's group face does.
     "multicast-declarations",
@@ -885,6 +890,13 @@ handshake-sieve = [
 # Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
 # its form either way. Nothing the receive does for a message changes.
 face-send-places = []
+# A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
+# of the session taken but the place it is sent under: each group row's own where each face has its
+# place (`face-send-places`), or the session's send lock where every face shares it and the
+# session's transport is its groups (`build.rs`, `wz_prepared_group_puts`). Without it each put to
+# the groups is decided by a take of the session, and the keep, its facts and the send from them are
+# not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
+prepared-group-puts = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's

@@ -41,7 +41,7 @@
 // span when it reads the line (bench_read_start). A receiver says the ready line whether or not it was given
 // -a -: its listener is bound and its subscriber declared, which is what a sender that dials it waits for, so
 // every run of it starts its sender on that fact and none on a lead of time. On a multicast group it then says
-// a second line once it heard a member, the sender (bench_api.h, the members): a group takes a member's frames
+// a second line once it heard a member, the sender (bench_api.h, bench_await_member): a group takes a member's frames
 // only from a member whose JOIN it heard, so the sender's own readiness, a member heard by it, says nothing of
 // the receiver's, and the script writes the instant or `now` only once both lines came. The script that starts
 // the processes of a run (scripts/pico-compare.sh bench_launch_ready) writes it once every one of them said
