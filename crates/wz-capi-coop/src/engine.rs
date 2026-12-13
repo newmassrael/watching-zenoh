@@ -3005,8 +3005,8 @@ pub struct Session<
     /// How often the subscribers' rows of the session's tables and their key gate moved, which a
     /// run of one publisher's Pushes stands on (`repeats`): declared after the state, whose tables
     /// move it, so it outlives the tables.
-    #[cfg(wz_push_runs)]
-    rows_moved: push::repeats::RowsMoved,
+    #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
+    rows_moved: push::rows_moved::RowsMoved,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -3900,6 +3900,29 @@ pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>
 
 #[cfg(test)]
 impl Takes {
+    /// The lent Pushes handed with nothing of the session read: those a read team read over what
+    /// it kept of the face, and those a link's read knew by their bytes. Built where a test of two
+    /// links that churn, or of two links of one face, counts them.
+    #[cfg(any(
+        all(wz_pushes_apart, feature = "query", feature = "queryable"),
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            any(wz_pushes_apart, wz_push_runs)
+        )
+    ))]
+    pub(crate) fn pushes_without_the_session(&self) -> usize {
+        #[cfg(wz_pushes_apart)]
+        let read_apart = self.pushes_apart.load(Ordering::SeqCst);
+        #[cfg(not(wz_pushes_apart))]
+        let read_apart = 0;
+        #[cfg(wz_push_runs)]
+        let repeated = self.repeats.load(Ordering::SeqCst);
+        #[cfg(not(wz_push_runs))]
+        let repeated = 0;
+        read_apart + repeated
+    }
+
     /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
     #[cfg(all(
         feature = "std",
@@ -5966,8 +5989,8 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type Published<Row> = push::published::PublishedTo<Row>;
     // Where a link's read hands the Pushes of one publisher as a run, the tables tell that the
     // rows a run stands on moved (`repeats`).
-    #[cfg(wz_push_runs)]
-    type Published<Row> = push::repeats::MovedTo;
+    #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
+    type Published<Row> = push::rows_moved::MovedTo;
     #[cfg(not(any(wz_pushes_apart, wz_push_runs)))]
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
@@ -15578,8 +15601,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             push::published::PublishedRows::init_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at).published
             )));
-            #[cfg(wz_push_runs)]
-            addr_of_mut!((*at).rows_moved).write(push::repeats::RowsMoved::new());
+            #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
+            addr_of_mut!((*at).rows_moved).write(push::rows_moved::RowsMoved::new());
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             #[cfg(test)]
@@ -15727,7 +15750,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 deliveries: _,
                 #[cfg(wz_pushes_apart)]
                     published: _,
-                #[cfg(wz_push_runs)]
+                #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
                     rows_moved: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
@@ -15755,7 +15778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = self.lock();
         #[cfg(wz_pushes_apart)]
         let told = self.published.told();
-        #[cfg(wz_push_runs)]
+        #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
         let told = self.rows_moved.told();
         tables_mut(&mut held.0.app).publish_rows_to(told);
     }

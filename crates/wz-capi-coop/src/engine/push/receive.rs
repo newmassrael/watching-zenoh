@@ -164,18 +164,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(sample) = sample else {
             return;
         };
-        self.hand_sample_held(
+        let reached = self.hand_sample_held(
             held,
             face,
             sample,
             plan,
-            #[cfg(test)]
-            true,
             #[cfg(wz_pushes_apart)]
             apart,
             #[cfg(wz_push_runs)]
             repeats.map(|repeats| (repeats, record)),
         );
+        #[cfg(test)]
+        if reached > 0 {
+            self.takes.pinned_lent.fetch_add(1, Ordering::Relaxed);
+        }
+        #[cfg(not(test))]
+        let _ = reached;
     }
 
     /// Hand the Push `record` of face `face` that the lent form does not represent
@@ -203,8 +207,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             owned.record(),
             None,
-            #[cfg(test)]
-            false,
             #[cfg(wz_pushes_apart)]
             apart,
             #[cfg(wz_push_runs)]
@@ -216,7 +218,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`Self::pin_and_call`]), through `plan`, its key's delivery plan where the lend read one
     /// (`PinnedFanOut::of_peer`), stamped where the node's clock stamps, and keep what `apart`
     /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
-    /// into each so neither adds a frame. `lent` says which, for the tests' counts.
+    /// into each so neither adds a frame. How many subscribers it reached.
     #[inline(always)]
     pub(in crate::engine) fn hand_sample_held(
         &self,
@@ -224,13 +226,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: HeldFace,
         sample: SampleRef<'_>,
         plan: Option<wz_session_core::session_tables::Planned>,
-        #[cfg(test)] lent: bool,
         #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
         #[cfg(wz_push_runs)] repeats: Option<(
             &mut super::repeats::PushRepeats<Abi>,
             &InPlaceRecord<'_, '_>,
         )>,
-    ) {
+    ) -> usize {
         // A node whose clock stamps takes a received Put's time into its clock, or stamps a bare
         // one, before any subscriber is handed it, as zenoh's node treats a Put it routes
         // (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`).
@@ -242,7 +243,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .view()
             .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
         {
-            None => return,
+            None => return 0,
             Some(None) => sample,
             Some(Some(stamp)) => {
                 stamped = stamp;
@@ -269,7 +270,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(task) = dispatched {
             let came = super::path_tasks::Came::new(class, link);
             if self.dispatch_sample(task, &sample, came) {
-                return;
+                return 0;
             }
         }
         #[cfg(all(feature = "link-dispatch", wz_pushes_apart))]
@@ -304,12 +305,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         if reached > 0 {
             self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
-            if lent {
-                self.takes.pinned_lent.fetch_add(1, Ordering::Relaxed);
-            }
         }
-        #[cfg(not(test))]
-        let _ = reached;
+        reached
     }
 
     /// Hand the Push `record` of a link with nothing of the session held, read over what the
@@ -320,12 +317,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`Self::call_pinned`]). A list short of a row, and a key gate that asks something of the
     /// message, leave the pin to the session's hold, which takes it up where the walk stands.
     /// `false`, with nothing handed, for a Push `apart` keeps nothing to read by: the caller
-    /// hands it with the session held.
+    /// hands it with the session held. Where `repeats` is named, a Push that reached one row alone
+    /// is kept there for the ones that repeat it, as [`Self::hand_lent_push_held`] keeps it.
     #[cfg(wz_pushes_apart)]
     pub(in crate::engine) fn hand_push_apart(
         &self,
         apart: &PushApart,
         record: &InPlaceRecord<'_, '_>,
+        #[cfg(wz_push_runs)] repeats: Option<&mut super::repeats::PushRepeats<Abi>>,
     ) -> bool {
         let Some(face) = apart.face else {
             return false;
@@ -373,14 +372,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut fan = PinnedFanOut::new(sample.keyexpr, face.class).through(face.link);
         let mut calls = wz_session_core::session_tables::PinnedSubscribers::<CoopRows<Abi>>::new();
+        #[cfg(wz_push_runs)]
+        let (open, reached_at);
         let whole = {
             let reading = self.published.read();
             let gate_open = reading.gate_open();
+            #[cfg(wz_push_runs)]
+            {
+                (open, reached_at) = (gate_open, reading.moves());
+            }
             reading.rows().is_some_and(|rows| {
                 fan.pin_published(gate_open, rows, &mut calls, EntityLatched::<Abi>::begin)
                     .unwrap_or(false)
             })
         };
+        #[cfg(wz_push_runs)]
+        if let (Some(repeats), true, Some(call)) = (repeats, whole && open, calls.only()) {
+            repeats.note(
+                record,
+                &sample,
+                call,
+                reached_at,
+                #[cfg(wz_links_lent)]
+                Some(face.rx_shares),
+            );
+        }
         let reached = self.call_pinned(&mut calls, whole, Walk::Sample(&sample, &mut fan), false);
         #[cfg(test)]
         {

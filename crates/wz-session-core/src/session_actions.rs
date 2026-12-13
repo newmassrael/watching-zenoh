@@ -20812,6 +20812,10 @@ pub(crate) struct NamespaceAdmit<'a, R: SessionRuntime, T: TimeSource>(
 
 #[cfg(all(feature = "routing-namespace", feature = "codec-frame"))]
 impl<R: SessionRuntime, T: TimeSource> crate::namespace::LentIngress for NamespaceAdmit<'_, R, T> {
+    fn keeps_all(&self) -> bool {
+        self.0.with_facts(|facts| facts.namespace_ingress.is_none())
+    }
+
     fn push(&mut self, key: &mut wz_codecs::wireexpr::WireexprView<'_>) -> bool {
         self.0
             .admit_namespace(true, |ing| crate::namespace::LentIngress::push(ing, key))
