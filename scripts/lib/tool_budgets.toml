@@ -430,6 +430,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."crossimpl_links.py"]
+mem_mb = 128
+where = "local"
+
+[tool."crossimpl_links.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."debt_plane_census.py"]
 mem_mb = 512
 where = "local"
