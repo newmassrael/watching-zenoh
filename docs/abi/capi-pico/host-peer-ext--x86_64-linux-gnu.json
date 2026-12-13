@@ -21,7 +21,7 @@
  "changes": [
   {
    "revision": 7,
-   "reason": "zext_session_step_report_t, zext_decl_event_t and zext_stream_loss_t are headed by size_t struct_size so a later field can grow them (debt-capi-surface-not-frozen)",
+   "reason": "zext_session_step_report_t, zext_decl_event_t and zext_stream_loss_t are headed by size_t struct_size so a later field can grow them",
    "breaks": [
     "type struct zext_decl_event_t: struct zext_decl_event_t size=48 {kind@0:uint8_t; entity@1:uint8_t; zid_len@2:uint8_t; reserved@3:uint8_t; struct_size@4:uint32_t; id@8:uint64_t; keyexpr@16:const char *; keyexpr_len@24:size_t; zid@32:uint8_t[]} -> struct zext_decl_event_t size=56 {struct_size@0:size_t; kind@8:uint8_t; entity@9:uint8_t; zid_len@10:uint8_t; reserved@11:uint8_t; id@16:uint64_t; keyexpr@24:const char *; keyexpr_len@32:size_t; zid@40:uint8_t[]}",
     "type struct zext_session_step_report_t: struct zext_session_step_report_t size=16 {next_due_ms@0:uint32_t; sends_not_made@4:uint32_t; writes_not_sent@8:uint32_t; faces_up@12:uint16_t} -> struct zext_session_step_report_t size=24 {struct_size@0:size_t; next_due_ms@8:uint32_t; sends_not_made@12:uint32_t; writes_not_sent@16:uint32_t; faces_up@20:uint16_t; reserved@22:uint16_t}",
@@ -34,7 +34,7 @@
   },
   {
    "revision": 12,
-   "reason": "R0: the extension final form (docs/design/zext-conventions.md), the one re-baseline before the first release.",
+   "reason": "The extension final form, the conventions the opening comment of zext.h states, the one re-baseline before the first release.",
    "rebase": "before first release",
    "breaks": [
     "function zext_advanced_subscriber_losses removed",
