@@ -2355,6 +2355,14 @@ impl<R: SessionRuntime> LinkState<R> {
         self.due_ms.wait_due_ms()
     }
 
+    /// Bring the link's due down to `due_ms` where that is earlier than the due held, once a write
+    /// that brought a deadline to it is written ([`crate::due_word::DueWord::lower`]): a reader that
+    /// sees the lowered due sees the write.
+    #[inline]
+    pub(crate) fn lower_due(&self, due_ms: u64) {
+        self.due_ms.lower(due_ms);
+    }
+
     /// Mark the due as being read, before the deadlines are: a re-arm written while they are read
     /// takes the mark away, so [`Self::hold_due`] leaves the due to be read anew. The reads after
     /// it see every write a re-arm before it covered.
@@ -13429,17 +13437,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// session's clock; `None` withdraws the request. Replaces the previous value: the layer
     /// states the earliest of ALL its deadlines each time, which keeps one writer per session.
     ///
-    /// The wake lies in the link's due, which a wait reads alone, so a wake that changes has the
-    /// due read anew at the next step, which holds it with the transport's deadlines; one stated
-    /// again unchanged leaves the due as held.
+    /// The wake lies in the link's due, which a wait reads alone: a wake earlier than the one it
+    /// replaces brings the due down to it at once. A wake moved later, or withdrawn, writes
+    /// nothing, as a deadline a receipt moves later does: the due held is read again when it
+    /// comes, and the read holds what is due then.
     pub fn set_app_wake_deadline_ms(&self, deadline_ms: Option<u64>) {
         let deadline_ms = deadline_ms.unwrap_or(u64::MAX);
-        if self
-            .app_wake_deadline_ms
-            .swap(deadline_ms, Ordering::Relaxed)
-            != deadline_ms
+        if deadline_ms
+            < self
+                .app_wake_deadline_ms
+                .swap(deadline_ms, Ordering::Relaxed)
         {
-            self.link.rearm();
+            self.link.lower_due(deadline_ms);
         }
     }
 

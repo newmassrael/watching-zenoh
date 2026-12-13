@@ -101,7 +101,7 @@ impl TransportTimers {
 /// When the link `actions` holds is next due, on the session's clock in milliseconds: the due its
 /// timers held at their last step ([`TransportTimers::fire_due`]), the earliest of the transport's
 /// deadlines and the application layer's wake; `now_ms` where the due is to be read anew
-/// (re-armed since, a wake stated since, or never read), which the next step reads; `None` where
+/// (re-armed since, or never read), which the next step reads; `None` where
 /// nothing is armed. It reads the link's word and writes nothing: a reader at every unit of input
 /// costs one load.
 #[inline]
