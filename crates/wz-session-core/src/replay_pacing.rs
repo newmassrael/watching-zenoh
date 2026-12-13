@@ -311,13 +311,26 @@ mod tests {
 
     /// With no retry interval a refused turn ends the replay, as it always did; with one, the
     /// turn is tried again after its own wait and not the turn interval, until no declaration
-    /// has gone out for the no-progress bound, and a bound of 0 never gives up.
+    /// has gone out for the no-progress bound, and a bound of 0 never gives up. A build that keeps
+    /// its own two values alone makes a pace of those and of no other.
     #[test]
     fn a_refused_turn_is_retried_at_its_own_interval_until_no_progress_ends_the_link() {
-        let pace = ReplayPacing::new(8, 10)
-            .expect("a pace")
-            .with_refusal(0, 0)
-            .expect("a host's domains hold 0");
+        let pace = ReplayPacing::new(8, 10).expect("a pace");
+        if DeclarationSyncRetryIntervalMs::DOMAIN.is_singleton() {
+            let retry_ms = crate::caps::DECLARATION_SYNC_RETRY_INTERVAL_MS;
+            let stalled_ms = crate::caps::DECLARATION_SYNC_TX_NO_PROGRESS_MS;
+            assert!(pace.with_refusal(retry_ms + 1, stalled_ms).is_err());
+            let own = pace
+                .with_refusal(retry_ms, stalled_ms)
+                .expect("the build's own values");
+            let step = match retry_ms {
+                0 => RefusalStep::EndsLink,
+                _ => RefusalStep::RetryIn(retry_ms as u64),
+            };
+            assert_eq!(own.after_refusal(100, 100), step);
+            return;
+        }
+        let pace = pace.with_refusal(0, 0).expect("a host's domains hold 0");
         assert_eq!(pace.after_refusal(0, 1_000_000), RefusalStep::EndsLink);
 
         let retrying = pace

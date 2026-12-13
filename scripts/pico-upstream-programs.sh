@@ -8,11 +8,14 @@
 # the `capi-nostd` profile), so a red of that job can be read on a developer's machine first.
 #
 #   scripts/pico-upstream-programs.sh [<profile>] [-- <runner options>]
+#   scripts/pico-upstream-programs.sh --prebuilt <dir> [-- <runner options>]
 #
 # <profile> is a registered profile (configs/profiles/), `host-peer-ext-admin` when none is given: the
 # one the release package is built from. The runner options are those of
 # scripts/lib/pico_upstream_programs.py (`--sets tests,c11`, `--sets scripts` for zenoh-pico's
-# test scripts alone, `--only c11/z_sub`, `--no-control`).
+# test scripts alone, `--only c11/z_sub`, `--no-control`). `--build-into <dir>` among them builds the
+# library and the programs into <dir> and plays nothing; the second form then plays them from there,
+# building none, as many runs of it at once as `--part K/N` parts them into.
 #
 # The runner provides what the run builds over, each by the script that owns its pin, so a slot
 # that holds none of them gives the verdict a provisioned one gives: the pinned kconfiglib
@@ -29,7 +32,15 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 profile="host-peer-ext-admin"
-if [ "$#" -gt 0 ] && [ "$1" != "--" ]; then
+prebuilt=""
+if [ "${1:-}" = "--prebuilt" ]; then
+    if [ "$#" -lt 2 ] || [ "$2" = "--" ]; then
+        echo "pico-upstream-programs: --prebuilt names the directory a run with --build-into made" >&2
+        exit 2
+    fi
+    prebuilt="$2"
+    shift 2
+elif [ "$#" -gt 0 ] && [ "$1" != "--" ]; then
     profile="$1"
     shift
 fi
@@ -42,5 +53,16 @@ if [ ! -f vendor/zenoh-pico/CMakeLists.txt ]; then
     exit 2
 fi
 
+if [ -n "$prebuilt" ]; then
+    exec python3 scripts/lib/pico_upstream_programs.py --prebuilt "$prebuilt" \
+        ${WZ_ZENOHD_BIN:+--zenohd "$WZ_ZENOHD_BIN"} "$@"
+fi
+# A build plays nothing, so the runner takes no router for one.
+router="${WZ_ZENOHD_BIN:-}"
+for option in "$@"; do
+    case "$option" in
+        --build-into | --build-into=*) router="" ;;
+    esac
+done
 exec python3 scripts/lib/pico_upstream_programs.py --host-library "$profile" \
-    ${WZ_ZENOHD_BIN:+--zenohd "$WZ_ZENOHD_BIN"} ${WZ_MBEDTLS_PREFIX:+--mbedtls "$WZ_MBEDTLS_PREFIX"} "$@"
+    ${router:+--zenohd "$router"} ${WZ_MBEDTLS_PREFIX:+--mbedtls "$WZ_MBEDTLS_PREFIX"} "$@"

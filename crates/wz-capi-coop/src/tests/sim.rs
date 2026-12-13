@@ -1287,6 +1287,17 @@ pub(super) fn turn_beside() {
     WORLD.with(World::moved);
 }
 
+/// The datagrams sent to `at` on this thread's world, as `Sim::addressed_to` counts them, where no
+/// borrow of the simulation reaches: inside a callback of the session.
+#[cfg(all(
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+pub(super) fn addressed_beside(at: SocketAddr) -> usize {
+    WORLD.with(World::net).addressed_to(at)
+}
+
 /// Give the streams to `peer`, whose room is withheld (`Sim::withhold_room`), room for one write
 /// on this thread's world, where no borrow of the simulation reaches: inside what a test set beside
 /// a wait (`Sim::beside_withheld_room`). The write takes all its bytes and the room is withheld
@@ -2893,7 +2904,7 @@ impl Sim {
 
     /// The entropy the seed gives a session on `host`: the seed itself on the session's host, a
     /// stream of its own on every other, so two sessions of one world draw apart.
-    fn entropy_on(&self, host: IpAddr) -> SeededEntropy {
+    pub(super) fn entropy_on(&self, host: IpAddr) -> SeededEntropy {
         SeededEntropy(self.seed ^ host_stream(host) ^ host_stream(SESSION_HOST))
     }
 

@@ -1000,6 +1000,8 @@ const NUMBER_DIGITS: usize = 2;
 const ROLE_BYTES: usize = NAME_BYTES - 2 - NUMBER_DIGITS;
 
 /// What a kind of thread the library starts is for, which names each of its threads by the role
+/// (a public name: a debugger shows it, and the library that ships holds it, so it is in the
+/// extension's namespace, `zext-<what it does>`; `scripts/lib/abi_register.py` holds it to that)
 /// and how many of the role's threads were spawned before it (`spawn_as`): the same names in every
 /// run that spawns the role's threads in the same order. The count is the host's own atomic, not
 /// the model's: naming a thread orders nothing another thread reads.
@@ -1878,10 +1880,12 @@ mod tests {
             name[..text.len()].copy_from_slice(text);
             name
         }
-        let read = ThreadRole::new("wz-read");
-        assert_eq!(read.name_of(0), ended(b"wz-read-00"));
-        assert_eq!(read.name_of(0x2a), ended(b"wz-read-2a"));
-        assert_eq!(read.name_of(0xff), ended(b"wz-read-ff"));
+        let read = ThreadRole::new("zext-read");
+        assert_eq!(read.name_of(0), ended(b"zext-read-00"));
+        assert_eq!(read.name_of(0x2a), ended(b"zext-read-2a"));
+        assert_eq!(read.name_of(0xff), ended(b"zext-read-ff"));
+        let whole = ThreadRole::new("zext-stream");
+        assert_eq!(whole.name_of(1), ended(b"zext-stream-01"), "cut nowhere");
         let long = ThreadRole::new("a-role-longer-than-fits");
         assert_eq!(long.name_of(7), ended(b"a-role-longe-07"));
     }
@@ -1917,12 +1921,12 @@ mod tests {
     ))]
     #[test]
     fn a_thread_of_a_role_is_named_by_the_role_and_its_number_before_its_body_runs() {
-        static ROLE: ThreadRole = ThreadRole::new("wz-test");
+        static ROLE: ThreadRole = ThreadRole::new("zext-test");
         let of_role = || seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name()));
         let first = of_role();
         let second = of_role();
-        assert_eq!(&first[..11], b"wz-test-00\0");
-        assert_eq!(&second[..11], b"wz-test-01\0");
+        assert_eq!(&first[..13], b"zext-test-00\0");
+        assert_eq!(&second[..13], b"zext-test-01\0");
         assert_eq!(
             seen_on(|seen| spawn_fn(move || *seen.lock() = own_name())),
             own_name(),
@@ -1940,7 +1944,7 @@ mod tests {
     ))]
     #[test]
     fn a_thread_of_a_role_keeps_its_makers_name_without_thread_names() {
-        static ROLE: ThreadRole = ThreadRole::new("wz-test");
+        static ROLE: ThreadRole = ThreadRole::new("zext-test");
         assert_eq!(core::mem::size_of::<ThreadRole>(), 0);
         assert_eq!(
             seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name())),

@@ -1570,6 +1570,7 @@ fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
         modules: tables.modules.clone().unwrap_or(own.modules),
         resources: own.resources,
         listed: own.listed,
+        mem_by_part: own.mem_by_part,
         image: own.image,
     }
 }
@@ -2815,6 +2816,40 @@ impl Digester {
         }
     }
 
+    /// What the plan line of `part` asks of its lane's `declared` resources: the memory its
+    /// product says, where the lane is parted by one ([`runci_plan::part_resources`]).
+    fn part_resources(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        part: Option<&str>,
+        declared: Option<(i64, i64)>,
+    ) -> Result<Option<(i64, i64)>, Error> {
+        let parted = runci_plan::product_of(lane).is_some();
+        let Some(part) = part.filter(|_| parted && declared.is_some()) else {
+            return Ok(declared);
+        };
+        let units = self.product_units(ctx, lane)?;
+        let mem_gb = units.iter().find(|u| u.part == part).and_then(|u| u.mem_gb);
+        Ok(runci_plan::part_resources(declared, mem_gb))
+    }
+
+    /// [`Digester::units`] at `ctx`'s commit, a digest's error where there are none.
+    fn product_units(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+    ) -> Result<Rc<Vec<formal_units::Unit>>, Error> {
+        let commit = commit_of(&ctx.base.tree).to_string();
+        self.units(lane, &commit).map_err(|err| {
+            digest_error(format!(
+                "lane {lane} at {}: its units: {}",
+                short(&commit),
+                err.message
+            ))
+        })
+    }
+
     /// `_unit_narrow`: the analysis of a part of a lane of [`runci_plan::PRODUCT_PARTED`], one
     /// unit of its product, which the judge that made it says reads the files it lists. Of the
     /// files of the models' directory it keeps those, and it lists the product by its unit's line
@@ -2830,18 +2865,11 @@ impl Digester {
         if part == formal_units::API_TRACE_PART {
             return Ok(whole.clone());
         }
-        let commit = commit_of(&ctx.base.tree).to_string();
-        let units = self.units(lane, &commit).map_err(|err| {
-            digest_error(format!(
-                "lane {lane} at {}: its units: {}",
-                short(&commit),
-                err.message
-            ))
-        })?;
+        let units = self.product_units(ctx, lane)?;
         let Some(unit) = units.iter().find(|u| u.part == part) else {
             return Err(digest_error(format!(
                 "lane {lane} at {}: part {part} is no unit of its product ({})",
-                short(&commit),
+                short(commit_of(&ctx.base.tree)),
                 formal_units::PRODUCT_ACTION
             )));
         };
@@ -4423,7 +4451,8 @@ impl Digester {
         });
         let mut scripts: Vec<(&String, &String)> = a.scripts.iter().collect();
         scripts.sort();
-        let unit = self.unit(&b, &lane, part.as_deref(), entry.resources)?;
+        let resources = self.part_resources(&ctx, &lane, part.as_deref(), entry.resources)?;
+        let unit = self.unit(&b, &lane, part.as_deref(), resources)?;
         let tools = lane_tools(&b.tree, &lane, &unit, a.scripts.keys())?;
         // The plan line names the image by its lock, so the line the lock holds is the environment.
         let locked = unit
@@ -4661,6 +4690,9 @@ impl Digester {
         for lane in products {
             match self.units(&lane, &commit) {
                 Ok(units) => {
+                    planned
+                        .mem_by_part
+                        .insert(lane.clone(), formal_units::mem_of(&units));
                     planned.listed.insert(lane, formal_units::parts_of(&units));
                 }
                 Err(err) if judged && !err.unavailable => {

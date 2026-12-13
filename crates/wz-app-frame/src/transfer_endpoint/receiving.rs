@@ -279,6 +279,9 @@ fn offer_of(message: &Message<'_, '_>) -> Offer {
 
 impl Endpoint<'_, '_> {
     /// Put `reply` behind the others, when there is room.
+    // Out of line: eleven handlers queue a reply, and each inlined copy carried the search of the
+    // slots and the move of the whole reply into one.
+    #[inline(never)]
     pub(super) fn reply(&mut self, reply: Reply) {
         if self.plan.class(reply.class).is_none() {
             return;

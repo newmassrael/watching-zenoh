@@ -107,7 +107,7 @@ impl<'a> RequestWriter<'a> {
     /// counted length of one without; a buffer that hands out no window is written in turn by the
     /// same layout. Refused as [`Self::encode`] refuses it, and with `BufferOverflow`, nothing of
     /// it kept, where it does not fit.
-    pub fn encode_tx<B: crate::tx_buf::TxBuf<Error = CodecError> + ?Sized>(
+    pub fn encode_tx<B: crate::tx_buf::TxBuf<Error = CodecError>>(
         &self,
         sink: &mut crate::tx_buf::TxSink<'_, B>,
     ) -> Result<(), CodecError> {

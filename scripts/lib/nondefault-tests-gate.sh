@@ -101,6 +101,8 @@
 #   bash scripts/lib/nondefault-tests-gate.sh --list     # name them, run nothing
 #   bash scripts/lib/nondefault-tests-gate.sh --plan     # the build keys and the legs,
 #                                                        # run nothing
+#   bash scripts/lib/nondefault-tests-gate.sh --records  # each leg as the plan is
+#                                                        # handed it, no cargo run
 #   bash scripts/lib/nondefault-tests-gate.sh --census   # what is claimed by
 #                                                        # nothing (a LANE, not
 #                                                        # the hook: it builds
@@ -133,9 +135,10 @@ wz_artifact_root_init "$repo" || exit 2
 source "$here/build-evidence.sh"
 
 # The legs, each a row `package|scope|features|test-name-filter|handed-off-tests` with its features
-# joined by commas. They are the row table `nondefault_test_legs.toml` (`scripts/lib/row_table.py`),
-# whose header says what each field means, read through `row_table.py --legs`, the one reader every
-# program of the legs shares. `LEG_NAMES` holds each leg's name, which is its key (`leg_keys`).
+# joined by commas, none for a package in its own default form. They are the row table
+# `nondefault_test_legs.toml` (`scripts/lib/row_table.py`), whose header says what each field means,
+# read through `row_table.py --legs`, the one reader every program of the legs shares and the one
+# judge of a row's shape. `LEG_NAMES` holds each leg's name, which is its key (`leg_keys`).
 LEGS_TABLE="$here/nondefault_test_legs.toml"
 LEGS=()
 LEG_NAMES=()
@@ -512,10 +515,13 @@ leg_all_features_check() {
 # for the row, not for the code, and only when it runs; this says so for every row, a deferred one
 # too. A name is declared when the package's `[features]` table names it or an optional dependency
 # gives it; `<dep>/<feature>` is another package's feature and is not looked up here.
-leg_feature_check() {
-    local pkg="$1" feats="$2" manifest="" m f
-    local -a parts=()
-    local -A declared=()
+#
+# A manifest is read once a package, into `PKG_MANIFEST` (its path) and `PKG_DECLARED` (its names,
+# a space on both sides of each).
+declare -A PKG_MANIFEST=() PKG_DECLARED=()
+pkg_declared_read() {
+    local pkg="$1" manifest="" m f
+    [[ -z "${PKG_MANIFEST[$pkg]+x}" ]] || return 0
     # A package's directory is not always its name (`crates/wz-zenoh` is `zenoh`).
     for m in "$repo/crates/$pkg/Cargo.toml" "$repo"/crates/*/Cargo.toml; do
         [[ -f "$m" ]] || continue
@@ -529,8 +535,9 @@ leg_feature_check() {
         echo "nondefault-tests: FAIL -- leg '$pkg' names no package of crates/*/Cargo.toml." >&2
         exit 1
     fi
+    PKG_DECLARED["$pkg"]=" "
     while IFS= read -r f; do
-        [[ -n "$f" ]] && declared["$f"]=1
+        PKG_DECLARED["$pkg"]+="$f "
     done < <(awk '
         /^\[/ {
             infeat = ($0 == "[features]")
@@ -544,12 +551,18 @@ leg_feature_check() {
         /^[A-Za-z0-9_-]+ *= *\{.*optional *= *true/ { sub(/ *=.*/, ""); print; next }
         dep != "" && /^optional *= *true/ { print dep }
     ' "$manifest")
+    PKG_MANIFEST["$pkg"]="$manifest"
+}
+leg_feature_check() {
+    local pkg="$1" feats="$2" f
+    local -a parts=()
+    pkg_declared_read "$pkg"
     IFS=',' read -r -a parts <<<"$feats"
     for f in "${parts[@]}"; do
         [[ -z "$f" || "$f" == "-default" || "$f" == @env:* || "$f" == */* ]] && continue
-        if [[ -z "${declared[$f]+x}" ]]; then
+        if [[ "${PKG_DECLARED[$pkg]}" != *" $f "* ]]; then
             echo "nondefault-tests: FAIL -- leg '$pkg' builds with feature '$f', which" >&2
-            echo "  ${manifest#"$repo"/} does not declare: cargo refuses the leg before it" >&2
+            echo "  ${PKG_MANIFEST[$pkg]#"$repo"/} does not declare: cargo refuses the leg before it" >&2
             echo "  compiles anything. Drop or rename the feature in the row." >&2
             exit 1
         fi
@@ -599,10 +612,6 @@ emit_leg_records() {
         IFS='|' read -r pkg scope feats filter handoff <<<"$leg"
         feats="$(leg_feats "$feats")"
         handoff="${handoff//[[:space:]]/}"
-        if [[ -z "$pkg" || -z "$feats" ]]; then
-            echo "nondefault-tests: FAIL -- malformed leg row: '$leg'" >&2
-            exit 1
-        fi
         leg_filter_check "$pkg" "$filter"
         leg_feature_check "$pkg" "$feats"
         if [[ $all -eq 0 && "$scope" != "hook" ]]; then
@@ -666,6 +675,20 @@ if [[ "${1:-}" == "--list" ]]; then
         echo "  $pkg SKIPS $spath"
     done
     exit 0
+fi
+
+# ─── --records: what every leg is planned and run from, with no cargo asked ───
+#
+# The row checks and the spelling of the whole table's legs (`emit_leg_records`), printed.
+# `nondefault_legs.py --check` holds it to the table, so a row this script refuses is found by the
+# commit that adds it, where the lane would meet it first and run no leg.
+if [[ "${1:-}" == "--records" ]]; then
+    deferred=()
+    listed_records="$(mktemp)" || exit 1
+    trap 'rm -f -- "$listed_records"' EXIT
+    emit_leg_records "$listed_records" 1 || exit 1
+    cat -- "$listed_records"
+    exit $?
 fi
 
 # ─── --plan: the build keys and their legs, running nothing ───

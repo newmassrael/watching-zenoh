@@ -7,6 +7,7 @@
 //!     wz-verify [--root DIR] run <gate>...
 //!     wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
 //!     wz-verify [--root DIR] trace <gate> [ARGS...]
+//!     wz-verify [--root DIR] change <tree> <parent>...
 //!     wz-verify list
 //!
 //! `<gate>` is the Python module's name (`policy_read_gate`). It takes the script's own
@@ -16,12 +17,14 @@
 //! once for all of them. `parity` runs a gate and its script on the same arguments and compares
 //! the bytes (`parity.rs`). Every run of a gate is held to what its port declares it reads
 //! (`gate::held_main`). `trace` runs a gate and prints what the run read, one read a line, and
-//! exits with the gate's exit code. `list` names every gate and the script it ports, and what a
+//! exits with the gate's exit code. `change` asks the gates that answer one what a change puts
+//! into the tree that no parent of it had (`change.rs`). `list` names every gate and the script it ports, and what a
 //! run of it reads where its port declares that (`gate::Reads`). The tree is the git
 //! top level of the current directory unless `--root` names one, which may be any directory: one
 //! that is no checkout's top level, such as an unpacked archive of a commit, is read from the disk
 //! (`Context::corpus`).
 
+mod change;
 mod decl;
 mod gate;
 mod gates;
@@ -40,6 +43,7 @@ const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] run <gate>...
        wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
        wz-verify [--root DIR] trace <gate> [ARGS...]
+       wz-verify [--root DIR] change <tree> <parent>...
        wz-verify list
 a gate is named by its Python module; `wz-verify list` names them all";
 
@@ -65,7 +69,10 @@ fn cli(args: Vec<String>) -> u8 {
         }
     }
     let Some(command) = args.next() else {
-        return usage_error("wz-verify", "name a gate, run, parity, trace or list");
+        return usage_error(
+            "wz-verify",
+            "name a gate, run, parity, trace, change or list",
+        );
     };
     if command == "-h" || command == "--help" {
         println!("{USAGE}");
@@ -79,6 +86,9 @@ fn cli(args: Vec<String>) -> u8 {
         Ok(root) => root,
         Err(message) => return usage_error("wz-verify", &message),
     };
+    if command == "change" {
+        return emit(change::command(&root, gates::ALL, &rest));
+    }
     let cx = Context::new(root);
     if command == "run" {
         return run(&cx, &rest);
