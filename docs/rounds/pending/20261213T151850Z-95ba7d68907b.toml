@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Reopen two design rows whose work is still larger than zenoh-pico's.
+'''
+changes = '''
+- docs(design): Open the tell's and the text's steps again.
+- docs(design): Open the get's step again with its bytes left.
+- docs(design): Close four steps of the one-body-per-job note.
+'''
+verification = '''
+- static gates 16 rc 0; documents only
+'''
+carry = '''
+- no build and no size run: no source changes
+'''
