@@ -654,6 +654,33 @@ mod tests {
         assert_eq!(changed(&short, live(), unaddressed()), Err(Z_EINVAL));
     }
 
+    /// A retry counts past a byte, waits past a word of milliseconds or not at all, and one of no
+    /// further pass is none: no such value is refused. Turned red by a count or a wait cut to
+    /// fewer bits, or by a wait of zero refused as a spin.
+    #[cfg(feature = "publish-retry")]
+    #[test]
+    fn a_retry_takes_every_count_and_every_wait() {
+        for (attempts, delay) in [
+            (256, 5),
+            (u32::MAX, 1),
+            (3, 0),
+            (3, 999),
+            (1, u32::MAX),
+            (0, 5),
+        ] {
+            let mut settings = stating(ZEXT_QOS_RETRY);
+            settings.retry = zext_retry_t {
+                attempts,
+                delay_ms: delay,
+            };
+            assert_ne!(
+                changed(&settings, live(), unaddressed()).err(),
+                Some(Z_EINVAL),
+                "attempts {attempts}, delay {delay}"
+            );
+        }
+    }
+
     /// A build without the retry has no member of it: stating one is refused as a bit the library
     /// does not have, and the settings read back state none. Turned red by the bit taken and the
     /// retry dropped.
