@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Count five app-transport runs with the up mark.
+'''
+changes = '''
+- docs(formal): Count five app-transport runs with the up mark.
+- fix(formal): Quantify no lifecycle property over an empty set.
+- test(formal): Show each check of the transfer model fail.
+- docs(zext): Say a close may follow an end the program told.
+- docs(formal): State who closes a link both sides end.
+'''
+verification = '''
+- each value is the count the model checker printed on 24e1ee7ccc, the commit below; the owner approved the five values on 2026-12-14
+'''
+carry = '''
+- none
+'''
