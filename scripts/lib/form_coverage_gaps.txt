@@ -7,7 +7,6 @@
 crates/wz-ap-demo query-consolidation off
 crates/wz-ap-demo switchboard off
 crates/wz-app-frame alloc off
-crates/wz-capi-c serialize-quota on
 crates/wz-capi-c stats on
 crates/wz-capi-c transport_vsock on
 crates/wz-capi-pico os-host off
@@ -51,7 +50,7 @@ deploy/mcu-multicast-e2e heap off
 deploy/zephyr-admin-node/rust * built
 deploy/zephyr-capi-pico/rust * built
 deploy/zephyr-pico-compare/rust * built
-examples/pinned-library * built
+examples/pinned-library/library * built
 oracles/zenoh-stats-golden * built
 spawner scripts/formal/upstream_traces.py
 spawner scripts/host-bench/ap_matrix.py
