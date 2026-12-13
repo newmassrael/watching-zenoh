@@ -160,8 +160,8 @@ impl Row {
     }
 
     /// Where the row lies: what a reach names it by.
-    fn at(&self) -> usize {
-        core::ptr::from_ref(self) as usize
+    fn at(&self) -> *const () {
+        core::ptr::from_ref(self).cast()
     }
 }
 
@@ -459,7 +459,7 @@ impl<E> ReachEngine<E> {
     /// engine's close does. What a holder made with no session holds.
     pub(crate) const fn vacant() -> Self {
         Self::named(EngineAt {
-            row: 0,
+            row: core::ptr::null(),
             generation: 0,
         })
     }
@@ -479,10 +479,10 @@ impl<E> ReachEngine<E> {
 
     /// The row the reach names; `None` for a vacant reach.
     fn row(&self) -> Option<&'static Row> {
-        // SAFETY: a reach names no row (zero) or where a row lies that `RowClaim::fill` put an
+        // SAFETY: a reach names no row (null) or where a row lies that `RowClaim::fill` put an
         // engine in: a row of a table in a static, or a row of the heap that no table gives back,
         // either of which stands for as long as the process.
-        unsafe { (self.at.row as *const Row).as_ref() }
+        unsafe { self.at.row.cast::<Row>().as_ref() }
     }
 
     /// Take the engine out of its row, at its session's close: no reach of it reaches it from
@@ -1037,7 +1037,7 @@ mod tests {
             TABLE
                 .rows(locked)
                 .chain(HELD.rows(locked))
-                .map(Row::at)
+                .map(|row| row.at().addr())
                 .collect()
         });
         assert!(

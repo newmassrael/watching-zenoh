@@ -59,6 +59,7 @@
 "run_text.py" = "5273"
 "sce_pin_copies.py" = "5002"
 "sequential_rates.py" = "4983"
+"ship_image.py" = "5702"
 "sibling_import_path_gate.py" = "4978"
 "size_form_share.py" = "4994"
 "size_register_gate.py" = "5032"

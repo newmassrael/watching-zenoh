@@ -49,7 +49,9 @@ pub struct Message<'t, 'p> {
 
 impl Message<'_, '_> {
     /// The number that plays `role`, when the protocol gives its class one.
-    #[inline]
+    // Out of line: an endpoint's handlers read a message's numbers at some fifty places, and each
+    // inlined copy carried the cell's bounds check and mask.
+    #[inline(never)]
     pub fn role(&self, role: Role) -> Option<u64> {
         Some(self.values.get(role_cell(self.roles, role)?))
     }

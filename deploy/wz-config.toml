@@ -3352,7 +3352,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library where the session's transport is its groups (wz-own). Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it."
+help = "A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library (wz-own). A session with groups beside its links keeps one only while no link is up. Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it."
 
 [[capability]]
 id = "rx-key-plans"
