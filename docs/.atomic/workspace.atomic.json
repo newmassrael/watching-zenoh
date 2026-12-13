@@ -6125,6 +6125,24 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5585": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "docs(u2-doors-as-data): State O1 done.",
+        "refactor(capi-pico): Default a write's levels where its row reads them.",
+        "docs(u1-table-core): State T3 after the keyexpr change.",
+        "refactor(session-core): Change a key expression row in one call."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -192/-16/-208; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
