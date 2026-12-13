@@ -10,8 +10,8 @@ use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
 use crate::transfer_message::{self, Cut, NoPlace, Numbers};
 use crate::transfer_protocol::{
-    name_of, read, role_cell, value_called, write, AbortReason, Answered, Class, IdCount, Message,
-    NoMessage, OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
+    name_of, read, value_called, write, AbortReason, Answered, Class, IdCount, Message, NoMessage,
+    OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
 };
 
 /// A protocol with every class: control messages in protobuf on two channels, pieces on a third.
@@ -193,7 +193,7 @@ fn a_message_written_is_read_back() {
         let plan = full.plan();
         let roles = plan.class(class).expect("a class").roles;
         for (role, value) in given {
-            let wanted = role_cell(roles, role).map(|_| value);
+            let wanted = roles.cell(role).map(|_| value);
             assert_eq!(read_back.role(role), wanted, "{class:?} {role:?}");
         }
     }

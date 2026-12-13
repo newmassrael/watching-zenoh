@@ -622,8 +622,7 @@ impl Endpoint<'_, '_> {
     fn piece_bytes_for(&self, message: &Message<'_>) -> Result<u64, Refusal> {
         let takes = u64::try_from(self.piece_bytes.get()).unwrap_or(u64::MAX);
         let answer = self.plan.class(Class::Answer);
-        let answers = answer
-            .is_some_and(|row| transfer_message::role_cell(row.roles, Role::PieceBytes).is_some());
+        let answers = answer.is_some_and(|row| row.roles.cell(Role::PieceBytes).is_some());
         let bounded = self.piece_bytes.get() != usize::MAX;
         match message.role(Role::PieceBytes) {
             Some(0) => Err(Refusal::InvalidParameter),
@@ -644,7 +643,7 @@ impl Endpoint<'_, '_> {
             (_, Some(agreed)) => agreed,
         };
         let piece = self.plan.class(Class::Piece);
-        let index = piece.and_then(|row| transfer_message::role_cell(row.roles, Role::Index));
+        let index = piece.and_then(|row| row.roles.cell(Role::Index));
         // The last piece's index: the pieces a message of `total` bytes takes, less one.
         index.is_none_or(|cell| total.saturating_sub(1) / size <= cell.max_value())
     }

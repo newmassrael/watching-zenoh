@@ -9,7 +9,7 @@
 use core::num::NonZeroUsize;
 
 use crate::layout_table::written_max;
-use crate::transfer_plan::{role_cell, Class, ClassPlan, PieceSize, Role, TransferPlan};
+use crate::transfer_plan::{Class, ClassPlan, PieceSize, Role, TransferPlan};
 
 /// How an endpoint conducts its transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +221,7 @@ fn piece_bytes_asked(
     // A piece is no longer than its chunk's length can say, nor than an offer or an answer can.
     let cell = |class: Class, role: Role| {
         let row = plan.class(class).map(|row| row.roles);
-        let cell = row.and_then(|roles| role_cell(roles, role));
+        let cell = row.and_then(|roles| roles.cell(role));
         usize::try_from(cell.map_or(u64::MAX, |cell| cell.max_value())).unwrap_or(usize::MAX)
     };
     let most = room

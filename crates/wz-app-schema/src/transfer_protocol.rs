@@ -132,7 +132,7 @@ impl ClassRow {
     /// Where the number that plays `role` stands.
     #[inline]
     pub fn cell(&self, role: Role) -> Option<Cell> {
-        role_cell(&self.roles, role)
+        self.roles.cell(role)
     }
 
     /// Where its numbers stand.
@@ -603,7 +603,7 @@ fn read_class(
             when.push((cell, wanted));
         }
     }
-    let mut roles: Roles = [None; Role::ALL.len()];
+    let mut roles = Roles::NONE;
     if let Some(value) = optional(entries, "roles") {
         let at = path.key("roles");
         let given = at.object(value)?;
@@ -624,7 +624,7 @@ fn read_class(
                 ]);
             }
             let field = here.read_string(field)?;
-            roles[role as usize] = Some(claim(layout, field, &mut taken, &here)?);
+            roles.place(role, claim(layout, field, &mut taken, &here)?);
         }
     }
     Ok(ClassRow { class, when, roles })

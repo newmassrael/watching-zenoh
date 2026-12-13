@@ -135,10 +135,8 @@ pub(crate) fn read_by<'t, 'p>(
         .find(|(_, when, _)| when.iter().all(|(cell, v)| values.get(*cell) == *v))
         .ok_or(NoMessage::NoClass)?;
     let mut numbers = Numbers::NONE;
-    for (role, cell) in Role::ALL.into_iter().zip(roles) {
-        if let Some(cell) = cell {
-            numbers.set(role, values.get(*cell));
-        }
+    for (role, cell) in roles.placed() {
+        numbers.set(role, values.get(cell));
     }
     match numbers.get(Role::ChunkBytes) {
         Some(said) if said != chunk.len() as u64 => Err(NoMessage::LengthMismatch),
@@ -173,13 +171,14 @@ pub fn fits(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> bool {
 fn values_of(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> Option<Values> {
     let row = plan.class(class)?;
     let mut values = Values::default();
-    let held = row.when.iter().copied();
-    let roles = Role::ALL
-        .into_iter()
-        .zip(row.roles)
-        .filter_map(|(role, cell)| Some(((*cell)?, given.get(role)?)));
-    for (cell, value) in held.chain(roles) {
-        if !values.set(cell, value) {
+    for (cell, value) in row.when {
+        if !values.set(*cell, *value) {
+            return None;
+        }
+    }
+    for (role, cell) in row.roles.placed() {
+        // A place no number is given for holds 0.
+        if !values.set(cell, given.or_zero(role)) {
             return None;
         }
     }
