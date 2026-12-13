@@ -129,7 +129,7 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
         waits: bool,
     },
     /// Over the link's actions, which the caller holds lent.
-    #[cfg(any(wz_send_lock, wz_plans))]
+    #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
     Lent(&'a super::LinkHandle<C, SinkOf<L>>),
 }
 
@@ -156,7 +156,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         };
         let took = match self {
             Self::Held { tx, .. } => super::send_through(wire, *tx, &send),
-            #[cfg(any(wz_send_lock, wz_plans))]
+            #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
             Self::Lent(actions) => Some(SendTo::<C, SinkOf<L>>::send_to(&send, actions)),
         };
         *ended |= send.ended.get();

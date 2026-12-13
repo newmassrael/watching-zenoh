@@ -25,7 +25,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
-#[cfg(feature = "declaration-refusal-excludes")]
+#[cfg(all(feature = "push", feature = "declaration-refusal-excludes"))]
 use super::ROUTER_ZID;
 use super::{CatchAll, Command};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
@@ -2031,7 +2031,7 @@ fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
 /// put, not read before the gets. Turned red by a form whose refused leg takes its face out of
 /// the view (`GetSend::excludes`), which ends the link with the put unread, and by a leg that
 /// waits on the ended link.
-#[cfg(feature = "declaration-refusal-excludes")]
+#[cfg(all(feature = "push", feature = "declaration-refusal-excludes"))]
 #[test]
 fn a_get_leg_on_an_ended_stream_ends_alone_in_every_form() {
     for whatami in [WhatAmI::Client, WhatAmI::Peer] {

@@ -32,7 +32,9 @@ use wz_session_core::declare::liveliness_subscriber::TokenNews;
 use wz_session_core::query::pinned::PinnedQuery;
 #[cfg(feature = "queryable")]
 use wz_session_core::row_callback::ListenerKind;
-use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
+#[cfg(feature = "liveliness")]
+use wz_session_core::session_tables::PinnedFanOut;
+use wz_session_core::session_tables::{PinReach, PinnedSubscribers};
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -186,7 +188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn pin_and_call(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        mut walk: Walk<'_, '_>,
+        mut walk: Walk,
         past_close: bool,
     ) -> usize {
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
@@ -202,7 +204,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn pin_walk(
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
-        walk: &mut Walk<'_, '_>,
+        walk: &mut Walk,
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
     ) -> bool {
         // A query's queryables each take a hold on its Final as their call begins
@@ -214,6 +216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ => None,
         };
         let reach = match walk {
+            #[cfg(wz_hands_samples)]
             Walk::Sample(_, fan) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
             Walk::Token(_, Some(fan), _) => PinReach::Fan(fan),
@@ -273,7 +276,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // length of calls is made on the way (R4800).
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
         mut whole: bool,
-        mut walk: Walk<'_, '_>,
+        mut walk: Walk,
         past_close: bool,
     ) -> usize {
         // Only a lost link's token retractions are handed past the session's end, so a build
@@ -281,10 +284,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let past_close = cfg!(feature = "liveliness") && past_close;
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
+        #[cfg(wz_hands_samples)]
         let mut reached: usize = 0;
+        #[cfg(not(wz_hands_samples))]
+        let reached: usize = 0;
         // Judged once here, before the first call, so every subscriber the key reaches reads the
         // one verdict and no frame is judged again as a second frame.
-        #[cfg(feature = "sample-verdict")]
+        #[cfg(all(feature = "sample-verdict", wz_hands_samples))]
         let verdict = match (&walk, &self.sample_judge) {
             (Walk::Sample(sample, _), Some(judge)) => judge.0.judge(sample),
             _ => None,
@@ -294,6 +300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             loop {
                 // Pinned in the table's order, and taken in it.
                 while let Some(call) = calls.take() {
+                    #[cfg(wz_hands_news)]
                     let open = past_close || !self.closed.load(Ordering::Acquire);
                     // SAFETY: the call was begun on its row by the pin, which lies where it began
                     // until this call ended; nothing writes a row's record after it is declared.
@@ -302,6 +309,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // one end every kind's call shares.
                     let end = match entity.callback() {
                         Listener::Samples(row) => {
+                            #[cfg(not(wz_hands_samples))]
+                            let _ = row;
+                            #[cfg(wz_hands_samples)]
                             if let (true, &Walk::Sample(sample, _)) = (open, &walk) {
                                 #[cfg(feature = "sample-verdict")]
                                 let judged;
@@ -362,9 +372,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         // Only a verdict's walk pins a matching listener's row.
                         Listener::Matching(listener) => {
+                            #[cfg(wz_walks_records)]
                             if let Walk::Verdict(matching) = walk {
                                 MatchingCallback::tell(&listener.callback().sink, matching);
                             }
+                            // The verdict's walk is the build's one walk.
+                            #[cfg(not(wz_walks_records))]
+                            let Walk::Verdict(matching) = walk;
+                            #[cfg(not(wz_walks_records))]
+                            MatchingCallback::tell(&listener.callback().sink, matching);
                             // SAFETY: as a subscriber's.
                             unsafe { super::finish(call) }
                         }
@@ -402,6 +418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// undeclared since, and a row whose callbacks share a machine through that machine. A plain
     /// row is handed the sample whether or not it was undeclared since its call was begun.
     #[inline(always)]
+    #[cfg(wz_hands_samples)]
     pub(super) fn hand_subscriber(
         &self,
         entity: &wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>,
@@ -449,9 +466,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// One pinned walk of the one table of entities: what it hands each call it makes, and what it
 /// pins the rows after a full room by (`Session::pin_walk`). The record and the walk are
 /// the caller's, borrowed for as long as the hand-out runs.
-pub(super) enum Walk<'w, 'r> {
+pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
     /// A sample, for the subscribers `fan` reaches.
-    Sample(&'w SampleRef<'r>, &'w mut PinnedFanOut<'r>),
+    #[cfg(wz_hands_samples)]
+    Sample(
+        &'w SampleRef<'r>,
+        &'w mut wz_session_core::session_tables::PinnedFanOut<'r>,
+    ),
     /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
     /// its pinner named alone (a routed token's), with the leg it came through where it came through
     /// one (a face's place, or the session's own tokens'), which each row is told it through.

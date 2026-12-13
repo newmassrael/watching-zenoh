@@ -140,6 +140,7 @@ fn holds(heard: &Arc<Mutex<Vec<Vec<u8>>>>, payload: &[u8]) -> bool {
 /// the session itself heard both puts in the window in which neither member heard the other's.
 /// Red when a session joins only its first group, or delivers one group's datagrams to another.
 #[test]
+#[cfg(feature = "push")]
 fn a_session_in_two_groups_exchanges_with_each_and_carries_nothing_between_them() {
     let turns = Turns::new(SEED);
     let groups = Arc::new(Groups::default());

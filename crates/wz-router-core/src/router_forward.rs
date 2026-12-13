@@ -11585,12 +11585,29 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        #[cfg(feature = "router-multicast-faces")]
+        let group_subs = &self.fwd.group_subs;
         let tables: &mut Tables<F, L> = &mut self.tables;
         let hats = &tables.hats;
-        let forgets = Arc::make_mut(&mut tables.future_subs)
-            .forgets_for_withdrawn(withdrawn_ke, |rk, aggregate| {
+        let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn(
+            withdrawn_ke,
+            |rk, aggregate| {
+                // The router's multicast group holds its subscribers apart from every hat.
+                #[cfg(feature = "router-multicast-faces")]
+                if L::read(group_subs, |group_subs| {
+                    group_subs.iter().any(|declared| {
+                        if aggregate {
+                            keyexpr_intersects(declared, rk)
+                        } else {
+                            declared == rk
+                        }
+                    })
+                }) {
+                    return true;
+                }
                 any_sub_matches_in(hats, rk, aggregate)
-            });
+            },
+        );
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
@@ -17018,12 +17035,18 @@ impl<
         let new: HashSet<String> = subs.iter().cloned().collect();
         // Diff against the current set, snapshot every keyexpr it changes,
         // then COMMIT the new set (move — no clone).
-        let changed: Vec<Snapshot<SubPlane>> = {
+        let (added, removed): (Vec<String>, Vec<String>) = {
             let old = L::read_guard(&self.group_subs);
-            new.symmetric_difference(&old)
-                .map(|keyexpr| self.snapshot(keyexpr))
-                .collect()
+            (
+                new.difference(&old).cloned().collect(),
+                old.difference(&new).cloned().collect(),
+            )
         };
+        let changed: Vec<Snapshot<SubPlane>> = added
+            .iter()
+            .chain(&removed)
+            .map(|keyexpr| self.snapshot(keyexpr))
+            .collect();
         L::write(&self.group_subs, |group_subs| *group_subs = new);
         // S3 reachability witness: high-water of DISTINCT group subs advertised, so a
         // cross-impl test can gate a mesh-side publisher on this router provably
@@ -17032,6 +17055,14 @@ impl<
         self.group_subs_advertised_peak.raise_to(live);
         for snapshot in changed {
             self.repropagate(snapshot);
+        }
+        // The faces that asked to be told of subscribers like these are told, as of a
+        // subscriber a client declared, and told of each one gone unless another holds its key.
+        for keyexpr in &added {
+            self.push_future_subscription(keyexpr, MCAST_INGRESS_FACE);
+        }
+        for keyexpr in &removed {
+            self.undeclare_push_subs(keyexpr);
         }
     }
 }
@@ -36758,6 +36789,74 @@ mod tests {
             forwarded_declare(&sink_a.frame_bytes(1)).body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
         ));
+    }
+
+    /// A client that asked to be told of the subscribers on a key is told of one the router's
+    /// multicast group declares on it after the ask, and told it is gone once the group holds it
+    /// no more, as of a subscriber another client declared: a group's subscriber is a subscriber
+    /// the router holds, and the answer to an interest is everything a face is told of them.
+    #[cfg(feature = "router-multicast-faces")]
+    #[test]
+    fn a_group_subscriber_is_pushed_to_a_future_interest_and_retracted() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (asker, sink_a) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(7, "demo/key", true, true, true, false, true),
+        );
+        assert_eq!(sink_a.frame_count(), 1, "empty dump -> only a DeclareFinal");
+        sink_a.reset();
+        fwd.set_mcast_group_subs(&["demo/**".to_string()]);
+        assert_eq!(
+            sink_a.frame_count(),
+            1,
+            "the group's subscriber is pushed to the client that asked"
+        );
+        match &forwarded_declare(&sink_a.frame_bytes(0)).body {
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
+                assert_ne!(d.id, 0, "the push carries a non-zero decl id")
+            }
+            other => panic!("expected a DeclSubscriber push, got {other:?}"),
+        }
+        sink_a.reset();
+        fwd.set_mcast_group_subs(&[]);
+        assert_eq!(
+            sink_a.frame_count(),
+            1,
+            "the client is told the group's subscriber is gone"
+        );
+        assert!(matches!(
+            forwarded_declare(&sink_a.frame_bytes(0)).body,
+            DeclareOwnedVariant::CodecZenohUndeclSubscriber(_)
+        ));
+    }
+
+    /// A key the router's multicast group still subscribes to backs what a client was told of it:
+    /// another client's subscriber on it going tells the client nothing.
+    #[cfg(feature = "router-multicast-faces")]
+    #[test]
+    fn a_key_the_group_still_subscribes_stays_told_to_a_future_interest() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (asker, sink_a) = face(zid(0xCC), WIRE_CLIENT);
+        let (holder, _sink_h) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        fwd.register(FaceId(1), &holder);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(7, "demo/key", true, true, true, false, true),
+        );
+        forward_one(&fwd, FaceId(1), declare_sub("demo/**"));
+        fwd.set_mcast_group_subs(&["demo/**".to_string()]);
+        sink_a.reset();
+        forward_one(&fwd, FaceId(1), undeclare_sub("demo/**"));
+        assert_eq!(
+            sink_a.frame_count(),
+            0,
+            "the group still holds the key the client was told of"
+        );
     }
 
     /// The queryable twin: a complete queryable held by a client face is dumped

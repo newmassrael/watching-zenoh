@@ -19,11 +19,11 @@
 //! A build without `link-sets` keeps no slot: every face is unnamed, every row admits it, and the
 //! engine refuses a set by name.
 
+#[cfg(feature = "query")]
 use wz_capi_port::StatementNotHonoured;
 #[cfg(feature = "link-sets")]
 use wz_session_core::link_restriction::{peer_slot_of, LinkSlot, PeerSlotRow};
-use wz_session_core::link_restriction::{FaceLink, LinkRestriction, RowLinks};
-use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::link_restriction::{EntityLinks, FaceLink, LinkRestriction, RowLinks};
 #[cfg(feature = "query")]
 use wz_session_core::query_parts::QueryAsk;
 
@@ -117,6 +117,36 @@ pub(super) fn of_set(links: LinkRestriction) -> RowLinks {
     }
 }
 
+/// The row an entity's statement `links` makes on a session whose table of peers gives the slots
+/// `table` holds: its set, split once into the links the session numbers and the peers the table
+/// names, and read by its rule (`RowLinks::ruled`).
+#[cfg(feature = "entity-link-rules")]
+pub(super) fn of_entity(links: EntityLinks, table: u64) -> RowLinks {
+    RowLinks::ruled(links.set(), links.rule(), table)
+}
+
+/// The slots the rows of a table of peers give, one bit each.
+#[cfg(feature = "entity-link-rules")]
+pub(super) fn table_of(rows: &[PeerSlotRow]) -> u64 {
+    rows.iter()
+        .filter_map(|row| LinkSlot::new(row.slot))
+        .fold(0, |table, slot| table | (1u64 << slot.get()))
+}
+
+/// Whether this build refuses the rule `links` states: one that reads no rule refuses every
+/// rule by name, which another crate of the build may let the statement carry.
+pub(super) fn refuses_rule(links: EntityLinks) -> bool {
+    #[cfg(feature = "entity-link-rules")]
+    {
+        let _ = links;
+        false
+    }
+    #[cfg(not(feature = "entity-link-rules"))]
+    {
+        links.states_rule()
+    }
+}
+
 /// Whether `links` reaches the group in `row` of the session's list of groups: whether it names
 /// the group's slot, as a face's is tested.
 #[cfg(feature = "group")]
@@ -127,16 +157,6 @@ pub(super) fn reaches_group(links: RowLinks, row: usize) -> bool {
 /// Whether `links` states no set: every link and every group, one no slot names among them.
 pub(super) fn states_no_set(links: RowLinks) -> bool {
     links.admits(FaceLink::UNNAMED)
-}
-
-/// The links a put goes to: the set it states itself, else the set its publisher's write filter
-/// keeps (`WriteFilterRow::links`), every link for a publisher limited to none.
-pub(super) fn of_put(stated: RowLinks, publisher: RowLinks) -> RowLinks {
-    if states_no_set(stated) {
-        publisher
-    } else {
-        stated
-    }
 }
 
 /// Whether `links` may reach any group at all: every link, or a set that names a group's slot. A
@@ -186,7 +206,14 @@ pub(super) fn numbered_by_session(slot: LinkSlot, ports: usize, groups: usize) -
 /// handshake read; its second name taken away where no row names the node, or no node is named.
 #[cfg(feature = "link-sets")]
 pub(super) fn named_by_peer(link: FaceLink, rows: &[PeerSlotRow], peer: Option<&[u8]>) -> FaceLink {
-    link.with_peer(peer.and_then(|zid| peer_slot_of(rows, zid)))
+    let slot = peer.and_then(|zid| peer_slot_of(rows, zid));
+    // A node the handshake named that no row names is told apart from no node named at all,
+    // which a rule reads apart (`RowLinks::ruled`).
+    #[cfg(feature = "entity-link-rules")]
+    if slot.is_none() && peer.is_some_and(|zid| !zid.is_empty()) {
+        return link.with_unregistered_peer();
+    }
+    link.with_peer(slot)
 }
 
 /// The link of the face whose row is `row`, as its making said it ([`set_face_link`]).
@@ -203,80 +230,6 @@ pub(super) fn set_face_link(row: &mut FaceRow, link: FaceLink) {
     let _ = (row, link);
 }
 
-/// The set of links `opts` limits a publish to; every link in a build that reads none.
-pub(super) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestriction {
-    #[cfg(feature = "link-sets")]
-    {
-        opts.links
-    }
-    #[cfg(not(feature = "link-sets"))]
-    {
-        let _ = opts;
-        LinkRestriction::Any
-    }
-}
-
-/// What this engine refuses of a publish's statements, by name: a set of links where
-/// `refuses_links` says the session does not honour one (a build without `link-sets`, or a
-/// session whose `entity-link-restriction` is off), a retry where `refuses_retry` says the
-/// session does not carry one out (a build or an arm that cannot, or a session whose
-/// `publisher-admission-retry` is off), the all-or-none form where `refuses_atomic` says the
-/// session does not carry it out (a build or an arm that cannot, a session whose
-/// `multi-route-atomic-tx` is off or that joins a group), each asked only of a publish that
-/// states it, a target node in a build without `publish-target`, and a set of nodes in a build
-/// without `publish-targets`, whose options can hold one where another crate of the graph builds
-/// the session core's `publish-targets`. The first statement refused, in
-/// the order [`StatementNotHonoured::of_publish`] names them. A build that reads none of the
-/// statements refuses every statement by that order.
-pub(super) fn refused_of_publish(
-    opts: &PublishOptions<'_>,
-    refuses_links: impl FnOnce() -> bool,
-    refuses_retry: impl FnOnce() -> bool,
-    refuses_atomic: impl FnOnce() -> bool,
-) -> Result<(), StatementNotHonoured> {
-    #[cfg(any(
-        feature = "link-sets",
-        feature = "admission-retry",
-        feature = "publish-target",
-        feature = "atomic-tx"
-    ))]
-    {
-        #[cfg(feature = "link-sets")]
-        let links_refused = opts.links.is_restricted() && refuses_links();
-        #[cfg(not(feature = "link-sets"))]
-        let links_refused = {
-            let _ = refuses_links;
-            opts.links.is_restricted()
-        };
-        if links_refused {
-            return Err(StatementNotHonoured::Links);
-        }
-        if opts.admission_retry.is_some() && refuses_retry() {
-            return Err(StatementNotHonoured::AdmissionRetry);
-        }
-        if opts.atomic_tx && refuses_atomic() {
-            return Err(StatementNotHonoured::AtomicTx);
-        }
-        #[cfg(not(feature = "publish-target"))]
-        if opts.target_peer().is_some() {
-            return Err(StatementNotHonoured::TargetPeer);
-        }
-        #[cfg(not(feature = "publish-targets"))]
-        StatementNotHonoured::of_nodes(opts)?;
-        Ok(())
-    }
-    #[cfg(not(any(
-        feature = "link-sets",
-        feature = "admission-retry",
-        feature = "publish-target",
-        feature = "atomic-tx"
-    )))]
-    {
-        let _ = (refuses_links, refuses_retry, refuses_atomic);
-        StatementNotHonoured::of_publish(opts)
-    }
-}
-
 /// What this engine refuses of a query's statements, by name, in the order
 /// [`StatementNotHonoured::of_query`] names them: a set of links where `refuses_links` says the
 /// session does not honour one (a build without `link-sets` always), asked only of a query that
@@ -290,14 +243,15 @@ pub(super) fn refused_of_query(
     query: &QueryAsk<'_>,
     refuses_links: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
+    let stated = query.link_statement();
     #[cfg(feature = "link-sets")]
-    let links_refused = query.links.is_restricted() && refuses_links();
+    let links_refused = stated.is_restricted() && refuses_links();
     #[cfg(not(feature = "link-sets"))]
     let links_refused = {
         let _ = refuses_links;
-        query.links.is_restricted()
+        stated.is_restricted()
     };
-    if links_refused {
+    if links_refused || refuses_rule(stated) {
         return Err(StatementNotHonoured::Links);
     }
     if cfg!(not(feature = "get-to-peer")) && query.target_peer.is_some() {
@@ -376,9 +330,68 @@ mod tests {
         let port = FaceLink::of(slot(1));
         let named = named_by_peer(port, &rows, Some(&[0xc1, 0xc1, 0xc1, 0xc1, 0][..]));
         assert_eq!((named.slot(), named.peer_slot()), (slot(1), slot(9)));
-        assert_eq!(named_by_peer(named, &rows, Some(&[0xc2][..])), port);
         assert_eq!(named_by_peer(named, &rows, None), port);
-        assert_eq!(named_by_peer(port, &[], Some(&[0xc1; 4][..])), port);
+        #[cfg(not(feature = "entity-link-rules"))]
+        {
+            assert_eq!(named_by_peer(named, &rows, Some(&[0xc2][..])), port);
+            assert_eq!(named_by_peer(port, &[], Some(&[0xc1; 4][..])), port);
+        }
+        #[cfg(feature = "entity-link-rules")]
+        {
+            let unregistered = named_by_peer(named, &rows, Some(&[0xc2][..]));
+            assert!(unregistered.names_unregistered_peer());
+            assert_eq!(
+                (unregistered.slot(), unregistered.peer_slot()),
+                (slot(1), None)
+            );
+            assert!(named_by_peer(port, &[], Some(&[0xc1; 4][..])).names_unregistered_peer());
+            assert_eq!(
+                named_by_peer(named, &rows, Some(&[][..])),
+                port,
+                "an empty zid names no node"
+            );
+        }
+    }
+
+    /// The row an entity's statement makes splits its set against the session's table of peers
+    /// once: a set of a port and a registered peer under the two conditions admits that peer on
+    /// that port and no other registered one, and the table's slots are read off its rows. Turned
+    /// red by `table_of` that reads no row, or `of_entity` that drops the rule.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn an_entitys_row_reads_its_set_by_its_rule_against_the_table() {
+        use wz_session_core::link_restriction::LinkRule;
+        let row = |byte: u8, at: u8| {
+            let mut row = PeerSlotRow {
+                zid_len: 1,
+                slot: at,
+                ..PeerSlotRow::default()
+            };
+            row.zid[0] = byte;
+            row
+        };
+        let rows = [row(0xc1, 9), row(0xc2, 10)];
+        assert_eq!(table_of(&rows), (1 << 9) | (1 << 10));
+        assert_eq!(table_of(&[]), 0);
+        let rule = LinkRule::of_bits(LinkRule::PATH_AND_PEERS, false).expect("a rule");
+        let set = LinkRestriction::only([1, 9]).expect("two slots");
+        let made = of_entity(EntityLinks::ruled(set, rule), table_of(&rows));
+        let port = FaceLink::of(slot(1));
+        assert!(made.admits(port.with_peer(slot(9))));
+        assert!(
+            !made.admits(port.with_peer(slot(10))),
+            "another registered peer"
+        );
+        assert!(made.admits(port.with_unregistered_peer()));
+        assert!(
+            !made.admits(FaceLink::of(slot(2)).with_peer(slot(9))),
+            "another port"
+        );
+        assert!(
+            of_set(set).admits(FaceLink::of(slot(2)).with_peer(slot(9))),
+            "CONTROL: read with no rule, the peer's name alone admits it"
+        );
+        assert!(!refuses_rule(EntityLinks::ruled(set, rule)));
     }
 
     /// A set reaches the faces of its slots and no other; no set reaches every face. Turned red by
@@ -420,21 +433,6 @@ mod tests {
         for row in [0, 1, 31, 32, usize::MAX] {
             assert!(reaches_group(any, row), "row {row}");
         }
-    }
-
-    /// A put that states a set goes by it, and one that states none by its publisher's set; no set
-    /// on either side is every link. Turned red by a publisher's set that overrides the put's own,
-    /// or one dropped for a put that states none.
-    #[test]
-    fn a_put_goes_by_its_own_set_else_by_its_publishers() {
-        let dial = of_set(LinkRestriction::only([0]).expect("one slot"));
-        let port = of_set(LinkRestriction::only([1]).expect("one slot"));
-        let any = of_set(LinkRestriction::Any);
-        assert_eq!(of_put(any, port), port, "the publisher's set");
-        assert_eq!(of_put(dial, port), dial, "the put's own set");
-        assert_eq!(of_put(dial, any), dial);
-        assert!(states_no_set(of_put(any, any)));
-        assert!(!states_no_set(dial));
     }
 
     /// A get walks the groups only where its set may reach one: every link, or a set that names a
@@ -572,131 +570,5 @@ mod query_target_refusals {
         };
         assert_eq!(refused_of_query(&stated, || true), Ok(()));
         assert_eq!(refused_of_query(&stated, || false), Ok(()));
-    }
-}
-
-/// What a publish's statements are refused by, in every build: the test build states each one
-/// (`wz-session-core`'s `publish-statements`), and a build that reads none refuses each.
-#[cfg(test)]
-mod publish_refusals {
-    use super::*;
-
-    /// A publish's set is refused only where the session does not honour one, and only when it
-    /// states one; the all-or-none form is refused where the session carries none out. The
-    /// CONTROL is the publish that states nothing, never refused.
-    #[test]
-    fn a_publishs_set_is_refused_only_where_the_session_honours_none() {
-        let one = LinkRestriction::only([1]).expect("one slot");
-        let plain = PublishOptions::put();
-        assert_eq!(
-            refused_of_publish(&plain, || true, || true, || true),
-            Ok(()),
-            "CONTROL"
-        );
-        let limited = PublishOptions::put().with_links(one);
-        #[cfg(feature = "link-sets")]
-        assert_eq!(of_publish(&limited), one);
-        assert_eq!(
-            refused_of_publish(&limited, || true, || false, || false),
-            Err(StatementNotHonoured::Links)
-        );
-        assert_eq!(
-            refused_of_publish(
-                &PublishOptions::put().with_atomic_tx(),
-                || false,
-                || false,
-                || true
-            ),
-            Err(StatementNotHonoured::AtomicTx)
-        );
-    }
-
-    /// The all-or-none form passes where the session carries it out, in a build that reads it;
-    /// a build that reads none of the statements refuses it whatever the session says. Turned red
-    /// by the form refused where the session carries it out.
-    #[cfg(feature = "atomic-tx")]
-    #[test]
-    fn the_all_or_none_form_passes_where_the_session_carries_it_out() {
-        let atomic = PublishOptions::put().with_atomic_tx();
-        assert_eq!(
-            refused_of_publish(&atomic, || true, || true, || false),
-            Ok(())
-        );
-    }
-
-    /// The set a session honours passes, as the retry a session carries out does, in a build that
-    /// reads either statement; a build that reads neither refuses both whatever the session
-    /// says. Turned red by a set or a retry refused where the session honours it.
-    #[cfg(any(feature = "link-sets", feature = "admission-retry"))]
-    #[test]
-    fn a_statement_the_session_honours_passes() {
-        // A build without `link-sets` refuses a set whatever the session says.
-        #[cfg(feature = "link-sets")]
-        {
-            let one = LinkRestriction::only([1]).expect("one slot");
-            let limited = PublishOptions::put().with_links(one);
-            assert_eq!(
-                refused_of_publish(&limited, || false, || true, || true),
-                Ok(())
-            );
-        }
-        let retried = PublishOptions::put().with_admission_retry(RETRY);
-        assert_eq!(
-            refused_of_publish(&retried, || true, || false, || true),
-            Ok(())
-        );
-    }
-
-    /// A retry is refused where the session does not carry one out, and a set of links the
-    /// session refuses is named before it, in the order the statements are named. Turned red by a
-    /// retry passed where the session refuses it, or by the order turned round.
-    #[test]
-    fn a_retry_is_refused_where_the_session_carries_none_out() {
-        let retried = PublishOptions::put().with_admission_retry(RETRY);
-        assert_eq!(
-            refused_of_publish(&retried, || false, || true, || true),
-            Err(StatementNotHonoured::AdmissionRetry)
-        );
-        let both = PublishOptions::put()
-            .with_links(LinkRestriction::only([1]).expect("one slot"))
-            .with_admission_retry(RETRY);
-        assert_eq!(
-            refused_of_publish(&both, || true, || true, || true),
-            Err(StatementNotHonoured::Links)
-        );
-    }
-
-    /// A bounded retry, as a publish states one.
-    const RETRY: wz_session_core::admission_retry::AdmissionRetry =
-        wz_session_core::admission_retry::AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
-        };
-}
-
-/// A publish addressed to one node, in every build that holds a publish's statements.
-#[cfg(all(test, any(feature = "link-sets", feature = "publish-target")))]
-mod target_tests {
-    use super::*;
-
-    /// A target is sent where the build carries one (`publish-target`) and refused by name where
-    /// it does not; a publish that states nothing is refused nowhere. Turned red by a target a
-    /// build without `publish-target` lets through to be sent to every face, or one a build with
-    /// it refuses.
-    #[test]
-    fn a_target_is_refused_only_where_the_build_does_not_send_one() {
-        let node = wz_session_core::session_zid::SessionZid::new(&[0xc7]).expect("a zid");
-        let addressed = PublishOptions::put().with_target_peer(node);
-        let answer = refused_of_publish(&addressed, || false, || false, || false);
-        if cfg!(feature = "publish-target") {
-            assert_eq!(answer, Ok(()));
-        } else {
-            assert_eq!(answer, Err(StatementNotHonoured::TargetPeer));
-        }
-        assert_eq!(
-            refused_of_publish(&PublishOptions::put(), || true, || true, || true),
-            Ok(()),
-            "CONTROL"
-        );
     }
 }

@@ -45,10 +45,10 @@ const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the run looks at the nodes its session reaches.
 const WATCH_PERIOD: Duration = Duration::from_millis(100);
 
-/// The run-modes other than the single-session one and the storage host
-/// (`crate::coop_storage_host`). Each runs on the tokio engine and would take `--coop-engine` and
-/// ignore it.
-const OTHER_RUN_MODES: [&str; 4] = ["--peer", "--client-node", "--router", "--router-hat"];
+/// The run-modes other than the single-session one, the mesh (`crate::coop_mesh`) and the storage
+/// host (`crate::coop_storage_host`). Each runs on the tokio engine and would take `--coop-engine`
+/// and ignore it.
+const OTHER_RUN_MODES: [&str; 2] = ["--router", "--router-hat"];
 
 /// Whether the arguments ask the single-session run on the cooperative engine; a run-mode that
 /// does not carry it, named beside the flag, is refused by name.
@@ -61,8 +61,9 @@ pub(crate) fn coop_engine_flag(args: &[String]) -> Result<bool, String> {
         .find(|mode| args.iter().any(|a| a == *mode))
     {
         Some(mode) => Err(format!(
-            "--coop-engine runs the single-session run (--listen / --connect) and the storage \
-             host (--storage-host); {mode} runs on the tokio engine and does not take it"
+            "--coop-engine runs the single-session run (--listen / --connect), the mesh (--peer, \
+             --client-node) and the storage host (--storage-host); {mode} runs on the tokio \
+             engine and does not take it"
         )),
         None => Ok(true),
     }
@@ -302,7 +303,7 @@ pub(crate) struct ConnectPhase {
 }
 
 impl ConnectPhase {
-    fn members(&self) -> Vec<(&'static str, String)> {
+    pub(crate) fn members(&self) -> Vec<(&'static str, String)> {
         let mut members = Vec::new();
         if let Some(retry) = self.retry {
             members.push((
@@ -1795,12 +1796,13 @@ mod tests {
         words.iter().map(|w| (*w).to_owned()).collect()
     }
 
-    /// The flag asks the cooperative run of a single-session command line, its absence the tokio
-    /// one, and beside another run-mode it is refused by that mode's name. Turned red by a mode
-    /// left out of [`OTHER_RUN_MODES`], which would run that mode on the tokio engine while the
-    /// operator asked the cooperative one.
+    /// The flag asks the cooperative engine of a single-session command line and of a mesh one
+    /// (`--peer`, `--client-node`), its absence the tokio one, and beside a router run-mode it is
+    /// refused by that mode's name. Turned red by a router mode left out of [`OTHER_RUN_MODES`],
+    /// which would run it on the tokio engine while the operator asked the cooperative one, or by
+    /// a mesh mode left in it, which refuses a run the cooperative engine carries.
     #[test]
-    fn the_flag_asks_the_cooperative_single_session_run_alone() {
+    fn the_flag_asks_the_cooperative_engine_of_the_single_run_and_the_mesh() {
         assert_eq!(
             coop_engine_flag(&words(&["--connect", "tcp/127.0.0.1:7447"])),
             Ok(false)
@@ -1823,6 +1825,13 @@ mod tests {
             Ok(true),
             "the storage host runs on the cooperative engine"
         );
+        for mesh in ["--peer", "--client-node"] {
+            assert_eq!(
+                coop_engine_flag(&words(&["--coop-engine", mesh, "127.0.0.1:7447"])),
+                Ok(true),
+                "{mesh} runs on the cooperative engine"
+            );
+        }
         assert_eq!(
             coop_engine_flag(&words(&["--peer", "127.0.0.1:7447"])),
             Ok(false),

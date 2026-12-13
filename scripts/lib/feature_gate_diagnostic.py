@@ -281,6 +281,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `event-ring` gates the process rows' `event_ring_slots` fields (`process_limits`)
             # and the bodies that read and carve them; the event log itself is `wz-node-time`'s.
             "event-ring",
+            # `rx-key-plans` chooses whether the storage policies keep a delivery plan in a peer's
+            # alias rows: a crate-private alias (`bounded::KeyPlans`) and the bodies that read and
+            # forget a plan, none an item with a path of its own.
+            "rx-key-plans",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.
@@ -953,6 +957,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # and what it still gates is the choice of the storage policy, under compound
                 # attributes alone (`all(alloc, not(..))` and `any(not(alloc), ..)`).
                 "bounded-heapless",
+                # `test-doors` opens the doors only the tests of the crates over this one go
+                # through: its one public item, `SessionTables::plan_moves_at`, is behind
+                # `any(test, test-doors)`.
+                "test-doors",
                 # R3291 -- `bounded-heapless` LEFT this list by the R2686 route.
                 # It was here because every public item it gated sat behind
                 # `any(test, doc, not(feature = ..))` (the closure-taking

@@ -186,6 +186,10 @@ pub struct QueryOptionsOf<'a> {
     /// default, and upstream's behaviour) asks every link; a restricted set asks only the
     /// links of its slots. The loopback leg is not a link and is not restricted by it.
     pub links: LinkRestriction,
+    /// How a face is read against [`Self::links`] (`entity-link-rules`): a querier's rule, which
+    /// every get of it states. No rule by default, either name of a face admitting it.
+    #[cfg(feature = "entity-link-rules")]
+    pub link_rule: crate::link_restriction::LinkRule,
     /// The one node the query is addressed to (policy `targeted-query`), by the identity its
     /// link's handshake gave it. `None` (the default, and upstream's behaviour) asks every link;
     /// a node goes out on that node's link only, with no session-local leg, and a node with no
@@ -343,6 +347,8 @@ impl<'a> QueryOptionsOf<'a> {
         let Self {
             allowed_destination,
             links,
+            #[cfg(feature = "entity-link-rules")]
+            link_rule,
             target_peer,
             node_fallback,
             #[cfg(feature = "link-report")]
@@ -370,6 +376,8 @@ impl<'a> QueryOptionsOf<'a> {
         QueryOptionsOf {
             allowed_destination,
             links,
+            #[cfg(feature = "entity-link-rules")]
+            link_rule,
             target_peer,
             node_fallback,
             #[cfg(feature = "link-report")]
@@ -487,6 +495,13 @@ impl<'a> QueryOptionsOf<'a> {
     /// Limit the query to the links of `links`.
     pub fn with_links(mut self, links: LinkRestriction) -> Self {
         self.links = links;
+        self
+    }
+
+    /// Read [`Self::links`] by `rule` (`entity-link-rules`).
+    #[cfg(feature = "entity-link-rules")]
+    pub fn with_link_rule(mut self, rule: crate::link_restriction::LinkRule) -> Self {
+        self.link_rule = rule;
         self
     }
 
@@ -1236,6 +1251,8 @@ impl<'a> QueryOptionsOf<'a> {
             parts: self.query_parts(),
             allowed_destination: self.allowed_destination,
             links: self.links,
+            #[cfg(feature = "entity-link-rules")]
+            link_rule: self.link_rule,
             target_peer: self.target_peer,
             node_fallback: self.node_fallback,
             #[cfg(feature = "link-report")]
@@ -1307,6 +1324,8 @@ impl QueryAsk<'_> {
         QueryOptionsOf {
             allowed_destination: self.allowed_destination,
             links: self.links,
+            #[cfg(feature = "entity-link-rules")]
+            link_rule: self.link_rule,
             target_peer: self.target_peer,
             node_fallback: self.node_fallback,
             #[cfg(feature = "link-report")]

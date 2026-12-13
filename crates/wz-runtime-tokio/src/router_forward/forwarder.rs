@@ -299,6 +299,8 @@ entry_points! {
     fn set_session_auth(&self, auth: crate::accept_loop::SessionAuth);
     #[cfg(feature = "router-multicast-faces")]
     fn attach_mcast_group(&self, tx: crate::multicast_pipeline::MulticastTxProducer, reads_shm: bool);
+    #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
+    fn set_mcast_group_link(&self, subject: wz_session_core::link::LinkSubject);
     #[cfg(feature = "pubsub-ts-stack")]
     fn set_interception_source(&self, source: super::InterceptionSource) -> bool;
     #[cfg(feature = "transport-fragmentation")]

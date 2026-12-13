@@ -57,7 +57,7 @@ use crate::entity_handle::EntityHandle;
 pub use crate::entity_kind::{
     zext_entity_kind_t, ZEXT_ENTITY_LIVELINESS_TOKEN, ZEXT_ENTITY_QUERYABLE, ZEXT_ENTITY_SUBSCRIBER,
 };
-use crate::ffi::{catch, guarded, CClosure, InCallback};
+use crate::ffi::{guarded, CClosure, InCallback};
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
@@ -331,24 +331,10 @@ pub(crate) unsafe fn marshal_event(
     entity: zext_entity_kind_t,
     event: &DeclWatchEvent<'_>,
 ) {
-    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-    let call = unsafe {
-        core::mem::transmute::<
-            CCall,
-            unsafe extern "C" fn(*const crate::closures::zext_declaration_event_t, *mut c_void),
-        >(call)
-    };
     let record = record_of(entity, event);
-    InCallback::run(&mut || {
-        // SAFETY: the caller's: the event the closure family names opaquely is this record, which
-        // outlives the call.
-        let _ = catch(|| unsafe {
-            call(
-                core::ptr::from_ref(&record).cast::<crate::closures::zext_declaration_event_t>(),
-                context,
-            )
-        });
-    });
+    // SAFETY: the caller's: the event the closure family names opaquely is this record, which
+    // outlives the call.
+    unsafe { InCallback::call(call, core::ptr::from_ref(&record).cast::<c_void>(), context) };
 }
 
 /// The engine's callback of the program's closure `closure` for a listener of `plane`: the row

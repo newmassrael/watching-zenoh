@@ -75,6 +75,7 @@ fn end_by_a_step(sim: &Sim, router: StandIn, engine: &SimEngine) {
 /// and answers a send to no peer with success. The CONTROL is a client, whose session the same
 /// close ends. Turned red by a peer's dial role that ends the session at the loss of its link.
 #[test]
+#[cfg(feature = "push")]
 fn a_peer_goes_on_when_the_node_it_dialled_closes_the_link() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -425,7 +426,7 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
                 interest: InterestRule::Aggregated,
                 destination: Locality::Remote,
                 schema: None,
-                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                links: wz_session_core::link_restriction::EntityLinks::ANY,
                 node: None,
             })
             .expect("declared");

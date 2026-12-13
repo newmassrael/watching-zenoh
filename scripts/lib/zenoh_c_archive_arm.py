@@ -327,6 +327,10 @@ CAPABILITY_FEATURES = frozenset({
     # The key ids every node shares, read from the config's `zext/key-ids` member: no door and no
     # type, so no footprint moves; off in the default and in every arm.
     "shared-key-ids",
+    # The key ids the build is made with (`static-key-ids`), a table of the session core: no door
+    # and no type, so no footprint moves; off in the default and in every arm, as zenoh-c makes no
+    # table of keys at build time.
+    "static-key-ids",
     # A time base the program supplies (`wz_capi_c_time_base_*`): wz-own doors and the structs they
     # take, no zenoh-c type; a config holds it beside its document, which no footprint carries.
     # Off in the default and in every arm.

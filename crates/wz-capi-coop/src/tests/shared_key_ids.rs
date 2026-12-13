@@ -11,7 +11,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{FilterPlane, FilteredPut, ReplyCallback, SessionApi, SubscriberSink, WireKey};
+#[cfg(feature = "push")]
+use wz_capi_port::FilteredPut;
+use wz_capi_port::{FilterPlane, ReplyCallback, SessionApi, SubscriberSink, WireKey};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
@@ -161,6 +163,7 @@ fn remote() -> PublishOptions<'static> {
 }
 
 #[test]
+#[cfg(feature = "push")]
 fn a_put_by_a_shared_id_reaches_a_session_that_holds_the_dictionary() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -191,6 +194,7 @@ fn a_put_by_a_shared_id_reaches_a_session_that_holds_the_dictionary() {
 }
 
 #[test]
+#[cfg(feature = "push")]
 fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -483,6 +487,7 @@ fn heard_from_a_shared_listener(
 }
 
 #[test]
+#[cfg(feature = "push")]
 fn a_link_stated_literal_names_its_keys_whole_under_a_shared_session() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -494,6 +499,7 @@ fn a_link_stated_literal_names_its_keys_whole_under_a_shared_session() {
 }
 
 #[test]
+#[cfg(feature = "push")]
 fn a_link_left_to_the_shared_session_names_its_keys_by_the_dictionary() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -508,6 +514,7 @@ fn a_link_left_to_the_shared_session_names_its_keys_by_the_dictionary() {
 /// A link stated `declared` sends what a build without the dictionary sends, so a key the ABI names
 /// by the dictionary's id goes as the literal there, which a client without the dictionary reads.
 #[test]
+#[cfg(feature = "push")]
 fn a_link_stated_declared_names_a_key_the_abi_named_by_a_shared_id_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -526,6 +533,7 @@ fn a_link_stated_declared_names_a_key_the_abi_named_by_a_shared_id_whole() {
 /// link left to the shared session sends the same key by the dictionary's id, which a client
 /// without the dictionary drops.
 #[test]
+#[cfg(feature = "push")]
 fn a_link_left_to_the_shared_session_names_a_key_the_abi_named_by_a_shared_id_by_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -541,6 +549,7 @@ fn a_link_left_to_the_shared_session_names_a_key_the_abi_named_by_a_shared_id_by
 /// the dictionary's id, which the client at the other end, holding no dictionary, cannot read. The
 /// CONTROL is the put on a key no entry covers, which every form sends whole.
 #[test]
+#[cfg(feature = "push")]
 fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -603,6 +612,7 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
 }
 
 #[test]
+#[cfg(feature = "push")]
 fn a_dialled_link_stated_declared_keeps_the_abis_form_under_a_shared_session() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1149,6 +1159,7 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
 /// the bare put the general way (`NotPlain`), by a plan never taken over a link that names the
 /// key by the declaration, or by a head or a plan taken over one that names it whole.
 #[test]
+#[cfg(feature = "push")]
 fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declaration() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1280,6 +1291,7 @@ fn fixed_dialler(
 /// declarations paced, and a put it names by the dictionary's id reaches the listener with no
 /// declaration first. Turned red by a profile whose zid, key wire or pace is not its class's.
 #[test]
+#[cfg(feature = "push")]
 fn two_nodes_under_fixed_keys_exchange_a_put_by_id_from_an_address_zid() {
     let policy = fixed_keys_policy();
     each_seed(|seed| {
@@ -1371,6 +1383,7 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
 /// the same listener under `query-unanswerable-final = none`, upstream's, whose asker is told
 /// nothing. Turned red by a profile that leaves the asker to its timeout.
 #[test]
+#[cfg(feature = "push")]
 fn under_fixed_keys_a_query_on_an_id_outside_the_dictionary_ends_at_once() {
     use wz_session_core::policy::QueryUnanswerableFinal;
     let policy = fixed_keys_policy();
