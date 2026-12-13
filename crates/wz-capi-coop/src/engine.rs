@@ -3328,7 +3328,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "group")]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
     /// The waits a read made in a group's receive within one step of the group's session, each
-    /// counted before it with the session's lock let go of (`direct::AwaitedWalk`).
+    /// counted before it with the session's lock let go of (`direct::GroupHand`).
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
     /// The droppable publishes that tried a face's or a group's row's send place and found it

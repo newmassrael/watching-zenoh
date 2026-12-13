@@ -52,7 +52,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 /// end of each keep-alive tick it was quiet in, a third of its lease, and a zenoh group sends its
 /// JOINs alone. CONTROL: each sent its first JOIN and no other while the test waited. Turned red
 /// by a group step that ends no keep-alive tick (`GroupStep::alive_tick`), a step's own sends
-/// that leave the tick's end out (`SendsHost::write_own`), or a wait that is not woken
+/// that leave the tick's end out (`RowSends::write_own`), or a wait that is not woken
 /// at the tick's end (`GroupStep::sends_due_ms`).
 #[test]
 fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not() {
@@ -1464,7 +1464,7 @@ fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
 /// read waits for that place before it takes the session, so a beacon that falls due while
 /// another thread holds the place leaves only once that thread lets go of it. Turned red by a
 /// step whose own sends reach the group's stage with the row's place not held
-/// (`Session::step_group`, `group::SendsHost`).
+/// (`Session::step_group`, `group::RowSends`).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
@@ -1500,7 +1500,7 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 /// made while the run waits, is written onto the group and returns, in every form of the
 /// engine's locks, the one-lock form's included, where the put takes the lock the run's hand
 /// holds. No read task runs, so the run is the one this thread makes. Turned red by a wait that
-/// keeps the lock (`AwaitedWalk::await_input`), where the put returns only once the run ends.
+/// keeps the lock (`GroupHand::waiting`), where the put returns only once the run ends.
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_put_of_another_thread_reaches_the_group_while_a_run_of_its_reads_waits() {
@@ -4701,9 +4701,9 @@ mod cut {
     /// any frame, a frame the full socket refused before the JOIN that fell due behind it, whose
     /// numbers that JOIN advertises, and at the close what an open batch window holds, then the
     /// Close, last. No read task runs, so each step is one this thread makes. CONTROL: the refused
-    /// frame and the window's are on no wire before the step that owes them. Turned red by a step
-    /// that beacons before it offers what the socket refused (`group_step::GroupStep::begin`), or
-    /// by a stop whose Close leaves before the window is flushed (`group_step::GroupStep::stop`).
+    /// frame and the window's are on no wire before the step that owes them. Turned red by a send
+    /// place that offers a Close ahead of what its batch holds (`send_place::PlaceState::send_unframed`).
+    /// The refused frame's place ahead of the JOIN is kept by the step's offer and by the place.
     #[test]
     fn a_groups_own_sends_keep_their_order_at_the_open_behind_a_full_socket_and_at_the_close() {
         use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
@@ -6241,7 +6241,7 @@ mod in_place {
     }
 
     /// A read that does not wait in the group's receive steps the group by the run of no wait
-    /// (`group::read_awaited` with no time to wait), whose outcome is the step of a burst: the one
+    /// (`StepReads::run` with no time to wait), whose outcome is the step of a burst: the one
     /// read takes every datagram the group holds, up to the pump's bound, each a unit of the walk,
     /// and waits in the group's receive for none. CONTROL: every frame's sample, by the one read.
     /// Turned red by a run of no wait that waits (`Takes::group_run_waits` moved), that reads
@@ -6376,7 +6376,7 @@ mod in_place {
     /// once for the step's end: the walk of a datagram takes it, the datagram's Push lets it go
     /// for its callback, and the next wait holds nothing. CONTROL: every frame's sample, each by a
     /// unit of the run's walks. Turned red by a step that takes the lock again after a record or a
-    /// wait for nothing that reads under it (`DirectSink::record`, `AwaitedWalk::await_input`),
+    /// wait for nothing that reads under it (`DirectSink::record`, `GroupHand::waiting`),
     /// two takes a datagram.
     #[test]
     fn a_run_of_waits_takes_the_sessions_lock_once_a_datagram() {
