@@ -1314,6 +1314,7 @@ mod tests {
             peer: MulticastPeerId::from_wire(&[0xaa]),
             whatami: WhatAmI::Peer,
             locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
+            after_gap: false,
         });
         let mut expected = MulticastMetrics::new(SOURCE, GROUP);
         expected.sent(30, 1);

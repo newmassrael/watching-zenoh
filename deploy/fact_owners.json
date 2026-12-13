@@ -684,14 +684,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::engine::group",
-      "fact": "link-records",
-      "to": "docs/c-abi-architecture.md section 5 step 6b",
-      "sites": [
-        "GapLost.ids"
-      ]
-    },
-    {
       "module": "wz-capi-coop::engine::owed",
       "fact": "queries",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
