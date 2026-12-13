@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+x
+'''
+changes = '''
+- refactor(wz-capi-coop): Judge the open's ports by the read's one rule.
+- test(wz-capi-coop): Open a looked-up walk past a port it passes over.
+'''
+verification = '''
+- size verdict nostd/pdef/api 0/0/-48; x
+'''
+carry = '''
+- none
+'''
