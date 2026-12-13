@@ -954,18 +954,22 @@ mod tests {
         meet_and_carry_over("quic", &material);
     }
 
-    /// A put and a get pass a router between two clients, each over a link of `quic/`, as they do
-    /// over `tcp/`.
+    /// A put and every get pass a router between two clients whose links share its port's one
+    /// socket, over `udp/` and over `quic/`, as they do over `tcp/`.
     #[cfg(feature = "transport_quic")]
     #[test]
-    fn a_put_and_a_get_pass_a_router_over_quic_links() {
+    fn a_put_and_each_get_pass_a_router_whose_port_is_one_socket() {
         let material = Material::issued("quic-router");
-        for scheme in ["tcp", "quic"] {
+        for scheme in ["tcp", "udp", "quic"] {
             let endpoint = format!(r#""{scheme}/127.0.0.1:{}""#, free_port());
+            // No keep-alive falls inside a get's five seconds, so input that only a later wake of
+            // the link would find is not read by one.
             let opened = |mode: &str, listen: &str, connect: &str| {
-                crate::open(node(mode, listen, connect, &whole(&material)))
-                    .wait()
-                    .expect("opens")
+                let mut config = node(mode, listen, connect, &whole(&material));
+                config
+                    .insert_json5("transport/link/tx/lease", "120000")
+                    .expect("a lease");
+                crate::open(config).wait().expect("opens")
             };
             let router = opened("router", &endpoint, "");
             let asking = opened("client", "", &endpoint);
@@ -975,11 +979,13 @@ mod tests {
                 put_reaches(&asking, &answering, &payload).as_deref(),
                 Some(payload.as_str())
             );
-            assert_eq!(
-                get_answers(&asking, &answering, "answered"),
-                ["answered"],
-                "{scheme}"
-            );
+            for n in 0..4 {
+                assert_eq!(
+                    get_answers(&asking, &answering, "answered"),
+                    ["answered"],
+                    "get {n} over {scheme}"
+                );
+            }
             for session in [asking, answering, router] {
                 session.close().wait().expect("closes");
             }
