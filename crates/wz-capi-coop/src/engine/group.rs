@@ -848,14 +848,16 @@ impl RowCells {
 /// The members of one join of a group let go of for a gap on their reliable channel and not yet
 /// arrived again, as many as the group's member table holds (`room`): its fixed rows, and past
 /// them, where the table grows (`crate::PeerGrowth`), rows added up to the members its config
-/// lets it hold. When every row holds one, the row noted first gives way, as a member that never
-/// came back is the one least likely to.
+/// lets it hold. Once one found every row taken, every later arrival of the join is taken for it:
+/// an ask too many costs its answers, and an ask not made leaves what the member declared unknown.
 struct GapLost {
     ids: [Option<MulticastPeerId>; GROUP_MEMBERS],
     grown: <crate::PeerGrowth as TableGrowth>::Rows<Option<MulticastPeerId>>,
     /// How many members the group's member table may hold at once
     /// (`MulticastConfig::member_cap`).
     room: usize,
+    /// Whether a member let go of found every row taken: any arrival since may be that one.
+    past_rows: bool,
 }
 
 impl GapLost {
@@ -865,6 +867,7 @@ impl GapLost {
             ids: [None; GROUP_MEMBERS],
             grown: GrownRows::empty(),
             room,
+            past_rows: false,
         }
     }
 
@@ -873,6 +876,7 @@ impl GapLost {
         self.ids = [None; GROUP_MEMBERS];
         self.grown = GrownRows::empty();
         self.room = room;
+        self.past_rows = false;
     }
 
     /// The row that holds `peer`, or for `None` the first free row.
@@ -906,21 +910,17 @@ impl GapLost {
                 return;
             }
         }
-        // Each row takes the member of the row after it, the last `peer`: the first's goes.
-        let mut next = Some(peer);
-        for id in self.ids.iter_mut().chain(self.grown.rows_mut()).rev() {
-            next = core::mem::replace(id, next);
-        }
+        self.past_rows = true;
     }
 
-    /// Whether `peer`, arriving, was let go of for a gap: kept no more.
+    /// Whether `peer`, arriving, was let go of for a gap, or may have been: kept no more.
     fn arrived(&mut self, peer: &MulticastPeerId) -> bool {
         match self.row_of(Some(peer)) {
             Some(id) => {
                 *id = None;
                 true
             }
-            None => false,
+            None => self.past_rows,
         }
     }
 }
@@ -4890,26 +4890,9 @@ mod gap_asks_tests {
         assert!(!kept.arrived(&peer(1)), "kept once, and arrived once");
     }
 
-    /// When every row holds a member, the one kept first gives way to the next. Turned red by a
-    /// full table that drops the newest, or by a row written past the table.
-    #[test]
-    fn a_full_table_gives_way_from_its_first_member() {
-        let mut kept = GapLost::new(GROUP_MEMBERS);
-        let first = u8::try_from(GROUP_MEMBERS).expect("the build's members fit a byte");
-        for byte in 0..first {
-            kept.lost(peer(byte));
-        }
-        kept.lost(peer(first));
-        assert!(kept.arrived(&peer(first)), "the newest is kept");
-        if GROUP_MEMBERS > 1 {
-            assert!(!kept.arrived(&peer(0)), "the first gave way");
-            assert!(kept.arrived(&peer(1)));
-        }
-    }
-
     /// A table let grow past its fixed rows keeps as many members let go of for a gap as its
-    /// config lets the member table hold, and then gives way from the first; one held to its rows
-    /// keeps its rows' worth whatever the config states. Turned red by kept members held to the
+    /// config lets the member table hold, and one held to its rows keeps its rows' worth whatever
+    /// the config states; past them each arrival is taken for a member let go. Turned red by kept members held to the
     /// fixed rows in a table that grows, or rows added past the members the config allows.
     #[test]
     fn the_kept_members_grow_with_the_member_table() {
@@ -4929,9 +4912,12 @@ mod gap_asks_tests {
             kept,
             "rows past the fixed ones only up to the room"
         );
-        assert!(!lost.arrived(&peer(0)), "the first gave way");
-        for byte in 1..=last {
-            assert!(lost.arrived(&peer(byte)), "member {byte} is kept");
+        assert!(
+            lost.row_of(Some(&peer(last))).is_none(),
+            "the last has no row"
+        );
+        for byte in 0..=last {
+            assert!(lost.arrived(&peer(byte)), "member {byte} is asked again");
         }
     }
 
@@ -4962,6 +4948,40 @@ mod gap_asks_tests {
             cells.asks_again.get(),
             "the member let go for a gap arrived again"
         );
+    }
+
+    /// A group that let more members go for a gap than it has rows to keep them in asks again at
+    /// the return of each of them, the ones it had no row for too: what any of them declared was
+    /// retracted as it went, and nothing else tells the group to ask for it. Until the group is
+    /// joined anew every later arrival may be one of them, so each asks; a join begins with none.
+    /// The CONTROL is an arrival while every member let go has its row. Turned red by a member let
+    /// go past the rows being forgotten, or by a join that keeps the mark.
+    #[test]
+    fn a_member_let_go_past_the_rows_kept_is_asked_again_on_its_return() {
+        let mut cells = cells();
+        let past = u8::try_from(GROUP_MEMBERS).expect("the build's members fit a byte");
+        let gap = |byte| {
+            IterationEvent::MulticastPeerLost(lost(byte, MulticastPeerLostReason::ReliableGap))
+        };
+        for byte in 0..past {
+            cells.note_members(&gap(byte));
+        }
+        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(past)));
+        assert!(
+            !cells.asks_again.get(),
+            "CONTROL: every member let go has its row"
+        );
+        cells.note_members(&gap(past));
+        for byte in 0..=past {
+            cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(byte)));
+            assert!(
+                cells.asks_again.replace(false),
+                "the return of member {byte} asks again"
+            );
+        }
+        cells.renew(GROUP_MEMBERS);
+        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(0)));
+        assert!(!cells.asks_again.get(), "a join anew let no member go");
     }
 }
 
