@@ -57,6 +57,11 @@ one-thread = []
 # thread of a role is one `spawn_fn` starts, so it carries what that needs.
 thread-names = ["alloc"]
 
+# `commit-rows`: addresses reserved with no page of them committed, and their pages committed a part
+# at a time (`pages::reserve_addresses`, `pages::commit`), for a block whose owner commits the rows
+# past its tables' guaranteed counts as they are first used (`wz-session-core`'s `commit-rows`).
+commit-rows = []
+
 # `model`: the model checker (`src/model.rs`). A test runs a scenario of threads under every
 # schedule of them up to a bound, one at a time on a clock of the model's own that moves only when
 # every thread sleeps, and a deadlock, a panic or a schedule the scenario does not reproduce fails

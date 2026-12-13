@@ -274,11 +274,40 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
     core::ptr::NonNull::new(at.cast::<u8>())
 }
 
+/// `bytes` bytes of addresses reserved and none of their pages committed, so nothing of them is
+/// charged to the system's commit limit; `None` when there are none to give.
+#[cfg(feature = "commit-rows")]
+pub(crate) fn map_addresses(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
+    // SAFETY: as `map_pages`'s.
+    let at = unsafe { VirtualAlloc(core::ptr::null(), bytes, MEM_RESERVE, PAGE_READWRITE) };
+    core::ptr::NonNull::new(at.cast::<u8>())
+}
+
+/// Commit the pages the `bytes` at `at` lie in, charged to the system's commit limit here: zero
+/// where they were not committed before, as they are where they were. `false` when the limit has no
+/// room for them.
+///
+/// # Safety
+/// The bytes lie in a block [`map_addresses`] gave, not released.
+#[cfg(feature = "commit-rows")]
+pub(crate) unsafe fn commit_pages(at: core::ptr::NonNull<u8>, bytes: usize) -> bool {
+    // SAFETY: the caller's contract: the pages are of one reservation of this process's.
+    let taken = unsafe {
+        VirtualAlloc(
+            at.as_ptr().cast::<c_void>(),
+            bytes,
+            MEM_COMMIT,
+            PAGE_READWRITE,
+        )
+    };
+    !taken.is_null()
+}
+
 /// Release what [`map_pages`] reserved, whole (a release names no length); its pages go back to
 /// the system at once.
 ///
 /// # Safety
-/// `base` is what one [`map_pages`] gave, released once, and nothing uses it after.
+/// `base` is what one [`map_pages`] or `map_addresses` gave, released once, and nothing uses it after.
 pub(crate) unsafe fn unmap_pages(base: core::ptr::NonNull<u8>, _bytes: usize) {
     // A whole reservation of this process is never refused, so the call's answer says nothing.
     unsafe { VirtualFree(base.as_ptr().cast::<c_void>(), 0, MEM_RELEASE) };
