@@ -323,6 +323,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/promised_put_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/stats_registry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/traffic_rules.rs` | excluded: test | Test-only file by its name. |
@@ -491,6 +492,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/admin_space.rs` | S7 | |
 | `crates/wz-capi-pico/src/advanced.rs` | S7 | |
 | `crates/wz-capi-pico/src/advanced_block.rs` | S7 | |
+| `crates/wz-capi-pico/src/advanced_refusals.rs` | excluded: test | test-only by its declaration in `lib.rs`: the advanced doors' answers to a refused call, beside the plain doors' |
 | `crates/wz-capi-pico/src/app_transport.rs` | S12 | |
 | `crates/wz-capi-pico/src/bytes.rs` | S7 | |
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
@@ -1303,6 +1305,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/handshake_sieve.rs` | S1 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
 | `crates/wz-session-core/src/send_place.rs` | S1 | |
+| `crates/wz-session-core/src/group_hold.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |
 | `crates/wz-session-core/src/group_view.rs` | S1 | |
 | `crates/wz-session-core/src/handed.rs` | S1 | |

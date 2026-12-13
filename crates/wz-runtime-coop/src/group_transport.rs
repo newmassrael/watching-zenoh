@@ -106,7 +106,8 @@ pub trait GroupTransport {
     /// Multicast one datagram to the group if the socket takes it now, and say whether it did:
     /// [`GroupSend::Full`] is a socket with no room for it, which nothing was sent to and which
     /// the caller may offer the same datagram again; [`GroupSend::Failed`] is a send the stack
-    /// refused for any other reason, after which the datagram is lost. The loop's data emit sends
+    /// refused for any other reason, after which the datagram is lost, and [`GroupSend::Lost`] one
+    /// after which the link is. The loop's data emit sends
     /// this way, so a datagram a full socket would have lost waits for room as the tokio group's
     /// writer waits for it.
     ///
@@ -526,8 +527,11 @@ pub enum GroupSend {
     Sent,
     /// The socket has no room for it now; nothing was sent.
     Full,
-    /// The send failed otherwise; the datagram is lost.
+    /// The send failed otherwise; the datagram is lost, and the next may well leave.
     Failed,
+    /// The stack refused the send for good: the group's link is lost with the datagram, its
+    /// carrier down from here on ([`GroupTransport::carrier_up`]).
+    Lost,
 }
 
 /// What one receive of a group's socket did, made after a wait found the socket ready by a reader

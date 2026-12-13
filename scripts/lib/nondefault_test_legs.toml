@@ -908,12 +908,16 @@
 # is the shipped one), with the release profile's listening (`udp-listen`,
 # `listen-in-background`) and the program's transport (`app-transport`): a port listened on
 # again, over the host's stack or the program's, a face accepted and a link dialled again after
-# the open each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
+# the open, and a put sent under promises of its faces' room (to a set of nodes, as the release
+# profile's `publication-targets` sends one, `publish-targets`, and to all of its faces or none,
+# `atomic-tx`) each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
 # the engine's own sessions.
 "wz-capi-coop:_heap:::977d9828" = "wz-capi-coop|hook|_heap::|"
 "wz-capi-coop:_heap:::977d9828 app-transport" = ""
+"wz-capi-coop:_heap:::977d9828 atomic-tx" = ""
 "wz-capi-coop:_heap:::977d9828 c-library-form" = ""
 "wz-capi-coop:_heap:::977d9828 listen-in-background" = ""
+"wz-capi-coop:_heap:::977d9828 publish-targets" = ""
 "wz-capi-coop:_heap:::977d9828 udp-listen" = ""
 
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
@@ -3046,7 +3050,7 @@
 
 # The merged test executable `it` with the pools' door and the extension list of the whole-crate
 # leg above (`wz-capi-pico:*:24b1f6a5`), so its files run in that form as well.
-"wz-capi-pico:--test-target=it:80ccec16" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:80ccec16" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:80ccec16 accept-cookie" = ""
 "wz-capi-pico:--test-target=it:80ccec16 accept-pending-close" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced" = ""
@@ -3103,9 +3107,9 @@
 # `Cargo.toml`), so a whole-crate leg leaves it out and tests the library in the form that
 # ships. These legs run it whole with the door, over the default list and over the list of the
 # row above; a leg that names a file of it names the door too.
-"wz-capi-pico:--test-target=it:a031b592" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:a031b592" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:a031b592 object-pool" = ""
-"wz-capi-pico:--test-target=it:a33780ce" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:a33780ce" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:a33780ce -default" = ""
 "wz-capi-pico:--test-target=it:a33780ce admin-space" = ""
 "wz-capi-pico:--test-target=it:a33780ce advanced" = ""
