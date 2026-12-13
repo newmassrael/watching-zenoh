@@ -41,7 +41,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   home path the commit would publish and a staged shell script that does not
   parse; the lock freshness and ABI register checks left the hook on 2026-12-05
   for hosted Layers L and C0 (owner: local verification within minutes). (1) a staged
-  `crates/**/Cargo.toml` without its `crates/Cargo.lock` (R52.1);
+  `Cargo.toml` or `crates/**/Cargo.toml` without `Cargo.lock` (R52.1);
   (2) rustfmt on the staged bytes of every `.rs` that
   `scripts/lib/rust-fmt-scope.sh` holds (any Cargo workspace's) (R311au);
   (3) **schema pin (R311y418)**, via `scripts/lib/schema-pin-gate.sh` --
@@ -101,8 +101,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   says what the queue would return the item for that git alone decides
   (`scripts/lib/land_preflight.py --check`): a conflict with `origin/main`,
   made as the integrator merges, with `bx.toml`'s merge drivers; a merge of the
-  item that pre-push gate 0m refuses; and a conflict with an open item ahead of
-  it, the items stacked in the queue's order. It names the paths, the other
+  item that pre-push gate 0m refuses (some seconds for each merge whose
+  generated files are derived again, once in a clone); and a conflict with an
+  open item ahead of it, the items stacked in the queue's order. It names the paths, the other
   side's commits on them and how to land, and submits nothing (exit 1). It
   reads git's objects for seconds and is no lane. It refuses too an item that
   changes nothing, round descriptors aside, that main and the open items do not
@@ -295,7 +296,7 @@ Set `WZ_ARTIFACT_ROOT` to an absolute directory outside the checkout and
 `install-mbedtls.sh`, `build-sce.sh`, ...) and the test helpers put every
 product there instead: cargo target directories, CMake build directories,
 installed oracles, logs, Python bytecode. The layout under the root mirrors the
-tree (`target/zenohd/zenohd`, `crates/target/debug/...`,
+tree (`target/zenohd/zenohd`, `target/debug/...`,
 `deploy/<x>/target/...`), and nothing is written into the checkout, so it can be
 mounted read-only. Unset, every path is where it always was. The rule is stated
 once in `scripts/lib/artifact-root.sh`; its Python and Rust readings are

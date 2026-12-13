@@ -41,6 +41,9 @@
 //! [`pages`] maps a block of the system's fresh pages, zero as handed and resident only once
 //! written, for memory whose untouched bytes must read zero without being written.
 //!
+//! `file` reads a file of the host whole into the heap (`alloc`), and answers a heap with no room
+//! for it.
+//!
 //! A build of one thread (the `one-thread` feature) is a library every call of which comes from
 //! one thread at a time and which starts no thread of its own, as zenoh-pico's single-threaded
 //! build is. There the host's lock ([`HostLock`], which the typed forms take) is the [`Flag`]: read
@@ -54,7 +57,7 @@
 //! made of `core`: the lock a build of one thread there takes is the same flag a host's build of
 //! one thread takes.
 //!
-//! `std_thread` starts a thread of `std`'s (the `std-thread` feature), named and as many as
+//! `std_thread` starts a thread of `std`'s (the `std-thread` feature), of a role and as many as
 //! the host gives, for a library with `std` whose thread is not one of the host's own.
 //!
 //! A build with the model checker (the `model` feature, which a crate's tests turn on) answers
@@ -65,9 +68,9 @@
 
 #![no_std]
 
-// Nothing here allocates but a record `spawn_fn` lays in a block of the heap (`alloc`): a lock and
-// a condition variable are a word of their owner's, and a thread's body lies in a record of its
-// owner's.
+// Nothing here allocates but a record `spawn_fn` lays in a block of the heap and the bytes of a
+// file read whole (`alloc`): a lock and a condition variable are a word of their owner's, and a
+// thread's body lies in a record of its owner's.
 
 #[cfg(any(test, feature = "model", feature = "std-thread"))]
 extern crate std;
@@ -682,6 +685,8 @@ pub mod in_place;
 mod once;
 // A turn's list of posted records is a pointer exchanged with compare-and-swap, which a target
 // with no such exchange (`thumbv6m`) does not have.
+#[cfg(all(any(unix, windows), any(feature = "alloc", test)))]
+pub mod file;
 #[cfg(any(unix, windows))]
 pub mod pages;
 #[cfg(target_has_atomic = "ptr")]
@@ -960,7 +965,7 @@ pub fn spawn_as<F: FnOnce() + Send + 'static>(
     role: &'static ThreadRole,
     body: F,
 ) -> Option<Thread> {
-    let number = role.spawned.fetch_add(1, Ordering::Relaxed);
+    let number = role.next_number();
     spawn_fn(move || {
         role.name_this_thread(number);
         body();
@@ -982,23 +987,37 @@ pub fn spawn_as<F: FnOnce() + Send + 'static>(
 }
 
 /// The bytes a thread's name holds, its ending NUL among them: what Linux keeps of a name.
-#[cfg(all(any(unix, windows), feature = "thread-names"))]
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "thread-names", feature = "std-thread")
+))]
 const NAME_BYTES: usize = 16;
 /// The digits of a thread's number in its name, two hexadecimal ones, the number's byte: a role's
 /// threads are told apart up to 256 of them in one process, and a digit is one look-up, where a
 /// decimal one is a division.
-#[cfg(all(any(unix, windows), feature = "thread-names"))]
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "thread-names", feature = "std-thread")
+))]
 const NUMBER_DIGITS: usize = 2;
 /// The most of a role's name a thread's name keeps: what is left of 15 bytes past a dash and the
 /// digits.
-#[cfg(all(any(unix, windows), feature = "thread-names"))]
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "thread-names", feature = "std-thread")
+))]
 const ROLE_BYTES: usize = NAME_BYTES - 2 - NUMBER_DIGITS;
 
 /// What a kind of thread the library starts is for, which names each of its threads by the role
-/// and how many of the role's threads were spawned before it (`spawn_as`): the same names in every
-/// run that spawns the role's threads in the same order. The count is the host's own atomic, not
-/// the model's: naming a thread orders nothing another thread reads.
-#[cfg(all(any(unix, windows), feature = "thread-names"))]
+/// (a public name: a debugger shows it, and the library that ships holds it, so it is in the
+/// extension's namespace, `zext-<what it does>`; `scripts/lib/abi_register.py` holds it to that)
+/// and how many of the role's threads were spawned before it (`spawn_as`, `std_thread`): the same
+/// names in every run that spawns the role's threads in the same order. The count is the host's own
+/// atomic, not the model's: naming a thread orders nothing another thread reads.
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "thread-names", feature = "std-thread")
+))]
 pub struct ThreadRole {
     /// The role's first `ROLE_BYTES` bytes and a dash, the digits' room past them and a NUL.
     name: [u8; NAME_BYTES],
@@ -1008,12 +1027,18 @@ pub struct ThreadRole {
     spawned: core::sync::atomic::AtomicU8,
 }
 
-/// What a kind of thread the library starts is for: nothing a thread is told in a build without
-/// `thread-names`, so a role holds no name and a library links none.
-#[cfg(all(any(unix, windows), not(feature = "thread-names")))]
+/// What a kind of thread the library starts is for: nothing a thread is told in a build with neither
+/// `thread-names` nor a thread of `std`'s, so a role holds no name and a library links none.
+#[cfg(all(
+    any(unix, windows),
+    not(any(feature = "thread-names", feature = "std-thread"))
+))]
 pub struct ThreadRole(());
 
-#[cfg(all(any(unix, windows), not(feature = "thread-names")))]
+#[cfg(all(
+    any(unix, windows),
+    not(any(feature = "thread-names", feature = "std-thread"))
+))]
 impl ThreadRole {
     /// The role `_role`, whose name no thread is given.
     pub const fn new(_role: &'static str) -> Self {
@@ -1021,7 +1046,10 @@ impl ThreadRole {
     }
 }
 
-#[cfg(all(any(unix, windows), feature = "thread-names"))]
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "thread-names", feature = "std-thread")
+))]
 impl ThreadRole {
     /// The role `role`, none of its threads spawned yet.
     pub const fn new(role: &'static str) -> Self {
@@ -1057,8 +1085,14 @@ impl ThreadRole {
         name
     }
 
+    /// The number of the role's next thread.
+    fn next_number(&self) -> u8 {
+        self.spawned.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Name the calling thread the role's thread `number`. Out of line: every role's threads name
     /// themselves by this one body.
+    #[cfg(feature = "thread-names")]
     #[inline(never)]
     fn name_this_thread(&self, number: u8) {
         host::name_this_thread(&self.name_of(number));
@@ -1865,7 +1899,7 @@ mod tests {
     /// A name is the role, a dash and the number in two hexadecimal digits, NUL-ended, the role
     /// cut to fit 15 bytes. Turned red by a name that drops a digit, swaps the two, keeps a role
     /// past what fits, or writes no NUL after it.
-    #[cfg(feature = "thread-names")]
+    #[cfg(any(feature = "thread-names", feature = "std-thread"))]
     #[test]
     fn a_name_is_the_role_and_two_hexadecimal_digits_of_its_number() {
         fn ended(text: &[u8]) -> [u8; NAME_BYTES] {
@@ -1873,10 +1907,12 @@ mod tests {
             name[..text.len()].copy_from_slice(text);
             name
         }
-        let read = ThreadRole::new("wz-read");
-        assert_eq!(read.name_of(0), ended(b"wz-read-00"));
-        assert_eq!(read.name_of(0x2a), ended(b"wz-read-2a"));
-        assert_eq!(read.name_of(0xff), ended(b"wz-read-ff"));
+        let read = ThreadRole::new("zext-read");
+        assert_eq!(read.name_of(0), ended(b"zext-read-00"));
+        assert_eq!(read.name_of(0x2a), ended(b"zext-read-2a"));
+        assert_eq!(read.name_of(0xff), ended(b"zext-read-ff"));
+        let whole = ThreadRole::new("zext-stream");
+        assert_eq!(whole.name_of(1), ended(b"zext-stream-01"), "cut nowhere");
         let long = ThreadRole::new("a-role-longer-than-fits");
         assert_eq!(long.name_of(7), ended(b"a-role-longe-07"));
     }
@@ -1912,12 +1948,12 @@ mod tests {
     ))]
     #[test]
     fn a_thread_of_a_role_is_named_by_the_role_and_its_number_before_its_body_runs() {
-        static ROLE: ThreadRole = ThreadRole::new("wz-test");
+        static ROLE: ThreadRole = ThreadRole::new("zext-test");
         let of_role = || seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name()));
         let first = of_role();
         let second = of_role();
-        assert_eq!(&first[..11], b"wz-test-00\0");
-        assert_eq!(&second[..11], b"wz-test-01\0");
+        assert_eq!(&first[..13], b"zext-test-00\0");
+        assert_eq!(&second[..13], b"zext-test-01\0");
         assert_eq!(
             seen_on(|seen| spawn_fn(move || *seen.lock() = own_name())),
             own_name(),
@@ -1926,8 +1962,9 @@ mod tests {
     }
 
     /// Without `thread-names` a thread of a role keeps its maker's name, as a task zenoh-pico
-    /// starts does, and a role holds nothing a library would link. Turned red by a spawn that names
-    /// its thread in that build, or a role that keeps its name there.
+    /// starts does, and a role holds nothing a library would link where no thread of `std`'s takes
+    /// its name. Turned red by a spawn that names its thread in that build, or a role that keeps its
+    /// name there.
     #[cfg(all(
         target_os = "linux",
         not(feature = "one-thread"),
@@ -1935,7 +1972,8 @@ mod tests {
     ))]
     #[test]
     fn a_thread_of_a_role_keeps_its_makers_name_without_thread_names() {
-        static ROLE: ThreadRole = ThreadRole::new("wz-test");
+        static ROLE: ThreadRole = ThreadRole::new("zext-test");
+        #[cfg(not(feature = "std-thread"))]
         assert_eq!(core::mem::size_of::<ThreadRole>(), 0);
         assert_eq!(
             seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name())),

@@ -2498,6 +2498,46 @@ config WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_GROUP_TX_COALESCE
+	bool "group-tx-coalesce"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_GROUP_TX_COALESCE
+	help
+	  Whether a message the session sends on a multicast group leaves its frame open
+	  for the messages sent after it. Off, as zenoh-pico's group send, the batch is
+	  sent at each message unless the program opened a batch window. On, as zenoh's
+	  transmit task, the batch leaves once it is full, at an express message, ahead of
+	  the group's JOIN, KeepAlive or Close, and at the next step of the session's
+	  reader, which a message that left the frame open wakes; a droppable put that
+	  finds the group held by that step waits for it within its wait before a drop.
+	  A message sent while no reader of the session waits on the session's wake (none
+	  runs, or it waits in the group's receive) is sent at once, as off. A build
+	  without the group-tx-coalesce capability has only off.
+	  Upstream: zenoh-pico writes each message into a datagram of its own unless its
+	  program opened a batch window (`vendor/zenoh-pico/src/transport/common/tx.c` @
+	  `static z_result_t _z_transport_tx_flush_or_incr_batch(`): off. zenoh's group
+	  link is handed what its transmit queue holds by a task of its own, which takes
+	  the batch once nothing was written into it since its last look, so messages
+	  put in a row share a datagram (`io/zenoh-transport/src/common/pipeline.rs` @
+	  `fn try_pull_deep(&mut self) -> Pull {`): on.
+
+config WZ_POLICY_GROUP_TX_COALESCE_ALLOWS_OFF
+	bool "group-tx-coalesce allows off" if WZ_POLICY_GROUP_TX_COALESCE
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GROUP_TX_COALESCE_ALLOWS_ON
+	bool "group-tx-coalesce allows on" if !WZ_POLICY_GROUP_TX_COALESCE
+	default y
+	depends on WZ_CAP_GROUP_TX_COALESCE
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_GOVERN_MULTICAST
 	bool "govern-multicast"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -3101,5 +3141,49 @@ config WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_FIRST_RUN
 	  Whether `at-first-run` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_LEASE_EXPIRY
+	prompt "lease-expiry"
+	default WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
+	help
+	  When a link whose peer has gone quiet, or a group member that has, is let go for
+	  its lease. `after-last-receipt` is zenoh's: a message received stamps its time,
+	  the lease counts from the later of the establishment and the last message, and
+	  ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a
+	  lease after the judgment before, the establishment standing for the first one
+	  before (for a group, its first walk of the members), and a judgment keeps a peer
+	  heard since the one before and lets go of one that was not. A message received
+	  stamps its time under either value. So a peer is let go after between one and
+	  two leases of quiet. Either way the lease is the one the two ends adopted, or a
+	  member's capped by the group's; under `once-a-lease` a group judges its members
+	  together, the least of their leases apart.
+	  The library is built with one value, which no session or document chooses.
+	  Upstream: Ends a link whose peer has sent nothing for the lease since the last
+	  batch it read: a link's reader restarts a tracker on each batch, and the
+	  tracker, woken at its last restart plus the lease, finds no restart since and
+	  expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @
+	  `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+
+config WZ_POLICY_LEASE_EXPIRY_AFTER_LAST_RECEIPT
+	bool "after-last-receipt"
+
+config WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
+	bool "once-a-lease"
+
+endchoice
+
+config WZ_POLICY_LEASE_EXPIRY_ALLOWS_AFTER_LAST_RECEIPT
+	bool "lease-expiry allows after-last-receipt" if !WZ_POLICY_LEASE_EXPIRY_AFTER_LAST_RECEIPT
+	default y if WZ_POLICY_LEASE_EXPIRY_AFTER_LAST_RECEIPT
+	help
+	  Whether `after-last-receipt` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE
+	bool "lease-expiry allows once-a-lease" if !WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
+	default y if WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
+	help
+	  Whether `once-a-lease` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
 
 endmenu

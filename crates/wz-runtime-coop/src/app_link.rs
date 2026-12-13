@@ -75,8 +75,8 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LentQueues, LinkHandle,
-    LinkInterest, OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
+    OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, RowsLease, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
@@ -92,11 +92,12 @@ use crate::group_transport::{
 };
 use crate::ip_link::{owned_open_opened, BodyOf, OwnedLink};
 use crate::ip_stack::heap_link;
+use crate::kept::KeptHold;
 use crate::link_body::LinkBody;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
+    Dialled, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
     PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN, LOOK_US,
 };
 use crate::stream_link::{
@@ -1688,6 +1689,7 @@ impl GroupTransport for AppGroupTransport {
         match held.send_datagram(datagram) {
             Ok(taken) if taken == datagram.len() => GroupSend::Sent,
             Ok(0) => GroupSend::Full,
+            Err(_) if !held.carries() => GroupSend::Lost,
             Ok(_) | Err(_) => GroupSend::Failed,
         }
     }
@@ -1849,8 +1851,8 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// The place the links hold their sockets in.
     place: PhantomData<fn() -> P>,
     /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
-    /// given back as the links are dropped, before the storage the rows lie in.
-    rows: Option<RowsLease>,
+    /// given back as the links are dropped, and a count of the memory the rows lie in after them.
+    rows: Option<RowsLease<KeptHold>>,
 }
 
 /// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
@@ -2279,7 +2281,7 @@ where
     /// Every link opened from now on, its stream dial's among them, and every one the program
     /// accepts on a listener, takes a row of `queues` in the transport's table and none of the
     /// heap; the rows go back as the links are dropped.
-    fn lend_program_queues(&mut self, queues: LentQueues) {
+    fn lend_program_queues(&mut self, queues: LentRows) {
         // The rows a lend before took go back first: the table holds one lend of the session's.
         self.rows = None;
         self.transport.rows = None;
@@ -3145,6 +3147,27 @@ mod tests {
             None,
             "a send that could not go ends nothing"
         );
+    }
+
+    /// A send refused on a link the program closed loses the group's link, and one refused on a
+    /// link it still carries (the CONTROL) loses the datagram alone. Turned red by a send that
+    /// answers every refusal as the datagram's loss.
+    #[test]
+    fn a_group_send_the_program_refuses_loses_the_link_once_it_closed_it() {
+        let (script, transport) = transport();
+        let mut group = AppGroupTransport::join(
+            &session(&transport, 64),
+            &AppWaits::new(Arc::clone(&transport)),
+            "udp/239.7.7.7:7447#iface=lan7",
+        )
+        .expect("joined");
+        let handle = group.held.as_ref().unwrap().handle;
+        *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(1)];
+        assert_eq!(group.try_send_to_group(b"part"), GroupSend::Failed);
+        assert!(group.carrier_up(), "CONTROL: the program carries the link");
+        transport.event(handle, ProgramEvent::Closed).unwrap();
+        assert_eq!(group.try_send_to_group(b"late"), GroupSend::Lost);
+        assert!(!group.carrier_up(), "the link is lost");
     }
 
     #[test]

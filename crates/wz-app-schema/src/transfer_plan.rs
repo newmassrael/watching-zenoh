@@ -276,6 +276,32 @@ impl OfferResult {
     }
 }
 
+/// What a receiver's word on an offer, or on the end of a transfer, comes to, whatever the protocol
+/// calls its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Answered {
+    /// It takes the transfer, or has its message.
+    Accepted,
+    /// It is to be asked again.
+    Busy,
+    /// It does not, for one cause or another.
+    Refused,
+}
+
+impl Answered {
+    /// Every one.
+    pub const ALL: [Self; 3] = [Self::Accepted, Self::Busy, Self::Refused];
+
+    /// The word a machine reads for it.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Busy => "busy",
+            Self::Refused => "refused",
+        }
+    }
+}
+
 /// The value each [`OfferResult`] has in a protocol, by its place in [`OfferResult::ALL`].
 pub type Results = [Option<u64>; OfferResult::ALL.len()];
 
@@ -321,6 +347,23 @@ pub struct IdCount {
     pub lsb: u8,
     /// How many bits.
     pub width: u8,
+}
+
+impl IdCount {
+    /// The number the counting bits of `id` hold.
+    pub const fn count(self, id: u64) -> u64 {
+        (id >> self.lsb) & (u64::MAX >> (64 - self.width))
+    }
+
+    /// The number the other bits of `id` hold, read as one run: the sender's own.
+    pub const fn own(self, id: u64) -> u64 {
+        let below = id & !(u64::MAX << self.lsb);
+        let above = match id.checked_shr(self.lsb as u32 + self.width as u32) {
+            Some(above) => above,
+            None => 0,
+        };
+        (above << self.lsb) | below
+    }
 }
 
 /// Where the number that plays each role stands, by [`Role`].
@@ -386,6 +429,23 @@ impl<'t> TransferPlan<'t> {
     pub fn result_of(&self, value: u64) -> Option<OfferResult> {
         let is = |result: &OfferResult| self.result(*result) == Some(value);
         OfferResult::ALL.into_iter().find(is)
+    }
+
+    /// What a message of `class` that states `result` comes to; `None` for one that answers neither
+    /// an offer nor an end. A result the protocol does not name takes nothing, and an end is
+    /// answered as done where its answer states none.
+    #[inline]
+    pub fn answered(&self, class: Class, result: Option<u64>) -> Option<Answered> {
+        let named = result.and_then(|value| self.result_of(value));
+        match (class, named) {
+            (Class::EndAnswer, None) if result.is_none() => Some(Answered::Accepted),
+            (Class::Answer | Class::EndAnswer, Some(OfferResult::Accepted)) => {
+                Some(Answered::Accepted)
+            }
+            (Class::Answer, Some(OfferResult::Busy)) => Some(Answered::Busy),
+            (Class::Answer | Class::EndAnswer, _) => Some(Answered::Refused),
+            _ => None,
+        }
     }
 
     /// The row of `class`.

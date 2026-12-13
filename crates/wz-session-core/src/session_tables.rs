@@ -1558,10 +1558,6 @@ pub struct SubscriberRow<Key, Cb> {
     /// A liveliness subscriber's: whether it asked for the tokens alive when it was declared. A
     /// queryable's: whether it answers for a history cache, which the rows kept for caches count.
     history: bool,
-    /// Set by the responder's `Declare(DeclFinal)` that ends a liveliness subscriber's history. A
-    /// cell, so the mark is set through a shared row, which a row whose calls read it in place is
-    /// only ever reached by.
-    history_complete: Cell<bool>,
     /// What the ABI that declared the entity keeps of it ([`KeyLoan`]).
     loan: KeyLoan,
     /// The links its entity hears, answers and is told through ([`RowLinks::admits`]): every link
@@ -1626,7 +1622,6 @@ impl<Key, S, L, T, Q, M, Lt> SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>,
             id: self.id,
             key: &self.key,
             history: self.history,
-            history_complete: &self.history_complete,
             links: self.links,
             callback,
         })
@@ -1640,7 +1635,6 @@ pub struct LivelinessSubscriberRow<'a, Key, Cb> {
     id: EntityId,
     key: &'a EntityKey<Key>,
     history: bool,
-    history_complete: &'a Cell<bool>,
     links: RowLinks,
     callback: &'a Cb,
 }
@@ -1664,12 +1658,6 @@ impl<'a, Key, Cb> LivelinessSubscriberRow<'a, Key, Cb> {
     /// The links its Interest is asked on and its tokens are heard through.
     pub fn links(&self) -> RowLinks {
         self.links
-    }
-
-    /// Whether it asked for the tokens alive when it was declared and the responder has ended
-    /// that history.
-    pub fn history_complete(&self) -> bool {
-        self.history && self.history_complete.get()
     }
 
     /// Its callback.
@@ -1982,23 +1970,6 @@ enum FilterOwner {
     Aggregate,
 }
 
-impl FilterOwner {
-    /// Whether a filter of `self`'s and one of `other`'s are held to the same bound: an entity's
-    /// to the entities', every key listener's to the key listeners', whatever it counts, and an
-    /// aggregate's to the aggregates'.
-    fn bound_with(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Entity, Self::Entity) => true,
-            #[cfg(feature = "key-matching-listener")]
-            (Self::KeyListener { .. }, Self::KeyListener { .. }) => true,
-            #[cfg(feature = "declaration-aggregation")]
-            (Self::Aggregate, Self::Aggregate) => true,
-            #[cfg(any(feature = "key-matching-listener", feature = "declaration-aggregation"))]
-            _ => false,
-        }
-    }
-}
-
 impl Quota {
     /// The bound an entity of `kind`, a history cache's queryable with `cache`, counts under.
     fn of_entity(kind: ListenerKind, cache: bool) -> Self {
@@ -2014,8 +1985,8 @@ impl Quota {
         }
     }
 
-    /// The bound a write filter of `plane` declared for `owner` counts under, as
-    /// [`FilterOwner::bound_with`] and the plane's kind hold its filters together.
+    /// The bound a write filter of `plane` declared for `owner` counts under: an entity's one for
+    /// each plane's kind, every key listener's one, whatever it counts, and every aggregate's one.
     fn of_filter(plane: Plane, owner: FilterOwner) -> Self {
         match (owner, plane) {
             (FilterOwner::Entity, Plane::Subscribers) => Self::Publishers,
@@ -4891,7 +4862,6 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             origin: RowFact::new(origin),
             complete: RowFact::new(complete),
             history,
-            history_complete: Cell::new(false),
             loan: KeyLoan::zero(),
             links,
             #[cfg(feature = "declaration-aggregation")]
@@ -5148,6 +5118,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .with(RowCount::EntityRows, Self::subscriber_rows(rows))
     }
 
+    /// The bytes one row of the table `count` counts takes, over that table's columns: what a
+    /// report of the tables' memory multiplies [`Self::row_counts`] by. `0` for a table these
+    /// keep none of, and for a count of no table of theirs.
+    pub const fn row_bytes(count: RowCount) -> usize {
+        match count {
+            RowCount::Keyexprs => <Keyexprs<P>>::ROW_BYTES,
+            RowCount::EntityRows => <Subscribers<F, P>>::ROW_BYTES,
+            RowCount::WriteFilters if <F::FilterPresence as Presence>::KEPT => {
+                <WriteFilters<P>>::ROW_BYTES
+            }
+            RowCount::PendingGets if <F::GetPresence as Presence>::KEPT => {
+                <PendingGets<F, P>>::ROW_BYTES
+            }
+            #[cfg(feature = "storage-profile")]
+            RowCount::HeldReplies => core::mem::size_of::<crate::reply_hold::HeldReply<P>>(),
+            _ => 0,
+        }
+    }
+
     /// Whether the one table of entities holds rows of `kind` at all: a subscriber's always, each
     /// other kind's where the tables keep it and the build lays its rows out. Read where a kind is
     /// named as data, so a build that keeps none of a kind leaves every path of it out.
@@ -5186,11 +5175,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if kind == ListenerKind::Queries {
             return self.queryables_room(bound, cache);
         }
-        let held = self
-            .entity_rows()
-            .filter(|(_, row)| row.callback.kind() == kind)
-            .count();
-        let kept = self.kept_under(ToldTable::Entities, Quota::of_entity(kind, cache));
+        let (held, kept) = self.counted_under(ToldTable::Entities, Quota::of_entity(kind, cache));
         quota_room(held, kept, bound)
     }
 
@@ -5202,13 +5187,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// queryable's slot kept until its retraction is told counts as the queryable did.
     fn queryables_room(&self, bound: usize, cache: bool) -> Result<(), RegisterError> {
         let (_, share) = self.subscriber_bounds.history();
-        let (caches, applications) = self.queryables_held();
+        let (caches, kept_caches) =
+            self.counted_under(ToldTable::Entities, Quota::HistoryQueryables);
+        let (applications, kept_applications) =
+            self.counted_under(ToldTable::Entities, Quota::Queryables);
         let room = |caches: usize, applications: usize| {
             (cache && caches < share)
                 || applications.saturating_add(caches.saturating_sub(share)) < bound
         };
-        let kept_caches = self.kept_under(ToldTable::Entities, Quota::HistoryQueryables);
-        let kept_applications = self.kept_under(ToldTable::Entities, Quota::Queryables);
         if room(
             caches.saturating_add(kept_caches),
             applications.saturating_add(kept_applications),
@@ -5221,21 +5207,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The queryables the one table of entities holds: the history caches', and the
-    /// applications'.
-    fn queryables_held(&self) -> (usize, usize) {
-        self.entity_rows()
-            .filter(|(_, row)| row.callback.kind() == ListenerKind::Queries)
-            .fold(
-                (0, 0),
-                |(caches, applications): (usize, usize), (_, row)| {
-                    if row.history {
-                        (caches.saturating_add(1), applications)
-                    } else {
-                        (caches, applications.saturating_add(1))
-                    }
-                },
-            )
+    /// What counts under `quota` in `table`, the entities' or the write filters': the rows that
+    /// stand, each under the quota its own facts name, and the slots kept past rows that went
+    /// until their retractions are told. The one count every kind's bound is judged by.
+    fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
+        let held = if table == ToldTable::Filters {
+            self.kept_write_filter_rows()
+                .filter(|(_, row)| Quota::of_filter(row.plane, row.owner) == quota)
+                .count()
+        } else {
+            self.entity_rows()
+                .filter(|(_, row)| Quota::of_entity(row.callback.kind(), row.history) == quota)
+                .count()
+        };
+        (held, self.kept_under(table, quota))
     }
 
     /// The rows the session's open kept for the queryables of history caches, the share of them
@@ -5245,7 +5230,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         HistoryQueryables {
             reserved,
             share,
-            declared: self.queryables_held().0,
+            declared: self
+                .counted_under(ToldTable::Entities, Quota::HistoryQueryables)
+                .0,
         }
     }
 
@@ -6366,15 +6353,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// that went until their Interests' ends are told, are fewer than the bound. An entity's are
     /// counted by their plane's kind, a key listener's all together.
     fn plane_room(&self, plane: Plane, owner: FilterOwner) -> Result<(), RegisterError> {
-        let kind = plane.interest_kind();
-        let held = self
-            .kept_write_filter_rows()
-            .filter(|(_, row)| {
-                row.owner.bound_with(owner)
-                    && (owner != FilterOwner::Entity || row.plane.interest_kind() == kind)
-            })
-            .count();
-        let kept = self.kept_under(ToldTable::Filters, Quota::of_filter(plane, owner));
+        let (held, kept) = self.counted_under(ToldTable::Filters, Quota::of_filter(plane, owner));
         quota_room(held, kept, self.plane_bounds.of_filter(plane, owner))
     }
 
@@ -9717,8 +9696,6 @@ impl<T: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
     fn row_of(&mut self, _interest_id: u64) -> Option<(Self::RowId, RowAccess<'_, Self::Sink>)> {
         None
     }
-
-    fn mark_history_complete(&mut self, _interest_id: u64) {}
 }
 
 /// The queryables are asked as a view of the one table of entities (`SessionTables::queryables`),
@@ -9901,12 +9878,6 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
     )> {
         LivelinessSubscribersMut::<F, P>(self.0.reborrow()).into_row_of(interest_id)
     }
-
-    fn mark_history_complete(&mut self, interest_id: u64) {
-        if let Some((_, row)) = liveliness_row_of::<F, P>(self.0.read(), interest_id) {
-            row.history_complete.set(true);
-        }
-    }
 }
 
 /// The liveliness subscribers as a view of the tables (`SessionTables::liveliness_subscribers`):
@@ -9955,12 +9926,6 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
         RowAccess<'_, F::LivelinessSubscriber>,
     )> {
         LivelinessSubscribersMut::<F, P>(self.0.subscribers_mut()).into_row_of(interest_id)
-    }
-
-    fn mark_history_complete(&mut self, interest_id: u64) {
-        if let Some((_, row)) = liveliness_row_of::<F, P>(self.0.subscribers(), interest_id) {
-            row.history_complete.set(true);
-        }
     }
 }
 

@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(hellos[0].version, 0x09);
         assert_eq!(
             hellos[0].whatami,
-            Some(WhatAmI::Client),
+            WhatAmI::Client,
             "the role rides the low 2 bits of the cbyte (pico transport.c:35-37)"
         );
         assert_eq!(
@@ -415,7 +415,7 @@ mod tests {
             peers[0].locators.is_empty(),
             "and it advertised no address, which is what empty means"
         );
-        assert_eq!(peers[0].whatami, Some(WhatAmI::Router));
+        assert_eq!(peers[0].whatami, WhatAmI::Router);
         assert_eq!(peers[0].zid, vec![0x07, 0x08]);
         assert!(
             hellos.discovered_locator().is_none(),

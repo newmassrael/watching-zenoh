@@ -4,7 +4,7 @@
 #   1. Cargo.toml ↔ Cargo.lock synchronisation. R52.1 retrospect:
 #      R51/R52 staged Cargo.toml changes without their Cargo.lock
 #      delta, breaking reproducibility. Any commit that stages a
-#      `crates/**/Cargo.toml` without also staging `crates/Cargo.lock`
+#      `Cargo.toml` or `crates/**/Cargo.toml` without also staging `Cargo.lock`
 #      is blocked. If the lock file genuinely does not change (e.g.
 #      a metadata-only edit), stage it explicitly anyway so the
 #      check is intentional.
@@ -47,14 +47,15 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5 to 14 follow: the identity and the home paths a commit would
+# Checks 5 to 15 follow: the identity and the home paths a commit would
 # publish, the locks a staged manifest moves, that every staged shell script
 # parses, that no caller is left of a python module the commit removes, that
 # a module of scripts/lib puts its own directory on sys.path before it imports
 # a sibling, that the fleet's planner reads the plan the commit carries, that no
 # test leg counts its tests by hand, that every generated file under out/**
-# still states the digest of the documents it is generated from, and that the
-# pico ABI crate's `pinning-lock` names every feature of the crate.
+# still states the digest of the documents it is generated from, that the
+# pico ABI crate's `pinning-lock` names every feature of the crate, and that the
+# commit puts no finding into the tree that four gates of Layer C0 would refuse.
 # Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
 # freshness check over every lock (hosted Layer L) and the pico C ABI register
@@ -127,11 +128,12 @@ _staged_matching() {
 # grades: index-paths
 #
 # `git diff --cached --name-only` lists every path the current commit
-# stages. We grep for `crates/**/Cargo.toml` and separately for
-# `crates/Cargo.lock`; the absence of the lock when a manifest changed
-# is the R52.1 failure mode.
-staged_manifests=$(_staged_matching '^crates/.+/Cargo\.toml$') || exit 1
-staged_lockfile=$(_staged_matching '^crates/Cargo\.lock$') || exit 1
+# stages. We grep for the workspace's manifests (the root `Cargo.toml` and
+# `crates/**/Cargo.toml`) and separately for its lock, `Cargo.lock` at the
+# root; the absence of the lock when a manifest changed is the R52.1 failure
+# mode.
+staged_manifests=$(_staged_matching '^(Cargo\.toml|crates/.+/Cargo\.toml)$') || exit 1
+staged_lockfile=$(_staged_matching '^Cargo\.lock$') || exit 1
 
 if [[ -n "$staged_manifests" && -z "$staged_lockfile" ]]; then
     # Sub-check: does the working-tree Cargo.lock actually differ
@@ -139,11 +141,11 @@ if [[ -n "$staged_manifests" && -z "$staged_lockfile" ]]; then
     # dep tree (e.g. `description = "..."` change) leaves Cargo.lock
     # byte-identical with HEAD, in which case staging it would be
     # a no-op and the R52.1 hazard does not apply.
-    if git diff --quiet HEAD -- crates/Cargo.lock 2>/dev/null \
-        && git diff --quiet -- crates/Cargo.lock 2>/dev/null; then
+    if git diff --quiet HEAD -- Cargo.lock 2>/dev/null \
+        && git diff --quiet -- Cargo.lock 2>/dev/null; then
         : # lock byte-identical with HEAD; manifest edit is metadata-only.
     else
-        echo "pre-commit: Cargo.toml change staged WITHOUT crates/Cargo.lock,"  >&2
+        echo "pre-commit: Cargo.toml change staged WITHOUT Cargo.lock,"  >&2
         echo "and the working-tree Cargo.lock differs from HEAD:" >&2
         # shellcheck disable=SC2001  # per-LINE prefix over a multi-line
         # variable; bash pattern substitution cannot anchor to ^ of each line,
@@ -153,7 +155,7 @@ if [[ -n "$staged_manifests" && -z "$staged_lockfile" ]]; then
         echo "  R52.1 retrospect: a manifest change without its lock-delta" >&2
         echo "  breaks reproducibility on fresh checkouts. Stage the lock" >&2
         echo "  alongside:" >&2
-        echo "    git add crates/Cargo.lock" >&2
+        echo "    git add Cargo.lock" >&2
         exit 1
     fi
 fi
@@ -337,7 +339,7 @@ wz_home_path_pending 'pre-commit' ':' || exit 1
 # grades: worktree
 #
 # A path crate's manifest is read by every workspace that depends on it, so the commit
-# that moves one owes each lock that resolves it, not only crates/Cargo.lock (Check 1).
+# that moves one owes each lock that resolves it, not only Cargo.lock (Check 1).
 # MEASURED, 2026-12-06: after 1af7a43b6c refreshed the side workspaces' locks, a day of
 # manifest commits and SCE pin moves left four of them stale (crates/wz-fuzz,
 # conformance/differential, conformance/differential-shm, examples/pinned-library), so a
@@ -664,6 +666,34 @@ if [[ -n "$staged_pinning" ]]; then
     python3 -I -B scripts/lib/capi_library_build.py --check ':' || pinning_rc=$?
     if (( pinning_rc )); then
         echo "  Hold pinning-lock in crates/wz-capi-pico/Cargo.toml, and each image's level, to what is named above." >&2
+        exit 1
+    fi
+fi
+
+# ─── Check 15: what this commit puts into the tree that Layer C0 refuses (2026-12-13) ─
+# grades: index-content
+#
+# A Python selftest that reaches the host with no row, a table of rows kept where
+# its layer owns no fact, a new gate no lane runs, and a written-down cargo command
+# that names no package or feature of this workspace were each judged after the
+# landing only; on 2026-12-13 five landings broke the first. The gates' own rules
+# are asked of the tree of the index, narrowed to what the commit moves, and only
+# what no parent of the commit has refuses it (scripts/lib/change-gates.sh). A
+# checkout with no binary of the gates kept is told so and passed to Layer C0.
+# shellcheck disable=SC1091  # constant path, resolved at run time
+if ! source scripts/lib/change-gates.sh; then
+    echo "pre-commit: scripts/lib/change-gates.sh missing or unreadable." >&2
+    exit 1
+fi
+if ! change_tree="$(git write-tree)"; then
+    echo "pre-commit: git could not write the tree of the index." >&2
+    exit 1
+fi
+if ! wz_change_gates "$change_tree" 'pre-commit'; then
+    if _merge_owes 'the repairs named above'; then
+        echo "    each finding says its own" >&2
+    else
+        echo "  Do what each finding says and stage it." >&2
         exit 1
     fi
 fi

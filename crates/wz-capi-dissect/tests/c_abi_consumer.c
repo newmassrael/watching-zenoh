@@ -2120,8 +2120,8 @@ static int check_follow_door(void) {
             /* (ABI 70) Numbered keys: the document named in text, whose last
              * member is the key table, at the revision of the text-key document
              * in `big`, as the header promises. The revision is this consumer's
-             * own literal, as the documents' further down are: 42, where a
-             * transfer role gained `key` and `version`. */
+             * own literal, as the documents' further down are: 43, where a
+             * transfer message gained its id's halves and what it answers. */
             rc = wz_dissect_live_row_facts_since_flagged(
                 h, NULL, 0, "", 0, 0,
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
@@ -2131,7 +2131,7 @@ static int check_follow_door(void) {
                   flagged_needed);
             {
                 static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
-                                                         'i',  'o', 'n', 0x18, 42};
+                                                         'i',  'o', 'n', 0x18, 43};
                 static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
                 int text_at = 0, numbered_at = 0, keyed = 0;
                 for (size_t i = 0; i + sizeof revision <= needed; i++) {
@@ -2153,7 +2153,7 @@ static int check_follow_door(void) {
                     }
                 }
                 CHECK(text_at && numbered_at && keyed,
-                      "row facts at revision 42: text keys %d, numbered keys %d, a key "
+                      "row facts at revision 43: text keys %d, numbered keys %d, a key "
                       "table %d",
                       text_at, numbered_at, keyed);
             }
@@ -5071,8 +5071,11 @@ int main(void) {
      * 100: a `carried` entry under a key bound to a channel of a transfer
      * gains `transfer_message`. Keys and words arrive; nothing retires.
      * 101: a transfer `role` widens by `key` and `version`. No key
-     * arrives; nothing retires. */
-    revisioned[2].revision = 101;
+     * arrives; nothing retires.
+     * 102: a `transfer_message` gains `id_count`, `id_sender`,
+     * `answered_as`, `offer_seen` and its transfer's target key. Keys and
+     * words arrive; nothing retires. */
+    revisioned[2].revision = 102;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -5503,9 +5506,12 @@ int main(void) {
     }
     /* (ABI 72) -- the transfers a declaration text describes, at 1.
      * 2: a `role` widens by `key` and `version`, with the field document's
-     * 101. No key arrives; nothing retires. */
+     * 101. No key arrives; nothing retires.
+     * 3: a receiver gains `ended_as`, `reopened` and `offer_seen`, which the
+     * row gains too. Keys and words arrive; nothing retires.
+     * 4: `ended_as` widens by `not_received`. No key arrives; nothing retires. */
     revisioned[22].name = "transfers";
-    revisioned[22].revision = 2;
+    revisioned[22].revision = 4;
     revisioned[22].doc = NULL;
     rc = wz_dissect_pcap_transfers(pcap, sizeof pcap, "", WZ_DISSECT_LIMITS_NONE,
                                    NULL, 0, &revisioned[22].doc);

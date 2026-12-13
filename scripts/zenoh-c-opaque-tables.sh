@@ -44,7 +44,7 @@ MANIFEST="$REF/build-resources/opaque-types/Cargo.toml"
 say() { printf '[zenoh-c-opaque-tables] %s\n' "$*"; }
 
 if [[ ! -f "$MANIFEST" ]]; then
-    say "FAIL -- zenoh-c's generator crate is absent at $MANIFEST: the `zenoh-c` fixture's"
+    say "FAIL -- zenoh-c's generator crate is absent at $MANIFEST: the zenoh-c fixture's"
     say "       source tree (or the one WZ_ZENOH_C_REF names) is not a zenoh-c source tree"
     exit 1
 fi

@@ -2573,10 +2573,6 @@ impl QueryPeer {
 }
 
 impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
-    /// The bytes one queryable takes in the table's storage: its pattern's text with it where the
-    /// storage policy keeps the text in the row, and its sink as the table holds it.
-    pub const ROW_BYTES: usize = core::mem::size_of::<Queryable<C, P>>();
-
     /// Hold the registry to the `MAX_QUERYABLES` its creator resolved: a registration that would
     /// leave more queryables than `quota` admits is refused ([`RegisterError::TableFull`]), and
     /// the queryables already in are kept, as a lowered soft limit keeps what it holds.
@@ -2769,11 +2765,14 @@ impl<C, P: Storage, I: EntityIdSource> QueryableRegistry<C, P, I> {
                 }
             };
         // A pattern past the session's key bound is refused as one the row cannot hold.
-        if !self.key_quota.admits(pattern.len()) {
+        if !self.key_quota.admits_in::<P>(pattern.len()) {
             return Err(RegisterError::KeyexprTooLong);
         }
         // The quota before an id is taken: a refused registration changes nothing.
-        if !self.quota.admits(self.queryables.len().saturating_add(1)) {
+        if !self
+            .quota
+            .admits_in::<P>(self.queryables.len().saturating_add(1))
+        {
             return Err(RegisterError::TableFull);
         }
         // The row's key before an id is taken too: a pattern with no room where the registry keeps

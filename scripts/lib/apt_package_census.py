@@ -92,7 +92,7 @@ R3009 — the graph is TWO graphs. The SCE pin that added the chain-membership
 predicate also took `sce-build` out of `sce-forge-runtime`'s build
 dependencies, so `libxml` left the `crates` workspace entirely and survives
 only in `xtask`, the codegen driver, which is a separate cargo workspace. An
-arm that read `crates/Cargo.toml` alone would have found no build script that
+arm that read `Cargo.toml` alone would have found no build script that
 probes anything and reported an EMPTY population, which is how it first read
 the pin; the derivation now reads every workspace this repository builds
 (`GRAPHS`), and a job reaches the probing crate by running `xtask`, not by
@@ -768,6 +768,9 @@ _add("libclang-dev", "bindgen over pico's headers, reached through zenoh-pico-sy
      ["verify-asan", "verify-tsan"])
 _add("clang", "the compiler driver bindgen's clang-sys resolves against; paired with "
      "libclang-dev for zenoh-pico-sys in Layers Vasan and Vtsan.", ["verify-asan", "verify-tsan"])
+_add("llvm", "llvm-symbolizer, which the sanitizer's runtime names the functions of a report's "
+     "stacks with; scripts/verify.sh refuses to run Layers Vasan and Vtsan without it.",
+     ["verify-asan", "verify-tsan"])
 _add("pkg-config", "kept on every job per R311y865 (see the row above); pico's Mbed TLS cmake arm, "
      "which zenoh-pico's control of the tls/ link builds over in Layers Vasan and Vtsan, reads "
      "`.pc` files with it.", ["verify-asan", "verify-tsan"])
@@ -1390,7 +1393,7 @@ PKG_CONFIG_TOOL = "pkg-config"
 # R3009 -- EVERY workspace this repository builds, not only `crates`. The
 # codegen driver `xtask` is a workspace of its own (its `sce-build` dependency
 # links libxml2, and keeping it out of `crates` is what lets a plain build of
-# the wz stack need no libxml2), so a derivation that read `crates/Cargo.toml`
+# the wz stack need no libxml2), so a derivation that read `Cargo.toml`
 # alone saw the SCE pin remove the one probing crate from its graph and then
 # saw nothing at all. `cargo_workspaces` is where the list is written.
 GRAPHS = cargo_workspaces.MANIFESTS

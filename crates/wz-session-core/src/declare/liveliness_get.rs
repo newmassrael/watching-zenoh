@@ -339,11 +339,6 @@ impl<C: ReplySink, P: crate::bounded::LaidOut> LivelinessGetRegistry<C, P> {
 }
 
 impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
-    /// The bytes one pending get takes in the registry's storage: its row, and the marker it leaves
-    /// in the finalized ids when it ends, which the same count bounds.
-    pub const ROW_BYTES: usize =
-        core::mem::size_of::<PendingGet<C>>() + core::mem::size_of::<u64>();
-
     /// Hold the registry to the `MAX_PENDING_LIVELINESS_GETS` its creator resolved: a
     /// registration that would leave more gets pending than `quota` admits is refused
     /// ([`RegisterError::TableFull`]), and the gets already pending are kept, as a lowered soft
@@ -443,7 +438,9 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// nothing.
     pub fn has_room(&self) -> bool {
         self.pending.len() < self.finalized.free_slots()
-            && self.quota.admits(self.pending.len().saturating_add(1))
+            && self
+                .quota
+                .admits_in::<P>(self.pending.len().saturating_add(1))
     }
 
     /// Drop every pending get and every staged marker without firing anything: what the loss of

@@ -96,8 +96,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), std::io::Error> {
         // In the span the read that moves it off runs in, as the read's own work is.
         let caller = wz_platform::caller_span::CallerSpan::current();
-        wz_host_sync::std_thread::spawn("wz-router-chain".into(), move || caller.in_scope(send))
-            .map(drop)
+        static CHAIN: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-chain");
+        wz_host_sync::std_thread::spawn(&CHAIN, move || caller.in_scope(send)).map(drop)
     }
 
     // A group the session joined is a face of its router (`Session::route_groups`), reached
@@ -204,6 +204,11 @@ enum Hosted {
     /// A liveliness subscriber of the session, by the interest it asked the router under.
     #[cfg(feature = "liveliness")]
     Liveliness(u64),
+    /// A publisher or a querier of the session (`queryables`), which the router holds the interest
+    /// of under its row's word (`Session::ask_in_router`).
+    Interest {
+        queryables: bool,
+    },
 }
 
 /// What an entity of the session is hosted as by the router (`Session::host_in_router`).
@@ -739,43 +744,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// turn, waited for while a read holds it, so this is called with nothing of the session held
     /// and never from a callback a read makes.
     pub fn route_faces(&self) -> usize {
-        let mut made = false;
-        self.router.get_or_init(|| {
-            made = true;
-            let zid = wz_routing_graph::Zid::from_slice(&wz_capi_port::SessionApi::zid(self));
-            // The router's deadlines (a destination's hold, a query's) are the session's: on its
-            // clock, which a program may move, and not the wall's.
-            let router = match self.live() {
-                Some(held) => Self::router_of(&held.0.engine, zid),
-                // A session closed before its router is made is never stepped again: its
-                // router's clock stands.
-                None => CoopRouter::with_clock(zid, Arc::new(|| 0u64)),
-            };
-            #[cfg(not(feature = "gossip"))]
-            let role = RouterRole::new(router, self.reader_wake.clone());
-            #[cfg(feature = "gossip")]
-            let role = {
-                let mut role = RouterRole::new(router, self.reader_wake.clone());
-                let policy = self
-                    .live()
-                    .and_then(|held| Self::autoconnect_of(&held.0.engine, zid));
-                if let Some(policy) = policy {
-                    role.autoconnect(policy);
-                }
-                role
-            };
-            // The first tick is due at once: the session's next turn of its own entry takes it.
-            // From here the router speaks for the session on its faces
-            // (`EngineHalf::speaks_on_faces`): what a face's replay still owed its peer is not
-            // told by the session.
-            if let Some(mut held) = self.live() {
-                held.0.engine.router_tick_us = 0;
-                held.0.engine.routed_matches = Some(Arc::clone(&role.matches));
-                held.0.quiet_replays();
-            }
-            role
-        });
-        if made {
+        if self.router.get().is_none() && self.make_router() {
             self.host_session_entities();
             #[cfg(feature = "group")]
             self.route_groups();
@@ -938,6 +907,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Make the session's router, under one hold of the session: two callers make one, and a
+    /// session closed before it is made makes none, as it is never stepped again and holds no
+    /// face a router could route. Answers whether this call made it.
+    fn make_router(&self) -> bool {
+        let zid = wz_routing_graph::Zid::from_slice(&wz_capi_port::SessionApi::zid(self));
+        let Some(mut held) = self.live() else {
+            return false;
+        };
+        if self.router.get().is_some() {
+            return false;
+        }
+        // The router's deadlines (a destination's hold, a query's) are the session's: on its
+        // clock, which a program may move, and not the wall's.
+        let router = Self::router_of(&held.0.engine, zid);
+        #[cfg(not(feature = "gossip"))]
+        let role = RouterRole::new(router, self.reader_wake.clone());
+        #[cfg(feature = "gossip")]
+        let role = {
+            let mut role = RouterRole::new(router, self.reader_wake.clone());
+            if let Some(policy) = Self::autoconnect_of(&held.0.engine, zid) {
+                role.autoconnect(policy);
+            }
+            role
+        };
+        // The first tick is due at once: the session's next turn of its own entry takes it.
+        // From here the router speaks for the session on its faces
+        // (`EngineHalf::speaks_on_faces`): what a face's replay still owed its peer is not
+        // told by the session.
+        held.0.engine.router_tick_us = 0;
+        held.0.engine.routed_matches = Some(Arc::clone(&role.matches));
+        held.0.quiet_replays();
+        // Set under the hold every maker takes, so no other maker set it since the look above.
+        self.router.set(role).is_ok()
+    }
+
     /// The router of the session `engine` holds, of the zid `zid`, on the session's clock: the
     /// node its config states (`CoopConfig::node`), of the session's role, under its policies
     /// and limits and keeping its south apart as the node states; a router under zenoh's own
@@ -948,15 +952,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> CoopRouter<L, C, Abi> {
         let clock = router_clock(engine.clock.clone());
         let Some(node) = engine.config.node.as_ref() else {
-            return Self::reading_shared_memory(engine, CoopRouter::with_clock(zid, clock));
+            return Self::reading_shared_memory(
+                engine,
+                CoopRouter::with_clock_keyed(zid, clock, engine.router_keys),
+            );
         };
-        let router = CoopRouter::for_node_with_clock(
+        let router = CoopRouter::for_node_with_clock_keyed(
             engine.config.whatami,
             zid,
             clock,
             node.timestamping,
             &engine.policy,
             &node.runtime_limits,
+            engine.router_keys,
         )
         .with_drop_future_timestamp(node.drop_future_timestamp)
         .with_limits(&engine.config.limits)
@@ -965,8 +973,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
         // other nodes are not moved into it.
         #[cfg(feature = "routing-namespace")]
-        let router = match engine.config.namespace.clone() {
-            Some(prefix) => router.with_local_namespace(prefix),
+        let router = match engine.namespace.clone() {
+            Some(namespace) => router.with_local_namespace(namespace),
             None => router,
         };
         // Whether the graphs the router floods carry the nodes past the next hop
@@ -974,6 +982,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "gossip")]
         if let Some(gossip) = &engine.config.gossip {
             router.set_gossip_multihop(gossip.multihop);
+        }
+        // Both are in place before the router holds a face: the bound is read as an interest is
+        // sent on, and a link carries its weight from the first flood of the graph it joins.
+        if let Some(timeout) = node.interest_timeout {
+            router.set_interest_timeout(timeout);
+        }
+        if !node.link_weights.is_empty() {
+            router.update_router_link_weights(node.link_weights.clone());
         }
         // The traffic policy of a node is its router's, both flows, as the tokio engine's node
         // installs it on its forwarder: what a face reads reaches the router and not the
@@ -1089,6 +1105,76 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for (row, id, keyexpr, origin, kind) in rows {
             self.host_in_router(row, id, &keyexpr, origin, kind);
         }
+        let filters: Vec<WriteFilterHandle> = match self.live() {
+            Some(held) => tables(&held.0.app)
+                .kept_write_filters()
+                .into_iter()
+                .flat_map(|filters| filters.iter().map(|(filter, _)| filter).collect::<Vec<_>>())
+                .collect(),
+            None => return,
+        };
+        for filter in filters {
+            self.ask_in_router(filter);
+        }
+    }
+
+    /// Have the router hold the interest of the session's publisher or querier whose write filter
+    /// is `filter`: its admin space lists the entity by it, and a peer node asks the routers it
+    /// is linked to for what matches the entity's key (`FaceRouter::declare_local_interest`), since
+    /// the session tells its faces nothing once it has a router. On the key of the aggregate that
+    /// includes the publisher's, as upstream declares the aggregate in its stead
+    /// (`zenoh/src/api/session.rs` @ `.aggregated_publishers`). Nothing while no router is made,
+    /// for an entity that writes to the session alone, for the filter of a matching listener or of
+    /// an aggregate, which is no entity, and for one the router holds already.
+    pub(super) fn ask_in_router(&self, filter: WriteFilterHandle) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        let (key, queryables) = {
+            let Some(held) = self.live() else {
+                return;
+            };
+            let tables = tables(&held.0.app);
+            let Some(row) = tables
+                .kept_write_filter(filter)
+                .filter(|row| row.is_entitys() && row.counts_peers())
+            else {
+                return;
+            };
+            let key = row.key();
+            let queryables = row.plane().interest_kind()
+                == wz_session_core::session_tables::InterestKind::Queryables;
+            #[cfg(feature = "open-plan")]
+            let key = (!queryables)
+                .then(|| held.0.engine.aggregation.publisher_aggregate(key))
+                .flatten()
+                .unwrap_or(key);
+            (key.to_owned(), queryables)
+        };
+        let word = DeclaredRow::of(filter).to_bits();
+        role.local.host(word, || {
+            role.router.declare_local_interest(word, &key, queryables);
+            Hosted::Interest { queryables }
+        });
+    }
+
+    /// Have the router hold the interest of write filter `filter`'s entity as the filter's row
+    /// says now: once its destination may have changed, which says whether the router holds one
+    /// (`Self::ask_in_router`). An interest held already that is still owed keeps its place.
+    pub(super) fn ask_in_router_anew(&self, filter: WriteFilterHandle) {
+        if self.router.get().is_none() {
+            return;
+        }
+        let reaches_peers = self.live().is_some_and(|held| {
+            tables(&held.0.app)
+                .kept_write_filter(filter)
+                .is_some_and(|row| row.counts_peers())
+        });
+        if reaches_peers {
+            self.ask_in_router(filter);
+        } else {
+            self.unhost_in_router(DeclaredRow::of(filter));
+        }
     }
 
     /// Have the router host the session's subscriber `row`, declared under `id`, on `keyexpr`,
@@ -1194,6 +1280,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match id {
             Hosted::Subscriber(id) => {
                 role.router.unhost_subscriber(id);
+            }
+            Hosted::Interest { queryables } => {
+                role.router
+                    .undeclare_local_interest(row.to_bits(), queryables);
             }
             #[cfg(feature = "queryable")]
             Hosted::Queryable(id) => {
@@ -1947,6 +2037,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// How many of the session's publishers and queriers the router holds the interest of
+    /// (`Self::ask_in_router`), the queriers where `queryables`; `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_held_interests(&self, queryables: bool) -> Option<usize> {
+        self.router.get().map(|role| {
+            role.local
+                .hosted_where(|hosted| *hosted == Hosted::Interest { queryables })
+        })
+    }
+
     /// Whether the router holds a subscriber of another node that meets `keyexpr`; `None` while
     /// no router is made.
     #[cfg(test)]
@@ -1965,6 +2065,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(test)]
     pub(crate) fn router_routers_known(&self) -> Option<usize> {
         self.router().map(|router| router.routers_net_node_count())
+    }
+
+    /// What the router reports of each link of its graph of the routers, by the zid at its far end;
+    /// `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_links_reported(&self) -> Option<wz_routing_graph::LinksInfo> {
+        self.router().map(|router| router.router_links_info())
     }
 
     /// How many of the session's queryables the router hosts (`Self::host_in_router`); `None`

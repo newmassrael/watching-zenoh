@@ -62,6 +62,7 @@
 "axis_reachable wz-app-schema proto-text" = ""
 "axis_reachable wz-host-sync" = ""
 "axis_reachable wz-host-sync alloc" = ""
+"axis_reachable wz-host-sync commit-rows" = ""
 "axis_reachable wz-host-sync model" = ""
 "axis_reachable wz-host-sync std-thread" = ""
 "axis_reachable wz-host-sync thread-names" = ""
@@ -191,6 +192,9 @@
 # and `key-wire-forms` join as `group`'s methods do: every site is a method of
 # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
 "axis_reachable wz-runtime-coop listen" = ""
+
+# `listen-host-names` joins with its OFF_AXIS row: its site is inside a `pub mod`, nested.
+"axis_reachable wz-runtime-coop listen-host-names" = ""
 "axis_reachable wz-runtime-coop query" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
@@ -451,14 +455,16 @@
 "off_axis wz-capi-coop key-wire-forms" = "`key-wire-forms` gates `OpenKeyIds::new`, the key-wire forms of the session's endpoints an open hands the session, which the pico ABI's open hands it from `zext_config_set_key_wire_form` and `tests/shared_key_ids.rs` runs over loopback"
 "off_axis wz-capi-coop lease-beside-read" = "`lease-beside-read` gates `LeaseTurn`, `LeaseTurnRefused` and `Session::lease_turn`, the keep-alives a thread of the ABI's sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` holds (an empty enum of the same name without it), which the crate's own `tests::lease_turn` runs over the simulated world and the zenoh-c ABI's cooperative session turns on"
 "off_axis wz-capi-coop link-accessors" = "`link-accessors` gates `CoopEngine::with_said_link` and `SaidLink`, the NICs a link said as it came up, the common name of the certificate its peer presented and the priorities its handshake settled, read back by where its row names them, and `EngineHandle::at` and `EngineHandle::at_row`, the two words a value that keeps no count of the engine reaches it by, which the pico ABI's `link-accessors` turns on for its link values and the crate's own `tests::link_accessors` (the simulated world) and `tests::link_accessors_host` (loopback) run"
-"off_axis wz-capi-coop link-history-gate" = "`link-history-gate` gates `Session::gate_write_filter_links`, a publisher gated on each link by a history queryable of its session, its gates kept in a table beside the write filters'; the crate's own `engine::history_gates` and `tests::history_gate` tests run it"
+"off_axis wz-capi-coop link-history-gate" = "`link-history-gate` gates `Session::gate_write_filter_links`, a publisher gated on each link by a history queryable of its session, its gates kept in `wz_session_core::link_gate::publishers`' table beside the write filters'; the crate's own `tests::history_gate` tests run it"
 "off_axis wz-capi-coop link-peer" = "`link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the node at the far end of their link, which the pico ABI's link-peer doors read and `tests::link_peer` asserts"
 "off_axis wz-capi-coop link-sets" = "`link-sets` gates `Session::name_peers`, the table of peers handed to an assembled engine that names each face by its peer's slot, and `OpenError::PeerSlots`, its refusal, which the pico ABI's `zext_config_set_peer_slots` hands at the open, and the crate's own `link_sets` world tests run between a node and two peers of its port"
 "off_axis wz-capi-coop link-settings" = "`link-settings` gates `PathTaskRefused`, why an open runs no task a path of the session's links asks (`OpenError::PathTasks`), which the pico ABI's open answers with its codes and the crate's own `engine::path_task_admission` tests run"
 "off_axis wz-capi-coop link-tasks" = "`link-tasks` gates `CoopDrive::path_task_count`, `path_task_name`, `arm_path_task`, `run_path_task` and `cancel_path_task`, the receive tasks of a session's paths as the pico ABI's session task doors count, name, arm, run and withdraw them, which the crate's own `tests::listen_host::path_task_` tests run over loopback"
 "off_axis wz-capi-coop listen" = ""
+"off_axis wz-capi-coop liveliness-get" = "`liveliness-get` gates `InterestTimeout`, the wait `CoopConfig::interest_timeout` ends a session's own liveliness get by in a build that opens from zenoh's document (an empty enum of the same name without `open-plan` or it), which `tests::snapshot::under_a_document` runs"
 "off_axis wz-capi-coop liveliness-to-self" = "`liveliness-to-self` gates `LivelinessToSelf`, a session's own tokens told to its own liveliness subscribers and answering its own liveliness get (an empty enum of the same name without it, so `CoopConfig::liveliness_to_self` is named in either build), which the C ABI crate's `liveliness` turns on and the crate's own `tests::liveliness` and `tests::snapshot` run"
 "off_axis wz-capi-coop lookup-walk" = "`lookup-walk` gates `look_up` (`LookAsk`, `LookSockets`, `LookupPort`, `LookupSockets`), `DialFrom::LookedUp`, and `HeldPlaces::with_lookup`, the lookup a session's walk makes as its first dial over sockets of the ABI's platform held in a transmit slot of its links or in its arena, which the C ABI crate's `scout`, the zenoh crate's scouting and the pico ABI's `scout` and `scout-mcu` turn on, and which `look_up::tests` and `tests::walk_lookup` run"
+"off_axis wz-capi-coop memory-rows" = "`memory-rows` gates `Session::memory_rows`, the rows of what a session's open took of memory, off the layout it reserved by, which the pico ABI's `session-memory` reports and the crate's own `tests::region` and `tests::on_use` hold to the bytes the open asked for"
 "off_axis wz-capi-coop negotiated-axes" = "`negotiated-axes` gates `Session::negotiated_axes`, the axes each face's handshake settled, copied into the face's record as its link came up, which the zenoh crate's `internal` turns on and the crate's own `tests::handshake_axes` reads at both ends of a link of the simulated world"
 "off_axis wz-capi-coop node-clock" = "`node-clock` gates `NodeClockAsk`, `Session::node_clock` and `OpenError::ClockRefused`, the session's node clock the open builds from the config's ask and keeps in the engine's place, which the pico ABI's stampers borrow through the engine and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` and `an_open_whose_clock_bound_is_refused_opens_nothing` run"
 "off_axis wz-capi-coop open-plan" = "`open-plan` gates `open_plan`, this engine's factory of the open plan (`CoopBuild`, `CoopChoices`, `PlannedOpen`), which makes a zenoh document's plan into the config the engine opens a session from and which the module's own tests run on documents of each role"
@@ -467,6 +473,7 @@
 "off_axis wz-capi-coop quic" = "`quic` gates `quic`, the host's `quic/` link (`quic_tls`, the TLS of the dial and the listener made from a config's material, and the re-exports of `wz-link-quic`'s host and connection and the runtime's `QuicLinks`), which the pico ABI's `transport-link-quic` builds the session's links from and the module's own `quic::tests` run over loopback sockets"
 "off_axis wz-capi-coop raweth" = "`raweth` gates the `raweth_group` re-export of the runtime's joiner of `reth/` groups, which the pico ABI's `raweth-transport` wraps the host's groups in and the runtime's own `raweth_group` unit tests run"
 "off_axis wz-capi-coop read-team" = "`read-team` gates `name_read_team`, the width a program names for the process's pool of owners of faces, which a build whose stack makes no readiness set takes and names nothing with, and which the crate's own `engine::owners` tests run through the pool's naming (`OwnerPool::name`) and the zenoh-c ABI's `parallel_faces_roundtrip` reads back through `read_team_width`"
+"off_axis wz-capi-coop region-name" = "`region-name` gates `SessionRegion`, the region the session names itself by (`CoopConfig::region`, an empty enum of the same name without it), which the zenoh crate's engine and the C ABI crate's `os-host` turn on and the crate's own `open_plan::tests::the_documents_region_is_the_sessions` runs"
 "off_axis wz-capi-coop resource-snapshot" = "`resource-snapshot` gates `Session::message_reading`, what the receive paths of the session's links and groups counted, which `tests::congestion` and `tests::group` read"
 "off_axis wz-capi-coop router" = "`router` gates `NodeAsk`, what the session's router is made of beside its own role (`gateway/south`, `timestamping/enabled` and the runtime limits), which `open_plan` builds from a document whose role routes and `CoopConfig::node` holds (an empty enum of the same name without it, so the config names the field in either build), which the C ABI crate's `router-node` turns on and the crate's own `tests::router_role` runs between routing sessions of the simulated world"
 "off_axis wz-capi-coop routing-namespace" = "`routing-namespace` gates `SessionNamespace`, the routing namespace `CoopConfig::namespace` opens a session under (an empty enum of the same name without it, so the config names the field in either build), which the crate's own `tests::namespace` runs over the simulated world"
@@ -723,6 +730,7 @@
 # by default, as upstream has no such doors and a schema is otherwise read from the
 # `FileDescriptorSet` `protoc` compiled.
 "off_axis wz-capi-pico proto-text" = ""
+"off_axis wz-capi-pico publication-fallback" = ""
 "off_axis wz-capi-pico publication-options" = ""
 
 # `publish-retry` gates, beside `publication-options`, the write doors of
@@ -936,8 +944,9 @@
 "off_axis wz-host-net locator-iface" = ""
 "off_axis wz-host-sync" = "the host's locks, condition variables and threads every engine and C ABI of this workspace takes, a workspace-internal rlib: the typed forms (`Mutex`, `Condvar`, `RwLock`) are the in-place ones in every build, so no feature swaps them. Held to `AXIS_REACHABLE` below rather than to this sentence"
 "off_axis wz-host-sync alloc" = "`alloc` adds `spawn_fn`, a thread whose record lies in a block of the heap the last of the thread and its handle gives back, which `wz-platform`'s host forms and the pico ABI's `os-host` turn on for the engine's threads and a reception supervisor's polling task; no path a C program names reaches it"
+"off_axis wz-host-sync commit-rows" = "`commit-rows` gates `pages::reserve_addresses` and `pages::commit`, a block reserved by its addresses whose pages its owner commits apart, which the cooperative engine's host memory hands a session that commits its rows as they are first used, and which the module's own tests run"
 "off_axis wz-host-sync model" = "`model` adds the model checker the tests of this crate and of the crates over it run threads under (`model`: `check`, `check_with`, `Search`, `switch_point`, `now_ns`), which a test build turns on and no library a program links carries"
-"off_axis wz-host-sync std-thread" = "`std-thread` adds a thread of `std`'s (`std_thread`: `spawn`, `StdThread`), named and as many as the host gives, which an engine with `std` starts beside the host's own (`spawn_on`, `spawn_fn`) and a model checker's run schedules as its own"
+"off_axis wz-host-sync std-thread" = "`std-thread` adds a thread of `std`'s (`std_thread`: `spawn`, `StdThread`), as many as the host gives, which an engine with `std` starts beside the host's own (`spawn_on`, `spawn_fn`) and a model checker's run schedules as its own, and the names a role gives the threads of `std` and the workers of a runtime a library starts for itself (`ThreadRole::builder`, `next_name`), all of them inside this workspace"
 "off_axis wz-host-sync thread-names" = "`thread-names` keeps the name of a role (`ThreadRole`) and has `spawn_as` write it on the thread it starts, as zenoh names each thread of its runtimes; without it a role is empty and `spawn_as` is `spawn_fn`, the same names in either build, which the C ABIs' capability of the same name turns on"
 "off_axis wz-host-test-support" = "a test-support crate: `publish = false`, and the libraries consuming it outside a `dev-dependency` are `wz-runtime-tokio-test-support`, which re-exports it, and that crate's own library consumers, each consumed only by packages with no library target, so no library a Rust consumer could name reaches its gated paths. Held to `TEST_ONLY_REACH` below"
 "off_axis wz-host-test-support tls-fixtures" = ""
@@ -1113,6 +1122,11 @@
 "off_axis wz-runtime-coop link-pipeline" = ""
 "off_axis wz-runtime-coop link-settings" = ""
 "off_axis wz-runtime-coop listen" = ""
+
+# `listen-host-names` joins: the reader of a named host in a text to listen on
+# (`locator_text::read_listen_host`, inside a `pub mod`), selected by `wz-capi-coop`'s
+# feature of the same name, which the zenoh crate's engine turns on.
+"off_axis wz-runtime-coop listen-host-names" = ""
 "off_axis wz-runtime-coop query" = ""
 "off_axis wz-runtime-coop queryable" = ""
 

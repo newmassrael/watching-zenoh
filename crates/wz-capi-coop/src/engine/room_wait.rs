@@ -147,22 +147,26 @@ impl SendWait {
 
     /// A frame a face's link holds open in the program's batch window took the message, with
     /// nothing asked of the link.
-    #[cfg(all(feature = "push", wz_face_places))]
+    #[cfg(wz_window_joins)]
     pub(super) fn joined(&self) {
         self.took.set(true);
     }
 
     /// What the message's send answers its caller once its passes are done, `outcome` being what
     /// they came to: a drop on a face behind another sender that the queue profile tells
-    /// (`FanoutError::HeldConduit`) is answered as sent where another face's link took the
-    /// message, and told only where none did, as zenoh-pico's put fails only where it wrote the
-    /// message to no peer. A caller told of a drop sends again, which would hand the faces that
-    /// took the message a second copy.
+    /// (`FanoutError::HeldConduit`), or a group whose link was lost (`FanoutError::LinkLost`),
+    /// is answered as sent where another face's link took the message, and told only where none
+    /// did, as zenoh-pico's put fails only where it wrote the message to no peer. A caller told of
+    /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
-        match outcome {
-            Err(FanoutError::HeldConduit) if self.took.get() => Ok(0),
-            outcome => outcome,
+        // Two equalities, not one pattern of both: the pattern decodes the error's niche first.
+        if self.took.get()
+            && (outcome == Err(FanoutError::HeldConduit) || outcome == Err(FanoutError::LinkLost))
+        {
+            Ok(0)
+        } else {
+            outcome
         }
     }
 
@@ -222,6 +226,12 @@ impl GroupsSent {
         Self { outcome, took }
     }
 
+    /// What one group's row's send of the put reads as in the put's report of its sends.
+    #[cfg(wz_write_reports)]
+    pub(super) fn link_outcome(&self) -> super::link_report::LinkOutcome {
+        super::link_report::of_leg(self.took, &self.outcome)
+    }
+
     /// A further group's row's send `row`: its failure, where it failed, replaces the one before.
     /// Only a put that may reach more than one group adds rows.
     #[cfg(any(feature = "multicast-beside-unicast", wz_send_lock))]
@@ -233,19 +243,21 @@ impl GroupsSent {
     }
 
     /// What the put answers its caller where its groups are all it reaches: a drop told on one
-    /// group (`FanoutError::HeldConduit`) is answered as sent where another group took the put,
-    /// as a put on faces is (`SendWait::answer`). A build whose send lock sends the groups beside
-    /// the links reads them through the put's wait (`SendWait::beside`) and calls this only from
-    /// an admission's retry (`Session::retry_on_links`).
-    #[cfg(any(
-        not(wz_send_lock),
-        not(feature = "multicast-beside-unicast"),
-        all(feature = "admission-retry", feature = "listen")
-    ))]
+    /// group (`FanoutError::HeldConduit`), or one group's lost link (`FanoutError::LinkLost`),
+    /// is answered as sent where another group took the put, as a put on faces is
+    /// (`SendWait::answer`). A put whose send lock sends the groups beside the links reads them
+    /// through its wait (`SendWait::beside`); one kept for the groups alone
+    /// (`Session::put_prepared_group`) and an admission's retry (`Session::retry_on_links`) call
+    /// this.
     pub(super) fn answer(self) -> Result<usize, FanoutError> {
-        match self.outcome {
-            Err(FanoutError::HeldConduit) if self.took => Ok(0),
-            outcome => outcome,
+        // As `SendWait::answer` reads it, by two equalities.
+        let outcome = self.outcome;
+        if self.took
+            && (outcome == Err(FanoutError::HeldConduit) || outcome == Err(FanoutError::LinkLost))
+        {
+            Ok(0)
+        } else {
+            outcome
         }
     }
 }
@@ -905,8 +917,18 @@ mod tests {
             Err(FanoutError::HeldConduit),
             "no face took it"
         );
+        assert_eq!(
+            wait.answer(Err(FanoutError::LinkLost)),
+            Err(FanoutError::LinkLost),
+            "no face took it past the lost group"
+        );
         wait.answered(LegFate::Took, None, || None);
         assert_eq!(wait.answer(Err(FanoutError::HeldConduit)), Ok(0));
+        assert_eq!(
+            wait.answer(Err(FanoutError::LinkLost)),
+            Ok(0),
+            "a face took what the lost group could not"
+        );
         assert_eq!(
             wait.answer(Err(FanoutError::Expired)),
             Err(FanoutError::Expired),
@@ -921,12 +943,7 @@ mod tests {
     /// drop.
     #[cfg(all(
         feature = "group",
-        any(feature = "multicast-beside-unicast", wz_send_lock),
-        any(
-            not(wz_send_lock),
-            not(feature = "multicast-beside-unicast"),
-            all(feature = "admission-retry", feature = "listen")
-        )
+        any(feature = "multicast-beside-unicast", wz_send_lock)
     ))]
     #[test]
     fn a_drop_told_on_a_group_is_answered_sent_once_another_group_took_the_put() {
@@ -955,6 +972,31 @@ mod tests {
             Err(FanoutError::Expired),
             "only a told drop is answered as sent"
         );
+    }
+
+    /// A put whose groups are all it reaches is told that a group lost its link while no group
+    /// took it, and answered as sent once another group took it, whichever row came first. Turned
+    /// red by an answer that hides the loss where nothing took the put, or that tells it where
+    /// another group did (`GroupsSent::answer`).
+    #[cfg(all(
+        feature = "group",
+        any(feature = "multicast-beside-unicast", wz_send_lock)
+    ))]
+    #[test]
+    fn a_lost_group_link_is_told_until_another_group_took_the_put() {
+        use super::GroupsSent;
+        use wz_capi_port::FanoutError;
+
+        let lost = GroupsSent::row(Err(FanoutError::LinkLost), false);
+        assert_eq!(lost.answer(), Err(FanoutError::LinkLost), "the one group");
+        let took = GroupsSent::row(Ok(0), true);
+        for rows in [[lost, took], [took, lost]] {
+            let mut sent = GroupsSent::NONE;
+            for row in rows {
+                sent.and_row(row);
+            }
+            assert_eq!(sent.answer(), Ok(0), "{rows:?}: another group took it");
+        }
     }
 
     /// A group beside the faces that took the put answers a drop told on a face as sent, and its

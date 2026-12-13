@@ -52,7 +52,6 @@ unsafe impl crate::sized_in::SizedIn for zext_link_report_t {
 
 /// A program's report read at the door, the entries it noted counted on the door's frame.
 #[cfg(feature = "link-report")]
-#[derive(Debug)]
 pub(crate) struct ReportOut {
     at: *mut zext_link_report_t,
     entries: *mut zext_link_outcome_t,
@@ -67,6 +66,15 @@ pub(crate) struct ReportOut {
 // refuses it by name, so no two threads touch its cells or its entries.
 #[cfg(feature = "link-report")]
 unsafe impl Sync for ReportOut {}
+
+// The report trait asks for `Debug` so the options that lend a report can be printed; its name is
+// what they print, and a derived one would link the formatting of every pointer and cell it holds.
+#[cfg(feature = "link-report")]
+impl core::fmt::Debug for ReportOut {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ReportOut")
+    }
+}
 
 #[cfg(feature = "link-report")]
 impl ReportOut {

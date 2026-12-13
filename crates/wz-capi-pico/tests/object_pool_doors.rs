@@ -544,18 +544,20 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
 unsafe fn region_arms(head: usize) {
     use wz_capi_pico::object_pool::zext_object_pool_place;
 
-    #[repr(C, align(16))]
-    struct Region([u8; 8192]);
-
-    let mut region = Region([0; 8192]);
-    let base = region.0.as_mut_ptr();
     let counts = zext_object_pool_counts_t {
         small_payload_blocks: 2,
         ..Default::default()
     };
     let mut needed = 0usize;
     assert_eq!(zext_object_pool_storage_size(&counts, &mut needed), Z_OK);
-    assert!((1..=region.0.len() - 16).contains(&needed), "{needed}");
+    assert!(needed > 0);
+
+    // What the library answered, whatever the build's context at the head takes, from the slots'
+    // boundary on, and one unit past it: the placement off the boundary lies in the region too.
+    const UNIT: usize = 16;
+    let mut region = vec![0u8; needed + 2 * UNIT];
+    let base = region.as_mut_ptr();
+    let base = base.add(base.align_offset(UNIT));
 
     // ARM R1: a refused placement takes nothing.
     assert_eq!(

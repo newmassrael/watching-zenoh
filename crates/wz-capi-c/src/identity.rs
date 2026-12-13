@@ -43,9 +43,10 @@ use crate::result::{ZResult, Z_EIO, Z_ENULL, Z_OK};
 /// The bytes the zid's text takes: at most 32 hex digits and its NUL.
 pub const WZ_CAPI_C_IDENTITY_ZID_MAX: usize = 33;
 
-/// The common name of the certificate this door makes. No peer reads it (the zid is the key's);
-/// it says which maker made the file to whoever opens it.
-const COMMON_NAME: &str = "wz-capi-c";
+/// The common name of the certificate this door makes. Every node a program dials or answers with it
+/// reads the name (`cert_common_name` of a link, a rule of the peer's access control), so it is
+/// the extension's; the node's zid is the key's and never this.
+const COMMON_NAME: &str = "zext-identity";
 
 /// An identity made or found, or why there is none.
 #[repr(C)]
@@ -162,7 +163,7 @@ const fn refused(file: Option<IdentityFile>, reason: &'static str) -> IdentityRe
 
 /// Make the identity whose certificate is at `certificate` and whose private key is at
 /// `private_key`, both PEM, unless both are there already, and answer the zid its key names. The
-/// certificate's subject is `CN=<common_name>`; no peer reads the name (the zid is the key's).
+/// certificate's subject is `CN=<common_name>`, which a peer reads; the zid is the key's.
 fn make_identity_files(
     certificate: &CStr,
     private_key: &CStr,
@@ -403,6 +404,39 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The bytes of the one certificate of a PEM text.
+    fn der_of(pem: &str) -> Vec<u8> {
+        const DIGITS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let (mut bits, mut held, mut der) = (0u32, 0, Vec::new());
+        let body = pem.lines().filter(|line| !line.starts_with("-----"));
+        for digit in body.flat_map(str::bytes).filter(|byte| *byte != b'=') {
+            let value = DIGITS.iter().position(|known| *known == digit).unwrap();
+            bits = bits << 6 | value as u32;
+            held += 6;
+            if held >= 8 {
+                held -= 8;
+                der.push((bits >> held) as u8);
+                bits &= (1 << held) - 1;
+            }
+        }
+        der
+    }
+
+    /// The certificate goes to every peer, so its subject is the extension's name and none of the
+    /// library's own sources'. Turned red by a common name of this crate's.
+    #[test]
+    fn the_certificate_made_is_named_by_the_extension() {
+        let dir = Dir::new("subject");
+        let (cert, key) = (dir.c_path("cert.pem"), dir.c_path("key.pem"));
+        let (rc, _) = make(&cert, &key);
+        assert_eq!(rc, Z_OK);
+        let der = der_of(&std::fs::read_to_string(dir.0.join("cert.pem")).unwrap());
+        let holds = |word: &[u8]| der.windows(word.len()).any(|at| at == word);
+        // A UTF8String of 13 bytes: the whole name, not the end of a longer one.
+        assert!(holds(b"\x0c\x0dzext-identity"), "{der:02x?}");
     }
 
     /// Neither file there: both are made, the key its owner's alone, and the zid answered is the

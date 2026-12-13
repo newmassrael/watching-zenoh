@@ -1554,11 +1554,6 @@ impl<C: ReplySink, P: crate::bounded::LaidOut> ReplyRegistry<C, P> {
 }
 
 impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
-    /// The bytes one pending query takes in the table's storage: the key its replies are held to
-    /// with it where the storage policy keeps the text in the row, and its sink as the table holds
-    /// it.
-    pub const ROW_BYTES: usize = core::mem::size_of::<Pending<C, P>>();
-
     /// Hold the registry to the `MAX_PENDING_QUERIES` its creator resolved: a registration that
     /// would leave more queries pending than `quota` admits is refused
     /// ([`RegisterError::TableFull`]), and the queries already pending are kept, as a lowered
@@ -1713,7 +1708,10 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// row its storage has free. A table lent no rows has none, so a get it cannot hold is refused
     /// before anything is put in it.
     pub fn has_room(&self) -> bool {
-        self.pending.free_slots() > 0 && self.quota.admits(self.pending.len().saturating_add(1))
+        self.pending.free_slots() > 0
+            && self
+                .quota
+                .admits_in::<P>(self.pending.len().saturating_add(1))
     }
 
     /// Remove a previously-registered pending entry by rid. Returns

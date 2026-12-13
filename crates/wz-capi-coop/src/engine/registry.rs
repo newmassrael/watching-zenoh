@@ -829,6 +829,11 @@ pub(super) struct Told {
     /// The face's arrival and departure its watchers are not told yet.
     #[cfg(feature = "connectivity")]
     pub(super) untold: wz_session_core::face_plane::Untold<wz_session_core::face::FaceLinkRow>,
+    /// What the face's link said beyond its row, from its bring-up until the place's next link's:
+    /// what both changes above are told with, as a place holds no arrival beside the departure
+    /// of the face before it.
+    #[cfg(feature = "told-link-facts")]
+    pub(super) said: Option<wz_session_core::face::SnapshotFacts>,
     /// The arrival and the departure of one link of a face that stands its watchers are not told
     /// yet: a link that joined the face of another place, held in its own place, or the face's own
     /// link, lost while joined links carry the face. A departure holds the texts its row names as
@@ -855,6 +860,8 @@ impl Default for Told {
         Self {
             #[cfg(feature = "connectivity")]
             untold: wz_session_core::face_plane::Untold::new(),
+            #[cfg(feature = "told-link-facts")]
+            said: None,
             #[cfg(all(feature = "connectivity", wz_face_joins))]
             links: wz_session_core::face_plane::Untold::new(),
             #[cfg(all(feature = "connectivity", wz_face_joins))]

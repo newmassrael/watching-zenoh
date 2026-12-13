@@ -1078,7 +1078,7 @@ pub(crate) async fn scout_for_peer_locator(
                         format!(
                             "v{} {} zid={} locators=[{}]",
                             h.version,
-                            h.whatami.map(|w| w.to_str()).unwrap_or("unknown"),
+                            h.whatami.to_str(),
                             wz::runtime_tokio::zid_hex::zid_to_zenoh_hex(&h.zid),
                             h.locators.join(","),
                         )
@@ -3358,7 +3358,14 @@ pub(crate) async fn run_demo(
                 let prefix = OwnedNonWildKeyExpr::new(ns).map_err(|e| {
                     io::Error::other(format!("wz-ap-demo: invalid --namespace {ns:?}: {e:?}"))
                 })?;
-                opened.actions.set_namespace(prefix);
+                let namespace = wz::runtime_tokio::Namespace::draw(
+                    prefix,
+                    &mut wz::runtime_tokio::session_glue::OsEntropy,
+                )
+                .map_err(|e| {
+                    io::Error::other(format!("wz-ap-demo: no keys for --namespace {ns:?}: {e:?}"))
+                })?;
+                opened.actions.set_namespace(namespace);
                 log::info!("wz-ap-demo: namespace '{ns}' installed (outbound keyexprs prefixed)");
             }
             // R311y372 — WITNESS the negotiated lowlatency capability: `&=`-merged

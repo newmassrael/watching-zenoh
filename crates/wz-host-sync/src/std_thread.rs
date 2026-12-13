@@ -2,14 +2,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A thread of `std`'s, for a library with `std` whose thread is not one of the host's own
-//! ([`crate::spawn_fn`]): named, as many as the host gives, and a panic of its body kept for its
-//! join, as `std::thread::Builder` starts it. In a build with the model checker (`model`) a
+//! ([`crate::spawn_fn`]): of a role ([`ThreadRole`]), as many as the host gives, and a panic of its
+//! body kept for its join, as `std::thread::Builder` starts it. In a build with the model checker (`model`) a
 //! thread started from a thread of a model's run is a thread of that run, so the model schedules it
 //! and its join as every other thread of the run; from any other thread it is `std`'s alone.
+//!
+//! [`spawn`] names its thread where `thread-names` is on, as [`crate::spawn_as`] does. An engine
+//! that names the threads it starts whatever is named, as zenoh's does, takes the name of each from
+//! its role here: the builder of a thread ([`ThreadRole::builder`]), or the name a runtime's worker
+//! asks for as it starts ([`ThreadRole::next_name`]). No other place names a thread of a library, so
+//! one check reads every name a debugger shows of them (`scripts/lib/abi_register.py`).
 
 use std::io;
 use std::string::String;
 use std::thread::{Builder, JoinHandle};
+
+use crate::ThreadRole;
 
 /// A thread [`spawn`] started, until it is joined. Dropped unjoined it is detached, as
 /// `std`'s is.
@@ -20,10 +28,31 @@ pub struct StdThread {
     place: Option<usize>,
 }
 
-/// Run `body` on a thread of `std`'s named `name`: the thread, or the host's refusal of one.
-pub fn spawn(name: String, body: impl FnOnce() + Send + 'static) -> io::Result<StdThread> {
+impl ThreadRole {
+    /// The name of the role's next thread: the role and its number, as [`crate::spawn_as`] names
+    /// one.
+    pub fn next_name(&self) -> String {
+        let name = self.name_of(self.next_number());
+        name.iter()
+            .take_while(|&&byte| byte != 0)
+            .map(|&byte| char::from(byte))
+            .collect()
+    }
+
+    /// The builder of the role's next thread, which has its name ([`Self::next_name`]).
+    pub fn builder(&self) -> Builder {
+        Builder::new().name(self.next_name())
+    }
+}
+
+/// Run `body` on a thread of `std`'s of `role`, named by it where `thread-names` is on: the thread,
+/// or the host's refusal of one.
+pub fn spawn(
+    role: &'static ThreadRole,
+    body: impl FnOnce() + Send + 'static,
+) -> io::Result<StdThread> {
     #[cfg(feature = "model")]
-    let body = match crate::model::spawn_named(&name, body) {
+    let body = match crate::model::spawn_named(&role.next_name(), body) {
         Ok(started) => {
             return started.map(|(handle, place)| StdThread {
                 handle,
@@ -32,7 +61,12 @@ pub fn spawn(name: String, body: impl FnOnce() + Send + 'static) -> io::Result<S
         }
         Err(body) => body,
     };
-    let handle = Builder::new().name(name).spawn(body)?;
+    let builder = if cfg!(feature = "thread-names") {
+        role.builder()
+    } else {
+        Builder::new()
+    };
+    let handle = builder.spawn(body)?;
     Ok(StdThread {
         handle,
         #[cfg(feature = "model")]
@@ -57,5 +91,52 @@ impl StdThread {
             return crate::model::place_ended(place);
         }
         self.handle.is_finished()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// The name `spawn`'s thread reads for itself.
+    fn seen_on(role: &'static ThreadRole) -> Option<String> {
+        let (tx, rx) = channel();
+        let thread = spawn(role, move || {
+            let _ = tx.send(std::thread::current().name().map(String::from));
+        });
+        let seen = rx.recv().expect("the thread answers");
+        thread
+            .expect("a host gives a thread")
+            .join()
+            .expect("joins");
+        seen
+    }
+
+    /// A role names its threads by itself and a count, however each is started. Turned red by a
+    /// builder or a name that keeps no count, shares none with the other, or holds the NULs the
+    /// name is kept with.
+    #[test]
+    fn a_role_names_the_threads_of_std_it_is_asked_for_in_order() {
+        static ROLE: ThreadRole = ThreadRole::new("zext-std");
+        assert_eq!(ROLE.next_name(), "zext-std-00");
+        let thread = ROLE
+            .builder()
+            .spawn(|| std::thread::current().name().map(String::from))
+            .expect("a host gives a thread");
+        assert_eq!(
+            thread.join().expect("joins").as_deref(),
+            Some("zext-std-01")
+        );
+        assert_eq!(ROLE.next_name(), "zext-std-02");
+    }
+
+    /// `spawn` names its thread in a build with `thread-names` alone. Turned red by a name given
+    /// without it, or none given with it.
+    #[test]
+    fn a_thread_of_std_is_named_only_where_thread_names_is_on() {
+        static ROLE: ThreadRole = ThreadRole::new("zext-spawned");
+        let named = cfg!(feature = "thread-names").then(|| String::from("zext-spawned-00"));
+        assert_eq!(seen_on(&ROLE), named);
     }
 }

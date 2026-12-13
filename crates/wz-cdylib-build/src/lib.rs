@@ -11,9 +11,9 @@
 //! path. Measured on this tree before the fix:
 //!
 //! ```text
-//! $ cc probe.c /home/…/crates/target/release/libwz_capi_dissect.so -o probe
+//! $ cc probe.c /home/…/target/release/libwz_capi_dissect.so -o probe
 //! $ readelf -d probe | grep NEEDED
-//!   (NEEDED)  Shared library: [/home/…/crates/target/release/libwz_capi_dissect.so]
+//!   (NEEDED)  Shared library: [/home/…/target/release/libwz_capi_dissect.so]
 //! ```
 //!
 //! That consumer cannot ship what it built. An absolute `DT_NEEDED` is not a
@@ -69,17 +69,24 @@
 //! [`no_unwind_c_flags`] are the C compiler's flags a build script compiles C into a library that
 //! never unwinds with, where [`target_drops_c_unwind_tables`] says the target drops Rust's own.
 //!
+//! # What a static library defines
+//!
+//! [`archive_defines`] reads the index of a static library a build script made, so the script can
+//! refuse one that lacks what it asked for.
+//!
 //! # The file name of a Windows DLL
 //!
 //! [`dll_file_name`] is the one rule a DLL's file name follows, from the version it is named by
 //! ([`ProductVersion`]): `<library>-<major>.dll` from 1.0 on, `<library>-0_<minor>.dll` before it.
 
+mod archive;
 mod dll_name;
 mod import_library;
 mod pico;
 mod unwind;
 mod version_resource;
 
+pub use archive::archive_defines;
 pub use dll_name::{dll_file_name, ProductVersion, VERSION_PART_MAX};
 pub use import_library::{
     emit_link_without_sdk, import_library, links_without_sdk, Convention, Import, Machine,

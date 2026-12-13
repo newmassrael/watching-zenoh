@@ -835,7 +835,7 @@ where
 
     // One session lends one table of rows: the stack that keeps it is lent it.
     #[cfg(feature = "app-link")]
-    fn lend_program_queues(&mut self, queues: wz_session_core::app_link_table::LentQueues) {
+    fn lend_program_queues(&mut self, queues: crate::session_drive::LentRows) {
         match self {
             Self::Left(links) => links.lend_program_queues(queues),
             Self::Right(links) => links.lend_program_queues(queues),

@@ -371,6 +371,36 @@ fn members(text: &str, root: &str, manifest_dirs: &[String]) -> BTreeSet<String>
     BTreeSet::new()
 }
 
+/// `_excluded`: the directories `[workspace] exclude` names, from the tree's root. cargo makes no
+/// package under one a member, whether a member's path dependency reaches it or not.
+fn excluded(text: &str, root: &str) -> BTreeSet<String> {
+    static EXCLUDE: OnceLock<Re> = OnceLock::new();
+    static QUOTED: OnceLock<Re> = OnceLock::new();
+    let exclude_re = re(&EXCLUDE, r"(?ms)^\s*exclude\s*=\s*\[(.*?)\]", pyre::NONE);
+    let quoted_re = re(&QUOTED, r#""([^"]+)""#, pyre::NONE);
+    for (header, body) in sections(text) {
+        if header != "workspace" {
+            continue;
+        }
+        let Some(m) = exclude_re.search(&body) else {
+            return BTreeSet::new();
+        };
+        let mut out = BTreeSet::new();
+        for line in py::splitlines(m.g(1)) {
+            let line = line.split('#').next().unwrap_or("");
+            for name in quoted_re.findall(line) {
+                out.insert(if root.is_empty() {
+                    py::normpath(&name)
+                } else {
+                    py::normpath(&py::join(root, &name))
+                });
+            }
+        }
+        return out;
+    }
+    BTreeSet::new()
+}
+
 fn dir_of(path: &str) -> String {
     py::dirname(path)
 }
@@ -442,7 +472,12 @@ fn workspace(
                 && tree.entries().contains_key(&format!("{d}/Cargo.lock"))
         })
         .collect();
-    let inside = |d: &str| under(d, root) && !nested.iter().any(|n| under(d, n));
+    let excluded = excluded(&manifests[root], root);
+    let inside = |d: &str| {
+        under(d, root)
+            && !nested.iter().any(|n| under(d, n))
+            && !excluded.iter().any(|x| under(d, x))
+    };
     let dirs: Vec<String> = manifests.keys().cloned().collect();
     let mut member_dirs = members(&manifests[root], root, &dirs);
     if names.get(root).cloned().flatten().is_some() {
@@ -1989,28 +2024,49 @@ fn kind_targets(
         };
         out.insert(name.clone(), places);
     }
+    // A target the manifest declares at a root cargo would find is that target under the declared
+    // name, not a second one: cargo infers no target at a path a table names.
+    let named_roots: HashSet<String> = declared
+        .keys()
+        .filter_map(|name| out.get(name).and_then(|places| places.first().cloned()))
+        .collect();
+    out.retain(|name, places| {
+        declared.contains_key(name)
+            || places
+                .first()
+                .is_none_or(|root| !named_roots.contains(root))
+    });
     out
 }
 
 /// `_test_file_target`: the test target `wz_test_args <crate> <name>` (scripts/lib/test_target.sh)
 /// names of the package in `d`, whose files are `files` and whose test targets are `tests`: the
-/// target of the file `tests/<name>.rs`, else the first, by name, of the directory targets that
-/// hold `tests/<target>/files/<name>.rs`; none when that is no target of the package.
+/// target whose root is the file `tests/<name>.rs`, else the first, by name, of the directory
+/// targets whose directory holds `files/<name>.rs`, whatever name the manifest gives them; none
+/// when that is no target of the package.
 fn test_file_target(
     files: &[&String],
     d: &str,
     tests: &BTreeMap<String, Vec<String>>,
     name: &str,
 ) -> Option<String> {
-    let base = format!("{}/", join(d, "tests"));
-    let holds = |path: String| files.iter().any(|f| **f == path);
-    if holds(format!("{base}{name}.rs")) {
-        return tests.contains_key(name).then(|| name.to_string());
+    let own = format!("{}/{name}.rs", join(d, "tests"));
+    let holds = |path: &str| files.iter().any(|f| f.as_str() == path);
+    if holds(&own) {
+        return tests
+            .iter()
+            .find(|(_, places)| places.first() == Some(&own))
+            .map(|(target, _)| target.clone());
     }
     tests
-        .keys()
-        .find(|target| holds(format!("{base}{target}/files/{name}.rs")))
-        .cloned()
+        .iter()
+        .find(|(_, places)| {
+            places
+                .iter()
+                .skip(1)
+                .any(|place| holds(&format!("{place}/files/{name}.rs")))
+        })
+        .map(|(target, _)| target.clone())
 }
 
 /// `untargeted`: of `files`, the files of the package in `d`, those below `tests`, `examples` and
@@ -2726,6 +2782,47 @@ mod tests {
         assert_eq!(got, vec![true, true, true, true, false, false, false]);
     }
 
+    /// Red if a target the manifest names at a root cargo would find is read as two, or a file of a
+    /// target is looked up by the name of the place that holds it rather than by the target's
+    /// places.
+    #[test]
+    fn lane_graph_a_declared_test_root_is_one_target_under_its_declared_name() {
+        let owned: Vec<String> = [
+            "t/k/tests/it/main.rs",
+            "t/k/tests/it/files/m.rs",
+            "t/k/tests/one.rs",
+            "t/k/tests/two.rs",
+        ]
+        .iter()
+        .map(|p| (*p).to_string())
+        .collect();
+        let files: Vec<&String> = owned.iter().collect();
+        let declared: BTreeMap<String, Option<String>> = [
+            ("k_it".to_string(), Some("tests/it/main.rs".to_string())),
+            ("k_one".to_string(), Some("tests/one.rs".to_string())),
+        ]
+        .into_iter()
+        .collect();
+        let named = kind_targets(&files, "t/k", "tests", true, &declared);
+        assert_eq!(
+            named.keys().cloned().collect::<Vec<_>>(),
+            vec!["k_it", "k_one", "two"]
+        );
+        let found: Vec<Option<String>> = ["m", "one", "two", "it"]
+            .iter()
+            .map(|n| test_file_target(&files, "t/k", &named, n))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                Some("k_it".to_string()),
+                Some("k_one".to_string()),
+                Some("two".to_string()),
+                None
+            ]
+        );
+    }
+
     /// Red if a module path is read from a file no `mod` on the way loads, or a module found in
     /// two places, or below a text that may load it elsewhere, is read as one place.
     #[test]
@@ -2790,6 +2887,54 @@ mod tests {
 
     fn set(keys: Vec<String>) -> BTreeSet<String> {
         keys.into_iter().collect()
+    }
+
+    /// Red if `[workspace] exclude` is not read ([`excluded`]): a root workspace's patched copy in
+    /// a directory it excludes would read as a member, as the crates do.
+    #[test]
+    fn a_root_workspace_makes_no_member_of_an_excluded_patch_copy() {
+        let lock = concat!(
+            "version = 3\n\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n",
+            "dependencies = [\n \"x\",\n]\n\n[[package]]\nname = \"x\"\nversion = \"1.0.0\"\n",
+        );
+        let rooted = |manifest: &str| {
+            Corpus::in_memory([
+                ("Cargo.toml", manifest.to_string()),
+                ("Cargo.lock", lock.to_string()),
+                (
+                    "crates/a/Cargo.toml",
+                    "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\n[dependencies]\nx = \"1\"\n"
+                        .to_string(),
+                ),
+                ("crates/a/src/lib.rs", "\n".to_string()),
+                (
+                    "third/x/Cargo.toml",
+                    "[package]\nname = \"x\"\nversion = \"1.0.0\"\n".to_string(),
+                ),
+                ("third/x/src/lib.rs", "\n".to_string()),
+            ])
+        };
+        let patch = "\n[patch.crates-io]\nx = { path = \"third/x\" }\n";
+        let excluding = format!(
+            "[workspace]\nmembers = [\"crates/a\"]\nexclude = [\n    \"third\", # copies\n]\n{patch}"
+        );
+        let spaces = read(&rooted(&excluding)).unwrap();
+        let ws = &spaces.good[""];
+        assert_eq!(ws.members, ws.find("a"));
+        let x = ws.find("x");
+        assert_eq!(x.len(), 1, "{x:?}");
+        assert_eq!(ws.packages[&x[0]].dirs, ["third/x"]);
+        assert!(!ws.packages[&x[0]].member);
+        let plain = format!("[workspace]\nmembers = [\"crates/a\"]\n{patch}");
+        let spaces = read(&rooted(&plain)).unwrap();
+        let ws = &spaces.good[""];
+        let mut names: Vec<String> = ws
+            .members
+            .iter()
+            .map(|k| ws.packages[k].name.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a", "x"]);
     }
 
     #[test]

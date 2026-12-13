@@ -222,7 +222,8 @@ name`) and those name, transitively.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
-`sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole.
+`sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole; a string or a
+comment that spells one is no code, so it does not (`_code_of`).
 
 Every unit runs through the planner (`scripts/lib/runci_plan.py --layer <id>`), and what it reads
 there, the hosted workflows and the dispatch script, a lane holds as its spec's `unit` and
@@ -318,6 +319,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 import weakref
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
@@ -2972,11 +2974,11 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
 _NO_VALUE = frozenset({"store_true", "store_false", "store_const", "append_const", "count", "help", "version"})
 #: The argparse calls that parse a command line: given no list, the script's own.
 _PARSES = frozenset({"parse_args", "parse_known_args", "parse_intermixed_args", "parse_known_intermixed_args"})
-#: What calls a function, or reads or sets a name, by a name no code spells: a script that holds
-#: one is read whole.
+#: What calls a function, or reads or sets a name, by a name no code spells: a script whose code
+#: holds one (`_code_of`) is read whole.
 _UNREAD_MODES = ("__dict__", "vars(", "globals()", "sys.modules", "eval(", "exec(")
-#: What sets an option of argparse by a way no call site shows: a script that holds one has no
-#: argparse option a call site decides.
+#: What sets an option of argparse by a way no call site shows: a script whose code holds one has
+#: no argparse option a call site decides.
 _UNREAD_OPTIONS = ("set_defaults", "fromfile_prefix_chars", "Namespace(", "setattr(")
 
 
@@ -2987,6 +2989,35 @@ def _spelled_re(words: tuple[str, ...]) -> re.Pattern[str]:
 
 _UNREAD_MODE = _spelled_re(_UNREAD_MODES)
 _UNREAD_OPTION = _spelled_re(_UNREAD_OPTIONS)
+#: The tokens that open and close an f-string where `tokenize` splits one (Python 3.12 and later);
+#: None before, where an f-string is one STRING token.
+_FSTRING_START = getattr(tokenize, "FSTRING_START", None)
+_FSTRING_END = getattr(tokenize, "FSTRING_END", None)
+
+
+def _code_of(text: str) -> str:
+    """`text` with each comment and each string but an f-string blanked, line ends as LF: what a
+    search for a word its code spells reads. A string the code hands on (to `python -c`, a
+    message) and a comment call nothing, and a call that runs a string's text in this process is
+    itself a word the search finds (`eval(`, `exec(`). An f-string is kept whole, strings and
+    comments in its fields too, since those fields are code. The text itself when `tokenize` refuses it."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    starts = [0, *(m.end() for m in re.finditer("\n", text))]
+    kept: list[str] = []
+    at = inside = 0
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == _FSTRING_START:
+                inside += 1
+            elif tok.type == _FSTRING_END:
+                inside -= 1
+            elif inside == 0 and (tok.type == tokenize.COMMENT or (
+                    tok.type == tokenize.STRING and "f" not in re.match(r"[A-Za-z]*", tok.string).group(0).lower())):
+                kept += [text[at:starts[tok.start[0] - 1] + tok.start[1]], " "]
+                at = starts[tok.end[0] - 1] + tok.end[1]
+    except (tokenize.TokenError, SyntaxError):
+        return text
+    return "".join([*kept, text[at:]])
 
 
 class PyOptions(NamedTuple):
@@ -3020,7 +3051,7 @@ def py_options(text: str) -> PyOptions | None:
     nothing to decide when it has neither. None, no run of it read apart, when code may call a
     function by a name no code spells (`_UNREAD_MODES`) or change its command line, or the text
     does not parse. Kept by the text (`TEXTS_STORE`)."""
-    if _UNREAD_MODE.search(text):
+    if _UNREAD_MODE.search(text) and _UNREAD_MODE.search(_code_of(text)):
         return None
     return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
                       lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued),
@@ -3146,7 +3177,8 @@ def _read_py_options(text: str) -> PyOptions | None:
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
-    decided = not _UNREAD_OPTION.search(text) and _argv_seams(module, line) is not None
+    decided = (not (_UNREAD_OPTION.search(text) and _UNREAD_OPTION.search(_code_of(text)))
+               and _argv_seams(module, line) is not None)
     tuples = _string_tuples(module)
     loops = _loop_strings(module, tuples)
     for node in parsed.nodes if decided else []:
@@ -7581,8 +7613,10 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     entry = ctx.decls.get(lane)
     hosted = ctx.hosted.get(lane)
     image = runci_plan.tree_image(ctx.tree.text(BX_TOML) or "") if hosted is not None and hosted.image else None
-    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part,
-                           None if entry is None else entry.resources, image)
+    resources = None if entry is None else entry.resources
+    if resources is not None and part is not None and lane in runci_plan.PRODUCT_PARTED:
+        resources = runci_plan.part_resources(resources, formal_units.mem_of(_units(ctx, lane)).get(part))
+    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part, resources, image)
 
 
 def _locked_image(ctx: Ctx, image: dict) -> str:
@@ -7867,13 +7901,15 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
     # product cannot be made, the lane has no unit at all: it is unjudged there, never planned
     # under a key the product's units would not have.
     unjudged: set[str] = set()
+    mem_by_part: dict[str, dict[str, int]] = {}
     if only is not None:
         unjudged = {lane for lane in listing if lane in runci_plan.PRODUCT_PARTED and lane not in only}
         if unjudged:
             listing = parted = {k: v for k, v in listing.items() if k not in unjudged}
     for lane in [lane for lane in listing if lane in runci_plan.PRODUCT_PARTED]:
         try:
-            listed[lane] = formal_units.parts_of(_units(ctx, lane))
+            units_there = _units(ctx, lane)
+            listed[lane], mem_by_part[lane] = formal_units.parts_of(units_there), formal_units.mem_of(units_there)
         except DigestError as err:
             if judged and not isinstance(err.__cause__, formal_units.Unavailable):
                 raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
@@ -7911,6 +7947,7 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                                     doors=_doors(ctx), modules_by_lane=tables.get("modules"),
                                     resources_by_lane={lane: e.resources for lane, e in ctx.decls.items()
                                                        if e.resources is not None},
+                                    mem_by_part=mem_by_part,
                                     image=runci_plan.tree_image(ctx.tree.text(BX_TOML) or ""))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
@@ -10129,6 +10166,13 @@ def selftest() -> int:
         expect(case["case"], (got_options, got_reads) == (case["options"], case["reads"]), (got_options, got_reads))
     expect("the reach table holds a case of each answer",
            {c["options"] for c in reach["cases"]} == {True, False} and len(reach["cases"]) >= 10, len(reach["cases"]))
+    sample = 'a = "\u00fc"  # vars(x)\r\nb = f"{eval(\'y\')}"\nc = rb"globals()" "sys.modules"\nexec(z)\n'
+    code = _code_of(sample)
+    # Red if a plain string or a comment keeps a word of `_UNREAD_MODES`, if an f-string's field or
+    # the code itself loses one, or if a text the tokenizer refuses is not searched as written.
+    expect("a comment and a plain string are blanked, an f-string and the code are kept",
+           (_UNREAD_MODE.findall(code), "\r" in code, _code_of("x = '\neval(y)\n"))
+           == (["eval(", "exec("], False, "x = '\neval(y)\n"), code)
     rows = python_refs('import subprocess\n\n\ndef roles(home):\n    found = (("checkout", "/c"), ("cargo", home))\n'
                        '    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\n'
                        'if ["cargo", "build"] == argv():\n    pass\n')
@@ -10622,7 +10666,8 @@ def selftest() -> int:
                     .replace("layer_w_workspace() {\n", 'layer_w_workspace() {\n    local part="${WZ_FM_PART:-}"\n'),
                     lane_decl.DECL_PATH: _DECL_FIXTURE.replace(
                         'id = "W"\nfn = "layer_w_workspace"\nclass = "E"\n',
-                        'id = "FM"\nfn = "layer_w_workspace"\nclass = "E"\ndecl = ["docs/formal/**"]\n'),
+                        'id = "FM"\nfn = "layer_w_workspace"\nclass = "E"\ndecl = ["docs/formal/**"]\n'
+                        'resources = { parallelism = 8, mem_gb = 8 }\n'),
                     WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer FM"),
                     "docs/formal/models.json": "{}\n", "docs/formal/A.tla": "a\n", "docs/formal/A.cfg": "a\n",
                     "docs/formal/B.tla": "b\n", "docs/formal/B.cfg": "b\n", "docs/formal/README.md": "r\n"}
@@ -10640,7 +10685,8 @@ def selftest() -> int:
              "generator": "unavailable",
              "inputs": [{"path": f"docs/formal/{p}",
                          "sha256": hashlib.sha256((tree.text(f"docs/formal/{p}") or "").encode()).hexdigest()}
-                        for p in inputs]} for unit, inputs in planned.items()]})
+                        for p in inputs]} for unit, inputs in planned.items()]},
+            formal_units.read_memory(tree.text(formal_units.MEMORY_RECORD) or formal_units.memory_text({})))
         (into / formal_units.PRODUCT_DIR).mkdir(parents=True)
         (into / formal_units.PRODUCT_DIR / formal_units.PRODUCT_FILE).write_text(json.dumps(product), encoding="utf-8")
         return into / formal_units.PRODUCT_DIR / formal_units.PRODUCT_FILE
@@ -10653,6 +10699,8 @@ def selftest() -> int:
             a_too = fx7.commit({"docs/formal/A.tla": "a2\n"}, None)
             readme = fx7.commit({"docs/formal/README.md": "r2\n"}, None)
             app7 = fx7.commit({"crates/app/src/main.rs": "fn main() { 7; }\n"}, None)
+            weighed = fx7.commit({formal_units.MEMORY_RECORD: formal_units.memory_text({
+                ("docs/formal/models.json", "A/A.cfg"): formal_units.Measured("0" * 64, 2, 1, 5, 8, "1" * 40)})}, None)
             parts7 = ("api-trace", "root.A.A.cfg", "root.B.B.cfg")
 
             def df(rev: str, part: str | None) -> str:
@@ -10668,6 +10716,8 @@ def selftest() -> int:
                                                                              "root.B.B.cfg"],
                 "a file of the models no unit reads moves no unit": moved7(a_too, readme) == [None, "api-trace"],
                 "a file the lane reads elsewhere moves every unit": moved7(readme, app7) == [None, *parts7],
+                "a unit's measurement moves the lane, the trace checker and that unit alone":
+                    moved7(app7, weighed) == [None, "api-trace", "root.A.A.cfg"],
             }
             expect("a unit reads what its judge says it reads and nothing else of the models", all(got.values()),
                    [name for name, held in got.items() if not held])
@@ -10675,7 +10725,14 @@ def selftest() -> int:
                 "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"])}}, only={"FM"})]
             # Red if the lane is listed by running its lister, which reads a product no checkout has.
             expect("the lane is listed from its product", ids7 == [f"FM:{p}" for p in parts7], ids7)
-            expect("a product is laid once for each of its keys", len(laid_at) == len(set(laid_at)) == 4, laid_at)
+            # Red if a unit is planned with the lane's memory though its product says its own, or the
+            # plan and the digest of a part read another memory.
+            mem7 = [u["unit"]["mem_gb"] for u in lanes(fx7.root, weighed, tables={**tables, "parted": {
+                "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"])}}, only={"FM"})]
+            keyed7 = [record(fx7.root, weighed, f"FM:{p}", env_reader=reader)["spec"]["unit"]["mem_gb"] for p in parts7]
+            expect("a unit asks its own memory, in its plan line and its record", mem7 == keyed7 == [8, 2, 8],
+                   (mem7, keyed7))
+            expect("a product is laid once for each of its keys", len(laid_at) == len(set(laid_at)) == 5, laid_at)
             for bad in ("root.Gone.gone.cfg", "core.f"):
                 try:
                     df(start, bad)

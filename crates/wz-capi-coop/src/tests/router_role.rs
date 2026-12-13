@@ -49,16 +49,23 @@ fn hub_config() -> CoopConfig {
     }
 }
 
+/// What a node states where a document states nothing of it.
+fn node_ask() -> crate::NodeAsk {
+    crate::NodeAsk {
+        south: wz_session_core::region_partition::SouthPartition::Auto,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+        runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+        drop_future_timestamp: false,
+        interest_timeout: None,
+        link_weights: Default::default(),
+    }
+}
+
 /// [`hub_config`] stating a router node (`CoopConfig::node`): the session routes from its open.
 fn node_config() -> CoopConfig {
     CoopConfig {
         whatami: WhatAmI::Router,
-        node: Some(crate::NodeAsk {
-            south: wz_session_core::region_partition::SouthPartition::Auto,
-            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-            drop_future_timestamp: false,
-        }),
+        node: Some(node_ask()),
         ..hub_config()
     }
 }
@@ -159,6 +166,61 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
         sim.turns_until("C to hear the write", || {
             heard(&at_c).iter().any(|got| got == b"early")
         });
+    });
+}
+
+/// The router holds the interest of each publisher and querier of the routing session that writes
+/// to other nodes: one declared before the router was made, one declared after, one whose reach
+/// came to admit other nodes, and none once undeclared or once its reach admits the session
+/// alone. CONTROL: the filter of an entity that writes to its own session is held by none, which
+/// only a build that delivers to the session's own entities declares. Turned
+/// red by a router made without the filters the session holds (`Session::host_session_entities`),
+/// a declaration, a change of reach or an undeclaration of a filter the router is not told of
+/// (`Session::ask_in_router`, `Session::ask_in_router_anew`, `Session::undeclare_write_filter`).
+#[cfg(all(
+    feature = "local-subscriber",
+    any(feature = "query", feature = "queryable")
+))]
+#[test]
+fn the_router_holds_the_interest_of_each_publisher_that_writes_to_other_nodes() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, _) = hub(&sim);
+        let filtering = |plane, destination: Locality| {
+            let ask = destination.allows_remote().then_some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(KEY),
+                aggregate: false,
+            });
+            hub.declare_write_filter(plane, KEY, &WireKey::literal(), ask, destination, None)
+                .expect("the hub declares the filter")
+                .id
+        };
+        let held = || {
+            (
+                hub.router_held_interests(false),
+                hub.router_held_interests(true),
+            )
+        };
+        let early = filtering(FilterPlane::Subscribers, Locality::Any);
+        assert_eq!(held(), (None, None), "no router is made yet");
+        hub.route_faces();
+        assert_eq!(held(), (Some(1), Some(0)), "the publisher declared before");
+        let querier = filtering(
+            FilterPlane::Queryables {
+                complete_required: false,
+            },
+            Locality::Remote,
+        );
+        let own = filtering(FilterPlane::Subscribers, Locality::SessionLocal);
+        assert_eq!(held(), (Some(1), Some(1)), "CONTROL: not the session's own");
+        hub.reach_write_filter(own, Locality::Any);
+        assert_eq!(held(), (Some(2), Some(1)));
+        hub.reach_write_filter(own, Locality::SessionLocal);
+        assert_eq!(held(), (Some(1), Some(1)));
+        hub.undeclare_write_filter(early);
+        hub.undeclare_write_filter(querier);
+        assert_eq!(held(), (Some(0), Some(0)));
     });
 }
 
@@ -567,6 +629,76 @@ fn a_session_that_states_a_node_routes_from_its_open() {
     });
 }
 
+/// The router's keys are the two words the session's source gives once the open drew the keys
+/// before them (its groups' member index where its groups keep one, its namespace's where it
+/// states one), none drawn for the zid its config states: the router a node makes at its open
+/// hashes alike in every run of one seed. Turned red by keys drawn of another source or at another
+/// place among the open's draws (`Session::assemble`).
+#[test]
+fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
+    use std::hash::BuildHasher as _;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = CoopConfig {
+            #[cfg(feature = "routing-namespace")]
+            namespace: Some(
+                wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ns")
+                    .expect("a namespace"),
+            ),
+            ..node_config()
+        };
+        let engine = sim.open_ip_on(hub_host(), config);
+        let mut source = sim.entropy_on(hub_host());
+        #[cfg(all(feature = "group", feature = "grow-with-peers"))]
+        let _member_keys =
+            <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
+                &mut source,
+            )
+            .expect("the seed gives");
+        #[cfg(feature = "routing-namespace")]
+        let _namespace_keys =
+            wz_session_core::table_hasher::TableHasher::draw(&mut source).expect("the seed gives");
+        let expected =
+            wz_router_core::hash::RemoteKeyHasher::draw(&mut source).expect("the seed gives");
+        let drawn = engine.drawn_router_keys();
+        for key in ["demo/**", KEY] {
+            assert_eq!(drawn.hash_one(key), expected.hash_one(key));
+        }
+    });
+}
+
+/// A session closed before its router is made makes none: it routes no face and holds no router
+/// of keys its open drew for it. The CONTROL is a hub of the same config left open, whose call
+/// makes its router. Turned red by a router made for a session already closed
+/// (`Session::make_router`).
+#[test]
+fn a_session_closed_before_its_router_is_made_makes_none() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = sim.open_ip_on(hub_host(), hub_config());
+        assert!(
+            !open.router_made(),
+            "a hub that states no node has no router at its open"
+        );
+        assert_eq!(open.route_faces(), 0, "no face is up");
+        assert!(
+            open.router_made(),
+            "an open session's call makes its router"
+        );
+
+        let closed = sim.open_ip_on(
+            host(5),
+            CoopConfig {
+                listen: vec![format!("tcp/{}:0", host(5))],
+                ..hub_config()
+            },
+        );
+        wz_capi_port::SessionDrive::close(&*closed);
+        assert_eq!(closed.route_faces(), 0, "a closed session routes no face");
+        assert!(!closed.router_made(), "and makes no router");
+    });
+}
+
 /// A routing session refuses a get that asks for a report of its sends link by link, by name, and
 /// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
 /// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
@@ -698,6 +830,86 @@ fn a_put_crosses_two_router_nodes_one_of_which_dialled_the_other() {
 /// when a router declares on what its tree's children were not told
 /// (`zenoh/src/net/routing/hat/mod.rs` @ `pub static ref TREES_COMPUTATION_DELAY_MS: u64 = 100;`).
 const TREES_MS: u64 = 100;
+
+/// The weight a router node states for another router (`NodeAsk::link_weights`) is the one its
+/// link to it carries: it rides the link-state the node floods, so the router at the far end reads
+/// it as its neighbour's and both weigh the link by it. The CONTROL, run first under each seed, is
+/// the same pair with none stated, whose link carries none. Turned red by a router made without the
+/// weights its node states (`Session::router_of`).
+#[test]
+fn a_router_nodes_link_carries_the_weight_its_node_states() {
+    use wz_routing_graph::{LinkEdgeWeight, LinkInfo, Zid};
+
+    const NEAR: u8 = 0xa1;
+    const FAR: u8 = 0xa6;
+    let zid = |byte: u8| Zid::from_slice(&[byte; 4]);
+    // What R1 reports of its link to R2 and R2 of its link to R1, where R1 states `weight` for R2.
+    let reported = |seed: u64, weight: Option<u16>| -> [Option<LinkInfo>; 2] {
+        let sim = Sim::new(seed);
+        let stated = CoopConfig {
+            zid: config_zid(NEAR),
+            node: Some(crate::NodeAsk {
+                link_weights: weight
+                    .map(|weight| (zid(FAR), LinkEdgeWeight::from_raw(weight)))
+                    .into_iter()
+                    .collect(),
+                ..node_ask()
+            }),
+            ..node_config()
+        };
+        let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), stated));
+        let far = host(6);
+        let (r2, _) = handed_hub(
+            &sim,
+            sim.open_ip_on(
+                far,
+                CoopConfig {
+                    zid: config_zid(FAR),
+                    listen: vec![format!("tcp/{far}:0")],
+                    endpoints: vec![r1_at],
+                    ..node_config()
+                },
+            ),
+        );
+        sim.turns_until("the two routers to hold each other", || {
+            r1.faces_up() == 1 && r2.faces_up() == 1
+        });
+        for _ in 0..3 {
+            sim.turns_to_rest();
+            sim.advance_ms(TREES_MS);
+        }
+        sim.turns_to_rest();
+        [(&r1, FAR), (&r2, NEAR)].map(|(router, to)| {
+            router
+                .router_links_reported()
+                .expect("a node holds a router")
+                .get(&zid(to))
+                .copied()
+        })
+    };
+    each_seed(|seed| {
+        let [near, far] = reported(seed, None).map(|link| link.expect("CONTROL: the link is held"));
+        assert_eq!(
+            (near.src_weight, far.dst_weight),
+            (None, None),
+            "CONTROL: a link nobody weighed"
+        );
+        let [near, far] = reported(seed, Some(250)).map(|link| link.expect("the link is held"));
+        assert_eq!(
+            (near.src_weight, far.dst_weight),
+            (Some(250), Some(250)),
+            "R1 states it, and its link-state tells R2"
+        );
+        // Each end weighs the link by what was stated and the tie-break every edge carries, under
+        // a hundredth of it and one for both ends.
+        assert_eq!(near.actual_weight, far.actual_weight);
+        assert!(
+            (250..=253).contains(&near.actual_weight),
+            "the link is weighed at {}",
+            near.actual_weight
+        );
+    });
+}
 
 /// What the faces of `node`'s router counted, where the build counts it; `None` where it does not.
 fn router_messages(node: &IpEngine) -> Option<u64> {
@@ -4564,12 +4776,7 @@ mod node_autoconnect {
                 .map(|endpoint| vec![endpoint.to_owned()])
                 .unwrap_or_default(),
             gossip: Some(gossip),
-            node: node.then(|| crate::NodeAsk {
-                south: wz_session_core::region_partition::SouthPartition::Auto,
-                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-                drop_future_timestamp: false,
-            }),
+            node: node.then(node_ask),
             ..client_config()
         };
         let engine = sim.open_ip_on(host(last), config);
@@ -4816,6 +5023,140 @@ mod routed_aggregation {
             let aggregated = DeclarationAggregation::new(vec!["demo/**".to_owned()], Vec::new())
                 .expect("a key expression, in a build that matches inclusion");
             assert_eq!(heard_under(seed, aggregated), table);
+        });
+    }
+}
+
+/// How long a peer node waits for the end of an interest it sent on to the router it is attached to
+/// (`NodeAsk::interest_timeout`): a client of the node asks for the tokens alive on a key, the node
+/// sends its Interest on to its gateway, a stand-in that answers or has gone quiet, and the client's
+/// get ends when the node ends it.
+#[cfg(feature = "liveliness-get")]
+mod node_interest_timeout {
+    use std::time::Duration;
+
+    use wz_capi_port::{GetAsk, GetOf, ReplyCallback};
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+
+    use super::*;
+    use crate::tests::{CatchAll, Command};
+
+    /// The bound the node states, in milliseconds: apart from the router's own ten seconds.
+    const STATED_MS: u64 = 2_000;
+
+    /// The router's own bound, upstream's default of the key.
+    const UNSTATED_MS: u64 = 10_000;
+
+    /// How far the clock moves between two looks at the client's get.
+    const LOOK_MS: u64 = 100;
+
+    /// What the node's sweep of its waits may add to a bound: the router looks for a wait that ran
+    /// out at its tick, and the test at [`LOOK_MS`].
+    const SWEEP_MS: u64 = 1_000;
+
+    /// Have `client` ask for the tokens alive on `demo/**`, its own deadline past every bound here:
+    /// whether the get has ended.
+    fn asking(client: &HandedSession) -> Arc<Mutex<bool>> {
+        struct End(Arc<Mutex<bool>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = true;
+            }
+        }
+        let ended = Arc::new(Mutex::new(false));
+        let end = End(ended.clone());
+        client
+            .get(
+                GetAsk {
+                    keyexpr: "demo/**",
+                    wire: &WireKey::literal(),
+                    of: GetOf::Tokens {
+                        timeout_ms: 60_000,
+                        told: DeadlineTold::Reply,
+                    },
+                },
+                None,
+                ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                    let _held = &end;
+                }),
+            )
+            .expect("the client asks a liveliness get");
+        ended
+    }
+
+    /// How long the client's get stood, in milliseconds, through a peer node that states `bound`,
+    /// under a gateway that answers the Interest the node sent on or, where `silent`, never does.
+    fn stood_for(seed: u64, bound: Option<u64>, silent: bool) -> u64 {
+        let sim = Sim::new(seed);
+        let gateway_at = SocketAddr::new(host(6), 7447);
+        let gateway = sim.tcp_stand_in(gateway_at, 0xd6, CatchAll::None);
+        let (node, node_at) = handed_hub(
+            &sim,
+            sim.open_ip_on(
+                hub_host(),
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    endpoints: vec![format!("tcp/{gateway_at}")],
+                    node: Some(crate::NodeAsk {
+                        interest_timeout: bound.map(Duration::from_millis),
+                        ..node_ask()
+                    }),
+                    ..node_config()
+                },
+            ),
+        );
+        let client = client(&sim, 4, 0xc3, &node_at);
+        sim.turns_until("the node to hold its gateway and its client", || {
+            node.faces_up() == 2
+        });
+        if silent {
+            gateway.send(Command::MuteInterests);
+        }
+        sim.turns_to_rest();
+        let sent_on = || gateway.seen(|seen| seen.interests);
+        let before = sent_on();
+        let ended = asking(&client);
+        sim.turns_to_rest();
+        assert_eq!(
+            sent_on() - before,
+            1,
+            "CONTROL: the node sent the client's Interest on to its gateway"
+        );
+        let mut stood_ms = 0;
+        while !*ended.lock().unwrap() {
+            assert!(
+                stood_ms < 2 * UNSTATED_MS,
+                "STALL: the node never ended the client's Interest"
+            );
+            sim.advance_ms(LOOK_MS);
+            stood_ms += LOOK_MS;
+            sim.turns_to_rest();
+        }
+        stood_ms
+    }
+
+    /// A node ends a client's Interest its gateway never answers once the bound it states has
+    /// passed, and not before. The CONTROLs are a gateway that answers, which ends it at once, and
+    /// a node that states none, which waits the router's own bound. Turned red by a router made
+    /// without the bound its node states (`Session::router_of`).
+    #[test]
+    fn a_node_ends_an_interest_its_gateway_never_answers_at_the_bound_it_states() {
+        each_seed(|seed| {
+            assert_eq!(
+                stood_for(seed, Some(STATED_MS), false),
+                0,
+                "CONTROL: a gateway that answers"
+            );
+            let unstated = stood_for(seed, None, true);
+            assert!(
+                (UNSTATED_MS..=UNSTATED_MS + SWEEP_MS).contains(&unstated),
+                "CONTROL: a node that states none waited {unstated} ms"
+            );
+            let stated = stood_for(seed, Some(STATED_MS), true);
+            assert!(
+                (STATED_MS..=STATED_MS + SWEEP_MS).contains(&stated),
+                "a node that states {STATED_MS} ms waited {stated} ms"
+            );
         });
     }
 }

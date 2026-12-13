@@ -103,6 +103,8 @@ class = "E"
 tier = "presubmit"
 cadence = "change"
 reason = "its hosted job (codegen-verify) provisions what it runs against on the machine, which the key does not hold"
+# It writes the transport chart's TLA+ modules again and compares them with the committed ones.
+decl = ["docs/formal/transport/**"]
 
 [[lane]]
 id = "Bc"
@@ -124,9 +126,10 @@ reason = "its hosted job (formal-models) builds the pinned sce-codegen and insta
 # The judge reads the manifests and every module and configuration beside them; the trace checker
 # reads the recorded runs there and the TLA+ tools through formal_tools.py.
 decl = ["docs/formal/**", "scripts/lib/api_trace_check.py", "scripts/lib/formal_tools.py"]
-# TLC searches with as many workers as the unit is granted cores, and the judge sizes its heap to
-# the unit's memory (`formal models --memory auto`); the memory is the floor of
-# `[commands.formal-models]` in bx.toml. Given one core, the shard holding docs/formal/conn-events
+# TLC searches with as many workers as the unit is granted cores. The judge sizes its heap to the
+# memory it is told (`formal models --memory`), which each unit says for itself
+# (formal_units.py, THE MEMORY OF A UNIT); `mem_gb` here is what the trace checker and a unit
+# nothing has measured are given. Given one core, the shard holding docs/formal/conn-events
 # searched its 3.3 and 5.2 million states for 71 minutes. Its parts are the units the pinned judge
 # plans, one run each (formal_units.py).
 resources = { parallelism = 8, mem_gb = 8 }
@@ -1829,3 +1832,15 @@ nondet = ["scheduler", "wall-clock", "cores"]
 sample = { runs = 5, passes = 5 }
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
+
+[[lane]]
+id = "Msr"
+fn = "layer_msr_measurements"
+class = "S"
+tier = "postsubmit"
+cadence = "change"
+reason = "each leg prints figures measured in wall-clock time on the host's cores"
+nondet = ["wall-clock", "cores", "scheduler"]
+# One run: a leg asserts only the population behind its figures, which one run judges, and the
+# figures of more runs at one tree are read side by side from their logs, not voted on.
+sample = { runs = 1, passes = 1 }

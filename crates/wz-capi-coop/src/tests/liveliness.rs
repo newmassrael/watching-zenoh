@@ -213,6 +213,102 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
     });
 }
 
+/// What a session of zenoh-pico's wire tells the peer of its first transport of a token, in the
+/// one order it arrives, as zenoh-pico tells it: the whole key declared before the token
+/// (`vendor/zenoh-pico/src/net/liveliness.c` @ `_Z_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &ke, keyexpr));`),
+/// the token's retraction, then the key's, which its declaration lets go of after it
+/// (`vendor/zenoh-pico/src/net/liveliness.c` @ `ret = _z_liveliness_send_undeclare_token(zn, token->_id, ke);`),
+/// no `DeclareFinal`, as zenoh-pico opens its first transport with no push
+/// (`vendor/zenoh-pico/src/transport/manager.c` @ `ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl),`),
+/// and nothing at the close, which lets the session's declarations go with no word to the peer
+/// (`vendor/zenoh-pico/src/session/utils.c` @ `_z_flush_local_resources(zn);`). A peer that dialled
+/// a peer and a client of a router are told the same, and a token the close finds alive is not
+/// retracted on the wire. Turned red by a key retracted twice or before its token, a Final over
+/// the first transport, or a retraction sent by the close.
+#[cfg(any(feature = "push", feature = "listen", wz_initial_final))]
+#[test]
+fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::{client_config, config_zid, ROUTER_ZID};
+    use crate::InitialFinal;
+    use wz_capi_port::{DeclareRequest, EntityOrder, OwnPrefix};
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::wire_dialect::WireDialect;
+    use wz_session_core::WhatAmI;
+
+    let cases = [
+        (
+            "a peer that dialled a peer, the token retracted",
+            WhatAmI::Peer,
+            WhatAmI::Peer,
+            true,
+        ),
+        (
+            "a client of a router, the token retracted",
+            WhatAmI::Client,
+            WhatAmI::Router,
+            true,
+        ),
+        (
+            "a peer that dialled a peer, the token alive at the close",
+            WhatAmI::Peer,
+            WhatAmI::Peer,
+            false,
+        ),
+    ];
+    each_seed(|seed| {
+        for (what, role, remote_role, retracted) in cases {
+            let sim = Sim::new(seed);
+            let remote =
+                sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, remote_role, CatchAll::None);
+            let session = sim.open_handed(
+                SESSION_HOST,
+                CoopConfig {
+                    whatami: role,
+                    zid: config_zid(0xa7),
+                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                    initial_final: InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
+                    ..client_config()
+                }
+                .spoken_in(WireDialect::Pico),
+            );
+            sim.turns_until("the session to hold its face", || session.faces_up() == 1);
+            let token = session
+                .declare_entity(DeclareRequest {
+                    keyexpr: "demo/alive/pico",
+                    own: OwnPrefix::Whole,
+                    held: None,
+                    announced_on: None,
+                    retracts_naming_key: true,
+                    links: EntityLinks::ANY,
+                    order: EntityOrder::token(),
+                })
+                .expect("the engine has liveliness");
+            let order = || remote.seen(|seen| seen.declaration_order.clone());
+            sim.turns_until("the peer to be told the token", || {
+                order().contains(&"token")
+            });
+            if retracted {
+                session.undeclare_entity(token.id);
+                sim.turns_until("the token's retraction", || {
+                    order().contains(&"undeclare-token")
+                });
+            }
+            sim.turns_to_rest();
+            let before_close = order();
+            drop(session);
+            sim.turns_to_rest();
+            let told: &[&str] = if retracted {
+                &["keyexpr", "token", "undeclare-token", "undeclare-keyexpr"]
+            } else {
+                &["keyexpr", "token"]
+            };
+            assert_eq!(before_close, told, "{what}: what the open session told");
+            assert_eq!(order(), told, "{what}: the close told nothing more");
+        }
+    });
+}
+
 /// The close takes the session's tokens out of its tables with its other entities, by the walk
 /// that lets go of every entity's row. The CONTROL is the session before its close, which holds
 /// the token. Turned red by a close that leaves a token's row in the tables.

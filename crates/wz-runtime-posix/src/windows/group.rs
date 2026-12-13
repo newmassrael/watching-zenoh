@@ -41,6 +41,12 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsUdpSocket::set_multicast_interface(self, interface)
     }
 
+    /// A Windows IPv4 socket that states no interface sends out of the loopback, so the routing's
+    /// choice is stated.
+    fn send_by_routing(&self) -> Result<(), WindowsNetError> {
+        WindowsUdpSocket::set_multicast_interface(self, GroupInterface::Routing)
+    }
+
     fn set_multicast_hops(&self, hops: u8) -> Result<(), WindowsNetError> {
         WindowsUdpSocket::set_multicast_hops(self, hops)
     }
@@ -253,7 +259,7 @@ mod tests {
             let GroupHalves {
                 transport: mut group,
                 receive: mut half,
-            } = HostGroupTransport::halves(read, write, to, rx, Destinations::unjudged());
+            } = HostGroupTransport::halves(read, write, to, rx, 1, Destinations::unjudged());
             assert!(!half.awaits_input(), "Winsock's joined socket waits on the port");
             let on = LinkWait::input(half.input_wait().expect("the joined socket"));
             waits.attach(on.on);

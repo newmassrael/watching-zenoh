@@ -1017,9 +1017,10 @@ pub trait FaceForwarder {
     /// The prefix this node's keys carry on the wire (`namespace`), which the loop installs on
     /// every session it opens before the first wire byte, as it does the authentication. `None`,
     /// the default, is a node whose keys are the wire's. Each participant's namespace is its own:
-    /// the two ends of a link need not hold the same one.
+    /// the two ends of a link need not hold the same one. Its keys are the node's, drawn of the
+    /// node's source, which each session's ingress hashes the ids its peer chooses under.
     #[cfg(feature = "routing-namespace")]
-    fn session_namespace(&self) -> Option<wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr> {
+    fn session_namespace(&self) -> Option<wz_session_core::namespace::Namespace> {
         None
     }
 
@@ -1331,7 +1332,7 @@ struct FaceTemplate {
     /// The node's namespace ([`FaceForwarder::session_namespace`]), installed on each session
     /// beside the partition.
     #[cfg(feature = "routing-namespace")]
-    namespace: Option<wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr>,
+    namespace: Option<wz_session_core::namespace::Namespace>,
     /// The node's admission of a second link to a node it holds
     /// ([`FaceForwarder::link_admission`]), installed on each session beside the partition so
     /// the handshake asks it.

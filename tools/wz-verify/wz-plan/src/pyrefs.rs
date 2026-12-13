@@ -11,6 +11,7 @@ use wz_corpus::ast::{BinOpKind, CmpOp, Ctx, Id, Tree, C, K};
 use wz_corpus::py;
 use wz_corpus::pyparse;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::pytok::{self, Tok};
 use wz_corpus::shell::executed;
 
 /// A set of names, or None for "every one" / "cannot be read".
@@ -224,8 +225,8 @@ const PARSES: [&str; 4] = [
     "parse_intermixed_args",
     "parse_known_intermixed_args",
 ];
-/// What calls a function, or reads or sets a name, by a name no code spells: a script that holds
-/// one is read whole.
+/// What calls a function, or reads or sets a name, by a name no code spells: a script whose code
+/// holds one ([`code_of`]) is read whole.
 const UNREAD_MODES: [&str; 6] = [
     "__dict__",
     "vars(",
@@ -234,8 +235,8 @@ const UNREAD_MODES: [&str; 6] = [
     "eval(",
     "exec(",
 ];
-/// What sets an option of argparse by a way no call site shows: a script that holds one has no
-/// argparse option a call site decides.
+/// What sets an option of argparse by a way no call site shows: a script whose code holds one has
+/// no argparse option a call site decides.
 const UNREAD_OPTIONS: [&str; 4] = [
     "set_defaults",
     "fromfile_prefix_chars",
@@ -261,6 +262,62 @@ fn unread_option_re() -> &'static Re {
     static CELL: OnceLock<Re> = OnceLock::new();
     CELL.get_or_init(|| spelled_re(&UNREAD_OPTIONS))
 }
+/// `_code_of`: `text` with each comment and each string but an f-string blanked, line ends as LF:
+/// what a search for a word its code spells reads. A string the code hands on (to `python -c`, a
+/// message) and a comment call nothing, and a call that runs a string's text in this process is
+/// itself a word the search finds (`eval(`, `exec(`). An f-string is kept whole, strings and
+/// comments in its fields too, since those fields are code. The text itself when the tokenizer
+/// refuses it.
+fn code_of(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let (Ok(tokens), Ok(comments)) = (pytok::tokenize(&text), pytok::comments(&text)) else {
+        return text;
+    };
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    // A token's column counts UTF-8 bytes, a comment's characters.
+    let byte = |line: u32, col: u32| starts[line as usize - 1] + col as usize;
+    let char_byte = |line: u32, col: u32| {
+        let start = starts[line as usize - 1];
+        text[start..]
+            .char_indices()
+            .nth(col as usize)
+            .map_or(text.len(), |(at, _)| start + at)
+    };
+    let fstrings: Vec<(usize, usize)> = tokens
+        .iter()
+        .filter(|t| matches!(t.tok, Tok::FStr(_)))
+        .map(|t| {
+            (
+                byte(t.span.line, t.span.col),
+                byte(t.span.end_line, t.span.end_col),
+            )
+        })
+        .collect();
+    let mut blanked: Vec<(usize, usize)> = tokens
+        .iter()
+        .filter(|t| matches!(t.tok, Tok::Str { .. }))
+        .map(|t| {
+            (
+                byte(t.span.line, t.span.col),
+                byte(t.span.end_line, t.span.end_col),
+            )
+        })
+        .collect();
+    blanked.extend(
+        comments
+            .iter()
+            .map(|c| (char_byte(c.start.0, c.start.1), char_byte(c.end.0, c.end.1)))
+            .filter(|&(from, _)| !fstrings.iter().any(|&(s, e)| s <= from && from < e)),
+    );
+    let mut out = text.into_bytes();
+    for (from, to) in blanked {
+        out[from..to].fill(b' ');
+    }
+    String::from_utf8(out).expect("blanking whole literals and comments keeps the text UTF-8")
+}
+
 /// Builtins that read a list they are handed and keep no hold of it.
 const LIST_READERS: [&str; 11] = [
     "len",
@@ -2408,7 +2465,8 @@ fn argv_seams(t: &Tree, line: &CommandLine) -> Option<HashSet<Id>> {
 /// apart, when code may call a function by a name no code spells ([`UNREAD_MODES`]) or change its
 /// command line, or the text does not parse.
 pub fn py_options(text: &str) -> Option<PyOptions> {
-    if unread_mode_re().search(text).is_some() {
+    if unread_mode_re().search(text).is_some() && unread_mode_re().search(&code_of(text)).is_some()
+    {
         return None;
     }
     let t = pyparse::parse(text).ok()?;
@@ -2421,7 +2479,9 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
     let mut flags: IndexMap<String, String> = IndexMap::new();
     let mut valued: BTreeSet<String> = BTreeSet::new();
     let mut others: BTreeSet<String> = BTreeSet::new();
-    let mut decided = unread_option_re().search(text).is_none() && argv_seams(&t, &line).is_some();
+    let mut decided = (unread_option_re().search(text).is_none()
+        || unread_option_re().search(&code_of(text)).is_none())
+        && argv_seams(&t, &line).is_some();
     let tuples = string_tuples(&t);
     let loops = loop_strings(&t, &tuples);
     let walked = if decided { t.walk(t.root) } else { vec![] };
@@ -5291,6 +5351,28 @@ pub(crate) mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn pyrefs_code_of_blanks_comments_and_plain_strings() {
+        let sample = "a = \"\u{fc}\"  # vars(x)\r\nb = f\"{eval('y')}\"\nc = rb\"globals()\" \"sys.modules\"\nexec(z)\n";
+        let code = code_of(sample);
+        // Red if a plain string or a comment keeps a word of `UNREAD_MODES`, if an f-string's
+        // field or the code itself loses one, or if a text the tokenizer refuses is not searched
+        // as written.
+        let found: Vec<&str> = UNREAD_MODES
+            .iter()
+            .copied()
+            .filter(|w| code.contains(w))
+            .collect();
+        assert_eq!(found, ["eval(", "exec("], "{code:?}");
+        assert!(!code.contains('\r'), "{code:?}");
+        assert_eq!(
+            code.len(),
+            sample.len() - 1,
+            "a literal is blanked byte by byte"
+        );
+        assert_eq!(code_of("x = '\neval(y)\n"), "x = '\neval(y)\n");
     }
 
     /// The table `lane_digest.py`'s selftest reads too, so the two readers give one answer.

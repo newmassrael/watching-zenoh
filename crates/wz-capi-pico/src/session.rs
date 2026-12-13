@@ -381,7 +381,7 @@ pub(crate) fn session_group_joins(
 /// `Interest(3, .., 1:)`). Both engines' opens read it. A build without the capability holds
 /// the policy off.
 #[cfg(feature = "multicast-transport")]
-fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::GroupDeclarations {
+const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::GroupDeclarations {
     if cfg!(feature = "multicast-declarations") && policy.multicast_declarations() {
         wz_capi_port::group::GroupDeclarations::Mapped
     } else {
@@ -592,31 +592,6 @@ impl z_owned_session_t {
     }
 }
 
-/// What a session's report of its memory is computed from (`crate::session_memory`): `limits`,
-/// the snapshot the open resolved from the config and hands the engine, how many links the session
-/// may hold by what it listens on, whether it dials a peer and how many faces it dials beside its
-/// dial role's (`dialled_besides`), and the numbers its links are opened with from that snapshot,
-/// `tx_queue` and `link_rx` (`pico_link_rx`), and what `pico_unicast_batch` reads. The report is
-/// of the session the program holds, so it is never read from the build's values.
-#[cfg(feature = "session-memory")]
-fn memory_basis(
-    listen: Option<&str>,
-    dials: bool,
-    dialled_besides: usize,
-    tx_queue: &TxQueueConf,
-    link_rx: &LinkRxConf,
-    limits: &SessionLimits,
-) -> crate::session_memory::MemoryBasis {
-    crate::session_memory::MemoryBasis::of(
-        limits,
-        crate::session_memory::links_of(listen, dials, dialled_besides, limits),
-        dials,
-        pico_unicast_batch(limits),
-        tx_queue,
-        link_rx,
-    )
-}
-
 pub(crate) type HeldDrive = wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf, Callbacks>;
 
 /// The callbacks a session's rows hold of the program: this ABI's own set on the cooperative
@@ -778,9 +753,6 @@ pub(crate) struct PicoSessionHandle {
     pub(crate) drive: HeldDrive,
     /// The session's role, clock, connectivity listeners and admin space.
     pub(crate) ext: crate::session_ext::PicoSessionExt,
-    /// What the session's report of its memory is computed from, as its open decided it.
-    #[cfg(feature = "session-memory")]
-    pub(crate) memory: crate::session_memory::MemoryBasis,
     /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
@@ -807,7 +779,6 @@ impl PicoSessionHandle {
         at: core::ptr::NonNull<Self>,
         drive: HeldDrive,
         ext: crate::session_ext::ExtParts<'_>,
-        #[cfg(feature = "session-memory")] memory: crate::session_memory::MemoryBasis,
         #[cfg(feature = "multi-thread")] drive_thread: Option<crate::drive_mode::DriveThread>,
     ) -> Result<(), (crate::session_ext::ExtRefused, HeldDrive)> {
         // Every field named, so a field added to the handle and not written here does not compile.
@@ -815,8 +786,6 @@ impl PicoSessionHandle {
             let Self {
                 drive: _,
                 ext: _,
-                #[cfg(feature = "session-memory")]
-                    memory: _,
                 #[cfg(feature = "multi-thread")]
                     drive_thread: _,
                 #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
@@ -836,8 +805,6 @@ impl PicoSessionHandle {
                 return Err((refused, drive));
             }
             core::ptr::addr_of_mut!((*at).drive).write(drive);
-            #[cfg(feature = "session-memory")]
-            core::ptr::addr_of_mut!((*at).memory).write(memory);
             #[cfg(feature = "multi-thread")]
             core::ptr::addr_of_mut!((*at).drive_thread).write(drive_thread);
             #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
@@ -3516,10 +3483,9 @@ const fn as_built(shape: wz_capi_coop::arena::PlanShape) -> wz_capi_coop::arena:
 /// Whether the links this build opens a session over open a stream
 /// (`wz_capi_coop::arena::links_open_streams`): a `tcp/` or `tls/` link, or a stream of the
 /// links composed beside the host's sockets or the program's transport. A build that opens none
-/// holds its links' transmit slots within UDP's link MTU, and its report of a session's memory
-/// reads them so.
-#[cfg(any(feature = "session-memory", test))]
-pub(crate) const LINKS_OPEN_STREAMS: bool = wz_capi_coop::arena::links_open_streams::<PicoLinks>();
+/// holds its links' transmit slots within UDP's link MTU.
+#[cfg(test)]
+const LINKS_OPEN_STREAMS: bool = wz_capi_coop::arena::links_open_streams::<PicoLinks>();
 
 /// How many shapes the build holds for a peer that listens on nothing and dials several endpoints,
 /// each a peer of its own: one where its region dials more than one endpoint. A region that dials
@@ -3677,17 +3643,54 @@ const fn udp_listener_shape(
 
 /// The shape of a session that joins the group its listen endpoint names, as `open_on_coop` makes
 /// its config: no endpoint dialled or listened on, no face besides the group's, and the group's
-/// batch pico's Join advertises (`pico_multicast_batch`), under `policy`.
+/// batch pico's Join advertises (`pico_multicast_batch`), under `policy`, telling the group
+/// `declarations`, the policy's ([`group_declarations`]) or another its config may select.
 #[cfg(all(any(wz_preset_regions, test), feature = "multicast-transport"))]
 const fn group_shape(
     limits: &SessionLimits,
+    declarations: wz_capi_port::group::GroupDeclarations,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
     Ok(as_built(wz_capi_coop::arena::PlanShape::joining(
         pico_unicast_batch(limits),
         pico_multicast_batch(limits) as usize,
+        declarations,
         policy,
     )))
+}
+
+/// How many shapes the build holds besides for a group's member whose config selects the other
+/// value of `multicast-declarations`: one where a config may select it, the build allows both and
+/// every session opens by a region, since a member that keeps its group's keyexprs holds rows for
+/// them that one that keeps none does not (`PlanShape::member_keyexprs`).
+#[cfg(all(any(wz_preset_regions, test), feature = "multicast-transport"))]
+const OTHER_GROUP_SHAPES: usize = if cfg!(all(
+    wz_preset_regions,
+    feature = "config-policy",
+    feature = "multicast-declarations"
+)) && <wz_session_core::policy::MulticastDeclarations as wz_session_core::policy_binding::PolicyValue>::DOMAIN.len() > 1
+{
+    1
+} else {
+    0
+};
+
+/// The shape of a group's member that tells its group as the other value of
+/// `multicast-declarations` does ([`OTHER_GROUP_SHAPES`]).
+#[cfg(all(any(wz_preset_regions, test), feature = "multicast-transport"))]
+const fn other_group_shape(
+    limits: &SessionLimits,
+    policy: &SessionPolicy,
+) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
+    use wz_capi_port::group::GroupDeclarations;
+    if OTHER_GROUP_SHAPES == 0 {
+        return None;
+    }
+    let other = match group_declarations(policy) {
+        GroupDeclarations::Mapped => GroupDeclarations::Entities,
+        _ => GroupDeclarations::Mapped,
+    };
+    Some(group_shape(limits, other, policy))
 }
 
 /// The shapes of every session this build opens on the cooperative engine under `limits` and
@@ -3696,7 +3699,8 @@ const fn group_shape(
 /// dials several endpoints each a peer of its own where its region dials several
 /// ([`DIALLED_PEER_SHAPES`]), a stream listener that dials and one that does
 /// not; with `udp-listen`, the same two on `udp/`; with
-/// `multicast-transport`, a group's member. A client build opens the dial role's alone, and the
+/// `multicast-transport`, a group's member, and last one whose config selects the other
+/// `multicast-declarations` ([`OTHER_GROUP_SHAPES`]). A client build opens the dial role's alone, and the
 /// one that looks up where it scouts.
 #[cfg(all(any(wz_preset_regions, test), not(feature = "peer")))]
 const fn preset_shapes(
@@ -3764,7 +3768,7 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       4 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
+       4 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES + OTHER_GROUP_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
@@ -3772,7 +3776,8 @@ const fn preset_shapes(
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
-            Some(group_shape(limits, policy)),
+            Some(group_shape(limits, group_declarations(policy), policy)),
+            other_group_shape(limits, policy),
         ],
     )
 }
@@ -3786,7 +3791,7 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       6 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
+       6 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES + OTHER_GROUP_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
@@ -3796,7 +3801,8 @@ const fn preset_shapes(
             Some(listener_shape(limits, false, policy)),
             Some(udp_listener_shape(limits, true, policy)),
             Some(udp_listener_shape(limits, false, policy)),
-            Some(group_shape(limits, policy)),
+            Some(group_shape(limits, group_declarations(policy), policy)),
+            other_group_shape(limits, policy),
         ],
     )
 }
@@ -3892,8 +3898,22 @@ pub(crate) const PLANNED_STACKS: &[&wz_capi_coop::arena::OpenRegions] = &[
 ];
 
 /// How many of each stack's regions are of the policy the build opens by, the first of them
-/// ([`preset_layouts`]): the plan the build states of itself gives those.
-#[cfg(all(wz_preset_regions, feature = "config-plan", any(wz_plan_record, test)))]
+/// ([`preset_layouts`]): the plan the build states of itself gives those. The last of the build's
+/// shapes is another policy's where it holds one ([`OTHER_GROUP_SHAPES`]).
+#[cfg(all(
+    wz_preset_regions,
+    feature = "config-plan",
+    feature = "multicast-transport",
+    any(wz_plan_record, test)
+))]
+pub(crate) const PLANNED_SHAPES: usize = BUILD_SHAPES.saturating_sub(OTHER_GROUP_SHAPES);
+/// See the twin of a build that joins groups.
+#[cfg(all(
+    wz_preset_regions,
+    feature = "config-plan",
+    not(feature = "multicast-transport"),
+    any(wz_plan_record, test)
+))]
 pub(crate) const PLANNED_SHAPES: usize = BUILD_SHAPES;
 
 // A build that opens by its regions alone and whose limits lay a shape out no arena is refused
@@ -4939,15 +4959,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
         Ok(admitted) => admitted,
         Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
     };
-    #[cfg(feature = "session-memory")]
-    let memory = memory_basis(
-        group.or(listen),
-        dials_stated || request.dial_from.looks_up(),
-        if unicast_listens == 0 { max_faces } else { 0 },
-        &tx_queue,
-        &link_rx,
-        limits,
-    );
     // The clock every timer of the session reads: the time base the config names, or the host's.
     #[cfg(feature = "time-base")]
     let clock = crate::time_base::session_clock(request.time_base.as_ref());
@@ -5144,6 +5155,8 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @
                 // `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`).
                 liveliness_to_self: None,
+                // zenoh-pico bounds no interest of the session's beside its own get's timeout.
+                interest_timeout: None,
                 // zenoh-pico has no namespace.
                 namespace: None,
                 // How the session gossips, from its document's `scouting/gossip` keys.
@@ -5166,6 +5179,8 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                 // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
                 lease_beside_read: None,
                 pubkey: None,
+                // zenoh-pico names no region.
+                region: None,
                 handshake_offer: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
@@ -5280,8 +5295,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                         #[cfg(feature = "admin-space")]
                         transport_endpoint,
                     },
-                    #[cfg(feature = "session-memory")]
-                    memory,
                     #[cfg(feature = "multi-thread")]
                     drive_thread,
                 )
@@ -7276,100 +7289,6 @@ mod build_numbers {
         );
     }
 
-    /// The row of the report named `part`.
-    #[cfg(feature = "session-memory")]
-    fn memory_row(
-        memory: &wz_session_core::session_memory::SessionMemory,
-        part: &core::ffi::CStr,
-    ) -> wz_session_core::session_memory::MemoryRow {
-        *memory
-            .rows()
-            .iter()
-            .find(|row| row.part == part)
-            .expect("the report has the part")
-    }
-
-    /// `PICO_UNICAST_BATCH_BYTES` stated: the report of a session's memory counts each link's
-    /// transmit batches at the stated size, as many as its engine holds for a link opened from
-    /// the same snapshot, and its tables for that snapshot.
-    #[cfg(feature = "session-memory")]
-    #[test]
-    fn session_memory_counts_the_stated_unicast_batch() {
-        let value = another(caps::PICO_UNICAST_BATCH_BYTES);
-        stated(
-            |limits| limits.select_pico_unicast_batch_bytes(value),
-            |limits| {
-                let policy = SessionPolicy::defaults();
-                let (tx_queue, _) = pico_link_policy(&policy, &limits);
-                let link_rx = pico_link_rx(&policy, &limits);
-                let basis = memory_basis(None, true, 0, &tx_queue, &link_rx, &limits);
-                assert_eq!(basis.limits, limits);
-                let memory = basis.report();
-                let queue = memory_row(&memory, c"link transmit queues");
-                assert_eq!(queue.entry_bytes, value);
-                {
-                    assert_eq!(queue.count, Some(wz_capi_coop::arena::LINK_TX_SLOTS));
-                    let receive = memory_row(&memory, c"link receive buffers");
-                    assert_eq!((receive.count, receive.entry_bytes), (Some(1), value));
-                }
-            },
-        );
-    }
-
-    /// `PICO_FRAG_MAX_BYTES` stated: the report counts each link's two reassemblies at the
-    /// stated size, and a snapshot that states no bound leaves the row without a count.
-    #[cfg(feature = "session-memory")]
-    #[test]
-    fn session_memory_counts_the_stated_reassembly() {
-        let tx_queue =
-            |limits: &SessionLimits| pico_link_policy(&SessionPolicy::defaults(), limits).0;
-        let link_rx = |limits: &SessionLimits| pico_link_rx(&SessionPolicy::defaults(), limits);
-        let value = another(caps::PICO_FRAG_MAX_BYTES);
-        stated(
-            |limits| limits.select_pico_frag_max_bytes(Quota::at_most(value)),
-            |limits| {
-                let memory = memory_basis(
-                    None,
-                    true,
-                    0,
-                    &tx_queue(&limits),
-                    &link_rx(&limits),
-                    &limits,
-                )
-                .report();
-                let reassembly = memory_row(&memory, c"link reassembly");
-                let chains = wz_capi_coop::arena::link_buffers(
-                    1,
-                    pico_unicast_batch(&limits),
-                    LINKS_OPEN_STREAMS,
-                    &limits,
-                )
-                .expect("the snapshot's batch")
-                .chains;
-                assert_eq!(
-                    (reassembly.count, reassembly.entry_bytes),
-                    (Some(chains), value)
-                );
-            },
-        );
-        stated(
-            |limits| limits.select_pico_frag_max_bytes(Quota::UNBOUNDED),
-            |limits| {
-                let memory = memory_basis(
-                    None,
-                    true,
-                    0,
-                    &tx_queue(&limits),
-                    &link_rx(&limits),
-                    &limits,
-                )
-                .report();
-                assert_eq!(memory_row(&memory, c"link reassembly").count, None);
-                assert_eq!(memory.total(), None);
-            },
-        );
-    }
-
     /// `PICO_MULTICAST_BATCH_BYTES` with nothing stated: a group's Join states zenoh-pico's CMake
     /// default, 2048, or the build's capacity where that is less, so a session joins a group of
     /// zenoh-pico built with its CMake defaults whatever capacity the build has. Turned red by a
@@ -7394,7 +7313,8 @@ mod build_numbers {
     #[test]
     fn a_groups_receive_buffer_is_laid_out_at_the_sessions_batch() {
         let policy = opening_policy();
-        let Ok(opened) = group_shape(&SessionLimits::BUILD, &policy) else {
+        let told = group_declarations(&policy);
+        let Ok(opened) = group_shape(&SessionLimits::BUILD, told, &policy) else {
             panic!("a session that joins a group has a shape");
         };
         assert_eq!(
@@ -7404,12 +7324,48 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_multicast_batch_bytes(caps::PICO_MULTICAST_BATCH_BYTES),
             |limits| {
-                let Ok(raised) = group_shape(&limits, &policy) else {
+                let Ok(raised) = group_shape(&limits, told, &policy) else {
                     panic!("a session that joins a group has a shape");
                 };
                 assert_eq!(raised.group_batch, caps::PICO_MULTICAST_BATCH_BYTES);
             },
         );
+    }
+
+    /// A group's session is laid out by what its policy tells the group: a build that opens by its
+    /// regions alone and whose config may select `multicast-declarations` holds the shape of the
+    /// group's member under each value the build allows, each once, and any other build the
+    /// opening policy's alone. Turned red by a build whose session that selects the other value
+    /// finds no region, or by one that holds rows for the members' keyexprs whatever the policy.
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    fn the_build_holds_a_groups_shape_for_each_multicast_declarations_a_config_selects() {
+        use wz_capi_port::group::GroupDeclarations;
+        use wz_session_core::policy::MulticastDeclarations;
+        use wz_session_core::policy_binding::PolicyValue;
+        let (limits, policy) = (opening_limits(), opening_policy());
+        let shapes = preset_shapes(&limits, &policy);
+        let held = |told| {
+            let shape = group_shape(&limits, told, &policy);
+            shapes.iter().filter(|held| **held == shape).count()
+        };
+        let opening = group_declarations(&policy);
+        let other = match opening {
+            GroupDeclarations::Mapped => GroupDeclarations::Entities,
+            _ => GroupDeclarations::Mapped,
+        };
+        assert_eq!(held(opening), 1, "the opening policy's");
+        if cfg!(feature = "multicast-declarations") {
+            let selectable = cfg!(all(wz_preset_regions, feature = "config-policy"))
+                && <MulticastDeclarations as PolicyValue>::DOMAIN.len() > 1;
+            assert_eq!(held(other), usize::from(selectable), "the other value's");
+        } else {
+            assert_eq!(
+                held(other),
+                1,
+                "CONTROL: one shape whatever the group is told"
+            );
+        }
     }
 
     /// `PICO_MULTICAST_BATCH_BYTES` stated: a group's Join states the stated batch size, and the

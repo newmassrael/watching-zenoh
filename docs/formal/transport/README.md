@@ -25,7 +25,8 @@ docs/formal/transport/models.json` (SCE ADR 0146) at the SCE revision watching-z
 Each is written from the work tree's root with the document's path relative to it, so no path of a
 machine enters a module. The chart's modules of both variants are written together by
 `bx --action formal-transport-models` (`scripts/formal/regen-transport-models.sh`), with the
-sce-codegen of the pinned SCE, in the commit that moves the pin.
+sce-codegen of the pinned SCE, in the commit that moves the pin or the document. Layer B2 writes them
+again the same way and fails when one is not what is committed.
 
 ## The bounds, and why each is small enough
 

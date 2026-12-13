@@ -189,10 +189,10 @@ mod tests {
 
     #[test]
     fn artifact_root_relocates_an_absolute_path_only_inside_the_checkout() {
-        let inside = format!("{TREE}/crates/target");
+        let inside = format!("{TREE}/target");
         assert_eq!(
             artifact_dir(&inside, Some(ROOT), tree()).unwrap(),
-            Path::new(ROOT).join("crates/target")
+            Path::new(ROOT).join("target")
         );
         assert_eq!(
             artifact_dir("/etc", Some(ROOT), tree()).unwrap(),

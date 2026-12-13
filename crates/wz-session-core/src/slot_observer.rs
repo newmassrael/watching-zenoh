@@ -426,8 +426,7 @@ pub struct TakenAhead {
     /// (`QueryPeer::pin_request`).
     pub queries: bool,
     /// Every peer token, bound or unbound in the peer's table and handed to the liveliness
-    /// subscribers by the caller (`RemoteTokens::take_token_view`): the plane keeps only the marks
-    /// that end the subscribers' histories.
+    /// subscribers by the caller (`RemoteTokens::take_token_view`).
     pub tokens: bool,
     /// Every `Declare` of an owned frame, dispatched to the planes that tell what a peer declares
     /// one message at a time by the caller (`SlotObserverOf::dispatch_declare_message`), so a
@@ -1624,6 +1623,19 @@ where
 {
 }
 
+impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
+    /// The bytes one declaration watcher takes in every list of watchers the build keeps, one
+    /// list for declarations and one for retractions in each of its tables: what a report of the
+    /// session's memory multiplies its `MAX_DECL_OBSERVERS` by.
+    pub const WATCHER_ROW_BYTES: usize =
+        crate::decl_sink::DeclObserverPair::<K::Declared, K::Undeclared, P>::ROW_BYTES
+            .saturating_mul(
+                (cfg!(feature = "declare-subscriber") as usize)
+                    .saturating_add(cfg!(feature = "declare-queryable") as usize)
+                    .saturating_add(cfg!(feature = "liveliness-token") as usize),
+            );
+}
+
 impl<K: ObserverSinks, P: crate::bounded::Described, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// The description of an observer at `at`, apart from its application tables, which a
     /// description holds by their own type (`SessionTables::places` at the offset of
@@ -2295,8 +2307,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     }
 
     /// The planes of a Declare lent where its frame lies, in the order the planes of an event take
-    /// it: the peer's tokens told to the liveliness subscribers (or their histories marked alone,
-    /// where the caller took each token: `TakenAhead::tokens`), the listeners on what the peer
+    /// it: the peer's tokens told to the liveliness subscribers (unless the caller took each
+    /// token: `TakenAhead::tokens`), the listeners on what the peer
     /// declares with the session's own half of each kind's matching verdict, and the pending
     /// snapshots unless the caller handed them their answers (`Taken::replies`). A
     /// `Declare(DeclToken)` whose outer `interest_id` names a pending liveliness GET belongs to
@@ -2318,16 +2330,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             let claimed = |id: u64| requesters.claims(id);
             #[cfg(not(feature = "liveliness-get"))]
             let claimed = |_: u64| false;
-            let (own, subscribers) = self.tables.liveliness_mut();
-            if taken.ahead.tokens {
-                if let Some(mut subscribers) = subscribers {
-                    crate::declare::liveliness_subscriber::mark_history_of_record(
-                        &mut subscribers,
-                        record,
-                        &claimed,
-                    );
-                }
-            } else {
+            if !taken.ahead.tokens {
+                let (own, subscribers) = self.tables.liveliness_mut();
                 let face = peers.face_link();
                 let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
                 let mut tokens = crate::table_view::TableViewMut::from_set(
@@ -4541,14 +4545,12 @@ mod tests {
     }
 
     /// A caller that took each peer token itself (`TakenAhead::tokens`) leaves the tokens' plane
-    /// only the mark a responder's `DeclFinal` sets: the token is neither told to a row nor bound
-    /// in the peer's table, and the history subscriber's replay is marked ended all the same. The
-    /// CONTROL is the same frame with nothing taken, which tells the token and binds it. Turned
-    /// red by a plane that takes a token its caller took, or one that drops the history's mark
-    /// with it.
+    /// nothing: the token is neither told to a row nor bound in the peer's table. The CONTROL is
+    /// the same frame with nothing taken, which tells the token and binds it. Turned red by a
+    /// plane that takes a token its caller took.
     #[cfg(all(feature = "liveliness-subscriber", feature = "alloc"))]
     #[test]
-    fn a_caller_that_took_the_tokens_leaves_the_plane_the_history_mark_alone() {
+    fn a_caller_that_took_the_tokens_leaves_the_plane_none_of_them() {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
         for taken in [false, true] {
@@ -4559,15 +4561,9 @@ mod tests {
                 .tables
                 .declare_liveliness_subscriber("t/a", true, KeyForm::default(), AskedRow)
                 .expect("a table of the build's bound has room");
-            let outcome =
-                frame(vec![
-                    NetworkMessage::Declare(Box::new(fx::declare_envelope_decl_token(
-                        fx::decl_token(5, 0, Some("t/a")),
-                    ))),
-                    NetworkMessage::Declare(Box::new(
-                        fx::declare_envelope_decl_final_with_interest(u64::from(asked.id)),
-                    )),
-                ]);
+            let outcome = frame(vec![NetworkMessage::Declare(Box::new(
+                fx::declare_envelope_decl_token(fx::decl_token(5, 0, Some("t/a"))),
+            ))]);
             let mut log = TokenLog::default();
             crate::driver_loop::deliver_frame(&outcome, |event| {
                 observer.dispatch_event_among(
@@ -4585,13 +4581,6 @@ mod tests {
                     &crate::declare_reply_sink::Unanswered,
                 );
             });
-            let ended = observer
-                .tables
-                .liveliness_subscribers()
-                .get(asked.handle)
-                .expect("the subscriber stands")
-                .history_complete();
-            assert!(ended, "the history's end is marked either way");
             if taken {
                 assert!(
                     log.0.is_empty(),

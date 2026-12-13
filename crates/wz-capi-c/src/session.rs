@@ -169,8 +169,9 @@ pub unsafe extern "C" fn z_open(
 /// A configuration the open refuses for what it STATES (a key it cannot hold, a file it cannot
 /// read, a role the build does not have) is `Z_EINVAL`, and one that reaches an open which cannot
 /// be established (nothing to dial, a group where a link is needed, a transport that refuses its
-/// own offer, a gossip target upstream refuses at open) is `Z_ENETWORK`, as the same configs are
-/// on the real library. The match is exhaustive: a new refusal must choose.
+/// own offer, a gossip target or a router weighed twice, which upstream refuses at open) is
+/// `Z_ENETWORK`, as the same configs are on the real library. The match is exhaustive: a new
+/// refusal must choose.
 fn refusal_code(refusal: OpenRefusal) -> ZResult {
     match refusal {
         OpenRefusal::DocumentUnreadable
@@ -197,6 +198,7 @@ fn refusal_code(refusal: OpenRefusal) -> ZResult {
         | OpenRefusal::LinksPastBuild => Z_EINVAL,
         OpenRefusal::QosWithLowlatency
         | OpenRefusal::GossipTarget
+        | OpenRefusal::RepeatedLinkWeight
         | OpenRefusal::NothingToDial
         | OpenRefusal::UnsupportedProtocol
         | OpenRefusal::GroupInConnect
@@ -806,6 +808,14 @@ mod tests {
         assert_eq!(refusal_code(OpenRefusal::EndpointTailsDiffer), Z_EINVAL);
         assert_eq!(refusal_code(OpenRefusal::SessionsPastBuild), Z_EINVAL);
         assert_eq!(refusal_code(OpenRefusal::LinksPastBuild), Z_EINVAL);
+    }
+
+    /// A document upstream reads and fails the start of the node by, a router weighed twice, is an
+    /// open that could not be established, as the gossip target upstream refuses there is.
+    #[test]
+    fn what_upstream_refuses_at_the_start_of_the_node_is_a_failed_open() {
+        assert_eq!(refusal_code(OpenRefusal::GossipTarget), Z_ENETWORK);
+        assert_eq!(refusal_code(OpenRefusal::RepeatedLinkWeight), Z_ENETWORK);
     }
 }
 

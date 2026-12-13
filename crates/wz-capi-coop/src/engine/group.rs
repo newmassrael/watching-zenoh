@@ -23,7 +23,6 @@
 //! after which the session tells the group it leaves.
 
 use core::cell::Cell;
-use core::cell::RefCell;
 use core::net::SocketAddr;
 use wz_capi_port::EngineCallbacks;
 
@@ -44,6 +43,7 @@ use wz_session_core::bounded::{Lent, Placer, UnmadeTable};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
@@ -53,7 +53,8 @@ use wz_session_core::link_life::{LinkInput, LinkPhase};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
-use wz_session_core::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
+#[cfg(wz_group_senders)]
+use wz_session_core::multicast_peer_lost::MulticastPeerId;
 #[cfg(feature = "queryable")]
 use wz_session_core::multicast_reply_sink::MulticastReplySink;
 #[cfg(feature = "transport-stats")]
@@ -82,7 +83,7 @@ use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::send_place::PlaceWire;
 use wz_session_core::session_tables::{Plane, Retracting, WireForm};
-use wz_session_core::table_growth::{GrownRows, TableGrowth};
+use wz_session_core::table_growth::TableGrowth;
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 use {
@@ -129,6 +130,7 @@ use wz_session_core::session_actions::EgressVerdict;
 
 use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
+use super::room_wait::GroupsSent;
 
 /// The fixed rows of each group's member table (`MAX_GROUP_MEMBERS`). Where what the peers add is
 /// held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held is turned
@@ -141,7 +143,7 @@ pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
 /// members it admitted. One table for both forms of the session, so a holder reads either alike. What the session's watchers of its faces are told of the members is
 /// the face table's: each member is a peer row of the group's face there.
-#[cfg(any(feature = "query", test))]
+#[cfg(any(feature = "query", feature = "publish-fallback", test))]
 type MemberTable =
     wz_session_core::multicast_dispatch::MulticastDispatcher<GROUP_MEMBERS, crate::PeerGrowth>;
 
@@ -718,9 +720,6 @@ pub(super) struct RowCells {
     /// The word of the group's row the session holds its due in, as the read slot that steps it
     /// lends it to the join it seats (`GroupPump::lend_to_face`); `None` before the seat.
     row_due: Cell<Option<RowDue>>,
-    /// The members the session let go of for a gap on their reliable channel, not yet arrived
-    /// again ([`GapLost`]).
-    gap_lost: RefCell<GapLost>,
     /// Whether a member let go for a gap arrived again, which owes the group the asks a join of
     /// it makes ([`GroupFace::renew_asks`]).
     asks_again: Cell<bool>,
@@ -732,6 +731,12 @@ pub(super) struct RowCells {
     /// A JOIN asked of the session since its last step looked ([`Self::ask_join`]): by any holder
     /// of the row's send place, so a word another thread may write while the session steps.
     join_asked: AtomicBool,
+    /// Whether a message left the group's frame open for the messages after it
+    /// ([`GroupTx::push`]), which the session's next step sends where its try of the row's send
+    /// place takes it (`RowSends::lend`): written by holders of that place, so a word another
+    /// thread may write while the session steps.
+    #[cfg(wz_tx_coalesce)]
+    drive_owed: AtomicBool,
     /// The spacing of the transport messages the session receives (`resource-snapshot`), retired
     /// into the session's reading when the join's end is read or the session closes
     /// (`EngineHalf::retired_groups`). It takes only differences of the session's clock, read on
@@ -755,20 +760,20 @@ pub(super) struct RowCells {
 }
 
 impl RowCells {
-    /// The cells of a group joined now, whose member table holds `room` members at once: no input
-    /// marked, no stop, no end, no due lent, no member let go of, no JOIN asked, nothing
-    /// received.
-    fn new(room: usize) -> Self {
+    /// The cells of a group joined now: no input marked, no stop, no end, no due lent, no asks
+    /// owed again, no JOIN asked, nothing received.
+    fn new() -> Self {
         Self {
             took: Cell::new(false),
             stop: Cell::new(false),
             ended: Cell::new(None),
             row_due: Cell::new(None),
-            gap_lost: RefCell::new(GapLost::new(room)),
             asks_again: Cell::new(false),
             #[cfg(wz_group_senders)]
             sender: Cell::new(None),
             join_asked: AtomicBool::new(false),
+            #[cfg(wz_tx_coalesce)]
+            drive_owed: AtomicBool::new(false),
             #[cfg(feature = "resource-snapshot")]
             meter: wz_session_core::interval_meter::BuildIntervalMeter::new(),
             #[cfg(feature = "access-acl-multicast")]
@@ -779,17 +784,19 @@ impl RowCells {
         }
     }
 
-    /// Renew the cells where they lie for a join whose member table holds `room` members at once,
-    /// as [`Self::new`] makes them: what the join before left in them goes, and no value of the
-    /// whole is built to be copied over them.
-    fn renew(&mut self, room: usize) {
+    /// Renew the cells where they lie for a join, as [`Self::new`] makes them: what the join
+    /// before left in them goes, and no value of the whole is built to be copied over them.
+    fn renew(&mut self) {
         self.took.set(false);
         self.stop.set(false);
         self.ended.set(None);
         self.row_due.set(None);
-        self.gap_lost.get_mut().renew(room);
         self.asks_again.set(false);
         *self.join_asked.get_mut() = false;
+        #[cfg(wz_tx_coalesce)]
+        {
+            *self.drive_owed.get_mut() = false;
+        }
         #[cfg(feature = "resource-snapshot")]
         {
             self.meter = wz_session_core::interval_meter::BuildIntervalMeter::new();
@@ -805,6 +812,26 @@ impl RowCells {
     /// `zp_send_join` sends one asked of it; asks made before the session steps are one JOIN.
     fn ask_join(&self) {
         self.join_asked.store(true, Ordering::Release);
+    }
+
+    /// Owe the session's next step the frame a message left open: whether it was owed none
+    /// before, so the step is asked for once a frame.
+    #[cfg(wz_tx_coalesce)]
+    fn owe_drive(&self) -> bool {
+        !self.drive_owed.swap(true, Ordering::AcqRel)
+    }
+
+    /// Whether the session's next step owes the socket a frame a message left open.
+    #[cfg(wz_tx_coalesce)]
+    fn owes_drive(&self) -> bool {
+        self.drive_owed.load(Ordering::Acquire)
+    }
+
+    /// A step reached the group's stage, whose every reach sends the frame left open first: none
+    /// is owed.
+    #[cfg(wz_tx_coalesce)]
+    fn drove(&self) {
+        self.drive_owed.store(false, Ordering::Release);
     }
 
     /// Whether the group's session ended with an end not read yet. The end is moved out to be
@@ -846,108 +873,21 @@ impl RowCells {
         &self.meter
     }
 
-    /// Note `event` against the join's members, before it is handed out: a member let go for a
-    /// gap on its reliable channel is kept, and its arrival again owes the group the asks a join
-    /// makes. A member let go of for a gap held declarations this node then retracted, and
+    /// Note `event` against the join's members, before it is handed out: the return of a member
+    /// let go for a gap on its reliable channel, which the member table tells, owes the group the
+    /// asks a join makes. A member let go of for a gap held declarations this node then retracted, and
     /// zenoh-pico asks nothing of a member that arrives, so nothing else tells it what that
     /// member declared. A member that left another way is owed nothing: its arrival is a JOIN
     /// as any first one, which the member answers by declaring as it does to every new peer. Where
     /// a get may take one member's answers alone, the member each datagram came from is kept.
     fn note_members(&self, event: &IterationEvent<'_, '_>) {
         match event {
-            IterationEvent::MulticastPeerLost(lost)
-                if lost.reason == MulticastPeerLostReason::ReliableGap =>
-            {
-                self.gap_lost.borrow_mut().lost(lost.peer);
-            }
-            IterationEvent::MulticastPeerArrived(arrived)
-                if self.gap_lost.borrow_mut().arrived(&arrived.peer) =>
-            {
+            IterationEvent::MulticastPeerArrived(arrived) if arrived.after_gap => {
                 self.asks_again.set(true);
             }
             #[cfg(wz_group_senders)]
             IterationEvent::MulticastSource(member) => self.sender.set(Some(*member)),
             _ => {}
-        }
-    }
-}
-
-/// The members of one join of a group let go of for a gap on their reliable channel and not yet
-/// arrived again, as many as the group's member table holds (`room`): its fixed rows, and past
-/// them, where the table grows (`crate::PeerGrowth`), rows added up to the members its config
-/// lets it hold. When every row holds one, the row noted first gives way, as a member that never
-/// came back is the one least likely to.
-struct GapLost {
-    ids: [Option<MulticastPeerId>; GROUP_MEMBERS],
-    grown: <crate::PeerGrowth as TableGrowth>::Rows<Option<MulticastPeerId>>,
-    /// How many members the group's member table may hold at once
-    /// (`MulticastConfig::member_cap`).
-    room: usize,
-}
-
-impl GapLost {
-    /// No member let go of, kept for a table of `room` members.
-    fn new(room: usize) -> Self {
-        Self {
-            ids: [None; GROUP_MEMBERS],
-            grown: GrownRows::empty(),
-            room,
-        }
-    }
-
-    /// Keep no member, for a table of `room` members: the rows a table that grows added go.
-    fn renew(&mut self, room: usize) {
-        self.ids = [None; GROUP_MEMBERS];
-        self.grown = GrownRows::empty();
-        self.room = room;
-    }
-
-    /// The row that holds `peer`, or for `None` the first free row.
-    // One body for the three searches of the rows, each of which walked both halves of the chain
-    // inline.
-    #[inline(never)]
-    fn row_of(&mut self, peer: Option<&MulticastPeerId>) -> Option<&mut Option<MulticastPeerId>> {
-        self.ids
-            .iter_mut()
-            .chain(self.grown.rows_mut())
-            .find(|id| id.as_ref() == peer)
-    }
-
-    /// Keep `peer`, let go of for a gap; one kept already is kept once.
-    fn lost(&mut self, peer: MulticastPeerId) {
-        if self.row_of(Some(&peer)).is_some() {
-            return;
-        }
-        if let Some(free) = self.row_of(None) {
-            *free = Some(peer);
-            return;
-        }
-        if GROUP_MEMBERS.saturating_add(self.grown.rows().len()) < self.room {
-            // SAFETY: the cell is written whole.
-            let grew = unsafe {
-                self.grown.grow_with(|cell| {
-                    cell.write(Some(peer));
-                })
-            };
-            if grew.is_some() {
-                return;
-            }
-        }
-        // Each row takes the member of the row after it, the last `peer`: the first's goes.
-        let mut next = Some(peer);
-        for id in self.ids.iter_mut().chain(self.grown.rows_mut()).rev() {
-            next = core::mem::replace(id, next);
-        }
-    }
-
-    /// Whether `peer`, arriving, was let go of for a gap: kept no more.
-    fn arrived(&mut self, peer: &MulticastPeerId) -> bool {
-        match self.row_of(Some(peer)) {
-            Some(id) => {
-                *id = None;
-                true
-            }
-            None => false,
         }
     }
 }
@@ -1048,7 +988,7 @@ where
         Self {
             core: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
             link: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
-            cells: core::cell::UnsafeCell::new(RowCells::new(GROUP_MEMBERS)),
+            cells: core::cell::UnsafeCell::new(RowCells::new()),
             linked: Cell::new(false),
             joined: Cell::new(false),
         }
@@ -1075,7 +1015,6 @@ where
     unsafe fn place<H>(
         &self,
         transport: G,
-        room: usize,
         hold: impl FnOnce(FaceLink<G>) -> Option<H>,
         make: impl FnOnce(H) -> GroupCore<K, C, G>,
     ) -> Option<JoinHandles<K, C, G>> {
@@ -1100,7 +1039,7 @@ where
                 core::ptr::drop_in_place(core_at);
             }
             core_at.write(make(held));
-            (*cells_at).renew(room);
+            (*cells_at).renew();
             Some((
                 link,
                 InRow::at(core::ptr::NonNull::new_unchecked(core_at)),
@@ -1639,13 +1578,10 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // session's state goes, after every holder of a handle of the join (the read slot, the
         // task); a group is joined under the session's lock with no step of it under way, so no
         // reference made through a handle of the join before is live.
-        // The members the join's table may hold, which its cells keep as many of.
         let declare_form = params.policy.declare_qos_ext();
-        let members = members_config.member_cap::<crate::PeerGrowth>(GROUP_MEMBERS);
         let (link, tx, shared) = unsafe {
             slot.row().place(
                 transport,
-                members,
                 // A kept datagram is the session's to have only by its policy: off, as zenoh-pico's
                 // group send, a send waits on the socket.
                 |link| {
@@ -2033,8 +1969,9 @@ impl<
     }
 
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
-    /// addressed to that node that no link reaches is asked of such a group alone.
-    #[cfg(feature = "query")]
+    /// addressed to that node that no link reaches is asked of such a group alone, and a write so
+    /// addressed is sent on one such group.
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
         !self.has_ended()
             && self.table().is_some_and(|table| {
@@ -2331,10 +2268,11 @@ impl<
     /// it has not stepped yet, or when it ended and its end is still to be read; no later than its
     /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
     /// it again, or, where `owes_answer`, while the group owes a member the rest of an answer
-    /// (`RowCells::owed`), which the row's next walk goes on with. `None`: nothing is due, as
-    /// once its end was read, when the row's life says when it is joined again, and while the
-    /// stack has not said whether it joined (`Self::join_under_way`): what it says reaches the
-    /// session with the step that follows it.
+    /// (`RowCells::owed`), which the row's next walk goes on with, or while a frame a message left
+    /// open is owed a step whose try of the row's place found it held (`Self::drive_owed`).
+    /// `None`: nothing is due, as once its end was read, when the row's life says when it is
+    /// joined again, and while the stack has not said whether it joined (`Self::join_under_way`):
+    /// what it says reaches the session with the step that follows it.
     // Out of line: the read's wait and the turn of the group's row read it alike.
     #[inline(never)]
     pub(super) fn due_us(&self, owes_answer: bool) -> Option<u64> {
@@ -2343,7 +2281,7 @@ impl<
         }
         match self.finished() {
             Some(true) => Some(0),
-            Some(false) if self.counts().holds() || owes_answer => {
+            Some(false) if self.counts().holds() || owes_answer || self.drive_owed() => {
                 let tick_us = self.pace.now_us().saturating_add(GROUP_TICK_US);
                 Some(
                     self.session_due_us()
@@ -2352,6 +2290,20 @@ impl<
             }
             Some(false) => Some(self.session_due_us().unwrap_or(0)),
             None => None,
+        }
+    }
+
+    /// Whether the session's next step owes the socket a frame a message left open
+    /// (`GroupTx::push`): a step that tried the row's place and found a sender's hold left it,
+    /// so the group is due again within its tick, as while it holds a datagram.
+    fn drive_owed(&self) -> bool {
+        #[cfg(wz_tx_coalesce)]
+        {
+            self.cells().owes_drive()
+        }
+        #[cfg(not(wz_tx_coalesce))]
+        {
+            false
         }
     }
 
@@ -2371,7 +2323,7 @@ impl<
 
     /// The group's member table, which this face holds and the group's session is stepped over by
     /// the read; `None` before a session built it.
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     fn table(&self) -> Option<&MemberTable> {
         // SAFETY: a face of the group is read under the session's lock. The read that steps the
         // group's session holds that lock whenever it changes the table's rows, and one that hands
@@ -2522,6 +2474,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
     }
 
+    /// Whether a message sent through the part leaves its frame open for the messages after it,
+    /// as the group's `group-tx-coalesce` on asks: where the session's next step
+    /// owes the group a frame left open already, or a read of the session waits on its wake, which
+    /// the frame left open rings (`direct::RowWake`), so the frame leaves at that read's next
+    /// step. With no such read (none runs, or it waits in the group's receive, which the wake does
+    /// not end) each message leaves as it is sent, as with the policy off.
+    #[cfg(wz_tx_coalesce)]
+    fn coalesces(&self) -> bool {
+        self.stage.params().policy.group_tx_coalesce()
+            && (self.cells.owes_drive()
+                || self
+                    .wake
+                    .as_ref()
+                    .is_some_and(super::direct::RowWake::reader_waits))
+    }
+
     /// Count one send of an operation that reached the part through the row's send place.
     #[cfg(all(test, feature = "app-transport", feature = "threads"))]
     pub(super) fn count_told(&self) {
@@ -2556,11 +2524,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel as it is pushed onto the group's stage, and written by this call.
     /// Where the read steps the group's session, a group whose link is not open (a join not yet
-    /// seated, a session that ended) is sent nothing.
-    pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
-        if !self.is_live() {
-            return Ok(0);
+    /// seated, a session that ended) is sent nothing. A group whose link was lost, before the put
+    /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
+    /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not seated yet lost nothing. The
+    /// group took the put where its link was open, still is and the send did not fail. The send is
+    /// then ended as every holder of the row's place ends one (`Self::left`).
+    // Out of line: inlined in the walk of the faces, the put's bytes would be counted by a writer of
+    // their own.
+    #[inline(never)]
+    pub(super) fn publish(&self, put: GroupPut<'_>) -> GroupsSent {
+        let Some(link) = self.link else {
+            return GroupsSent::NONE;
+        };
+        let sent = if link.is_open() {
+            let sent = self.write_put(put);
+            GroupsSent::row(sent, sent.is_ok())
+        } else {
+            GroupsSent::NONE
+        };
+        self.left();
+        // Read once behind the send, which answers for the loss before it and by it alike.
+        if link.lost() {
+            GroupsSent::row(Err(FanoutError::LinkLost), false)
+        } else {
+            sent
         }
+    }
+
+    /// Write `put` on the group's open link ([`Self::publish`]).
+    #[inline]
+    fn write_put(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2702,6 +2696,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.left();
         pushed
     }
+
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
     /// `zp_send_join` sends one: whether it left. One the socket had no room for is asked of the
     /// session's next step, in the join's cells (`RowCells::ask_join`).
@@ -2857,6 +2852,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     for GroupTx<K, C, G>
 {
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
+        #[cfg(wz_tx_coalesce)]
+        if self.coalesces() {
+            let (outcome, open) = self.stage.push_riding(message, true);
+            if open && self.cells.owe_drive() {
+                self.arm_row();
+            }
+            return outcome;
+        }
         self.stage.push_encoded(message)
     }
 
@@ -3276,15 +3279,24 @@ where
     // the Close), each of which inlined the hold's and the try's paths.
     #[inline(never)]
     fn lend(&mut self, mut f: LendStage<'_, Self::Runtime, Self::Driver>) -> bool {
+        // Each reach sends a frame left open first (`GroupTxCore::offer_held`, and what is sent
+        // unframed behind the batch), with the place held: none is owed after it.
+        #[cfg(wz_tx_coalesce)]
+        let shared = self.shared;
+        let mut lent = |stage: &GroupCore<K, C, G>| {
+            f.call(stage);
+            #[cfg(wz_tx_coalesce)]
+            shared.drove();
+        };
         if let Some(held) = self.held.as_mut() {
             let Some(tx) = held.tx() else {
                 return false;
             };
-            f.call(&*tx.stage);
+            lent(&tx.stage);
             return true;
         }
         self.row
-            .is_some_and(|row| row.try_tx(self.key, LendTx::new(&mut |tx| f.call(&*tx.stage))))
+            .is_some_and(|row| row.try_tx(self.key, LendTx::new(&mut |tx| lent(&tx.stage))))
     }
 
     fn owe_join(&mut self) {
@@ -3440,8 +3452,9 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: a session is opened under the session's lock with no step of the group under
         // way, so no handle of the table and no reader's reference to it is live.
         let mut prepared = unsafe { table.prepare(MulticastConfig::of_group(&run.params, true)) };
-        // SAFETY: as above: nothing is handed out while the session is opened.
-        let dispatcher = unsafe { prepared.exclusive() };
+        // SAFETY: as above, under the session's lock, and nothing is handed out while the session is
+        // opened.
+        let dispatcher = prepared.exclusive(unsafe { Hold::assume() });
         run.step = Some(SessionStep::opened(
             dispatcher,
             &mut StepLink(&mut run.transport),
@@ -3492,9 +3505,9 @@ impl<T: GroupTransport> GroupPlace<T> {
         let Some(step) = run.step.as_mut() else {
             return Some(MulticastOutcome::Stopped);
         };
-        // SAFETY: the member table lies in the group's row, which outlives the place; the step is
-        // made under the session's lock, which every reader of the table reads it under, and
-        // changes the table only between two hand-outs (`TableRef::exclusive`).
+        // SAFETY: the member table lies in the group's row, which outlives the place; every reader
+        // of the table reads it under the session's lock, which the sink `reader` hands its reads
+        // to takes as it is asked to hold (`DirectSink::hold`).
         let Some(mut dispatcher) = (*table).and_then(|table| unsafe { table.as_ref().handle() })
         else {
             run.shared.write_end(MulticastOutcome::Stopped);
@@ -3540,11 +3553,14 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains: &mut *chains,
         };
-        let outcome = match step.begin(input, &mut parts, stats) {
+        // SAFETY: the step is made with the session's lock held (`Session::step_group`,
+        // `GroupPump::leave`), and nothing is handed out before its reads.
+        let held = unsafe { Hold::assume() };
+        let outcome = match step.begin(input, &mut parts, stats, held) {
             Ok(begun) if D::READS => {
                 let mut reads = step.reads(begun, most, parts, stats);
                 reader.walk(&mut reads, now_ms);
-                reader.end(|events| reads.settle(events));
+                reads.settle(reader.sink());
                 None
             }
             // A reader that reads nothing is handed only the stop's step, which ends at its begin
@@ -3574,8 +3590,12 @@ pub(super) trait StepReader {
     /// the socket holds, or a run of datagrams waited for in its receive ([`GroupStepReads`]).
     fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64);
 
-    /// Hand `end` the sink the step's end tells the departures it judges.
-    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink));
+    /// The sink the step's end tells the departures it judges, of the reader's own type, so a
+    /// build's one reader hands it without an object.
+    type Sink: EventSink + ?Sized;
+
+    /// That sink.
+    fn sink(&mut self) -> &mut Self::Sink;
 }
 
 /// Walk `reads`, a begun step's reads as a face's receive, at the step's reading `now_ms`, into
@@ -3596,10 +3616,12 @@ pub(super) fn walk_reads<X: FaceRx, H: EventSink>(
 impl StepReader for wz_session_core::driver_loop::Unread {
     const READS: bool = false;
 
+    type Sink = Self;
+
     fn walk<X: GroupStepReads>(&mut self, _reads: &mut X, _now_ms: u64) {}
 
-    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
-        end(self);
+    fn sink(&mut self) -> &mut Self {
+        self
     }
 }
 
@@ -4741,6 +4763,10 @@ pub(super) struct GroupPut<'a> {
     /// The buffer the payload lies in, which a group of shared memory is sent the descriptor of
     /// (`GroupTx::publish`).
     pub(super) shm: super::InShm<'a>,
+    /// The caller's report of the put's sends, link by link, which each group's leg notes; `None`
+    /// for a put that states none.
+    #[cfg(wz_write_reports)]
+    pub(super) report: Option<&'a super::link_report::ReportedLegs<'a>>,
 }
 
 /// What a read does with a group between two turns of its own ([`read_awaited`]): one step of
@@ -4851,144 +4877,70 @@ pub(super) fn awaited_alone(
 mod gap_asks_tests {
     use super::*;
     use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
-    use wz_session_core::multicast_peer_lost::MulticastPeerLost;
+    use wz_session_core::multicast_peer_lost::MulticastPeerId;
 
-    fn peer(byte: u8) -> MulticastPeerId {
-        MulticastPeerId::from_wire(&[byte, 0x5a])
-    }
-
-    fn cells() -> RowCells {
-        RowCells::new(GROUP_MEMBERS)
-    }
-
-    fn lost(byte: u8, reason: MulticastPeerLostReason) -> MulticastPeerLost {
-        MulticastPeerLost {
-            peer: peer(byte),
-            reason,
-            sender: 1,
-        }
-    }
-
-    fn arrived(byte: u8) -> MulticastPeerArrived {
+    fn arrived(after_gap: bool) -> MulticastPeerArrived {
         MulticastPeerArrived {
-            peer: peer(byte),
+            peer: MulticastPeerId::from_wire(&[1, 0x5a]),
             whatami: wz_session_core::WhatAmI::Peer,
-            locator: SocketAddr::from(([10, 0, 0, byte], 7447)),
+            locator: SocketAddr::from(([10, 0, 0, 1], 7447)),
+            after_gap,
         }
     }
 
     /// A join renews the row's cells where they lie as a join not begun: an input marked, a stop,
-    /// an end, a JOIN asked, an arrival again owed its asks and a member let go for a gap, each
+    /// an end, a JOIN asked, an arrival again owed its asks and a frame owed the next step, each
     /// left by the join before, read as none. The CONTROL is each read before the renewal. Turned
-    /// red by a renewal that leaves one of them (`RowCells::renew`, `GapLost::renew`).
+    /// red by a renewal that leaves one of them (`RowCells::renew`).
     #[test]
     fn a_join_renews_the_rows_cells_as_a_join_not_begun() {
-        let mut row = cells();
+        let mut row = RowCells::new();
         row.took.set(true);
         row.stop.set(true);
         row.write_end(MulticastOutcome::Stopped);
         row.ask_join();
         row.asks_again.set(true);
-        row.gap_lost.borrow_mut().lost(peer(1));
+        #[cfg(wz_tx_coalesce)]
+        assert!(row.owe_drive() && row.owes_drive(), "CONTROL: a frame owed");
         assert!(
             row.took.get() && row.stop.get() && row.end_written() && row.asks_again.get(),
             "CONTROL: the join before left its marks"
         );
-        row.renew(GROUP_MEMBERS);
+        row.renew();
+        #[cfg(wz_tx_coalesce)]
+        assert!(!row.owes_drive(), "no frame owed");
         assert!(!row.took.get() && !row.stop.get() && !row.asks_again.get());
         assert!(!row.end_written(), "no end");
         assert!(!row.take_join_ask(), "no JOIN asked");
-        assert!(
-            !row.gap_lost.borrow_mut().arrived(&peer(1)),
-            "no member kept for a gap"
-        );
     }
 
-    /// A member let go of for a gap is kept until it arrives again, once, and an arrival of a
-    /// member never kept is none of them. Turned red by an arrival that does not clear its row,
-    /// or a member kept twice.
+    /// The frame a message left open is owed the session's next step once however many messages
+    /// ride it, so the row is armed for the first alone, and a step that reached the stage owes
+    /// none. Turned red by an owe that answers fresh twice (`RowCells::owe_drive`), or a reach that
+    /// leaves the owe (`RowCells::drove`).
+    #[cfg(wz_tx_coalesce)]
     #[test]
-    fn a_member_let_go_for_a_gap_is_kept_until_it_arrives_again() {
-        let mut kept = GapLost::new(GROUP_MEMBERS);
-        kept.lost(peer(1));
-        kept.lost(peer(1));
-        assert!(!kept.arrived(&peer(2)), "a member never let go of");
-        assert!(kept.arrived(&peer(1)));
-        assert!(!kept.arrived(&peer(1)), "kept once, and arrived once");
+    fn a_frame_left_open_is_owed_the_next_step_once() {
+        let row = RowCells::new();
+        assert!(!row.owes_drive(), "none owed before a message");
+        assert!(row.owe_drive(), "the first message asks for the step");
+        assert!(!row.owe_drive(), "the messages riding it do not");
+        assert!(row.owes_drive());
+        row.drove();
+        assert!(!row.owes_drive(), "the step sent it");
+        assert!(row.owe_drive(), "the next frame asks again");
     }
 
-    /// When every row holds a member, the one kept first gives way to the next. Turned red by a
-    /// full table that drops the newest, or by a row written past the table.
-    #[test]
-    fn a_full_table_gives_way_from_its_first_member() {
-        let mut kept = GapLost::new(GROUP_MEMBERS);
-        let first = u8::try_from(GROUP_MEMBERS).expect("the build's members fit a byte");
-        for byte in 0..first {
-            kept.lost(peer(byte));
-        }
-        kept.lost(peer(first));
-        assert!(kept.arrived(&peer(first)), "the newest is kept");
-        if GROUP_MEMBERS > 1 {
-            assert!(!kept.arrived(&peer(0)), "the first gave way");
-            assert!(kept.arrived(&peer(1)));
-        }
-    }
-
-    /// A table let grow past its fixed rows keeps as many members let go of for a gap as its
-    /// config lets the member table hold, and then gives way from the first; one held to its rows
-    /// keeps its rows' worth whatever the config states. Turned red by kept members held to the
-    /// fixed rows in a table that grows, or rows added past the members the config allows.
-    #[test]
-    fn the_kept_members_grow_with_the_member_table() {
-        let room = GROUP_MEMBERS + 2;
-        let kept = if <crate::PeerGrowth as TableGrowth>::GROWS {
-            room
-        } else {
-            GROUP_MEMBERS
-        };
-        let last = u8::try_from(kept).expect("the members fit a byte");
-        let mut lost = GapLost::new(room);
-        for byte in 0..=last {
-            lost.lost(peer(byte));
-        }
-        assert_eq!(
-            GROUP_MEMBERS + lost.grown.rows().len(),
-            kept,
-            "rows past the fixed ones only up to the room"
-        );
-        assert!(!lost.arrived(&peer(0)), "the first gave way");
-        for byte in 1..=last {
-            assert!(lost.arrived(&peer(byte)), "member {byte} is kept");
-        }
-    }
-
-    /// The arrival again of a member let go of for a gap owes the group the asks a join makes;
-    /// one let go of any other way, and a member that never left, owe none. Turned red by a
-    /// departure of another reason kept (`RowCells::note_members`), or an arrival again that
-    /// owes nothing.
+    /// The return of a member let go of for a gap, as the member table tells it, owes the group
+    /// the asks a join makes; any other arrival owes none. Turned red by an arrival read without
+    /// `MulticastPeerArrived::after_gap` (`RowCells::note_members`).
     #[test]
     fn only_an_arrival_after_a_gap_owes_the_asks_again() {
-        let cells = cells();
-        for reason in [
-            MulticastPeerLostReason::Closed,
-            MulticastPeerLostReason::LeaseExpired,
-            MulticastPeerLostReason::CapabilitiesChanged,
-        ] {
-            cells.note_members(&IterationEvent::MulticastPeerLost(lost(1, reason)));
-            cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(1)));
-            assert!(!cells.asks_again.get(), "{reason:?} owes no asks");
-        }
-        cells.note_members(&IterationEvent::MulticastPeerLost(lost(
-            2,
-            MulticastPeerLostReason::ReliableGap,
-        )));
-        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(3)));
-        assert!(!cells.asks_again.get(), "another member arrived");
-        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(2)));
-        assert!(
-            cells.asks_again.get(),
-            "the member let go for a gap arrived again"
-        );
+        let cells = RowCells::new();
+        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(false)));
+        assert!(!cells.asks_again.get(), "a first arrival owes no asks");
+        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(true)));
+        assert!(cells.asks_again.get(), "a return after a gap owes them");
     }
 }
 
@@ -5531,6 +5483,7 @@ mod awaited_alone_tests {
 mod place_tests {
     use super::*;
     use alloc::rc::Rc;
+    use core::cell::RefCell;
     use wz_runtime_coop::reassembly_rx::{mcu_reassembly, CoopReassembly, Fragment, IngestOutcome};
     use wz_session_core::extfragment::FragmentMarkers;
     use wz_session_core::limits::SessionLimits;
@@ -5617,6 +5570,10 @@ mod place_tests {
             self.0.event(event);
         }
 
+        fn hold(&mut self) {
+            self.0.hold();
+        }
+
         fn fragment(&mut self, fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {
             self.0.fragment(fragment);
         }
@@ -5630,13 +5587,15 @@ mod place_tests {
         }
     }
 
-    impl StepReader for SinkHand<'_> {
+    impl<'e> StepReader for SinkHand<'e> {
+        type Sink = dyn EventSink + 'e;
+
         fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64) {
             walk_reads(reads, now_ms, self);
         }
 
-        fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
-            end(&mut *self.0);
+        fn sink(&mut self) -> &mut (dyn EventSink + 'e) {
+            &mut *self.0
         }
     }
 
@@ -5730,7 +5689,7 @@ mod place_tests {
     /// holds them.
     fn join_cells() -> JoinShared {
         InRow::of(alloc::boxed::Box::leak(alloc::boxed::Box::new(
-            RowCells::new(GROUP_MEMBERS),
+            RowCells::new(),
         )))
     }
 
@@ -6960,7 +6919,6 @@ mod place_tests {
         let (_, _, first) = unsafe {
             row.place(
                 noted("first transport", "first closed"),
-                GROUP_MEMBERS,
                 joined_over(noted("first pace", "")),
                 made,
             )
@@ -6973,7 +6931,6 @@ mod place_tests {
         let refused = unsafe {
             row.place(
                 noted("second transport", "second closed"),
-                GROUP_MEMBERS,
                 |_link| None,
                 made,
             )
@@ -6989,7 +6946,6 @@ mod place_tests {
         let (_, _, third) = unsafe {
             row.place(
                 noted("third transport", ""),
-                GROUP_MEMBERS,
                 joined_over(noted("third pace", "")),
                 made,
             )
@@ -7029,7 +6985,6 @@ mod place_tests {
         let (_, state, cells) = unsafe {
             row.place(
                 noted("first transport", ""),
-                GROUP_MEMBERS,
                 joined_over(noted("first pace", "")),
                 made,
             )
@@ -7046,7 +7001,6 @@ mod place_tests {
         let refused = unsafe {
             row.place(
                 noted("second transport", "second closed"),
-                GROUP_MEMBERS,
                 |_link| None,
                 |held: RowHeld| {
                     made_any = true;

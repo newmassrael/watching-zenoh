@@ -192,7 +192,14 @@ IMAGES = (
         # not on the task's frame (`wz_task` 4,864 -> 3,200), and `e4e79e1e9a` hashes a long
         # signing key where it is made, so no MAC hashes one (`hmac_key_block` 352 ->
         # `keyed` 256).
-        peak=5708,
+        #
+        # 2026-12-13 -- 5,572 bytes over 10 frames (-136), read by Layer Q at main's 588b5c261c
+        # and alike at 3c8e26eb8d, a group change on it that moves no frame of the chain, 3 calls
+        # through a register on the path not followed. The same handshake chain with one frame
+        # fewer: `dispatch_control_in_place` (80) is off it, `StreamFlow::receive` is 176 -> 144,
+        # `dispatch_datagram` 192 -> 176 and `control_unit` 120 -> 112. The fall is main's, since
+        # the figure above; the commits that moved it were not separated.
+        peak=5572,
     ),
     Image(
         key="frt2",

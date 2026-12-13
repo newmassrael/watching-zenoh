@@ -327,7 +327,7 @@ pub enum InboundFrame {
     },
     /// A JOIN or a transport OAM (`mid` says which) as a participant's receive reads it: read
     /// to its end by its document's view, with the refusals the observer's decode answers, and
-    /// refused whatever it says, so nothing of it is copied out of the unit
+    /// acted on in nothing it says, so nothing of it is copied out of the unit
     /// ([`parse_inbound_consuming_into`]). The observer's read keeps the message whole
     /// (`Self::Join`, [`Self::Oam`]).
     #[cfg(feature = "alloc")]
@@ -426,7 +426,7 @@ impl InboundFrame {
             ),
             #[cfg(all(feature = "alloc", feature = "codec-frame"))]
             InboundFrame::Network { .. } => ExtAdmission::Unjudged,
-            // Refused whatever its chain says, as the in-place reader's refusal is.
+            // Its chain is not kept, so there is none here to judge.
             #[cfg(feature = "alloc")]
             InboundFrame::Refused { .. } => ExtAdmission::Unjudged,
             InboundFrame::Unknown { .. } => ExtAdmission::Unjudged,
@@ -641,11 +641,12 @@ pub enum ControlFacts<'f> {
         any(feature = "codec-frame", feature = "reassembly")
     ))]
     Data,
-    /// A message a unicast participant refuses whatever it says, read to its end: a JOIN, a
-    /// transport OAM, the observer's network envelope.
-    Refused,
-    /// A message this read does not take: an id this build has no reader for. It is refused as
-    /// [`Self::Refused`] is, and it is no sign of the peer's life, since it was not read.
+    /// A message a unicast participant has no use for, read to its end: a JOIN, a transport OAM,
+    /// the observer's network envelope. An established session reads on past it, and it is no
+    /// step of the establishment.
+    Unhandled,
+    /// A message this read does not take: an id this build has no reader for. It ends the link in
+    /// every state, and it is no sign of the peer's life, since it was not read.
     ///
     /// It carries the borrow of the facts' lifetime because a build with no handshake reader has
     /// no other variant that does, and a parameter nothing names is refused.
@@ -1179,13 +1180,13 @@ impl InboundFrame {
             #[cfg(all(feature = "alloc", feature = "reassembly"))]
             InboundFrame::Fragment { .. } => ControlFacts::Data,
             #[cfg(all(feature = "alloc", feature = "codec-join"))]
-            InboundFrame::Join { .. } => ControlFacts::Refused,
+            InboundFrame::Join { .. } => ControlFacts::Unhandled,
             #[cfg(feature = "alloc")]
-            InboundFrame::Oam { .. } => ControlFacts::Refused,
+            InboundFrame::Oam { .. } => ControlFacts::Unhandled,
             #[cfg(feature = "alloc")]
-            InboundFrame::Refused { .. } => ControlFacts::Refused,
+            InboundFrame::Refused { .. } => ControlFacts::Unhandled,
             #[cfg(all(feature = "alloc", feature = "codec-frame"))]
-            InboundFrame::Network { .. } => ControlFacts::Refused,
+            InboundFrame::Network { .. } => ControlFacts::Unhandled,
             InboundFrame::Unknown { .. } => ControlFacts::Unread(core::marker::PhantomData),
         }
     }
@@ -1390,7 +1391,7 @@ pub(crate) fn parse_inbound_consuming_under(
     #[cfg(not(feature = "alloc"))]
     let parsed = parse_unit(rules, bytes);
     if let Ok((frame, _)) = &parsed {
-        refuse_unnamed_zid(frame)?;
+        refuse_unnamed_node(frame)?;
     }
     parsed
 }
@@ -1412,16 +1413,23 @@ pub fn parse_inbound_observed(bytes: &[u8]) -> Result<(InboundFrame, usize), Inb
     }
 }
 
-/// A participant's refusal of a message that names a zid no node has: zenoh's
+/// A participant's refusal of a message that names no node: an Init or a JOIN whose zid no node
+/// has, then one whose role is none of the three ([`refuse_undefined_role`]). zenoh's
 /// decoder reads the bytes of an id and refuses the message when they are not a
 /// non-zero id of at most sixteen bytes
 /// (`commons/zenoh-codec/src/core/zenohid.rs` @
 /// `ZenohIdProto::try_from(&id[..size]).map_err(|_| DidntRead)`), so every zid a
 /// session records of a peer is a [`crate::session_zid::SessionZid`].
-fn refuse_unnamed_zid(frame: &InboundFrame) -> Result<(), InboundParseError> {
-    match frame.names_no_zid() {
-        Some(refused) => Err(InboundParseError::InvalidZid(refused)),
-        None => Ok(()),
+fn refuse_unnamed_node(frame: &InboundFrame) -> Result<(), InboundParseError> {
+    if let Some(refused) = frame.names_no_zid() {
+        return Err(InboundParseError::InvalidZid(refused));
+    }
+    match frame {
+        #[cfg(feature = "codec-init-body")]
+        InboundFrame::Init { body, .. } => refuse_undefined_role(body.whatami()),
+        #[cfg(all(feature = "alloc", feature = "codec-join"))]
+        InboundFrame::Join { body, .. } => refuse_undefined_role(body.whatami()),
+        _ => Ok(()),
     }
 }
 
@@ -1446,7 +1454,7 @@ pub fn parse_inbound_consuming_in(
         Some(unit),
     );
     if let Ok((frame, _)) = &parsed {
-        refuse_unnamed_zid(frame)?;
+        refuse_unnamed_node(frame)?;
     }
     parsed
 }
@@ -1464,7 +1472,7 @@ pub fn parse_inbound_consuming_into(
     let used = parse_unit_into(rules, bytes, None, out)?;
     #[cfg(not(feature = "alloc"))]
     let used = parse_unit_into(rules, bytes, out)?;
-    refuse_unnamed_zid(out)?;
+    refuse_unnamed_node(out)?;
     Ok(used)
 }
 
@@ -2143,19 +2151,19 @@ fn parse_unit_into(
         #[cfg(feature = "codec-keep-alive")]
         wire_const::T_MID_KEEP_ALIVE => decode_keep_alive(rules, bytes, out),
         // R311y605 — the MULTICAST peer announcement, and the transport OAM: a participant
-        // refuses both whatever they say, so its receive reads each to its end where it lies and
+        // acts on nothing either says, so its receive reads each to its end where it lies and
         // keeps nothing of it. The observer's read decodes them whole (`parse_unit`).
         #[cfg(all(feature = "alloc", feature = "codec-join"))]
         wire_const::T_MID_JOIN => {
             let mut cursor = SceCursor::new(bytes);
-            refuse_join(&mut cursor, None)?;
+            refuse_undefined_role(pass_join(&mut cursor, None)?)?;
             *out = InboundFrame::Refused { mid };
             Ok(bytes.len().saturating_sub(cursor.remaining()))
         }
         #[cfg(feature = "alloc")]
         wire_const::T_MID_OAM => {
             let mut cursor = SceCursor::new(bytes);
-            refuse_oam(
+            pass_oam(
                 &mut cursor,
                 &mut crate::ext_admit::transport_read_hook(rules, mid),
             )?;
@@ -2326,7 +2334,8 @@ fn parse_close(
 /// MID at this dispatch layer is a wire-spec violation — the peer
 /// sent a transport-message ID the codec set does not implement,
 /// and the FSM's framing-error transition is the correct response
-/// (Close(generic) on the link).
+/// (Close(generic) on the link). A JOIN and a transport OAM map to it too, as no step of the
+/// establishment takes one; an established session's receive reads on past either instead.
 ///
 /// `KeepAlive` returns `None` because it is NOT a state-transition
 /// trigger in `session_fsm_unicast.scxml` — keepalive receipt only
@@ -2401,11 +2410,10 @@ pub(crate) fn control_event(
             any(feature = "codec-frame", feature = "reassembly")
         ))]
         ControlFacts::Data => None,
-        // R311y605 — a JOIN is a MULTICAST message and a transport OAM has no
-        // transition in wz's unicast machine: gaining the ability to DECODE a
-        // message must not change what the session FSM does with it, so they stay
-        // the framing error an unknown MID is.
-        ControlFacts::Refused | ControlFacts::Unread(_) => Some(E::FramingError),
+        // Neither is a step of the establishment. An established session reads on past the first
+        // instead, which its receive decides by the machine's state (`drive::unicast_reads_past`)
+        // and this projection, told none, cannot.
+        ControlFacts::Unhandled | ControlFacts::Unread(_) => Some(E::FramingError),
     }
 }
 
@@ -2484,172 +2492,208 @@ pub(crate) fn read_control(
         feature = "codec-keep-alive"
     ))]
     let mut hook = ChainAdmission::new(rules, Transport(header & 0x1F));
-    // Each arm names the message's facts, the chain the judgement reads beside them and the
-    // admission of the chain the message carried: the message's one read shows each entry of that
-    // chain to the crate's chain hook, which answers its refusals, its admission and what the
-    // readers of an Init's or an Open's chain take of it.
-    let none = ReadChain::EMPTY;
-    let (facts, chain, admission): (ControlFacts<'_>, ReadChain<'_>, ExtAdmission) =
-        match header & 0x1F {
-            #[cfg(feature = "codec-init-body")]
-            wire_const::T_MID_INIT => {
-                let mut view = TransportInitView::default();
-                TransportInitView::decode_with(&mut cursor, &mut view, &mut hook)?;
-                // The fixed profile refuses a body its storage cannot hold, the cookie past its
-                // capacity; the view holds any, so the decoder's storing is asked for its verdict.
-                #[cfg(feature = "session-slot")]
-                view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
-                // A cookie past the build's bound is refused as the slot profile's storing refuses
-                // it, and not read only to be left out of the Open that echoes it.
-                #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-                refuse_unkept_cookie(
-                    view.body
+    // An Init whose zid is no zid, refused once its chain's own refusal has been asked.
+    #[cfg(feature = "codec-init-body")]
+    let mut unnamed = None;
+    // The role bits of an Init or a JOIN, judged in the one place behind the zid: bits that name
+    // a role for a message that states none.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-join"))]
+    let mut role = wz_codecs::whatami::WhatAmI::Router.to_wire();
+    // Each arm reads its message, showing each entry of the chain it carries to the one hook, and
+    // names the message's facts and the chain the judgement reads beside them, an Init's or an
+    // Open's.
+    let (facts, list): (ControlFacts<'_>, ReadList<'_>) = match header & 0x1F {
+        #[cfg(feature = "codec-init-body")]
+        wire_const::T_MID_INIT => {
+            let mut view = TransportInitView::default();
+            TransportInitView::decode_with(&mut cursor, &mut view, &mut hook)?;
+            // The fixed profile refuses a body its storage cannot hold, the cookie past its
+            // capacity; the view holds any, so the decoder's storing is asked for its verdict.
+            #[cfg(feature = "session-slot")]
+            view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
+            // A cookie past the build's bound is refused as the slot profile's storing refuses
+            // it, and not read only to be left out of the Open that echoes it.
+            #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
+            refuse_unkept_cookie(
+                view.body
+                    .cookie
+                    .as_option()
+                    .map(|cookie| cookie.inner().as_slice()),
+            )?;
+            role = view.body.whatami();
+            let zid = match crate::session_zid::SessionZid::new(view.body.zid.inner()) {
+                Ok(zid) => Some(zid),
+                Err(refused) => {
+                    unnamed = Some(refused);
+                    None
+                }
+            };
+            (
+                ControlFacts::Init(InitFacts {
+                    is_ack: (view.header & wire_const::FLAG_T_INIT_A) != 0,
+                    version: view.body.version,
+                    whatami: view.body.whatami(),
+                    zid,
+                    s: view.body.s,
+                    cookie: view
+                        .body
                         .cookie
                         .as_option()
                         .map(|cookie| cookie.inner().as_slice()),
-                )?;
-                #[cfg(feature = "handshake-regions")]
-                let (admission, answers) =
-                    hook.finish_init(crate::ext_view::walked(view.extensions.as_option()))?;
-                #[cfg(not(feature = "handshake-regions"))]
-                let (admission, answers) = hook.finish()?;
-                let list = view.extensions.as_option().map(|list| *list.inner());
-                // A zid that is no zid is refused, after the chain as the decoder refuses it
-                // (`refuse_unnamed_zid`), and the one it is goes on in the facts.
-                let zid = crate::session_zid::SessionZid::new(view.body.zid.inner())
-                    .map_err(InboundParseError::InvalidZid)?;
-                (
-                    ControlFacts::Init(InitFacts {
-                        is_ack: (view.header & wire_const::FLAG_T_INIT_A) != 0,
-                        version: view.body.version,
-                        whatami: view.body.whatami(),
-                        zid: Some(zid),
-                        s: view.body.s,
-                        cookie: view
-                            .body
-                            .cookie
-                            .as_option()
-                            .map(|cookie| cookie.inner().as_slice()),
-                    }),
-                    ReadChain::read(list, answers),
-                    admission,
-                )
-            }
-            #[cfg(feature = "codec-open-body")]
-            wire_const::T_MID_OPEN => {
-                let mut view = TransportOpenView::default();
-                TransportOpenView::decode_with(&mut cursor, &mut view, &mut hook)?;
-                #[cfg(feature = "session-slot")]
-                view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
-                // A cookie past the build's bound is refused as the slot profile's storing refuses
-                // it, and not read only to be left out of the Open that echoes it.
-                #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-                refuse_unkept_cookie(
-                    view.body
+                }),
+                view.extensions.as_option().map(|list| *list.inner()),
+            )
+        }
+        #[cfg(feature = "codec-open-body")]
+        wire_const::T_MID_OPEN => {
+            let mut view = TransportOpenView::default();
+            TransportOpenView::decode_with(&mut cursor, &mut view, &mut hook)?;
+            #[cfg(feature = "session-slot")]
+            view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
+            // A cookie past the build's bound is refused as the slot profile's storing refuses
+            // it, and not read only to be left out of the Open that echoes it.
+            #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
+            refuse_unkept_cookie(
+                view.body
+                    .cookie
+                    .as_option()
+                    .map(|cookie| cookie.inner().as_slice()),
+            )?;
+            (
+                ControlFacts::Open(OpenFacts {
+                    is_ack: (view.header & wire_const::FLAG_T_OPEN_A) != 0,
+                    // R311ku — the seconds form is projected back to milliseconds at the wire
+                    // boundary, as the decoded Open's lease is.
+                    lease: crate::lease::lease_from_wire(
+                        (view.header & wire_const::FLAG_T_OPEN_T) != 0,
+                        view.body.lease,
+                    ),
+                    initial_sn: view.body.initial_sn,
+                    cookie: view
+                        .body
                         .cookie
                         .as_option()
                         .map(|cookie| cookie.inner().as_slice()),
-                )?;
-                let (admission, answers) = hook.finish()?;
-                let list = view.extensions.as_option().map(|list| *list.inner());
-                (
-                    ControlFacts::Open(OpenFacts {
-                        is_ack: (view.header & wire_const::FLAG_T_OPEN_A) != 0,
-                        // R311ku — the seconds form is projected back to milliseconds at the wire
-                        // boundary, as the decoded Open's lease is.
-                        lease: crate::lease::lease_from_wire(
-                            (view.header & wire_const::FLAG_T_OPEN_T) != 0,
-                            view.body.lease,
-                        ),
-                        initial_sn: view.body.initial_sn,
-                        cookie: view
-                            .body
-                            .cookie
-                            .as_option()
-                            .map(|cookie| cookie.inner().as_slice()),
-                    }),
-                    ReadChain::read(list, answers),
-                    admission,
-                )
-            }
-            // A Close's and a KeepAlive's chains are judged for their admission and handed to no
-            // reader.
-            #[cfg(feature = "codec-close")]
-            wire_const::T_MID_CLOSE => {
-                let mut view = TransportCloseView::default();
-                TransportCloseView::decode_with(&mut cursor, &mut view, &mut hook)?;
-                let (admission, _) = hook.finish()?;
-                (
-                    ControlFacts::Close {
-                        reason: view.body.reason,
-                        session: (view.header & wire_const::FLAG_T_CLOSE_S) != 0,
-                    },
-                    none,
-                    admission,
-                )
-            }
-            #[cfg(feature = "codec-keep-alive")]
-            wire_const::T_MID_KEEP_ALIVE => {
-                read_keep_alive(&mut cursor, &mut hook)?;
-                let (admission, _) = hook.finish()?;
-                (ControlFacts::KeepAlive, none, admission)
-            }
-            // A JOIN is refused whatever it says, but it is read to its end with the decoder's
-            // refusals, in the decoder's order (the message, its chain, its zid), so the walk of
-            // the unit steps over it as the decoder's reading does. Nothing of it is kept: the zid
-            // is judged where it lies and the chain by the verdict alone.
-            #[cfg(feature = "codec-join")]
-            wire_const::T_MID_JOIN => {
-                // Shown to the one hook the header named, which a JOIN's chain is judged by.
-                #[cfg(any(
-                    feature = "codec-init-body",
-                    feature = "codec-open-body",
-                    feature = "codec-close",
-                    feature = "codec-keep-alive"
-                ))]
-                refuse_join(&mut cursor, Some(&mut hook))?;
-                #[cfg(not(any(
-                    feature = "codec-init-body",
-                    feature = "codec-open-body",
-                    feature = "codec-close",
-                    feature = "codec-keep-alive"
-                )))]
-                refuse_join(&mut cursor, None)?;
-                (ControlFacts::Refused, none, ExtAdmission::Unjudged)
-            }
-            // A transport OAM likewise: its encoding and its chain are judged as the decoder judges
-            // them, and nothing of it is kept.
-            wire_const::T_MID_OAM => {
-                #[cfg(any(
-                    feature = "codec-init-body",
-                    feature = "codec-open-body",
-                    feature = "codec-close",
-                    feature = "codec-keep-alive"
-                ))]
-                refuse_oam(&mut cursor, &mut hook)?;
-                #[cfg(not(any(
-                    feature = "codec-init-body",
-                    feature = "codec-open-body",
-                    feature = "codec-close",
-                    feature = "codec-keep-alive"
-                )))]
-                refuse_oam(
-                    &mut cursor,
-                    &mut crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_OAM),
-                )?;
-                (ControlFacts::Refused, none, ExtAdmission::Unjudged)
-            }
-            _ => {
-                return Ok((
-                    ControlRead {
-                        facts: ControlFacts::Unread(core::marker::PhantomData),
-                        chain: none,
-                        admission: ExtAdmission::Unjudged,
-                    },
-                    0,
-                ))
-            }
-        };
+                }),
+                view.extensions.as_option().map(|list| *list.inner()),
+            )
+        }
+        // A Close's and a KeepAlive's chains are judged for their admission and handed to no
+        // reader.
+        #[cfg(feature = "codec-close")]
+        wire_const::T_MID_CLOSE => {
+            let mut view = TransportCloseView::default();
+            TransportCloseView::decode_with(&mut cursor, &mut view, &mut hook)?;
+            (
+                ControlFacts::Close {
+                    reason: view.body.reason,
+                    session: (view.header & wire_const::FLAG_T_CLOSE_S) != 0,
+                },
+                None,
+            )
+        }
+        #[cfg(feature = "codec-keep-alive")]
+        wire_const::T_MID_KEEP_ALIVE => {
+            read_keep_alive(&mut cursor, &mut hook)?;
+            (ControlFacts::KeepAlive, None)
+        }
+        // A JOIN is acted on in nothing it says, but it is read to its end with the decoder's
+        // refusals, in the decoder's order (the message, its chain, its zid, its role), so the
+        // walk of the unit steps over it as the decoder's reading does. Nothing of it is kept: the
+        // zid is judged where it lies, the role where an Init's is and the chain by its admission
+        // alone.
+        #[cfg(feature = "codec-join")]
+        wire_const::T_MID_JOIN => {
+            // Shown to the one hook the header named, which a JOIN's chain is judged by.
+            #[cfg(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            ))]
+            let hook = Some(&mut hook);
+            #[cfg(not(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )))]
+            let hook = None;
+            role = pass_join(&mut cursor, hook)?;
+            (ControlFacts::Unhandled, None)
+        }
+        // A transport OAM likewise: its encoding and its chain are judged as the decoder judges
+        // them, and nothing of it is kept.
+        wire_const::T_MID_OAM => {
+            #[cfg(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            ))]
+            pass_oam(&mut cursor, &mut hook)?;
+            #[cfg(not(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )))]
+            pass_oam(
+                &mut cursor,
+                &mut crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_OAM),
+            )?;
+            (ControlFacts::Unhandled, None)
+        }
+        _ => {
+            return Ok((
+                ControlRead {
+                    facts: ControlFacts::Unread(core::marker::PhantomData),
+                    chain: ReadChain::EMPTY,
+                    admission: ExtAdmission::Unjudged,
+                },
+                0,
+            ))
+        }
+    };
+    // What the hook holds of the chain the message showed it is asked here alone: the chain's
+    // refusal, its admission, and what the readers of an Init's or an Open's chain take of it.
+    #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
+    let (admission, answers) = hook.finish_over(crate::ext_view::walked_from(
+        list.as_ref().map(|list| list.iter()),
+    ))?;
+    #[cfg(all(
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        ),
+        not(all(feature = "codec-init-body", feature = "handshake-regions"))
+    ))]
+    let (admission, answers) = hook.finish()?;
+    #[cfg(not(any(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "codec-close",
+        feature = "codec-keep-alive"
+    )))]
+    let admission = ExtAdmission::Unjudged;
+    #[cfg(feature = "codec-init-body")]
+    if let Some(refused) = unnamed {
+        return Err(InboundParseError::InvalidZid(refused));
+    }
+    #[cfg(any(feature = "codec-init-body", feature = "codec-join"))]
+    refuse_undefined_role(role)?;
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    let chain = ReadChain::read(list, answers);
+    // A build that reads neither hands the judgement no chain.
+    #[cfg(not(any(feature = "codec-init-body", feature = "codec-open-body")))]
+    let chain = {
+        #[cfg(any(feature = "codec-close", feature = "codec-keep-alive"))]
+        let _ = answers;
+        let _ = list;
+        ReadChain::EMPTY
+    };
     Ok((
         ControlRead {
             facts,
@@ -2684,11 +2728,39 @@ fn read_keep_alive<'a>(
     Ok(())
 }
 
+/// A participant's refusal of an Init, a JOIN or a Hello whose role, in its 2-bit wire form, is
+/// none of the three, as zenoh's decoder refuses it (`commons/zenoh-codec/src/transport/init.rs` @
+/// `_ => return Err(DidntRead),`, `commons/zenoh-codec/src/transport/join.rs` @
+/// `_ => return Err(DidntRead),`, `commons/zenoh-codec/src/scouting/hello.rs` @
+/// `_ => return Err(DidntRead),`). The one judge of those bits for every participant's read of a
+/// message; the group's reader judges them with the announcement's other terms
+/// (`crate::multicast_join::judge_join`), and a scouting window's keeps the role it reads
+/// (`crate::scouting_host`), each by the same [`wz_codecs::whatami::WhatAmI::from_wire`].
+#[cfg(any(
+    feature = "codec-init-body",
+    all(feature = "alloc", feature = "codec-hello"),
+    all(
+        feature = "codec-join",
+        any(
+            feature = "alloc",
+            all(feature = "codec-frame", feature = "session-unicast")
+        )
+    )
+))]
+pub(crate) fn refuse_undefined_role(whatami: u8) -> Result<(), InboundParseError> {
+    match wz_codecs::whatami::WhatAmI::from_wire(whatami) {
+        Some(_) => Ok(()),
+        None => Err(InboundParseError::UndefinedRole),
+    }
+}
+
 /// Read the JOIN at `cursor` to its end with the refusals its decode answers, in the decode's
-/// order (the message and its chain, then its zid), keeping nothing: a participant refuses a JOIN
-/// whatever it says, so the zid is judged where it lies. The chain's refusals are its read's: an
-/// entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`), and the owned
-/// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
+/// order (the message and its chain, then its zid), and answer its role bits, which the caller
+/// refuses behind them ([`refuse_undefined_role`]): a participant acts on nothing a JOIN says here,
+/// so nothing else of it is kept and its zid is judged where it lies. The chain's refusals are its
+/// read's: an entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`), and
+/// the owned decode stores it on the heap, which refuses no body, so a second walk of it refuses
+/// nothing.
 #[cfg(all(
     feature = "codec-join",
     any(
@@ -2696,26 +2768,26 @@ fn read_keep_alive<'a>(
         all(feature = "codec-frame", feature = "session-unicast")
     )
 ))]
-fn refuse_join<'a>(
+fn pass_join<'a>(
     cursor: &mut SceCursor<'a>,
     hook: Option<&mut crate::ext_admit::TransportReadHook<'a>>,
-) -> Result<(), InboundParseError> {
+) -> Result<u8, InboundParseError> {
     let view = crate::join_decode::join_at(cursor, hook)?;
     if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner().as_slice())
     {
         return Err(InboundParseError::InvalidZid(refused));
     }
-    Ok(())
+    Ok(view.body.whatami())
 }
 
 /// Read the transport OAM at `cursor` to its end with the refusals its decode answers (its chain
 /// as read, the reserved encoding), keeping nothing: neither its body nor a ZBuf extension of its
-/// chain is copied. The chain's refusals are its read's, as `refuse_join`'s are.
+/// chain is copied. The chain's refusals are its read's, as `pass_join`'s are.
 #[cfg(any(
     feature = "alloc",
     all(feature = "codec-frame", feature = "session-unicast")
 ))]
-fn refuse_oam<'a, H: wz_codecs::transport_oam::TransportOamHook<'a>>(
+fn pass_oam<'a, H: wz_codecs::transport_oam::TransportOamHook<'a>>(
     cursor: &mut SceCursor<'a>,
     hook: &mut H,
 ) -> Result<(), InboundParseError> {
@@ -2822,8 +2894,8 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
         // one reads the id as no message, and so does the caller's fallback.
         #[cfg(feature = "alloc")]
         wire_const::T_MID_OAM => extent_of(bytes, |cursor| {
-            // Refused whatever its chain says: the hook's verdict is not asked.
-            refuse_oam(
+            // Only its extent is asked, so the hook's verdict on its chain is not.
+            pass_oam(
                 cursor,
                 &mut crate::ext_admit::transport_read_hook(
                     crate::ext_admit::ChainRules::BUILD,
@@ -2905,7 +2977,7 @@ fn decode_keep_alive(
 /// multicast participant shares, which keeps the S bit's two optional fields and the T bit's
 /// lease UNIT projected in one place). The in-place reader of a control message
 /// (`read_control`) gives the same refusals without the owned body or chain, since a
-/// participant refuses a JOIN whatever it says; a test holds the two readers to each other
+/// participant acts on nothing a JOIN says on a link; a test holds the two readers to each other
 /// on every wire and every prefix of it.
 #[cfg(all(feature = "alloc", feature = "codec-join"))]
 fn decode_join_message(
@@ -3393,13 +3465,39 @@ mod join_tests {
         );
     }
 
-    /// Gaining the ability to DECODE a JOIN must not change what the unicast
-    /// session FSM does with one. It is a multicast message with no place on a
-    /// unicast link, and it mapped to `FramingError` before this round by
-    /// falling through to `Unknown` — so it maps to `FramingError` now.
+    /// Every participant's read refuses a JOIN whose role bits name no role, and an observer
+    /// reads it whole, so that a capture that holds one still reads past it. CONTROL: a JOIN of
+    /// each role is read by both. Turned red by a role the decode does not judge, or one the
+    /// observer's read refuses.
+    #[test]
+    fn a_join_of_no_role_is_refused_by_a_participant_and_read_by_an_observer() {
+        for role in 0b00..=0b11u8 {
+            let mut join = sample();
+            join.set_whatami(role);
+            let wire = join_wire(wire_const::FLAG_T_JOIN_S, &join);
+            let refused = (role == 0b11).then_some(InboundParseError::UndefinedRole);
+            assert_eq!(parse_inbound(&wire).err(), refused, "{role:#04b}");
+            let shared = crate::link::RxBytes::lend(wire.clone());
+            assert_eq!(
+                parse_inbound_consuming_in(&shared).err(),
+                refused,
+                "{role:#04b}"
+            );
+            let (observed, used) = parse_inbound_observed(&wire).expect("an observer reads it");
+            assert_eq!(used, wire.len());
+            assert!(matches!(
+                observed,
+                InboundFrame::Join { body, .. } if body.whatami() == role
+            ));
+        }
+    }
+
+    /// A JOIN is a group's message and no step of a link's establishment, so the projection told
+    /// no state answers it with the framing error the establishment ends on. Turned red by a JOIN
+    /// projected to no event, which an establishment would wait past.
     #[cfg(feature = "session-unicast")]
     #[test]
-    fn a_join_on_a_unicast_session_is_still_a_framing_error() {
+    fn a_join_is_a_framing_error_to_the_projection_told_no_state() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
         let wire = join_wire(wire_const::FLAG_T_JOIN_S, &sample());
         let frame = parse_inbound(&wire).expect("decode the join");
@@ -3858,6 +3956,25 @@ mod init_zid_tests {
             Ok(InboundFrame::Init { is_ack: false, .. })
         ));
     }
+
+    /// An Init whose role bits name none of the three is refused by a participant, as zenoh's
+    /// decoder refuses it (`commons/zenoh-codec/src/transport/init.rs` @
+    /// `_ => return Err(DidntRead),`), and read by an observer with the bits it carries. CONTROL:
+    /// the same Init of each role is read by both. Turned red by a role the participant's read
+    /// does not judge, or one the observer's read refuses.
+    #[test]
+    fn an_init_of_no_role_is_refused_by_a_participant_and_read_by_an_observer() {
+        for role in 0b00..=0b11u8 {
+            let mut wire = init_syn(&[0xAA]);
+            wire[2] = (wire[2] & !0b11) | role;
+            let refused = (role == 0b11).then_some(InboundParseError::UndefinedRole);
+            assert_eq!(parse_inbound(&wire).err(), refused, "{role:#04b}");
+            match parse_inbound_observed(&wire) {
+                Ok((InboundFrame::Init { body, .. }, _)) => assert_eq!(body.whatami(), role),
+                other => panic!("not an Init: {other:?}"),
+            }
+        }
+    }
 }
 
 /// The in-place reader of a control message is held to the decoder: on every wire, and on every
@@ -3960,6 +4077,11 @@ mod control_read_tests {
             wires.push(vec![T_MID_INIT | FLAG_T_Z, 0x09, 0x01, 0x00, 0x1F]);
             // Another version.
             wires.push(vec![T_MID_INIT, 0x08, 0x01, 0xAA]);
+            // Role bits that name no role: alone, beside a zid that names no node, and before a
+            // chain the rule refuses.
+            wires.push(vec![T_MID_INIT, 0x09, 0x03, 0xAA]);
+            wires.push(vec![T_MID_INIT, 0x09, 0x03, 0x00]);
+            wires.push(vec![T_MID_INIT | FLAG_T_Z, 0x09, 0x03, 0xAA, 0x1F]);
         }
         #[cfg(feature = "codec-open-body")]
         {
@@ -4035,6 +4157,7 @@ mod control_read_tests {
             };
             let mut wire = vec![T_MID_JOIN | FLAG_T_JOIN_S];
             wire.extend_from_slice(&join.encode_to_vec());
+            let joins = wires.len();
             wires.push(wire.clone());
             // The QoS extension (id 0x1, mandatory, a ZBuf) behind the body.
             wire[0] |= FLAG_T_Z;
@@ -4051,14 +4174,20 @@ mod control_read_tests {
             };
             let mut wire = vec![T_MID_JOIN | FLAG_T_JOIN_S];
             wire.extend_from_slice(&unnamed.encode_to_vec());
+            wires.push(wire.clone());
+            // Role bits that name no role, beside that zid and beside one that names a node.
+            wire[2] |= 0b11;
             wires.push(wire);
+            let mut roleless = wires[joins].clone();
+            roleless[2] |= 0b11;
+            wires.push(roleless);
         }
         wires.push(vec![0x1F]);
         wires
     }
 
     /// A chain of every shape an entry takes, each but the last flagged as followed: a unit, a
-    /// z64, a ZBuf of no bytes and one of 300, and an encoding no extension names. A refused JOIN
+    /// z64, a ZBuf of no bytes and one of 300, and an encoding no extension names. A JOIN read past
     /// or OAM reads it with no walk past its read, so the agreement on it is what holds that a
     /// second walk of the chain would refuse nothing.
     fn every_entry_shape() -> Vec<u8> {
@@ -4110,7 +4239,7 @@ mod control_read_tests {
                     format!("{:?}", inbound_to_fsm_event(&frame)),
                     "{wire:02x?}"
                 );
-                if !matches!(facts, ControlFacts::Refused | ControlFacts::Unread(_)) {
+                if !matches!(facts, ControlFacts::Unread(_)) {
                     assert_eq!(
                         format!("{:?}", message.ext_admission()),
                         format!(
@@ -4212,7 +4341,7 @@ mod control_read_tests {
                 mid: wire_const::T_MID_OAM
             }
         ));
-        assert!(matches!(slot.control_facts(), ControlFacts::Refused));
+        assert!(matches!(slot.control_facts(), ControlFacts::Unhandled));
         assert_eq!(slot.kind_code(), 8);
         match parse_inbound(&wire).expect("an OAM") {
             InboundFrame::Oam {
@@ -4306,13 +4435,13 @@ mod control_read_tests {
                 }
             ));
         }
-        // An OAM is read to its end and refused; an id no reader takes is not read.
+        // An OAM is read to its end; an id no reader takes is not read.
         let (message, used) = read_control(
             crate::ext_admit::ChainRules::BUILD,
             &[wire_const::T_MID_OAM, 0x01],
         )
         .expect("an OAM");
-        assert!(matches!(message.facts(), ControlFacts::Refused));
+        assert!(matches!(message.facts(), ControlFacts::Unhandled));
         assert_eq!(used, 2);
         let (message, used) =
             read_control(crate::ext_admit::ChainRules::BUILD, &[0x1F]).expect("an unread id");
@@ -4927,13 +5056,13 @@ mod join_unit_tests {
     use sce_forge_runtime::codec::SliceSink;
     use wz_codecs::wire_const::{FLAG_T_JOIN_S, T_MID_JOIN, T_MID_KEEP_ALIVE};
 
-    /// A JOIN, then a KeepAlive, in one unit: the JOIN is read as refused to its own end, not as a
+    /// A JOIN, then a KeepAlive, in one unit: the JOIN is read to its own end, not as a
     /// message of no extent that would end the unit, and the KeepAlive is read where it starts.
     /// Turned red by a reader that takes the JOIN as an id it does not read (extent 0, the unit
     /// read no further), or that reads past it into the KeepAlive. CONTROL: the KeepAlive alone
     /// reads as a KeepAlive of one byte.
     #[test]
-    fn the_message_behind_a_refused_join_is_read_next() {
+    fn the_message_behind_a_join_is_read_next() {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
@@ -4955,8 +5084,8 @@ mod join_unit_tests {
         let unit = &unit[..=joined];
         let rules = crate::ext_admit::ChainRules::BUILD;
 
-        let (refused, used) = read_control(rules, unit).expect("a JOIN reads to its end");
-        assert!(matches!(refused.facts(), ControlFacts::Refused));
+        let (passed, used) = read_control(rules, unit).expect("a JOIN reads to its end");
+        assert!(matches!(passed.facts(), ControlFacts::Unhandled));
         assert_eq!(used, joined, "the JOIN's extent, short of the unit");
         let (next, used) = read_control(rules, &unit[used..]).expect("a KeepAlive reads");
         assert!(matches!(next.facts(), ControlFacts::KeepAlive));

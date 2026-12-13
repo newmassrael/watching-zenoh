@@ -86,6 +86,14 @@ pico_build_header_arm() {
     wz_library_leaves_nothing "$3/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
 }
 
+# wz_library_leaves_nothing <library>: a C library a program links leaves it no symbol to define
+# (`shipped_names.py --imports`): every strong symbol it leaves undefined is one a library it needs
+# defines. A link-time hook of a crate of its graph that no crate implements (`critical-section`'s)
+# would refuse every program that links it, so a build that leaves one is refused where it is made.
+wz_library_leaves_nothing() {
+    python3 scripts/lib/shipped_names.py --imports "$1"
+}
+
 # The directory under the artifact root a form of the pico C library is built into, by the word a
 # lane states it with (`WZ_PICO_LIBRARY_FORM`, `PicoLibraryForm` in wz-integration-tests, which
 # reads the same directories): `reference`, the build of the reference header
@@ -93,8 +101,8 @@ pico_build_header_arm() {
 # (`pico_build_default`). Each its own, so a leg never reads one where its lane built the other.
 pico_library_dir() {
     case "$1" in
-        reference) echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" ;;
-        default) echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-default-nostd" ;;
+        reference) echo "$WZ_ARTIFACTS/target/wz-capi-pico-coop" ;;
+        default) echo "$WZ_ARTIFACTS/target/wz-capi-pico-default-nostd" ;;
         *)
             echo "pico_library_dir: '$1' names no form of the pico C library" >&2
             return 1
@@ -121,7 +129,7 @@ pico_build_default() {
 pico_arm_dir() {
     case "$1" in
         st | default | local | mcdecl | reth | integration)
-            echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$1-coop"
+            echo "$WZ_ARTIFACTS/target/wz-capi-pico-$1-coop"
             ;;
         *)
             echo "pico_arm_dir: '$1' names no header arm of zenoh-pico" >&2
@@ -248,7 +256,7 @@ wz_capi_c_oracle_dir() {
     local words digest
     words="$(wz_capi_c_oracle_words)" || return 1
     digest="$(printf '%s' "$words" | sha256sum)"
-    echo "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-oracle/$(wz_capi_c_engine)-${digest:0:12}"
+    echo "$WZ_ARTIFACTS/target/fixtures/wz-capi-c-oracle/$(wz_capi_c_engine)-${digest:0:12}"
 }
 
 # wz_build_capi_c_oracle: the oracle form, and beside it `capabilities-on`, the features it adds

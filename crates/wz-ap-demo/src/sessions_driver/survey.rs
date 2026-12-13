@@ -179,7 +179,7 @@ mod tokio_window {
     fn heard_of(hello: &ScoutedHello) -> Heard {
         Heard {
             zid: wz::runtime_tokio::zid_hex::zid_to_zenoh_hex(&hello.zid),
-            whatami: hello.whatami.map_or("unknown", |w| w.to_str()),
+            whatami: hello.whatami.to_str(),
             locators: hello.locators.clone(),
         }
     }
@@ -252,19 +252,19 @@ mod tokio_window {
             );
         }
 
-        /// A Hello says its zid in zenoh's printed form and its locators joined by `;`, `none`
-        /// when it advertised none, and `unknown` for a role no bit names.
+        /// A Hello says its zid in zenoh's printed form, its role, and its locators joined by `;`,
+        /// `none` when it advertised none.
         #[test]
         fn a_hello_is_one_line() {
             let hello = ScoutedHello {
                 version: 9,
-                whatami: None,
+                whatami: wz::runtime_tokio::session_glue::WhatAmI::Peer,
                 zid: [0x01, 0xdd].into(),
                 locators: vec!["tcp/192.0.2.1:7447".into(), "udp/192.0.2.1:7447".into()],
             };
             assert_eq!(
                 heard_of(&hello).line(),
-                "hello zid=dd01 whatami=unknown locators=tcp/192.0.2.1:7447;udp/192.0.2.1:7447"
+                "hello zid=dd01 whatami=peer locators=tcp/192.0.2.1:7447;udp/192.0.2.1:7447"
             );
             let bare = ScoutedHello {
                 locators: Vec::new(),
@@ -272,7 +272,7 @@ mod tokio_window {
             };
             assert_eq!(
                 heard_of(&bare).line(),
-                "hello zid=dd01 whatami=unknown locators=none"
+                "hello zid=dd01 whatami=peer locators=none"
             );
         }
 

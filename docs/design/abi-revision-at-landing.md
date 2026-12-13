@@ -226,7 +226,32 @@ verification to minutes):
    a correction that names a revision filed before the register kept records, or a pending record
    of the family that does; a token that names no record is refused, and no note states a
    revision by its number;
-6. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
+6. **public words**: what each revision says to a reader (its last correction's words, else its
+   own), the reasons the baselines record and what each pending record says hold public names alone:
+   no path of the repository, no file, module or type of a source tree, no option of a program, no
+   commit, round or debt item, and no name of wz's that the family's shipped headers do not hold.
+   What is public is read from those headers, so no list is kept. A filed revision that says one is
+   corrected by a correction record; the row itself never changes. The name of each role of the
+   library's threads is read where the sources declare it (`ThreadRole::new("<role>")`) and held to
+   the rules a package holds the library's bytes to (`shipped_names.py`), since a debugger and the
+   host's process tools show it and the library that ships holds it: a role named by the core is
+   refused, and one in the extension's namespace (`zext-<what it does>`) is public. A role is the
+   one way a thread of a library is named, whichever engine starts it: a source of any crate that
+   builds a thread of std's itself, names a runtime's workers or hands the system a name is refused,
+   unless it is listed with why no library holds it (`NAMED_PAST_A_ROLE`). The comments of
+   the headers a family ships are held to public names too, where the headers of a library shipped
+   beside them and the package's examples are public as well; a header no package ships
+   (`zext_testing.h`) is not read. The headers of the libraries a release ships beside them that no
+   register numbers (the dissection's and the replay's) name no path, file, module, round, commit or
+   debt item of this repository and no name of wz's that no shipped header holds; they describe
+   zenoh's messages, so a type, a citation of a file of zenoh's public repository, a value of
+   hexadecimal digits in quotes or cut short and an address are public there. And a name of an API
+   (`zext_*`, `z_*`, `zp_*`, `ze_*`, `zc_*`) that a comment of any of those headers says is one a
+   program can use: a header shipped with it declares it, a header of the pico ABI does, or it is
+   zenoh-pico's or zenoh-c's own, which is read from the baselines and the sources of the library that
+   exports it, since their headers are not in this repository. A name with a part left open
+   (`zext_X_options_default`, `z_ring_channel_*_new`) is held to be the shape of one that is there;
+7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released
@@ -243,6 +268,15 @@ written, at the next filing, into the revision of an unrelated record, whose sum
 name them. On a lane tree that holds pending records, `--check` judges these rules
 in place of reading the difference as a stale baseline; `--write` writes nothing when they fail,
 so a landing whose record misnames its change is refused.
+
+**Words before the landing.** Rules 1 to 6 were judged by a lane after the landing alone, and the
+filing numbered a record whatever it said, so a summary that named a word rule 6 refuses became a
+frozen row of main (revision 82) that every later item's check found red. Two places judge it now.
+`land.sh` refuses, before it submits, an item that adds a finding to `--check`
+(`abi_register.py --added <merge base>..<commit>`, run by `land_preflight.py`): a finding main has
+already is not the item's, so one red row holds no other item back. And `abi_register.py file`
+refuses a record whose words or approval line rule 6 refuses, before it writes anything, for an
+item that was submitted by another way or whose words the tree it lands on judges otherwise.
 
 **A profile's change of the ABI before its record.** The unit of Layer C0 that runs
 `capi_abi_baseline_gate.py --check` (`C0:zig`) is already keyed by the profiles: the reader of a

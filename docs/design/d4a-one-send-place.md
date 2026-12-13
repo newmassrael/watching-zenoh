@@ -1,6 +1,9 @@
 # D4a: one send place for every transport
 
-Status: design and record, 2026-12-06. Owner: the D4 lane (branch `d4-1206`). The steps below
+Status: built, read in main's code on 2026-12-13: D4a to D4d are on main. Of the slot calls the
+links keep, `tx_slot_send` and `tx_slot_abort` go with the slots themselves
+(`link-tx-ring.md` 4.2, step ltx-S5r). Written 2026-12-06 as design and record. Owner: the D4
+lane (branch `d4-1206`). The steps below
 were agreed with the coordinator by message and were not written down anywhere else. They were lost
 twice, so this file now holds them: which steps landed, which wait on the branch, and what is out
 of scope and why.
@@ -13,7 +16,7 @@ D4 gives a unicast link and a multicast group one transmit structure. zenoh-pico
 
 | step | what | state |
 |---|---|---|
-| D4a | one send place (`send_place::SendPlace`): batch bytes, conduit and channel numbers, a held datagram, written by links and groups alike; the driver seam is `offer` / `wait_room` | this file |
+| D4a | one send place (`send_place::SendPlace`): batch bytes, conduit and channel numbers, a held datagram, written by links and groups alike; the driver seam is `offer` / `wait_room` | in, by the steps of section 2 |
 | D4b | one sequence-number holder for links and groups | pulled into D4a as step 2c |
 | D4c | one transmitted column (`transmitted::Transmitted`) in a link's transmit half and a group's transmit state, each tick ended by its one rule; a pico group gains its KeepAlive in a tick it sent nothing in (`lease.c` @ `if (ztm->_common._transmitted == false) {`), and its JOIN stays unconditional and marks the tick | landed with D4d, one item |
 | D4d | what is left of `Core::join_group` once D2-2b is subtracted: the join's parameters held once, in its transmit state (`GroupTxCore::params`), which the session the join runs reads (`GroupRun::params`), as a link's session reads its own where its transmit half lies. D2-2b's, named and not written here: the carrier's place of the join (`GroupRow::place`'s two halves, the face-table place it takes) | landed with D4c, one item |
@@ -41,11 +44,11 @@ Rulings that bind every step:
 | 2d-1 | `87e28018e9`, `b9380cc8c4` | Lend a send place's batch through its wire; tell the lender what each batch opens (`BatchFor`) | yes |
 | 2d-2 | `c4425cc42d` | Give a link's conduit a send place's wire and bytes (`LinkWire`, `LinkLend`) | yes |
 | 2e-1 | `6aedd3581b` | Hold each conduit's frame numbers under its lock (`ConduitTxSn`) | yes |
-| 2e-2 | `3895eaf12e`, `882f16d4d1`, `598b565855`, `7d7ad412ec` | Write a link's conduits through send places; the lend-only slot; no frame past the batch | no |
-| 2e-3 | `fe45512ad6` | Answer a conduit's push as its send place did (no outcome round trip for a group) | no |
-| fix | `3c241ce771` | Sum no lent frame in a build that sends no data | no |
-| 2f | (this file first) | the unframed transport messages, section 4 | no |
-| D4a-3 | | a stream link's held batch, the remaining drivers, `tx_slot_*` deleted on the cooperative path (section 5) | next, after 2f lands |
+| 2e-2 | `3895eaf12e`, `882f16d4d1`, `598b565855`, `7d7ad412ec` | Write a link's conduits through send places; the lend-only slot; no frame past the batch | yes |
+| 2e-3 | `fe45512ad6` | Answer a conduit's push as its send place did (no outcome round trip for a group) | yes |
+| fix | `3c241ce771` | Sum no lent frame in a build that sends no data | yes |
+| 2f | `bbf5f34bb9` | Send a link's own messages by one door (the unframed transport messages, section 4) | yes |
+| D4a-3 | section 6 | a stream link's held batch, the remaining drivers, a slot and its memory lent in one answer (section 5) | yes |
 
 What 2e-2 settled, approved by the owner's delegate:
 
@@ -131,11 +134,11 @@ Out of scope:
 
 | step | what | state |
 |---|---|---|
-| 3a | `9e385268b9`: a link lends a slot and its memory in one answer (`tx_lend`, `TxLent`) | queued |
-| 3b | a stream link owes one frame; a batch it cannot begin is kept by its send place | this branch |
-| 3b2 | a link owes its rest in its own place; `TX_POOL_SLOTS` counts the spare slots | this branch |
-| 3c | lwIP's and Zephyr's streams write what the stack takes now; serial already did | this branch |
-| 3d | the cooperative `tx_slot_*` deleted; tokio's stays for T9 | this branch |
+| 3a | `9e385268b9`: a link lends a slot and its memory in one answer (`tx_lend`, `TxLent`) | in |
+| 3b | a stream link owes one frame; a batch it cannot begin is kept by its send place (from `855929f153`) | in |
+| 3b2 | a link owes its rest in its own place; `TX_POOL_SLOTS` counts the spare slots (`cfecd6c85d`) | in |
+| 3c | lwIP's and Zephyr's streams write what the stack takes now; serial already did (`780720bfa9` for lwIP) | in |
+| 3d | a cooperative driver lends by `tx_lend` alone (`34e5566cf3`); the trait's `tx_slot_acquire` and `tx_slot_storage` stay for T9, `tx_slot_send` and `tx_slot_abort` until ltx-S5r | in |
 
 ### 3b, as agreed with the coordinator
 

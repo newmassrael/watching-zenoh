@@ -858,8 +858,12 @@ fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
     settings.reliability = a.u8() % 3;
     settings.is_express = a.u8() % 3;
     settings.allowed_destination = a.u8() % 4;
-    let cut = usize::from(a.u8() % 2);
-    settings.struct_size -= cut;
+    let cut = a.u8() % 2 == 1;
+    if cut {
+        // A byte short of the whole is a program built before `retry`, which is taken: the first
+        // version ends where `is_timestamped` begins.
+        settings.struct_size = core::mem::offset_of!(zext_publisher_settings_t, is_timestamped) - 1;
+    }
     // SAFETY: a live publisher; `settings` is readable for its size.
     let rc = unsafe { zext_publisher_set_settings(publisher, &settings) };
     stated(
@@ -874,10 +878,10 @@ fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
             "publisher_set_settings answered {rc} and no step said the session closed"
         );
     }
-    if cut > 0 {
+    if cut {
         assert_eq!(
             rc, Z_EINVAL,
-            "publisher_set_settings of a struct short of its own"
+            "publisher_set_settings of a struct short of its first version"
         );
     }
     let mut after: zext_publisher_settings_t = unsafe { core::mem::zeroed() };

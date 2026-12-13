@@ -275,7 +275,7 @@ def _ignored(top: Path, env: dict[str, str] | None, root: Path) -> str:
     files: list[str] = []
     for name in _names(listed):
         # A directory the walk skips is skipped by its name, a link to one too (the artifact
-        # root's link at crates/target is listed as a file).
+        # root's link at target is listed as a file).
         if is_skipped(name, name.endswith("/") or (top / name).is_dir()):
             continue
         if not name.endswith("/"):

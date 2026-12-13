@@ -58,6 +58,8 @@ pub enum CrcParamsError {
     },
 }
 
+wz_session_core::nested_pieces!(CrcParamsError);
+
 impl Pieces for CrcParamsError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {

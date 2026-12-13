@@ -322,6 +322,23 @@ def _laid_out(ref: str, wz: str | None) -> str:
     return ref[len(wz) + 1:] if ref != wz else ""
 
 
+def _excluded(text: str, root: str) -> set[str]:
+    """The directories `[workspace] exclude` names, from the tree's root. cargo makes no package
+    under one a member, whether a member's path dependency reaches it or not."""
+    for header, body in _sections(text):
+        if header != "workspace":
+            continue
+        m = re.search(r"(?ms)^\s*exclude\s*=\s*\[(.*?)\]", body)
+        if m is None:
+            return set()
+        names: list[str] = []
+        for line in m.group(1).splitlines():
+            names.extend(re.findall(r'"([^"]+)"', line.split("#", 1)[0]))
+        return {posixpath.normpath(posixpath.join(root, name)) if root else posixpath.normpath(name)
+                for name in names}
+    return set()
+
+
 def _members(text: str, root: str, manifest_dirs: set[str]) -> set[str]:
     """The member directories `[workspace] members` names (globs resolved against the manifests)."""
     for header, body in _sections(text):
@@ -472,9 +489,11 @@ def _workspace(tree, root: str, manifests: dict[str, str], names: dict[str, str 
     # Other workspace roots below this one are not part of it.
     nested = [d for d in manifests if d != root and _under(d, root)
               and (f"{d}/Cargo.lock" in tree.entries)]
+    excluded = _excluded(manifests[root], root)
 
     def inside(d: str) -> bool:
-        return _under(d, root) and not any(_under(d, n) for n in nested)
+        return (_under(d, root) and not any(_under(d, n) for n in nested)
+                and not any(_under(d, x) for x in excluded))
 
     wz = _wz_laid_out(root, manifests, gitlinks)
     member_dirs = _members(manifests[root], root, set(manifests)) | ({root} if names.get(root) else set())
@@ -2043,19 +2062,24 @@ def _kind_targets(files: list[str], d: str, kind: str, auto: bool,
             out[name] = found.get(name, (base + name + ".rs", base + name))
         else:
             out[name] = _root_places(d, path)
-    return out
+    # A target the manifest declares at a root cargo would find is that target under the declared
+    # name, not a second one: cargo infers no target at a path a table names.
+    named_roots = {out[name][0] for name in declared if out.get(name)}
+    return {name: places for name, places in out.items()
+            if name in declared or not places or places[0] not in named_roots}
 
 
 def _test_file_target(files: list[str], d: str, tests: dict[str, tuple[str, ...]], name: str) -> str | None:
     """The test target `wz_test_args <crate> <name>` (scripts/lib/test_target.sh) names of the
-    package in `d`, whose files are `files` and whose test targets are `tests`: the target of the
-    file `tests/<name>.rs`, else the first, by name, of the directory targets that hold
-    `tests/<target>/files/<name>.rs`; None when that is no target of the package."""
-    base = _join(d, "tests") + "/"
-    if base + name + ".rs" in files:
-        return name if name in tests else None
-    for target in sorted(tests):
-        if f"{base}{target}/files/{name}.rs" in files:
+    package in `d`, whose files are `files` and whose test targets are `tests`: the target whose
+    root is the file `tests/<name>.rs`, else the first, by name, of the directory targets whose
+    directory holds `files/<name>.rs`, whatever name the manifest gives them; None when that is no
+    target of the package."""
+    own = _join(d, "tests") + "/" + name + ".rs"
+    if own in files:
+        return next((t for t, places in sorted(tests.items()) if places[:1] == (own,)), None)
+    for target, places in sorted(tests.items()):
+        if any(f"{place}/files/{name}.rs" in files for place in places[1:]):
             return target
     return None
 
@@ -2612,6 +2636,29 @@ def selftest() -> int:
     expect("a workspace that carries its wz reads the one it carries",
            held_core is not None and [held_core.packages[k].dirs for k in held_core.find("core")] == [("pin/wz/crates/core",)],
            broken(carried))
+    # A workspace at the root of the tree patches a crate with a copy in a directory it excludes:
+    # cargo makes the copy no member. Red if `exclude` is not read (`_excluded`), which leaves the
+    # copy inside the root and a member like the crates.
+    rooted = {
+        "Cargo.toml": ('[workspace]\nmembers = ["crates/a"]\nexclude = [\n    "third", # copies\n]\n\n'
+                       '[patch.crates-io]\nx = { path = "third/x" }\n'),
+        "Cargo.lock": ('version = 3\n\n[[package]]\nname = "a"\nversion = "0.1.0"\ndependencies = [\n "x",\n]\n\n'
+                       '[[package]]\nname = "x"\nversion = "1.0.0"\n'),
+        "crates/a/Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\n\n[dependencies]\nx = "1"\n',
+        "crates/a/src/lib.rs": "\n",
+        "third/x/Cargo.toml": '[package]\nname = "x"\nversion = "1.0.0"\n',
+        "third/x/src/lib.rs": "\n",
+    }
+    root_ws = workspaces(MemoryTree(rooted, {})).get("")
+    expect("a root workspace's excluded patch copy is reached and is no member",
+           root_ws is not None and root_ws.members == tuple(root_ws.find("a"))
+           and [root_ws.packages[k].dirs for k in root_ws.find("x")] == [("third/x",)],
+           root_ws)
+    unexcluded = workspaces(MemoryTree({**rooted, "Cargo.toml": rooted["Cargo.toml"].replace(
+        'exclude = [\n    "third", # copies\n]\n', "")}, {})).get("")
+    expect("without the exclude the copy under the root is a member",
+           unexcluded is not None and sorted(unexcluded.packages[k].name for k in unexcluded.members) == ["a", "x"],
+           unexcluded)
 
     ftree = MemoryTree(FEATURE_FIXTURE)
     fws = workspaces(ftree)["feat"]
@@ -3076,6 +3123,15 @@ def selftest() -> int:
            one == own - {"t/tgt/tests/a.rs", "t/tgt/tests/common.rs", "t/tgt/tests/helper/mod.rs"}, sorted(one))
     # Red if a declared target's directory is not its own, or a file another target's directory
     # holds is dropped though the target compiled declares it.
+    # Red if a target the manifest names at a root cargo would find is read as two, or a file of a
+    # target is looked up by the name of the place that holds it rather than by the target's places.
+    kfiles = ["t/k/tests/it/main.rs", "t/k/tests/it/files/m.rs", "t/k/tests/one.rs", "t/k/tests/two.rs"]
+    named = _kind_targets(kfiles, "t/k", "tests", True, {"k_it": "tests/it/main.rs", "k_one": "tests/one.rs"})
+    expect("a declared root is one target, under its declared name",
+           sorted(named) == ["k_it", "k_one", "two"], sorted(named))
+    expect("a file is found in its target by the target's places, under the declared name",
+           [_test_file_target(kfiles, "t/k", named, n) for n in ("m", "one", "two", "it")]
+           == ["k_it", "k_one", "two", None], [_test_file_target(kfiles, "t/k", named, n) for n in ("m", "one", "two", "it")])
     it = left_out(frozenset({"test:it"}))
     expect("a declared target keeps its directory, and no other target",
            "t/tgt/tests/it/files/mod.rs" not in it and "t/tgt/tests/a.rs" in it, sorted(it))
@@ -3117,14 +3173,15 @@ def check(root: Path) -> int:
         print(f"lane_graph: FAIL -- workspace {where} does not read as a package graph: {why}", file=sys.stderr)
     if broken(tree):
         return 1
-    ws = spaces.get("crates")
+    ws = spaces.get("")
     if ws is None:
-        print("lane_graph: FAIL -- no crates/ workspace with a Cargo.lock in this tree", file=sys.stderr)
+        print("lane_graph: FAIL -- no workspace with a Cargo.lock at the root of this tree", file=sys.stderr)
         return 1
     session = ws.find("wz-session-core")
     demo = ws.find("wz-ap-demo")
     if not session or not demo:
-        print("lane_graph: FAIL -- wz-session-core or wz-ap-demo is not a package of crates/", file=sys.stderr)
+        print("lane_graph: FAIL -- wz-session-core or wz-ap-demo is not a package of the root workspace",
+              file=sys.stderr)
         return 1
     widened = {ws.packages[k].name for k in reverse_closure(ws, session)}
     alone = {ws.packages[k].name for k in reverse_closure(ws, demo)}
