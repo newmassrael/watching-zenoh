@@ -134,6 +134,8 @@ plans' table above. The images held against zenoh-pico are built without them an
   designed for the static policy, one that does not keep a second key buffer.
 - The per-link keeping of repeated Pushes (`engine/repeats.rs`) still stands beside the plans;
   it goes as "What goes" says, in a change of its own.
+- The entry and exit of a message stay in line; every other site's find, handle and let-go goes to
+  one body each, and an operation finds its row once (`docs/design/d6-one-lock.md` 14.3).
 - The plans are read in place, one copy, under the session's hold; the two copies for readers
   apart from the control plane are not built yet.
 

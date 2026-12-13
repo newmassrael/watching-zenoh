@@ -1249,6 +1249,20 @@ owner = "sz-edge"
 estimate = [700, 1100]
 
 [[step]]
+id = "edge-DR3b"
+title = "the querier declared by the declaration's one step, its own body gone"
+design = "docs/design/edge-parity-2.md"
+section = "8.6"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "a5aed"
+after = ["S2-3"]
+# What edge-DR3 left: declare_querier_into 366 in the api image, 311 in pdef's.
+estimate = [0, 366]
+deletes = ["declare_querier_into"]
+
+[[step]]
 id = "edge-DR4"
 title = "the write family"
 design = "docs/design/edge-parity-2.md"
@@ -1702,6 +1716,20 @@ owner = "group1-1212"
 after = ["GK5b"]
 estimate = [700, 1200]
 deletes = ["Session::group_row_turn", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "group_look_placed"]
+
+[[step]]
+id = "group-turn"
+title = "a group's step read as a link's, the types it is read through gone: 10,619 B to at most 6,000"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "a388"
+after = ["GK5c"]
+# At most 6,000 B is 4,619 off; the low end is half of that, as folds of this size have come to less.
+estimate = [2300, 4619]
+deletes = ["StepReader", "GroupHand", "AwaitedGroup", "AwaitedReads", "AwaitedRun", "AwaitedWalk", "run_awaited", "read_awaited"]
 
 [[step]]
 id = "GKN-1"
@@ -2323,7 +2351,64 @@ section = "3"
 status = "not-started"
 families = ["read-turn", "inbound", "transport"]
 cases = ["*"]
-owner = "unowned"
+owner = "a27f"
+
+[[step]]
+id = "LR-1"
+title = "a find, a handle's step and a hold's let-go one body each, called where no message passes"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "not-started"
+families = ["read-turn", "inbound", "transport", "query", "declare", "open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "a27f"
+# The ceiling, every cold copy a call of 20 B; of 12 B it is 10,032.
+estimate = [1100, 5600]
+
+[[step]]
+id = "LR-2"
+title = "the row the two looks stand on found once and lent to the life's duties"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "a27f"
+estimate = [400, 900]
+
+[[step]]
+id = "LR-3"
+title = "a link's facts written where the face keeps them"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd"]
+owner = "a27f"
+estimate = [300, 700]
+deletes = ["UpFacts::names_into", "HeldFacts::bring_up"]
+
+[[step]]
+id = "LR-4"
+title = "the batch a session advertises one body"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "not-started"
+families = ["transport", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "a27f"
+estimate = [400, 800]
+
+[[step]]
+id = "LR-5"
+title = "the due jobs taken, the wait's dues read and a link's buffers claimed at one place each"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "not-started"
+families = ["read-turn", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "a27f"
+estimate = [500, 1000]
 
 [[step]]
 id = "left-platform"
