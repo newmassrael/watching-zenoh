@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge the fuzzed pico library by one table of the codes its headers state, with the features the release ships.
+'''
+changes = '''
+- fix(fuzz): Judge a put before its link by the link's own state.
+- fix(fuzz): Read a door's parity as clippy asks.
+- fix(fuzz): Judge pico_links' answers by one table of the headers.
+- fix(fuzz): Hand the Windows fuzzer its corpus by an absolute path.
+- fix(fuzz): Cut a struct short of its first version, not its whole.
+- fix(fuzz): Forward the six capabilities the profile came to name.
+'''
+verification = '''
+- fuzz.sh regress of pico_links, pico_session and pico_statements on the merge; three tests of the table against the real library; clippy of wz-fuzz-pico-ext; sixteen static gates
+'''
+carry = '''
+- the table's tests get a lane in the next item, and the Windows fuzz run is read on the Windows host
+'''
