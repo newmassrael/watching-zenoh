@@ -502,6 +502,10 @@ what that run read of its row's commit. `opcount-ratchet.sh` is one lane: `get`,
 read at the commit of the row before it (`reread`), so the higher number of another machine is no raise and a raise
 hidden behind one is found.
 
+The three are Layers Irg, Irs and Ird of `scripts/run-ci.sh`. They gate no landing: the change run of
+`nightly.yml` (job `pico-opcount`) asks them at each commit of main whose key moved, and keeps the runs, from which a
+lower row is written.
+
 ## 4. Reading a run
 
 A run is left in `target/pico-compare/perf-runs/host-<UTC time>/` under the artifact root:

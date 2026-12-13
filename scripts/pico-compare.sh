@@ -259,9 +259,20 @@ server_cpus=""
 layout_json=""
 pin_sides() {
     local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness
-    out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
-        "$server_role:$server_var=${!server_var:-}")" \
-        || { echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"; exit 2; }
+    if ! out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
+        "$server_role:$server_var=${!server_var:-}")"; then
+        if [ "$OPPROF_ANY_MACHINE" = 1 ] && [ -z "${!client_var:-}${!server_var:-}" ]; then
+            # A count is of instructions, so two sides on the same CPUs read what two on their own do; what they lose is
+            # time, which opcount judges by itself (THE COUNT ON ANY MACHINE). A hosted runner has two cores.
+            client_cpus="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+            server_cpus="$client_cpus"
+            layout_json="none, both sides on every CPU of a host with no core for each"
+            echo "pico-compare: no core for each side on this host; opcount runs both on $client_cpus"
+            return 0
+        fi
+        echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"
+        exit 2
+    fi
     { read -r client_cpus server_cpus harness; read -r how; read -r layout_json; } <<<"$out"
     echo "pico-compare: pinning $client_var=$client_cpus $server_var=$server_cpus, harness $harness ($how)"
 }
