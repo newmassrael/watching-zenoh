@@ -2029,7 +2029,7 @@ pub(crate) fn for_each_record<'f>(
 /// transport message of a batch (a second Frame header: the sender puts a message of the other
 /// reliability behind one) begins where the last record ends. The walk of a Frame stops there
 /// and leaves what follows to the reader of the batch.
-// Gated by its readers: the record walk (`walk_records`, a unicast session's or an allocator-free
+// Gated by its readers: the record walk (`pull::hand_records`, a unicast session's or an allocator-free
 // group's), and with an allocator the best-effort walk, which the heap profile's frame and the
 // dissector reach through it or beside it.
 #[cfg(all(
@@ -2078,7 +2078,7 @@ pub(crate) fn try_for_each_record<'f>(
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |_: &RecordClass<'_>| {},
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        &mut (),
+        None,
     )
     .map(|(read, _)| read)
 }
@@ -2093,6 +2093,9 @@ pub(crate) fn try_for_each_record<'f>(
 /// owned form, and so a lent record is counted as the same record walked owned is, and how a
 /// record is received does not depend on whether the build counts it. An owned record is not
 /// handed to `counted`: its consumer counts it from the owned message it is handed.
+///
+/// `ingress` is the session's namespace, asked of each record before it is lent: none for a walk
+/// whose every record is kept as it was sent.
 // Its test readers are the heap profile's (`record_walk_tests` and the chain tests), as
 // `try_for_each_record`'s are, so a test build with no allocator, or none of the kinds those tests
 // walk, has no reader of the walk, and every item the walk alone reads carries the same term.
@@ -2118,8 +2121,9 @@ pub(crate) fn walk_each_record<'f>(
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &RecordClass<'_>,
     ),
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    ingress: &mut dyn crate::lent_ingress::LentIngress,
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))] ingress: Option<
+        &mut dyn crate::lent_ingress::LentIngress,
+    >,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     // The session's namespace is asked of each record before it is lent ([`Admitting`]), which
     // counts what the transport counted, the records the namespace drops among them. A build that
@@ -2141,7 +2145,7 @@ pub(crate) fn walk_each_record<'f>(
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
         };
-        walk_records(rules, payload, &mut admitting)
+        pull::hand_records(rules, payload, &mut admitting)
     }
     // A record the walk lends is counted by its class, read off the record as it was decoded; an
     // owned record is counted by the consumer it is handed to.
@@ -2181,7 +2185,7 @@ pub(crate) fn walk_each_record<'f>(
             feature = "rx-control"
         )
     )))]
-    walk_records(rules, payload, each)
+    pull::hand_records(rules, payload, each)
 }
 
 /// The consumer of a walk whose records the transport counts, in a build that asks no namespace of
@@ -2283,9 +2287,9 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         feature = "rx-control"
     )
 ))]
-struct Admitting<'c, E> {
+struct Admitting<'c, 'i, E> {
     each: &'c mut E,
-    ingress: &'c mut dyn crate::lent_ingress::LentIngress,
+    ingress: Option<&'i mut dyn crate::lent_ingress::LentIngress>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
@@ -2313,7 +2317,7 @@ struct Admitting<'c, E> {
         feature = "rx-control"
     )
 ))]
-impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, E> {
+impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
@@ -2328,8 +2332,26 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, E> {
         self.each.takes(follows, request)
     }
 
-    fn ingress(&mut self) -> Option<&mut dyn crate::lent_ingress::LentIngress> {
-        Some(&mut *self.ingress)
+    fn take_known(&mut self, rest: &[u8]) -> usize {
+        self.each.take_known(rest)
+    }
+
+    fn asks_known(&mut self) -> bool {
+        self.each.asks_known()
+    }
+
+    fn read_alone(&mut self, wire: &[u8]) {
+        self.each.read_alone(wire);
+    }
+
+    fn admit(
+        &mut self,
+        ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
+    ) -> bool {
+        match &mut self.ingress {
+            Some(ingress) => ask(&mut **ingress),
+            None => true,
+        }
     }
 
     fn refuse_record(&mut self, one: WalkedRecord<'_, 'f>) {
@@ -2366,10 +2388,7 @@ fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass
 }
 
 /// What a record walk hands each record to, and what ends the walk: a record not taken
-/// ([`Self::takes`]), or `Err`, which is the walk's answer. A trait of its own rather than
-/// `dyn FnMut`: a closure made a `dyn FnMut` has a `call_once` shim in its vtable beside
-/// `call_mut`, and the shim is a second copy of the closure's body. This trait's vtable holds its
-/// methods alone, so the consumer's body is compiled once.
+/// ([`Self::takes`]), or `Err`, which is the walk's answer.
 #[cfg(all(
     feature = "codec-frame",
     any(
@@ -2400,9 +2419,25 @@ pub(crate) trait EachRecord<'f> {
         true
     }
 
-    /// The session's namespace, asked of each record before it is lent, which strips the record's
-    /// key in place or drops it: none for a consumer with no namespace, which keeps every record.
-    /// Asked only by the read of a record of some kind (`pull::lend_body`).
+    /// How many bytes of `rest`, the records not read yet, a Push at their front, the consumer
+    /// knows by their bytes and handed itself: none unless it says otherwise.
+    fn take_known(&mut self, _rest: &[u8]) -> usize {
+        0
+    }
+
+    /// Whether the consumer is told where the next Push lies once it is read ([`Self::read_alone`])
+    /// and asked again of those after it ([`Self::take_known`]): one that answers `false` is asked
+    /// nothing more of the payload.
+    fn asks_known(&mut self) -> bool {
+        false
+    }
+
+    /// The Push just handed is `wire` ([`Self::asks_known`]).
+    fn read_alone(&mut self, _wire: &[u8]) {}
+
+    /// Whether the record is kept: what `ask` answers of the session's namespace, which strips the
+    /// record's key in place or drops it, and `true` for a consumer with none. Asked only by the
+    /// read of a record of some kind (`pull::lend_view`).
     #[cfg(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
@@ -2413,11 +2448,14 @@ pub(crate) trait EachRecord<'f> {
             feature = "rx-control"
         )
     ))]
-    fn ingress(&mut self) -> Option<&mut dyn crate::lent_ingress::LentIngress> {
-        None
+    fn admit(
+        &mut self,
+        _ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
+    ) -> bool {
+        true
     }
 
-    /// `one`, which the namespace dropped ([`Self::ingress`]): read, and handed to no reader.
+    /// `one`, which the namespace dropped ([`Self::admit`]): read, and handed to no reader.
     #[cfg(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
@@ -2456,37 +2494,6 @@ where
     ) -> Result<(), crate::parse_error::InboundParseError> {
         self(one)
     }
-}
-
-/// The walk of [`walk_each_record`], with the consumer behind a trait object: the pull of
-/// the payload's records (`pull::hand_records`) on the form that lends every kind, and the walk
-/// that owns or lends by kind on the others.
-// One body for every consumer: generic over it, the walk and each kind's reader (and the codec's
-// decode of that kind) were compiled again for each closure, and in the crate of each generic
-// caller as well, while what differs between consumers is only the call that hands a record over.
-// Out of line so that a caller's crate does not take a copy of it back.
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn walk_records<'f>(
-    rules: crate::ext_admit::ChainRules,
-    payload: &'f [u8],
-    each: &mut dyn EachRecord<'f>,
-) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    pull::hand_records(rules, payload, each)
 }
 
 #[cfg(all(
@@ -2570,10 +2577,12 @@ mod request_read;
 ))]
 mod response_read;
 
-// Each kind is read by a function of its own, never inlined, into a binding its caller holds: a
-// decoded record is a wide value (inline extension chains), and kept out of line its decode
-// occupies the stack only while that one record is read. Each reader refuses what the owned
-// decode of its kind refuses, with the same error, and judges the record by the owned rule.
+// A Push, a Request and a Response are each read by a function of their own, never inlined, into a
+// binding its caller holds: the entries their delivery reads are kept beside the view as the read
+// shows them, and kept out of line the decode occupies the stack only while that one record is
+// read. Each reader refuses what the owned decode of its kind refuses, with the same error, and
+// judges the record by the owned rule. Every other kind is read where it is handed from
+// (`pull::lend_where_read`).
 
 #[cfg(all(
     feature = "codec-frame",
@@ -2738,130 +2747,6 @@ fn read_response<'f>(
     let admission = response_read::read_response_view(rules, cursor, response)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(admission)
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-response-final",
-    feature = "rx-response",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn read_response_final<'f>(
-    rules: crate::ext_admit::ChainRules,
-    cursor: &mut SceCursor<'f>,
-    response_final: &mut wz_codecs::response_final::ResponseFinalView<'f>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its chain judged in the read's one walk: the lent record held the chain
-    // at the node's capacity, filled for every final, and was walked a second time to be judged.
-    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(rules, C::Network(N::ResponseFinal));
-    wz_codecs::response_final::ResponseFinalView::decode_with(cursor, response_final, &mut hook)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(hook.verdict())
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-declare",
-    feature = "rx-control",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn read_declare<'f>(
-    rules: crate::ext_admit::ChainRules,
-    cursor: &mut SceCursor<'f>,
-    declare: &mut wz_codecs::declare::DeclareView<'f>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its own chain and its declaration's judged in the read's one walk, as an
-    // Interest's is.
-    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(rules, C::Network(N::Declare));
-    wz_codecs::declare::DeclareView::decode_with(cursor, declare, &mut hook)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(hook.verdict())
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "rx-control",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn read_interest<'f>(
-    rules: crate::ext_admit::ChainRules,
-    cursor: &mut SceCursor<'f>,
-    interest: &mut wz_codecs::interest::InterestView<'f>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its chain judged in the read's one walk, as a ResponseFinal is.
-    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(rules, C::Network(N::Interest));
-    wz_codecs::interest::InterestView::decode_with(cursor, interest, &mut hook)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(hook.verdict())
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "rx-control",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn read_oam<'f>(
-    rules: crate::ext_admit::ChainRules,
-    cursor: &mut SceCursor<'f>,
-    oam: &mut wz_codecs::oam::OamView<'f>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its chain judged in the read's one walk, as a ResponseFinal is.
-    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(rules, C::Network(N::Oam));
-    wz_codecs::oam::OamView::decode_with(cursor, oam, &mut hook)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(hook.verdict())
 }
 
 /// R311y578 — why a batch parse stopped short of the payload's end.
@@ -5268,7 +5153,7 @@ mod record_walk_tests {
             #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            &mut (),
+            None,
         );
         assert_eq!(result.ok(), Some((first.len(), true)));
         assert_eq!(taken, 1);
@@ -5279,7 +5164,7 @@ mod record_walk_tests {
             #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            &mut (),
+            None,
         );
         assert_eq!(result.ok(), Some((payload.len(), false)));
     }
@@ -5397,7 +5282,7 @@ mod record_walk_tests {
                 lent.push((class.class, class.priority, class.keyexpr()))
             },
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            &mut (),
+            None,
         );
         assert!(result.is_ok());
         assert_eq!(
@@ -8561,7 +8446,7 @@ mod declared_ingress_tests {
             },
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             &mut |_: &RecordClass<'_>| {},
-            &mut ingress,
+            Some(&mut ingress),
         );
         assert!(result.is_ok());
         assert_eq!(
