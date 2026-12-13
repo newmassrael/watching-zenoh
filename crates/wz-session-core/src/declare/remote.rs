@@ -63,6 +63,25 @@ pub enum DeclKind {
 }
 
 impl DeclKind {
+    /// The kind of declaration `body` makes or retracts: none for a key's declaration, which the
+    /// subscribers' side binds, and for a Final, which declares nothing.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub const fn named_by(body: &DeclareVariant<'_>) -> Option<Self> {
+        match body {
+            DeclareVariant::CodecZenohDeclSubscriber(_)
+            | DeclareVariant::CodecZenohUndeclSubscriber(_) => Some(Self::Subscriber),
+            DeclareVariant::CodecZenohDeclQueryable(_)
+            | DeclareVariant::CodecZenohUndeclQueryable(_) => Some(Self::Queryable),
+            DeclareVariant::CodecZenohDeclToken(_) | DeclareVariant::CodecZenohUndeclToken(_) => {
+                Some(Self::Token)
+            }
+            DeclareVariant::CodecZenohDeclKexpr(_)
+            | DeclareVariant::CodecZenohUndeclKexpr(_)
+            | DeclareVariant::CodecZenohDeclFinal(_)
+            | DeclareVariant::Default { .. } => None,
+        }
+    }
+
     /// This kind as one a [`RemoteDeclTable`] dispatches: the kinds whose repeat under another id
     /// is one entity told once, whose retraction of an unknown id is counted, and whose changes a
     /// reader watches by a counter. None for a token, whose rules are its own.
@@ -1801,11 +1820,11 @@ impl Told {
         }
     }
 
-    /// Whether the record's planes, each having told what it did, moved what the session watches:
-    /// a record no plane took as its kind's (a Final, a token, a key's declaration) is read as
-    /// moving it, since what reads it is not known here.
-    pub fn moves(planes: &[Self]) -> bool {
-        planes.contains(&Self::Met) || planes.iter().all(|told| *told == Self::Elsewhere)
+    /// Whether the record, its plane having told what it did, moved what the session watches: one
+    /// the plane took as no declaration of its kind (a Final, a token, a key's declaration) is read
+    /// as moving it, since what reads it is not known here.
+    pub fn moves(self) -> bool {
+        self != Self::Unmoved
     }
 }
 
@@ -2037,18 +2056,15 @@ mod tests {
         );
     }
 
-    /// A record moves what the session watches where one of its planes met a watched key, or where
-    /// no plane took it as its kind's (a Final, a token, a key's declaration), and not where the
-    /// planes that took it moved nothing watched. Turned red by `Told::moves` reading a record no
-    /// plane took as moving nothing, or a plane that moved nothing watched as moving it.
+    /// A record moves what the session watches where its plane met a watched key, or where the
+    /// plane took it as no declaration of its kind (a Final, a token, a key's declaration), and not
+    /// where the plane moved nothing watched. Turned red by `Told::moves` reading a record no plane
+    /// took as moving nothing, or a plane that moved nothing watched as moving it.
     #[test]
-    fn a_record_moves_what_is_watched_where_a_plane_met_it_or_none_took_it() {
-        use Told::{Elsewhere, Met, Unmoved};
-        assert!(Told::moves(&[Met, Elsewhere]));
-        assert!(Told::moves(&[Elsewhere, Met]));
-        assert!(Told::moves(&[Elsewhere, Elsewhere]));
-        assert!(!Told::moves(&[Unmoved, Elsewhere]));
-        assert!(!Told::moves(&[Elsewhere, Unmoved]));
+    fn a_record_moves_what_is_watched_where_its_plane_met_it_or_took_it_as_no_declaration() {
+        assert!(Told::Met.moves());
+        assert!(Told::Elsewhere.moves());
+        assert!(!Told::Unmoved.moves());
     }
 
     /// A peer is learnt to answer Interests once, by the first Declare that names one other than
