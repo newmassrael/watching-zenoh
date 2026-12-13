@@ -9711,6 +9711,26 @@
       "carry_forward_bullets": [
         "a machine's close holds the reader up to one keep-alive where the peer takes nothing"
       ]
+    },
+    "Round 5791": {
+      "decision_summary": "Make the hour lane's red legs build and say the rules as they are now.",
+      "changes_bullets": [
+        "test(capi-coop): Read every filter an unresolved subscriber opens.",
+        "test(capi-coop): Take both first pages before a get's memory is counted.",
+        "test(capi-coop): Open the admission test's session with its policy on.",
+        "test(capi-coop): Ask a router's held interests in every router build.",
+        "test(capi-coop): Name the Push in each leg whose tests put or hear one.",
+        "test(capi-coop): Read no actions of a stand-in's session that ended."
+      ],
+      "verification_bullets": [
+        "37 of 39 red legs by name in their own form; clippy in five forms; 18 gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "one leg waits for the close of a lend-only build"
+      ]
     }
   },
   "inventory_entries": {
