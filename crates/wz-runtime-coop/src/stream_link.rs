@@ -206,7 +206,8 @@ pub trait StreamSocket: Sized {
     /// Write `bytes`, in order, as far as the stream takes them: how many it took. A stream that
     /// writes without waiting ([`Self::WRITES_NOW`]) takes what it has room for, `0` when
     /// it has none and fewer than all when it has some; one that does not returns once it has
-    /// taken them all.
+    /// taken them all. A failure is the stream's end for its reads as well, once they gave what
+    /// the stream holds: the link writes nothing more and is lost where its receive meets that end.
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
 
     /// [`Self::write`] of a frame the session sends at the priority `lane`: a connection that
@@ -235,8 +236,9 @@ pub trait StreamSocket: Sized {
     /// connection took it, `false` for one it cannot carry (longer than the path takes now),
     /// which is lost as a best-effort frame may be. A failure ends what the link writes, as
     /// upstream ends the pair on its companion's failed write, and the link once its receive meets
-    /// the connection's end. Asked only of a connection that carries frames apart
-    /// ([`Self::apart_mtu`]); the provided form takes none.
+    /// the connection's end, which a failure is for its reads as one of [`Self::write`] is. Asked
+    /// only of a connection that carries frames apart ([`Self::apart_mtu`]); the provided form
+    /// takes none.
     #[cfg(feature = "quic")]
     fn send_apart(&self, frame: &[u8]) -> Result<bool, Self::Error> {
         let _ = frame;
