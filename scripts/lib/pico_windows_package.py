@@ -635,7 +635,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # `concurrent-reads`, `push-runs` and `thread-names` are of the multi-threaded arm alone, which each
 # capability implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
-# when a send waits for another and not what it sends.
+# when a send waits for another and not what it sends, nor `prepared-group-puts`, whose puts go to
+# the same groups as a take sends them.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
 # so its rows read what the twin's do. `window-joins` has none: a peer is sent the
@@ -666,7 +667,8 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
-    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "push-runs", "query-replies-with-final",
+    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "prepared-group-puts",
+    "push-runs", "query-replies-with-final",
     "reassembly-router", "rx-key-plans",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
     "tx-fragment-credit", "tx-held-wait", "window-joins",
