@@ -190,6 +190,7 @@ PROGRAM_PACKAGE = {
     "cmake": "cmake",
     "curl": "curl",
     "ld": "binutils",
+    "llvm-symbolizer": "llvm",
     "python3": "python3",
     "qemu-system-arm": "qemu-system-arm",
     "strace": "strace",
@@ -203,6 +204,8 @@ NOT_IN_IMAGE = {
     "a machine tool (bx.toml [tools.zephyr-sdk]).",
     "libprotobuf-dev": "descriptor.proto for protoc, the adjudicator Layer C1bn holds the .proto "
     "door against; the adjudicators stay on the machine.",
+    "llvm": "llvm-symbolizer, which names the functions of a sanitizer's report in Layers Vasan and "
+    "Vtsan; those lanes run on the machines.",
     "netbase": "/etc/protocols, the registry Layer C1bn holds the IP protocol furniture against; "
     "an adjudicator's input, which stays on the machine.",
     "protobuf-compiler": "protoc, the adjudicator of Layer C1bn and the build of mnemosyne-cli, "

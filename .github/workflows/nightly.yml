@@ -1705,7 +1705,8 @@ jobs:
           # groups its programs fix need (scripts/lib/pico_upstream_programs.py).
           # `clang` and `libclang-dev` are bindgen's, which zenoh-pico-sys runs over
           # pico's headers. `pkg-config` is on every job (apt_package_census.py,
-          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it.
+          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it. `llvm` holds the
+          # symbolizer a sanitizer's report names its functions with (scripts/verify.sh).
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
@@ -1784,7 +1785,8 @@ jobs:
           # groups its programs fix need (scripts/lib/pico_upstream_programs.py).
           # `clang` and `libclang-dev` are bindgen's, which zenoh-pico-sys runs over
           # pico's headers. `pkg-config` is on every job (apt_package_census.py,
-          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it.
+          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it. `llvm` holds the
+          # symbolizer a sanitizer's report names its functions with (scripts/verify.sh).
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
