@@ -424,8 +424,8 @@ fn main() {
     // face, not the one-lock form's flag, not one thread's one link), a publish marks the face's
     // row while its send holds the place, and a droppable publish that finds the place held tells
     // that send, which its queue profile answers, from a hold of the session's own, which it waits
-    // to be let go of.
-    if !one_lock && !(takes_faces && !face_places) && (threads || takes_faces) {
+    // to be let go of. A build without `push` has no publish to mark a row or to read the mark.
+    if pushes && !one_lock && !(takes_faces && !face_places) && (threads || takes_faces) {
         println!("cargo:rustc-cfg=wz_put_marks");
     }
     // Where a droppable send dropped behind another sender on one of a session's faces may be
@@ -515,14 +515,12 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_sets");
     }
     // The set of a face looked up for a dispatch to lend (`registry::face_set`): what a Push, a
-    // reply, a query, a token, an Interest, a member's row or an interceptor reads of the face it
-    // came over.
+    // reply, a query, an Interest, a member's row or an interceptor reads of the face it came over.
+    // A token's dispatch reads no set through it.
     let face_set_lends = pushes
         || queries
         || queryables
         || [
-            "CARGO_FEATURE_LIVELINESS",
-            "CARGO_FEATURE_LIVELINESS_GET",
             "CARGO_FEATURE_INTEREST_ANSWER",
             "CARGO_FEATURE_KEEPS_CLIENT_INTERESTS",
             "CARGO_FEATURE_INTERCEPTORS",
