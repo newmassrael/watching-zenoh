@@ -9711,6 +9711,58 @@
       "carry_forward_bullets": [
         "a machine's close holds the reader up to one keep-alive where the peer takes nothing"
       ]
+    },
+    "Round 5791": {
+      "decision_summary": "Make the hour lane's red legs build and say the rules as they are now.",
+      "changes_bullets": [
+        "test(capi-coop): Read every filter an unresolved subscriber opens.",
+        "test(capi-coop): Take both first pages before a get's memory is counted.",
+        "test(capi-coop): Open the admission test's session with its policy on.",
+        "test(capi-coop): Ask a router's held interests in every router build.",
+        "test(capi-coop): Name the Push in each leg whose tests put or hear one.",
+        "test(capi-coop): Read no actions of a stand-in's session that ended."
+      ],
+      "verification_bullets": [
+        "37 of 39 red legs by name in their own form; clippy in five forms; 18 gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "one leg waits for the close of a lend-only build"
+      ]
+    },
+    "Round 5792": {
+      "decision_summary": "Reap a build target whatever layout cargo gives it.",
+      "changes_bullets": [
+        "fix(scripts): Reap a target whatever layout cargo gives it.",
+        "fix(scripts): Read what cargo's new layout moved."
+      ],
+      "verification_bullets": [
+        "the reap judged by this tree's own cargo, red on the old reader; selftests; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5793": {
+      "decision_summary": "End a quic connection whose write can no longer be made.",
+      "changes_bullets": [
+        "fix(link-quic): End the connection at a write its peer never takes.",
+        "test(link-quic): A write its peer never takes ends the connection."
+      ],
+      "verification_bullets": [
+        "both new tests red first; link-quic 20, runtime-coop quic 81, coop host_quic 4; clippy; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
