@@ -182,15 +182,10 @@ impl<P: Storage, R> FaceRow<P, R> {
     }
 
     /// Hold the face's aliases to no fewer than `aliases`: a group's face, whose members each
-    /// declare their own keyexprs. A face whose quota admits them already keeps it, as does a build
-    /// whose limits keep the build's value alone; a table counted when it was made is counted up
-    /// to them (`SubscriberPeer::hold_aliases_at_least`).
+    /// declare their own keyexprs, past one peer's bound (`SubscriberPeer::hold_aliases_at_least`).
+    #[cfg(feature = "carries-multicast-declarations")]
     pub fn hold_aliases_for(&mut self, aliases: usize) {
-        if let Ok(quota) = crate::limits::MaxPeerKeyexprAliasesHeld::select(
-            crate::limit_binding::Quota::at_most(aliases),
-        ) {
-            self.peer.subscribers.hold_aliases_at_least(quota);
-        }
+        self.peer.subscribers.hold_aliases_at_least(aliases);
     }
 }
 
