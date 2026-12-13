@@ -41,7 +41,7 @@ use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
 use crate::session_drive::{UnixpipeLocator, UnixpipePath};
 #[cfg(feature = "unixsock-stream")]
 use crate::session_drive::{UnixsockLocator, UnixsockPath};
-use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
+use wz_session_core::address_text::{read_socket_addr, read_socket_addr_v4};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
@@ -670,16 +670,16 @@ fn socket_addr<const IPV6: bool>(
     // `char *_z_endpoint_parse_host(`). A name the node has no resolver for is refused.
     //
     // A socket address's text is IPv6's when it opens with a bracket and IPv4's otherwise, as
-    // `SocketAddr`'s own reader tells them apart, so each family is read by its own reader, which
-    // a stack without IPv6 never reaches for the bracketed form.
-    let at = if rest.starts_with('[') {
-        if !IPV6 {
-            return Err(DialRefused::Unsupported);
-        }
-        SocketAddr::V6(read_socket_addr_v6(rest.as_bytes()).ok_or(DialRefused::BadAddress)?)
+    // `SocketAddr`'s own reader tells them apart: the image's one reader of both reads it, and a
+    // stack without IPv6 calls the IPv4 one alone, so it never reaches the bracketed form's.
+    let read = if IPV6 {
+        read_socket_addr(rest.as_bytes())
+    } else if rest.starts_with('[') {
+        return Err(DialRefused::Unsupported);
     } else {
-        SocketAddr::V4(read_socket_addr_v4(rest.as_bytes()).ok_or(DialRefused::BadAddress)?)
+        read_socket_addr_v4(rest.as_bytes()).map(SocketAddr::V4)
     };
+    let at = read.ok_or(DialRefused::BadAddress)?;
     if at.port() == 0 && !any_port {
         return Err(DialRefused::BadAddress);
     }

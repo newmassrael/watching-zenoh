@@ -26,6 +26,7 @@ use crate::session_zid::{SessionZid, ZID_MAX};
 
 use super::read_hello;
 use super::window::HelloRecord;
+use super::ScoutingHelloView;
 
 /// The longest locator a Hello read carries: the codec refuses the whole Hello past it, as
 /// upstream's, which reads a locator's length in one byte (`sources/codecs/locator.scxml`).
@@ -391,7 +392,9 @@ impl HelloRecord for HelloTable<'_> {
 /// one that does not read, whose chain `chains` refuses as `rules` judge it, or that names no role
 /// or a zid no node has.
 fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule, rules: ChainRules) -> Option<usize> {
-    let hello = read_hello(bytes, chains, rules)?.1.body;
+    let mut hello = ScoutingHelloView::default();
+    read_hello(bytes, chains, rules, &mut hello)?;
+    let hello = &hello.body;
     SessionZid::new(hello.zid.into_inner().as_slice()).ok()?;
     Some(
         hello
@@ -577,8 +580,9 @@ impl<'a> TableHello<'a> {
         most: usize,
         lend: &mut dyn FnMut(usize, &'a str),
     ) -> Option<HelloSummary<'a>> {
-        let (whatami, hello) = read_hello(self.bytes, self.chains, self.rules)?;
-        let hello = hello.body;
+        let mut hello = ScoutingHelloView::default();
+        let whatami = read_hello(self.bytes, self.chains, self.rules, &mut hello)?;
+        let hello = &hello.body;
         // Lent, not checked again: `stage` took the Hello only when its zid names a node.
         let zid: &'a [u8] = hello.zid.into_inner().as_slice();
         const LONGEST: Quota = RuntimeLimits::BUILD.max_locator_len();

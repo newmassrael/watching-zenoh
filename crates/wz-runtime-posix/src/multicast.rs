@@ -1261,8 +1261,22 @@ pub fn bind_scout_asker<S: MulticastSocket>(
     port: u16,
     local: Ipv4Addr,
 ) -> Result<Bound<S>, MulticastError<S::Error>> {
-    let plan = Plan::pinned_v4(group, local)?;
-    let socket = S::bind(&(), SocketAddr::from((local, 0))).map_err(MulticastError::Socket)?;
+    asker_of(Plan::pinned_v4(group, local), IpAddr::V4(local), port)
+}
+
+/// The ask socket of `plan`, the one making of it for both families: bound to `bind` on a port
+/// the system picks, non-blocking, leaving by the plan's egress and aimed at its group on `port`.
+/// A plan refused is refused before a socket exists. Out of line: a window that asks by an address
+/// of either family carried the making once for each.
+#[cfg(feature = "host-multicast")]
+#[inline(never)]
+fn asker_of<S: MulticastSocket>(
+    plan: Result<Plan<'_>, PlanError>,
+    bind: IpAddr,
+    port: u16,
+) -> Result<Bound<S>, MulticastError<S::Error>> {
+    let plan = plan?;
+    let socket = S::bind(&(), SocketAddr::from((bind, 0))).map_err(MulticastError::Socket)?;
     socket
         .make_nonblocking()
         .and_then(|()| plan.pin_egress(&socket))
@@ -1286,17 +1300,11 @@ pub fn bind_scout_asker_v6<S: MulticastSocket>(
     port: u16,
     local: Ipv6Addr,
 ) -> Result<Bound<S>, MulticastError<S::Error>> {
-    let plan = Plan::pinned_v6(group, local)?;
-    let socket = S::bind(&(), SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)))
-        .map_err(MulticastError::Socket)?;
-    socket
-        .make_nonblocking()
-        .and_then(|()| plan.pin_egress(&socket))
-        .map_err(MulticastError::Socket)?;
-    Ok(Bound {
-        socket,
-        peer: plan.peer(port),
-    })
+    asker_of(
+        Plan::pinned_v6(group, local),
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        port,
+    )
 }
 
 /// An address a scouting window asks by: an IPv4 one, the only family zenoh-pico's scout asks

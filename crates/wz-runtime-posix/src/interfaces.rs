@@ -109,7 +109,7 @@ struct Fold<'b, T> {
     kept: Kept,
 }
 
-impl<'b, T: Copy + PartialEq> Fold<'b, T> {
+impl<'b, T: Copy> Fold<'b, T> {
     /// An empty answer over `out`.
     fn new(out: &'b mut [T]) -> Self {
         Self {
@@ -123,10 +123,10 @@ impl<'b, T: Copy + PartialEq> Fold<'b, T> {
         self.out.get(..self.kept.len).unwrap_or_default()
     }
 
-    /// Keep `item` after the others unless it is held already; with no room left, say that an
-    /// answer was left out.
-    fn keep(&mut self, item: T) {
-        if self.held().contains(&item) {
+    /// Keep `item` after the others unless one of them is the `same` answer by what its question
+    /// tells its answers apart by; with no room left, say that an answer was left out.
+    fn keep(&mut self, item: T, same: impl Fn(&T) -> bool) {
+        if self.held().iter().any(same) {
             return;
         }
         match self.out.get_mut(self.kept.len) {
@@ -205,15 +205,9 @@ impl Entry<'_> {
         }
     }
 
-    /// The address a scouting window asks by from this entry: its IPv4 address, when the
-    /// interface can carry multicast and the address is not a group it joined.
-    fn scouting_ipv4(&self) -> Option<Ipv4Addr> {
-        match self.address {
-            Some(IpAddr::V4(address)) if self.carries_multicast() && !address.is_multicast() => {
-                Some(address)
-            }
-            _ => None,
-        }
+    /// The entry's address when it is the interface's own and not a group it joined.
+    fn unicast(&self) -> Option<IpAddr> {
+        self.address.filter(|address| !address.is_multicast())
     }
 }
 
@@ -292,17 +286,15 @@ impl Seen {
 impl Question<'_, '_> {
     /// Ask the question of one entry, folding what it keeps into the question's buffer.
     fn visit(&mut self, entry: Entry<'_>) {
+        // Read once ahead of the questions: three of them ask it, and each carried the test.
+        let unicast = entry.unicast();
         match self {
             Question::LinkInterface { v6, first } => {
-                if first.is_some() {
+                if first.is_some() || !entry.carries_multicast() {
                     return;
                 }
-                let routable = entry.address.filter(|address| {
-                    entry.carries_multicast()
-                        && !address.is_multicast()
-                        && !address.is_loopback()
-                        && address.is_ipv6() == *v6
-                });
+                let routable =
+                    unicast.filter(|address| !address.is_loopback() && address.is_ipv6() == *v6);
                 if let Some(address) = routable {
                     **first = Some(LinkInterface {
                         index: entry.interface_index(),
@@ -322,29 +314,26 @@ impl Question<'_, '_> {
                 seen.found = true;
                 seen.up |= entry.up;
                 seen.running |= entry.running;
-                if let Some(address) = entry
-                    .address
-                    .filter(|address| !address.is_multicast() && keep(address))
-                {
-                    out.keep(address);
+                if let Some(address) = unicast.filter(|address| keep(address)) {
+                    out.keep(address, |held| *held == address);
                 }
             }
             Question::IndicesOfAddress { address, out } => {
                 if entry.address == Some(*address) {
                     let index = entry.interface_index();
                     if index != 0 {
-                        out.keep(index);
+                        out.keep(index, |held| *held == index);
                     }
                 }
             }
             Question::MulticastInterfaces { out } => {
-                let Some(ipv4) = entry.scouting_ipv4() else {
+                let (true, Some(IpAddr::V4(ipv4))) = (entry.carries_multicast(), unicast) else {
                     return;
                 };
                 let index = entry.interface_index();
-                if out.held().iter().all(|taken| taken.index != index) {
-                    out.keep(MulticastInterface { index, ipv4 });
-                }
+                out.keep(MulticastInterface { index, ipv4 }, |held| {
+                    held.index == index
+                });
             }
             Question::NamesOfAddress {
                 address,
@@ -1244,7 +1233,8 @@ impl AdapterQuestion<'_, '_> {
         match self {
             AdapterQuestion::IndicesOf { address, out } => {
                 if adapter.unicast.contains(address) {
-                    out.keep(adapter.ipv6_if_index);
+                    let index = adapter.ipv6_if_index;
+                    out.keep(index, |held| *held == index);
                 }
             }
             AdapterQuestion::NamesOf {
@@ -1271,7 +1261,7 @@ impl AdapterQuestion<'_, '_> {
                 }
                 for address in adapter.unicast {
                     if !address.is_multicast() && keep(address) {
-                        out.keep(*address);
+                        out.keep(*address, |held| held == address);
                     }
                 }
             }
@@ -1848,6 +1838,38 @@ mod tests {
                 table().indices_of_address(ip("fe80::5"), &mut none),
                 Kept { len: 0, more: true }
             );
+        }
+
+        /// An answer is kept once, by what its question tells answers apart by: an address an
+        /// interface lists twice, an index two entries of one interface give, and one row for each
+        /// interface asked by, whose second address is another row's answer and not one left out.
+        /// Turned red by a fold that keeps the same answer again, or marks one it holds as left out.
+        #[test]
+        fn an_answer_held_already_is_not_kept_again() {
+            let twice = InterfaceTable::from_rows(alloc::vec![
+                row("eth0", 2, MULTICAST, Some("10.0.0.5")),
+                row("eth0", 2, MULTICAST, Some("10.0.0.5")),
+                row("eth0", 2, MULTICAST, Some("10.0.0.6")),
+            ]);
+            let one = Kept {
+                len: 1,
+                more: false,
+            };
+            let mut index = [0u32; 1];
+            assert_eq!(twice.indices_of_address(ip("10.0.0.5"), &mut index), one);
+            assert_eq!(index, [2]);
+            let mut asked = [MulticastInterface::EMPTY; 1];
+            assert_eq!(twice.multicast_interface_addresses(&mut asked), one);
+            assert_eq!(asked[0].ipv4, Ipv4Addr::new(10, 0, 0, 5));
+            let mut addresses = [ip("::"); 2];
+            assert_eq!(
+                twice.unicast_addresses_of_interface("eth0", &|_| true, &mut addresses),
+                Ok(Kept {
+                    len: 2,
+                    more: false
+                })
+            );
+            assert_eq!(addresses, [ip("10.0.0.5"), ip("10.0.0.6")]);
         }
 
         /// A walk that could not read its entries answers that, never an empty answer: each

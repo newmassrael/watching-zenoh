@@ -105,7 +105,8 @@ impl Scheme {
             return Scheme::Unnamed;
         }
         Self::NAMED
-            .into_iter()
+            .iter()
+            .copied()
             .find(|scheme| scheme.as_str() == name)
             .unwrap_or(Scheme::Other)
     }
