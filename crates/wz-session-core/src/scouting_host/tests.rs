@@ -167,6 +167,20 @@ fn a_hello_naming_a_zero_zid_is_not_a_scouted_hello() {
     assert_eq!(named.zid, vec![0, 0x01]);
 }
 
+/// A scouting window does not record a Hello whose role bits name no role: it is no Hello, as for
+/// zenoh's decoder. CONTROL: the same Hello of each of the three roles is recorded with it. Turned
+/// red by a read that hands the bits on unjudged.
+#[test]
+fn a_hello_of_no_role_is_not_a_scouted_hello() {
+    let of_role =
+        |bits: u8| decode_scouted_hello(&hello_wire(bits, &[0x0A], &["tcp/10.0.0.1:7447"]));
+    assert!(of_role(0b11).is_none());
+    for role in [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client] {
+        let hello = of_role(role.to_wire()).expect("CONTROL: a Hello of a role");
+        assert_eq!(hello.whatami, Some(role));
+    }
+}
+
 /// A Hello datagram naming a zid, with no locator, whose chain is the one unit extension headed
 /// `ext`.
 fn hello_with_ext(ext: u8) -> Vec<u8> {
