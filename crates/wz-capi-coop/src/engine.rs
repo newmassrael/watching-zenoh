@@ -6743,9 +6743,10 @@ struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     /// Let go in the hold's own drop, out of line, so that no caller holds a copy of the lock's
     /// release beside the call to it.
     core: core::mem::ManuallyDrop<CoreGuard<'a, L, C, Abi>>,
-    /// The send lock a send took before the session's lock, let go of after it.
+    /// The send lock a send took before the session's lock, let go of after it, in the same drop:
+    /// a field that dropped by itself would be looked at again at every site a hold ends.
     #[cfg(wz_send_lock)]
-    send: Option<SendHeld<'a>>,
+    send: core::mem::ManuallyDrop<Option<SendHeld<'a>>>,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -6759,7 +6760,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         Self {
             core: core::mem::ManuallyDrop::new(core),
             #[cfg(wz_send_lock)]
-            send: None,
+            send: core::mem::ManuallyDrop::new(None),
         }
     }
 
@@ -6797,6 +6798,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn drop(&mut self) {
         // SAFETY: this is the hold's drop, so `core` is let go once and nothing reads it after.
         unsafe { core::mem::ManuallyDrop::drop(&mut self.core) };
+        // SAFETY: as `core`, once and after it.
+        #[cfg(wz_send_lock)]
+        unsafe {
+            core::mem::ManuallyDrop::drop(&mut self.send)
+        };
     }
 }
 
@@ -16866,6 +16872,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn live(&self) -> Option<LiveCore<'_, L, C, Abi>> {
+        self.live_held()
+    }
+
+    /// What [`Self::live`] and [`Self::live_to_send`] each are one body of.
+    #[inline(always)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
+    fn live_held(&self) -> Option<LiveCore<'_, L, C, Abi>> {
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
@@ -16885,7 +16898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(LiveCore {
             core: core::mem::ManuallyDrop::new(guard),
             #[cfg(wz_send_lock)]
-            send: None,
+            send: core::mem::ManuallyDrop::new(None),
         })
     }
 
@@ -16893,7 +16906,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::live`], taken after the session's send lock where the faces share one
     /// (`SendHeld`), which the hold lets go of last, as a send may hold a face's place there with
     /// the session's lock let go of. `None` once the session is closed.
-    #[inline(always)]
+    // Out of line where it takes both locks, as `Self::live` is: the second take is made in this
+    // body, so a send pays the one call it paid for the session's lock.
+    #[cfg_attr(wz_send_lock, inline(never))]
+    #[cfg_attr(not(wz_send_lock), inline(always))]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     #[cfg(any(
         wz_live_sends,
@@ -16907,8 +16923,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_lock)]
         {
             let send = self.send_held();
-            let mut core = self.live()?;
-            core.send = Some(send);
+            let mut core = self.live_held()?;
+            core.send = core::mem::ManuallyDrop::new(Some(send));
             Some(core)
         }
         #[cfg(not(wz_send_lock))]
