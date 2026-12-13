@@ -562,12 +562,9 @@ impl<
         }
     }
 
-    // A fixed image ends a link by itself in one place (`SessionLinkActions::end_link`).
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    #[cfg_attr(
-        not(all(feature = "alloc", not(feature = "session-slot"))),
-        inline(always)
-    )]
+    // One caller ends a link by itself (`SessionLinkActions::end_link`), in a build of one face
+    // alone.
+    #[inline(always)]
     fn close_lingering(&self) {
         match self {
             LinkBody::Datagram(flow) => flow.close_blocking(),

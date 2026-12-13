@@ -3564,16 +3564,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     //
     // A build with no drain of links side by side has one caller, the close's own loop, which is
     // smaller with the turn in it than with the turn's answer passed back.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     #[cfg_attr(
-        not(any(
-            test,
-            feature = "listen",
-            feature = "group",
-            all(feature = "alloc", not(feature = "session-slot"))
-        )),
-        inline(always)
+        all(
+            any(test, feature = "listen", feature = "group"),
+            feature = "alloc",
+            not(feature = "session-slot")
+        ),
+        inline(never)
     )]
+    #[cfg_attr(not(any(test, feature = "listen", feature = "group")), inline(always))]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         let tx = self.tx.hold();
         let due_us = tx.close_due_us();
