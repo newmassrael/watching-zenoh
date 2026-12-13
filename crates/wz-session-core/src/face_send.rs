@@ -103,6 +103,25 @@ impl<S> Room<S> {
     }
 }
 
+/// What a publish that asked for the session before it sends to the links finds: `Live` the session
+/// held for it, and `S` the faces a drop is on, which the publish is still owed to the others of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToPublish<Live, S> {
+    /// The session, held for the publish.
+    Live(Live),
+    /// The session is closed.
+    Closed,
+    /// The publish may be dropped, and found the session held by a send that waits on `faces`: it
+    /// is dropped on them, and handed off to the session's other faces.
+    DroppedOn {
+        /// The faces it is dropped on; `()` for a driver of one face alone, where the face that
+        /// is held is the one the publish is dropped on and there is no other to owe it to.
+        faces: S,
+        /// Whether the caller is told ([`Behind::Dropped`]).
+        told: bool,
+    },
+}
+
 /// Who holds the session, as a droppable publish that finds it held reads it: what the holder
 /// marked itself as ([`Self::mark`]) when it took the session, and put back when it let go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

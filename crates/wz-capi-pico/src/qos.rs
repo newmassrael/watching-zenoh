@@ -48,6 +48,23 @@ pub(crate) fn congestion_from_pico(
     }
 }
 
+/// wz's typed [`CongestionControl`] as pico's `z_congestion_control_t`: DROP for `Drop`, and
+/// BLOCK for the two that wait, pico having no BLOCK_FIRST. The inverse of
+/// [`congestion_from_pico`] over pico's two values; const, so a default an options row is
+/// written from reads it.
+///
+/// [`CongestionControl`]: wz_session_core::qos::CongestionControl
+#[cfg(feature = "query")]
+pub(crate) const fn congestion_to_pico(
+    c: wz_session_core::qos::CongestionControl,
+) -> z_congestion_control_t {
+    use wz_session_core::qos::CongestionControl;
+    match c {
+        CongestionControl::Drop => Z_CONGESTION_CONTROL_DROP,
+        CongestionControl::Block | CongestionControl::BlockFirst => Z_CONGESTION_CONTROL_BLOCK,
+    }
+}
+
 /// pico's `z_priority_t` as wz's typed [`Priority`].
 ///
 /// R311y551. pico's enum spans 1..=7 (`Z_PRIORITY_REAL_TIME` .. `BACKGROUND`);

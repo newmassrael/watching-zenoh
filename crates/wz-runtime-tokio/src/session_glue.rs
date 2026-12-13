@@ -4440,9 +4440,9 @@ mod tests {
     fn send_request_query_with_meta_empty_emits_same_bytes_as_no_meta() {
         // R240 short-circuit invariant: empty QueryMetadata MUST
         // produce the same wire frame as the no-metadata
-        // send_request_query path so byte-stable callers (CI / fuzz
-        // baselines) stay unchanged when QueryOptions::default() is
-        // threaded through Session::query.
+        // send_request_query path, so a caller that states nothing
+        // through either action sends the bare Request. A default
+        // QueryOptions is not such a caller: it states the request QoS.
         let (actions_a, driver_a) = crate::test_fixtures::recording_actions();
         actions_a
             .send_request_query_with_meta(42, 0, Some("home/temp"), &QueryMetadata::default())
