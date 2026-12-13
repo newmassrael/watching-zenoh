@@ -128,25 +128,8 @@ def findings(runci_text: str, decl_text: str, tree, hosted: dict[str, runci_plan
             for table in sorted(judged - {e.legs}):
                 out.append(f"{where}: {dispatch[e.id]} judges the legs of {table}, which the entry "
                            f"does not declare as its `legs`")
-        for pattern in e.decl:
-            if not tree.glob(pattern):
-                out.append(f"{where}: decl glob {pattern!r} matches no tracked path")
-        for spec in e.packages:
-            if not lane_graph.resolve(spaces, spec):
-                out.append(f"{where}: package {spec!r} is a local package of no workspace")
-        if e.legs:
-            text = tree.text(e.legs)
-            if text is None:
-                out.append(f"{where}: legs {e.legs} is not a tracked file")
-            else:
-                try:
-                    rows = lane_decl.leg_packages(text)
-                except ValueError as err:
-                    out.append(f"{where}: legs {e.legs}: {err}")
-                    rows = []
-                for name in sorted(set(rows)):
-                    if not lane_graph.resolve(spaces, name):
-                        out.append(f"{where}: a row of {e.legs} runs {name}, a local package of no workspace")
+        out += [f"{where}: {why}" for why in
+                lane_decl.unresolved(e, tree, lambda spec: bool(lane_graph.resolve(spaces, spec)))]
         if e.cls == "S" and e.sample is None:
             out.append(f"{where}: class S declares no `sample` (runs and passes); write out the rule "
                        f"it is judged by, {lane_decl.DEFAULT_SAMPLE[1]} of {lane_decl.DEFAULT_SAMPLE[0]} "

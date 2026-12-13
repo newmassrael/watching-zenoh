@@ -203,6 +203,8 @@ pub struct DeclObserverPair<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     next_id: u64,
 }
 
+// Read by the registries a storage profile compiles (`slot_observer`), so it is there with them.
+#[cfg(feature = "storage-profile")]
 impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
     /// The bytes one observer of each of the two lists takes.
     pub(crate) const ROW_BYTES: usize =

@@ -1657,6 +1657,10 @@ _runci_legs_settle() {
 # Layer C0; `runci_leg_ledger_gate` holds the same rules on the text.
 _runci_legs_selftest() {
     local _rl_bad=0 _rl_out _rl_n=0
+    # The fixture legs' readers (scripts/lib/leg_output.py) reserve in a ledger of their own: in the
+    # machine's, one that waits for another tool says so among the words this holds to their order.
+    local -x WZ_TOOL_MEMORY_LEDGER WZ_TOOL_MEMORY_SHARE_MB=65536
+    WZ_TOOL_MEMORY_LEDGER="$(mktemp -d)" || return 1
     # The fixture legs' diagnostics are no part of the lane that runs this.
     local _RUNCI_LANE_DIAGNOSTICS=""
     _rl_expect() {
@@ -2171,6 +2175,7 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
             "close=0 verdict=" "$_rl_out"
     done
 
+    rm -rf "$WZ_TOOL_MEMORY_LEDGER"
     if (( _rl_bad )); then
         return 1
     fi
@@ -3926,6 +3931,12 @@ layer_c0_test_discipline() {
     _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
     _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
         bash scripts/wz-verify.sh tool_install_inputs_gate
+    # A FUNCTION A SCRIPT CALLS IS DEFINED WHERE IT IS CALLED FROM. Bash looks a command up when it
+    # reaches it, so a definition deleted with its calls left ends with 127 in whichever lane runs
+    # one of them first. The commit hook and the check before a landing ask the same gate.
+    _runci_leg shell_call_defined_gate.selftest -- bash scripts/wz-verify.sh shell_call_defined_gate --selftest
+    _runci_leg shell_call_defined_gate --after shell_call_defined_gate.selftest -- \
+        bash scripts/wz-verify.sh shell_call_defined_gate --check
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
@@ -4271,6 +4282,10 @@ layer_c0_test_discipline() {
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
     _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
+    # What the gate's script hands that planner for each leg, held to the same table, so a row it
+    # refuses is found here and not by the run of the legs.
+    _runci_leg nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --selftest
+    _runci_leg nondefault_records --after nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --check
     # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
     # workspace, whose build scripts rustc compiles and runs.
     _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
@@ -5299,6 +5314,10 @@ layer_c0_test_discipline() {
     # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
     # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
     _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
+    # The one reading of a library's profile, registered here or kept outside this tree: what names a
+    # build, what refuses one, and the file bx sends (its declaration in bx.toml). That one file is one
+    # build through each tool that takes it is held by wz-package.selftest.
+    _runci_leg profile_input.selftest -- python3 scripts/lib/profile_input.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # The texts a Windows package ships of its source (its headers, configuration documents, usage
     # notes, examples and the written part of its release notes), staged as the packager stages them
@@ -5665,9 +5684,6 @@ layer_c0_test_discipline() {
     # The text of a built library by crate, which a bisection of a profile's library reads at each
     # commit it builds: its crate attribution, its difference and its plan on synthetic input.
     _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
-    # The size verdict of a tip against its base (scripts/size-verdict.sh): its verdict of
-    # synthetic receipts and its plans over synthetic stores of receipts.
-    _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
@@ -22600,6 +22616,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread,thread-names \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults-default -- _runci_guarded_test "S allocation faults, default build" \
         cargo test -p wz-capi-pico --features app-transport,thread-names \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1

@@ -51,8 +51,13 @@ The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`)
 records asks its host what it knows of the bytes it stands at before it reads a record
 (`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; a walk its
 host may not hand itself is read through by the same loop, which then asks nothing, so the host's
-records have one reader. A Push a run keeps is pinned and called by the one body every Push's
-hand goes through (`Session::pin_and_call`).
+records have one reader. The Pushes of one publisher that follow each other in a frame are handed in
+one delivery of the thread's (`Session::hand_stretch`): the Push they repeat, the row, the sample
+and the receive buffer are found once for them all. Before each of them the run asks what another
+thread or the callback may have changed: the session's end, the rows' moves, the room the link owes
+answers in, and the let-goes owed, which wait for a delivery's end and so end this one. A Push a run
+keeps is pinned and called by the one body every Push's hand goes through
+(`Session::pin_and_call`).
 Built where the build names `push-runs`
 and a read task beside the program's calls reads a host's faces with the session's lock let go of,
 each with a send place of its own or all under the session's send lock, with no second link to join

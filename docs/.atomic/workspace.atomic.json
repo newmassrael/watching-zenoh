@@ -8996,6 +8996,276 @@
       "carry_forward_bullets": [
         "not run on Windows; the instruction count with all three on is being read"
       ]
+    },
+    "Round 5748": {
+      "decision_summary": "Declare the two lanes that build the demo twice.",
+      "changes_bullets": [
+        "fix(gates): Declare the two lanes that build the demo twice."
+      ],
+      "verification_bullets": [
+        "wz-verify lane_build_restore 6 and the repository judgement 1; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane C0f itself was not run"
+      ]
+    },
+    "Round 5749": {
+      "decision_summary": "Pass the namespace test the lent keys the engine now takes.",
+      "changes_bullets": [
+        "test(session-core): Give the locked walk's namespace its table keys."
+      ],
+      "verification_bullets": [
+        "session-core clippy all-features all-targets rc 0; 34 tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5750": {
+      "decision_summary": "Read the package tools' environment by name, and judge the leg records apart from C0s.",
+      "changes_bullets": [
+        "fix(legs): Judge the gate's leg records in a module of its own.",
+        "fix(pico-package): Read a build's source variable by its name."
+      ],
+      "verification_bullets": [
+        "selftests of nondefault_legs, nondefault_records, pico_windows_package; the record check over 959 legs; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check is run beside the landing"
+      ]
+    },
+    "Round 5751": {
+      "decision_summary": "Read a library profile by name or by file through one resolver.",
+      "changes_bullets": [
+        "feat(bench): Take a profile file as the package a bench measures.",
+        "feat(profile): Take a profile kept outside the tree in every packager."
+      ],
+      "verification_bullets": [
+        "selftests of profile_input, ship_image, wz_package, pico_windows_package; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pico-compare and perf_matrix selftests are run beside the landing"
+      ]
+    },
+    "Round 5752": {
+      "decision_summary": "Refuse a script that calls a shell function nothing it sources defines.",
+      "changes_bullets": [
+        "feat(ci): Refuse a shell call of a function nothing defines.",
+        "fix(ci): Read the shell's process id as no expansion."
+      ],
+      "verification_bullets": [
+        "gate tests 6, change tests 10; deleting three definitions turns it red; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no lane was run"
+      ]
+    },
+    "Round 5753": {
+      "decision_summary": "Send a promised put longer than the ring to its end, a piece at a time.",
+      "changes_bullets": [
+        "test(capi-pico): Box the link history stage of the heap bench.",
+        "refactor(capi-coop): Walk the lent links in one shared body.",
+        "test(capi-pico): Count the heap of four more release capabilities.",
+        "fix(capi-coop): Send a promised put longer than a link's ring."
+      ],
+      "verification_bullets": [
+        "43 tests on the new base, the tree equal to the one tested before (coop 102, 101, 97; session-core 161; no_heap 1); ship -2748 then"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows; three of the new tests were not seen red"
+      ]
+    },
+    "Round 5754": {
+      "decision_summary": "Keep a query and a reply out of the shared frames they only passed through.",
+      "changes_bullets": [
+        "refactor(capi-pico): Take what a reply was moved in a frame of its own.",
+        "test(capi-pico): Hold a refused reply to consuming what it was moved.",
+        "refactor(capi-coop): Hand a query and a reply on where they were read.",
+        "refactor(capi-coop): Keep a query's answer out of the shared hand-out."
+      ],
+      "verification_bullets": [
+        "coop query 65, reply 68, router route 49, session-core 24, pico 28; clippy in eight forms; 14 static gates; size 0, -320, -448"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "frames and CPU are not read yet"
+      ]
+    },
+    "Round 5755": {
+      "decision_summary": "Keep an observer pair's row size where it is read.",
+      "changes_bullets": [
+        "fix(session-core): Keep an observer pair's row size where it is read."
+      ],
+      "verification_bullets": [
+        "clippy of runtime-coop and of session-core without default features, red before and green now; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5756": {
+      "decision_summary": "Hand a run's repeats in one delivery and carry window-joins in the release library.",
+      "changes_bullets": [
+        "feat(pico): Carry window-joins in the release library.",
+        "feat(capi-coop): Hand a run's repeats in one delivery."
+      ],
+      "verification_bullets": [
+        "push-run and window-join tests 46 and 84; clippy in three forms; static gates; ship +1444 flash, 0 RAM over the three switches"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows; the instruction count on this base is owed"
+      ]
+    },
+    "Round 5757": {
+      "decision_summary": "Name the workspace root of a lane declaration where the workspace now is.",
+      "changes_bullets": [
+        "fix(perf): Read the run-text script from the root in the bench test.",
+        "fix(lanes): Name the packages of the workspace at the root."
+      ],
+      "verification_bullets": [
+        "lane_graph selftest 177, lane_decl selftest 73; all 130 declarations resolve, 42 lanes did not"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check and the perf_matrix selftest are run beside the landing"
+      ]
+    },
+    "Round 5758": {
+      "decision_summary": "Forget what a key was called by once a second link has come and gone.",
+      "changes_bullets": [
+        "fix(capi-coop): Forget a peer's kept naming once a link joined its face.",
+        "test(capi-coop): Compile a test's hold of a place where its test is."
+      ],
+      "verification_bullets": [
+        "the new test was red before; multilink tests 16; clippy in three forms; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size not read: the code is built only with read-team, which no judged image has"
+      ]
+    },
+    "Round 5759": {
+      "decision_summary": "Send a get that has room in its one pass.",
+      "changes_bullets": [
+        "refactor(capi-coop): Send a get with room in its one pass.",
+        "fix(capi-coop): Build a threaded session that makes no put.",
+        "test(capi-coop): Hold a get with room to its one pass."
+      ],
+      "verification_bullets": [
+        "coop 131, 103, 51; session-core 45; clippy in four forms; 14 static gates; size 0, -1184, -1056, ship -1296"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "put and get instruction counts are read beside the landing"
+      ]
+    },
+    "Round 5760": {
+      "decision_summary": "Read an array filled after its empty declaration, and resolve each leg's arguments beside it.",
+      "changes_bullets": [
+        "fix(run-ci): Resolve each leg's test arguments beside it.",
+        "fix(lane-digest): Read an array filled after its empty declaration."
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 507; two repository judgements; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the form coverage gate and the lane C0s were not run"
+      ]
+    },
+    "Round 5761": {
+      "decision_summary": "Fail an undeclared lane input whatever tier its lane is of.",
+      "changes_bullets": [
+        "fix(lanes): Refuse a declaration the tree does not hold in any tier."
+      ],
+      "verification_bullets": [
+        "lane_digest 505, lane_decl 79, lanes_gate 55; lanes_gate --check over 212 lanes; wz-plan 9; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5762": {
+      "decision_summary": "Hold each group member's rejoin buffers in its table row.",
+      "changes_bullets": [
+        "refactor(group): Hold each member's rejoin buffers in its table row."
+      ],
+      "verification_bullets": [
+        "session-core group 148, coop group 166 in two forms; clippy in eight forms; size 0, -296, -208 and no RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the watcher-row fix it stood on is on main from another item; no mutation run; no thumbv7em reading"
+      ]
+    },
+    "Round 5763": {
+      "decision_summary": "Judge a control message's extensions in a build without the handshake codecs.",
+      "changes_bullets": [
+        "fix(session-core): Judge a JOIN's and an OAM's chain in every build."
+      ],
+      "verification_bullets": [
+        "two tests red before in that form; 66, 80, 10 after; clippy in five forms; 18 static gates; size 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5764": {
+      "decision_summary": "Reach a test's binary through a constant that holds it.",
+      "changes_bullets": [
+        "fix(gates): Reach a binary through a constant that holds it."
+      ],
+      "verification_bullets": [
+        "crossimpl_corpus selftest and 7 tests; repository judgements; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane A4 is run on main after the landing"
+      ]
     }
   },
   "inventory_entries": {

@@ -2579,7 +2579,7 @@ impl Digester {
             }
         }
         let found = if shaped && !krate.is_empty() {
-            lane_graph::resolve(&b.spaces, &format!("crates:{krate}"))
+            lane_graph::product_package(&b.spaces, krate)
         } else {
             Vec::new()
         };
@@ -2936,7 +2936,7 @@ impl Digester {
                 short(commit_of(tree))
             )));
         };
-        let found = lane_graph::resolve(&ctx.base.spaces, &format!("crates:{}", leg.package));
+        let found = lane_graph::product_package(&ctx.base.spaces, &leg.package);
         let [(root, key)] = found.as_slice() else {
             return Err(digest_error(format!(
                 "lane {lane} at {}: part {part} is a leg of {}, which is no one member of crates/",
@@ -5012,12 +5012,6 @@ impl Digester {
             "{lane_id}: selected -- D moves from {d_before} at {base} to {d_after} at {head}"
         )];
         lines.extend(note);
-        let strings = |v: Option<&J>| -> Vec<String> {
-            match v {
-                Some(J::List(items)) => items.iter().map(|i| py::py_str(Some(i))).collect(),
-                _ => vec![],
-            }
-        };
         // An opaque side's inputs are the whole tree: each side says so, or a lane that stopped
         // being opaque reads as one that lost most of the tree.
         let opaque_before = strings(before.get("opaque"));
@@ -5584,23 +5578,57 @@ fn runci_lines(before: &J, after: &J) -> Vec<String> {
 #[cfg(test)]
 mod tests;
 
+/// The strings of a list a record holds; none for a key it does not hold.
+fn strings(v: Option<&J>) -> Vec<String> {
+    match v {
+        Some(J::List(items)) => items.iter().map(|i| py::py_str(Some(i))).collect(),
+        _ => vec![],
+    }
+}
+
 /// `tier_findings`: an opaque lane is never presubmit, since every change would select it.
-pub fn tier_findings(decls: &IndexMap<String, LaneDecl>, opaque: &[String]) -> Vec<String> {
+/// `opaque` is {lane: why its inputs are the whole tree}.
+pub fn tier_findings(
+    decls: &IndexMap<String, LaneDecl>,
+    opaque: &IndexMap<String, Vec<String>>,
+) -> Vec<String> {
     opaque
         .iter()
-        .filter(|lane| decls.get(*lane).is_some_and(|e| e.tier == "presubmit"))
-        .map(|lane| {
+        .filter(|(lane, _)| decls.get(*lane).is_some_and(|e| e.tier == "presubmit"))
+        .map(|(lane, why)| {
             format!(
                 "lane {lane} is presubmit and opaque (its inputs are the whole tree): declare \
-                 what it reads in {} or make it postsubmit",
-                lane_decl::DECL_PATH
+                 what it reads in {} or make it postsubmit; {}",
+                lane_decl::DECL_PATH,
+                why.join("; ")
             )
         })
         .collect()
 }
 
-/// `check`: every declared lane of HEAD has a digest, read with a fixed machine, and no
-/// presubmit lane is opaque.
+/// `declaration_findings`: what an entry of any tier names that the tree does not hold. A package no
+/// workspace has makes its lane opaque, which a postsubmit lane may be for a command this reader
+/// cannot read; a name that went stale is no such debt.
+pub fn declaration_findings(
+    decls: &IndexMap<String, LaneDecl>,
+    tree: &Corpus,
+    spaces: &IndexMap<String, Workspace>,
+) -> Result<Vec<String>, Error> {
+    let mut out = vec![];
+    for (lane, entry) in decls {
+        let is_package = |spec: &str| !lane_graph::resolve(spaces, spec).is_empty();
+        for why in lane_decl::unresolved(entry, tree, &is_package)? {
+            out.push(format!(
+                "lane {lane}: {why}; its key does not hold what that stood for: correct it in {}",
+                lane_decl::DECL_PATH
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// `check`: every declared lane of HEAD has a digest, read with a fixed machine, every entry names
+/// what HEAD holds, and no presubmit lane is opaque.
 pub fn check(root: &Path) -> Result<i32, Error> {
     let fixed = |_: Option<&str>| -> Machine {
         ["rustc", "cargo", "cc", "python", "machine"]
@@ -5618,12 +5646,13 @@ pub fn check(root: &Path) -> Result<i32, Error> {
         Err(err) => return Err(err),
     };
     let mut failed = 0;
-    let mut opaque: Vec<String> = Vec::new();
+    let mut opaque: IndexMap<String, Vec<String>> = IndexMap::new();
     for lane in ctx.base.dispatch.keys() {
         match d.record("HEAD", lane, Some(&fixed), None) {
             Ok(rec) => {
-                if matches!(rec.get("opaque"), Some(J::List(items)) if !items.is_empty()) {
-                    opaque.push(lane.clone());
+                let why = strings(rec.get("opaque"));
+                if !why.is_empty() {
+                    opaque.insert(lane.clone(), why);
                 }
             }
             Err(Error::Digest(err)) | Err(Error::Graph(err)) => {
@@ -5640,7 +5669,9 @@ pub fn check(root: &Path) -> Result<i32, Error> {
             Err(err) => return Err(err),
         }
     }
-    for finding in tier_findings(&ctx.decls, &opaque) {
+    let mut findings = declaration_findings(&ctx.decls, &ctx.base.tree, &ctx.base.spaces)?;
+    findings.extend(tier_findings(&ctx.decls, &opaque));
+    for finding in findings {
         eprintln!("lane_digest: FAIL -- {finding}");
         failed += 1;
     }
@@ -5659,7 +5690,8 @@ pub fn check(root: &Path) -> Result<i32, Error> {
     let shown = if opaque.is_empty() {
         "none".to_string()
     } else {
-        opaque.join(" ")
+        let lanes: Vec<&str> = opaque.keys().map(String::as_str).collect();
+        lanes.join(" ")
     };
     println!(
         "lane_digest: OK -- {} lane(s) digested at HEAD; {} opaque (always selected): {shown}",
