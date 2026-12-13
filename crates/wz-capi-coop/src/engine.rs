@@ -17576,6 +17576,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (GetsEnder::Close, _) => wz_capi_port::GetOutcome::Closed,
                 (GetsEnder::Owner(_) | GetsEnder::One(_), _) => wz_capi_port::GetOutcome::Cancelled,
             };
+            // A snapshot the session's wait for a current interest ended tells its caller nothing
+            // of it, so the log does, where upstream's runtime warns
+            // (`zenoh/src/net/routing/dispatcher/interests.rs` @
+            // `"{}:{} Didn't receive DeclareFinal for interest {:?}:{}: Timeout({:#?})!",`). In a
+            // session whose interests are bound no other get is told silently of its deadline.
+            #[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
+            if let (true, GetEnd::TimedOut, Some(bound)) =
+                (ended_walk, end, core.0.engine.config.interest_timeout)
+            {
+                let silent = tables(&core.0.app)
+                    .kept_pending_get(handle)
+                    .is_some_and(|row| row.deadline_told() == DeadlineTold::Silent);
+                if silent {
+                    wz_session_core::diag_warn!(
+                        "a peer sent no DeclareFinal for the liveliness get {} within {} ms",
+                        wz_session_core::session_tables::request_of(handle),
+                        bound.ms
+                    );
+                }
+            }
             let tables = tables_mut(&mut core.0.app);
             // How the get's caller is told of its deadline is the get's own, kept in its row: a get
             // told silently ends with the drop of its callback alone. A call is begun only for a

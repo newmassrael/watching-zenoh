@@ -1590,7 +1590,8 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # engine refuses or honours (`publish-statements`, `tests::link_sets`), which a library without
 # them never sees. They read the paths a link's units were read by (`rx-path-counts`), which no
 # library counts. They set the count of moves the delivery plans are read under (`test-doors`), to
-# reach its turn without that many moves.
+# reach its turn without that many moves. They read the warnings the engine writes (`log`) through
+# the one sink the test binary installs.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
     "test-doors",
@@ -1603,6 +1604,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "query-queryable",
     "request-put-del",
     "declare-queryable",
+    "log",
 ] }
 # The tests hand the engine their own closures as callbacks (`shared-sinks`), which the C library
 # over this engine never does, keys that keep an object of their own (`key-anchors`), as the
