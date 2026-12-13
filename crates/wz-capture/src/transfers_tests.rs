@@ -419,6 +419,32 @@ fn a_refusal_is_the_one_end_of_its_receiver() {
     assert_eq!(at(&rows[1], "receivers/0/ended_as"), "open");
 }
 
+/// An offer its sender repeated before it can have heard the refusal is the one
+/// refused again, whatever the receiver says to it; one that follows by the
+/// round trip of the link is of another transfer.
+#[test]
+fn an_offer_that_crossed_its_refusal_is_the_one_refused() {
+    let mut play = Play {
+        wire: Wire::opened_by_high(5_000_000),
+        ms: 10,
+    };
+    play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, NO_ROOM);
+    let refused = play.ms;
+    play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, ACCEPTED);
+    assert_eq!(receivers(&mut play, "ended_as"), ["refused"]);
+    assert_eq!(receivers(&mut play, "reopened"), ["0"]);
+    assert_eq!(at(&play.rows()[0], "offer/times"), "2");
+
+    // Counted from the first refusal, which the sender has heard by now.
+    play.ms = refused + 4;
+    play.say(OFFER, 1, 1, 4);
+    let rows = play.rows();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(at(&rows[0], "offer/times"), "2");
+    assert_eq!(at(&rows[1], "offer/times"), "1");
+    assert_eq!(at(&rows[1], "receivers/0/ended_as"), "open");
+}
+
 /// What this capture did not see is said to be unseen, and what a later
 /// message says of the steps before it is read from that message.
 #[test]

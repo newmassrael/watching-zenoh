@@ -172,6 +172,7 @@ impl Loopback {
             from_low: at == 0,
             keyexpr,
             payload: &bytes,
+            round_trip_ns: None,
             at: At {
                 produced: self.seen,
                 record: 0,

@@ -4288,9 +4288,12 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * often it was offered the transfer again after it was busy, 0 where never; an
  * answer that says another such offer was not seen counts it. Every other end
  * is the one end of that receiver in that row: an offer, under the same id, of
- * a transfer every receiver refused, to one of them, is another row. A time
- * that ran out and a link that went are the sender's own to know, so a receiver
- * lost that way stays `open`.
+ * a transfer every receiver refused, to one of them, is another row, unless the
+ * sender repeated it before it can have heard the refusal. That is told by the
+ * round trip the flow's TCP opening took; on a flow whose opening this capture
+ * did not see, over UDP and without packet times the two are not told apart, and
+ * the offer begins another row. A time that ran out and a link that went are the
+ * sender's own to know, so a receiver lost that way stays `open`.
  *
  * `offer_seen` is whether this capture saw an offer, of the transfer on the row
  * and to that receiver (by its number, or naming none) on each receiver:
