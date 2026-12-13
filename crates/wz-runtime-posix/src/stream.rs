@@ -1338,7 +1338,7 @@ mod tests {
                     }
                 }
             });
-            link.close_blocking();
+            link.close_lingering();
             let took = started.elapsed();
             assert_eq!(link.lost(), Some(LostCause::PeerClosed), "the peer ended");
             drop(link);

@@ -420,6 +420,9 @@ struct NetState {
     cuts: BTreeMap<SocketAddr, usize>,
     /// Each write a cut ended, in order: the bytes it was offered and the bytes it took.
     cut_writes: Vec<(usize, usize)>,
+    /// How often a link waited on its own stream for its peer's input, which an engine's waits,
+    /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
+    stream_waits: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
     /// though its writer is told of the whole, by the address each is bound at
     /// (`Sim::tear_the_next_write_of`).
@@ -2182,8 +2185,11 @@ impl StreamSocket for SimStream {
         Ok(taken)
     }
 
-    // A wait of the world is its owner's, which turns the world; the stream's own takes no time.
-    fn wait_readable(&self, _timeout_ms: c_int) {}
+    // A wait of the world is its owner's, which turns the world; the stream's own takes no time,
+    // and is counted.
+    fn wait_readable(&self, _timeout_ms: c_int) {
+        self.net.state().stream_waits += 1;
+    }
 
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         if self.net.state().has_room(WaitOn::Socket(self.id)) {
@@ -3729,6 +3735,33 @@ impl Sim {
     /// first datagram to the address it dials.
     pub(super) fn addressed_to(&self, at: SocketAddr) -> usize {
         self.net.addressed_to(at)
+    }
+
+    /// From now on hold in flight what each end of every stream made so far is sent: neither end
+    /// reads its peer again, nor its peer's end of the stream, as two hosts whose path broke. The
+    /// streams made after carry both ways.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn break_every_stream(&self) {
+        let mut net = self.net.state();
+        let made: Vec<usize> = net.streams.keys().copied().collect();
+        net.in_flight.extend(made);
+    }
+
+    /// How often a link of the world waited for its own peer's input: each such wait leaves every
+    /// other link its thread reads unread.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn waits_on_one_stream(&self) -> usize {
+        self.net.state().stream_waits
     }
 
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
