@@ -395,9 +395,9 @@ x86_64 Linux at d74c07ffb8, the default build against the same build with `link-
 | library, all sections (`size -A` total) | 990,117 | 994,207 | 4,090 |
 | library file | 1,517,008 | 1,526,752 | 9,744 |
 
-The objects were read off the pool plan's measurement
-(`cargo test -p wz-capi-pico --lib the_slot_bytes_each_kind_leaves -- --ignored --nocapture`,
-with and without `--features link-peer`); the library is `wz-capi-pico-lib` built with
+The objects were read as each one's `size_of` in the build, with and without
+`--features link-peer` (the pool plan's printed measurement that gave them is gone: each slot
+is now its object's own size); the library is `wz-capi-pico-lib` built with
 `--profile capi-nostd --config crates/.cargo/capi-nostd.toml --target x86_64-unknown-linux-gnu`,
 with and without `--features abi/link-peer`.
 

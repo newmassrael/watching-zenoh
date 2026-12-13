@@ -35,6 +35,10 @@
 #                                             0 when every leg of both arms was measured, 2 when one was not. The wz
 #                                             arm is the library a release ships (see THE WZ ARM OF THE INSTRUCTION
 #                                             COUNTS below), PICO_CMP_STDLIB=std naming the other form
+#   scripts/pico-compare.sh subprofile-calls <run> [top]
+#                                             the calls a received message and a read of the link cost, by function,
+#                                             read off the callgrind files an earlier subprofile run left in <run>;
+#                                             runs nothing (subprofile_calls below)
 #   scripts/pico-compare.sh subprofile-c [size] [count] [rate]
 #                                             subprofile's legs for the zenoh-c family: count_sub and paced_pub built
 #                                             against zenoh-c's default build and against wz-capi-c for its preset,
@@ -214,7 +218,10 @@
 # PICO_CMP_WINDOW_S (10) set the round trips and the window of the free-running throughput pair (a diagnostic of
 # `parity`, not a cell), and PICO_CMP_NODROP_TRIAL_S (3) the seconds of a trial of parity's no-drop search.
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`): tcp, the default, or multicast, the transport the pair
-# measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
+# measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_WZ_TURN_ON (`subprofile`,
+# `opprofile`): capabilities, comma-separated, the shipped wz arm is built with turned on over its preset
+# (perf_matrix.py preset-arm --turn-on), to read what a build-chosen capability saves; refused beside the package
+# arm, whose profile states its own. PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
 # the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
 # PICO_CMP_KEYS=N (`subprofile`): the publisher puts on N keys in turn (paced_pub -K: thr/0 to thr/N-1, each its
 # own publisher and so its own declared id) and the subscriber takes thr/*, so every message names another key than
@@ -341,6 +348,7 @@ bench_tree_stamp() {
     {
         bench_tree_digest
         echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
+        echo "level=${PICO_CMP_LEVEL:-} turned_on=${PICO_CMP_WZ_TURN_ON:-} first_link=${PICO_CMP_FIRST_LINK:-0}"
         echo "package=${PICO_CMP_PACKAGE_PROFILE:-} platform=${PICO_CMP_PACKAGE_PLATFORM:-}"
     } | sha256sum | cut -d' ' -f1
 }
@@ -505,13 +513,24 @@ esac
 # the open) unless PICO_CMP_STDLIB names the other, built as the size gate builds that case: the same build as arm
 # W of `parity pico` (perf_matrix.py preset-arm). A count read off another form says nothing of what ships.
 # PICO_CMP_ENGINE does not apply: the defconfig states the engine. With PICO_CMP_NO_BUILD=1 the library of an
-# earlier build is read, and its record names its form.
-shipped_dir="$out/shipped"
+# earlier build is read, and its record names its form. With PICO_CMP_FIRST_LINK=1 it is that library's first link
+# (perf_matrix.py preset-arm --first-link): the same code, with no run-text list laying it out in `.text.run`, where
+# valgrind reads no line of it; its profile reads every function by its lines and counts the same instructions. It
+# is built in a directory of its own, so a run without the variable never reads it; refused beside THE PACKAGE ARM.
+# PICO_CMP_WZ_TURN_ON goes with it: the capabilities chosen are compiled in, the link's layout is left to the linker,
+# and the record names both.
+shipped_first="${PICO_CMP_FIRST_LINK:-0}"
+case "$shipped_first" in
+    0) shipped_dir="$out/shipped" ;;
+    1) shipped_dir="$out/shipped-first" ;;
+    *) echo "pico-compare: NOT-MEASURED, PICO_CMP_FIRST_LINK=$shipped_first is neither 0 nor 1"; exit 2 ;;
+esac
 # Empty but for those two modes: the others read the library pico_form names once the engine is resolved.
 wz_bench_lib=""
 # build_shipped: the pico library and the shipped wz arm.
 build_shipped() {
-    local shipped_stdlib
+    local shipped_stdlib first_link=()
+    [ "$shipped_first" = 0 ] || first_link=(--first-link)
     bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, kconfiglib did not install (see $out/build-kconfiglib.log)"; exit 2; }
     bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
@@ -521,10 +540,21 @@ build_shipped() {
     shipped_stdlib="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" bench-stdlib ${PICO_CMP_STDLIB:+"$PICO_CMP_STDLIB"})" \
         || { echo "pico-compare: NOT-MEASURED, the standard library of the wz arm did not resolve"; exit 2; }
     python3 -I "$root/scripts/host-bench/perf_matrix.py" preset-arm --out "$shipped_dir" --original zenoh-pico \
-        --stdlib "$shipped_stdlib" >"$shipped_dir/build.txt" \
+        --stdlib "$shipped_stdlib" ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} \
+        ${first_link[@]+"${first_link[@]}"} >"$shipped_dir/build.txt" \
         || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
              echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
+    printf '%s\n' "${PICO_CMP_WZ_TURN_ON:-}" >"$shipped_dir/turned-on"
     stamp_tree "$shipped_dir/tree-digest"
+}
+# shipped_turn_on_refusal <dir>: why the shipped arm under <dir>, which PICO_CMP_NO_BUILD=1 reads, is not the build
+# PICO_CMP_WZ_TURN_ON asks for, or nothing.
+shipped_turn_on_refusal() {
+    local built
+    built="$(cat "$1/turned-on" 2>/dev/null)" \
+        || { echo "the shipped wz arm under $1 records no capability it turned on"; return; }
+    [ "$built" = "${PICO_CMP_WZ_TURN_ON:-}" ] \
+        || echo "PICO_CMP_WZ_TURN_ON='${PICO_CMP_WZ_TURN_ON:-}', and the shipped wz arm under $1 was built with '$built' turned on"
 }
 
 # THE PACKAGE ARM. With PICO_CMP_PACKAGE_PROFILE, the wz arm of subprofile and opprofile is instead the pico library
@@ -532,21 +562,25 @@ build_shipped() {
 # (linux-x86_64-glibc when unset): the library `perf` measures as arm X, so a cost that arm's cells show is read
 # down to the functions it is spent in. Its programs are built over the config.h of that profile's build
 # (perf_matrix.py package-include), as arm X's probe is: they allocate the structs the package's library writes.
-# The package is laid out as its entry lays it out, with no trace of its own run: an instruction count does not read
-# the layout. PICO_CMP_STDLIB and PICO_CMP_LEVEL, which name a form of the shipped arm, are refused beside it; the
-# profile states its own. The shipped arm is read by a run without the variable.
+# The library measured is the package's first link (wz_package.py --first-link), the same compilation with the
+# symbols the shipped file has not, so its functions are read by name; it is not laid out by a list, and an
+# instruction count does not read the layout. PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON, which name a
+# form of the shipped arm, are refused beside it, and so is PICO_CMP_FIRST_LINK, whose link this arm always reads;
+# the profile states its own. The shipped arm is read by a run without the variable.
 package_profile="${PICO_CMP_PACKAGE_PROFILE:-}"
 package_dir=""
 # package_arm_refusal <profile>: why <profile> cannot name the package arm, or nothing.
 package_arm_refusal() {
     if ! [[ "$1" =~ ^[a-z0-9]+([-_][a-z0-9]+)*$ ]] || [ ! -f "$root/configs/profiles/$1.conf" ]; then
         echo "PICO_CMP_PACKAGE_PROFILE=$1 names no registered profile (configs/profiles/<id>.conf)"
-    elif [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ]; then
-        echo "PICO_CMP_STDLIB and PICO_CMP_LEVEL name a form of the shipped arm, and the profile $1 states its own"
+    elif [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ]; then
+        echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile $1 states its own"
+    elif [ "$shipped_first" = 1 ]; then
+        echo "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile $1's package"
     fi
 }
-# build_package_arm: the pico library and the package arm in $package_dir: the package in package/, the headers its
-# programs are built over in include-X, what it is in build.txt.
+# build_package_arm: the pico library and the package arm in $package_dir: the package in package/, its first link
+# in first/, the headers its programs are built over in include-X, what it is in build.txt.
 build_package_arm() {
     local platform="${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}"
     bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
@@ -565,9 +599,10 @@ build_package_arm() {
         || { cat "$package_dir/package-include.log"
              echo "pico-compare: NOT-MEASURED, the headers of the profile $package_profile were not had"; exit 2; }
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico --profile "$package_profile" \
-        --out "$package_dir/package" >"$package_dir/build-package.log" 2>&1 \
+        --first-link "$package_dir/first" --out "$package_dir/package" >"$package_dir/build-package.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the profile $package_profile's package did not build (see $package_dir/build-package.log)"; exit 2; }
-    echo "package of the profile $package_profile for $platform (scripts/lib/wz_package.py)" >"$package_dir/build.txt"
+    echo "first link of the package of the profile $package_profile for $platform (scripts/lib/wz_package.py)" \
+        >"$package_dir/build.txt"
     stamp_tree "$package_dir/tree-digest"
 }
 case "${1:-}" in
@@ -581,17 +616,19 @@ case "${1:-}" in
             else
                 bench_build "package-$package_profile" build_package_arm
             fi
-            [ -f "$package_dir/package/lib/libwz_capi_pico.so" ] && [ -f "$package_dir/build.txt" ] \
+            [ -f "$package_dir/first/libwz_capi_pico.so" ] && [ -f "$package_dir/build.txt" ] \
                 && [ -f "$package_dir/include-X/zenoh-pico/config.h" ] \
                 || { echo "pico-compare: NOT-MEASURED, no package arm under $package_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
-            wz_bench_lib="$package_dir/package/lib"
+            wz_bench_lib="$package_dir/first"
             wz_include=(-I"$package_dir/include-X")
             wz_engine="$(tr '\n' ' ' <"$package_dir/build.txt")"
         else
             if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
                 stamped_tree "$shipped_dir/tree-digest" "the shipped wz arm under $shipped_dir"
+                turn_on_why="$(shipped_turn_on_refusal "$shipped_dir")"
+                [ -z "$turn_on_why" ] || { echo "pico-compare: NOT-MEASURED, $turn_on_why"; exit 2; }
             else
-                bench_build shipped build_shipped
+                bench_build "${shipped_dir##*/}" build_shipped
             fi
             [ -f "$shipped_dir/lib-W/libwz_capi_pico.so" ] && [ -f "$shipped_dir/build.txt" ] \
                 || { echo "pico-compare: NOT-MEASURED, no shipped wz arm under $shipped_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
@@ -1444,6 +1481,47 @@ print(total)
 PY
 }
 
+# callgrind_call_table <idle file> <hi file> <messages> <reads> <top>: the functions called most often a received
+# message, each function's calls from every caller in the larger run's window past the idle run's, over the
+# <messages> the larger run received past it, and over the <reads> of its link it made past it (callgrind_entries
+# of SUBPROF_READS): how many turns, looks, locks and hands one message and one read cost. Calls are exact where a
+# function has a body of its own; one the compiler inlined has none and is not listed.
+callgrind_call_table() {
+    python3 -I - "$@" <<'PY'
+import re
+import sys
+
+line_of_fn = re.compile(r"^(c?fn)=(?:\((\d+)\)(?: (.*))?|(.*))$")
+
+
+def calls(path):
+    names, into, totals = {}, None, {}
+    with open(path, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            line = line.rstrip("\n")
+            found = line_of_fn.match(line)
+            if found:
+                kind, number, given, plain = found.groups()
+                if number is not None and given is not None:
+                    names[number] = given
+                name = names.get(number) if number is not None else plain
+                into = name if kind == "cfn" else None
+            elif into and line.startswith("calls="):
+                totals[into] = totals.get(into, 0) + int(line[len("calls="):].split()[0])
+    return totals
+
+
+idle, hi = calls(sys.argv[1]), calls(sys.argv[2])
+messages, reads, top = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+rows = [((hi.get(name, 0) - idle.get(name, 0)), name) for name in set(hi) | set(idle)]
+rows = sorted((row for row in rows if row[0] > 0), key=lambda row: (-row[0], row[1]))
+print(f"    {'a message':>12} {'a read':>12}  function")
+for made, name in rows[:top]:
+    a_read = f"{made / reads:>12.2f}" if reads > 0 else f"{'-':>12}"
+    print(f"    {made / messages:>12.3f} {a_read}  {name}")
+PY
+}
+
 # What a turn of a receive loop is made of, the same on both arms: the reads it makes of its link and the waits it
 # makes for one. Ir per received message is a figure of the code only while these per message agree between the
 # two runs read against each other: a run whose messages arrived more of them a read spends fewer turns a message,
@@ -1859,6 +1937,8 @@ subprofile_arm() {
     waits="$(awk -v a="$waits_0" -v b="$waits_hi" -v m="$((recv_hi - recv_0))" 'BEGIN { printf "%.3f", (b - a) / m }')"
     echo "  callgrind sub=$variant: reads $reads and waits $waits a received message (n=$count past the idle run)"
     printf '%s\t%s\t%s\n' "$variant" "$reads" "$waits" >>"$run/per-message-io.tsv"
+    echo "  callgrind sub=$variant: top ${PICO_CMP_SUBPROF_CALLS:-40} functions by calls a received message and a read (n=$count past the idle run):"
+    callgrind_call_table "$cg_0" "$cg_hi" $((recv_hi - recv_0)) $((reads_hi - reads_0)) "${PICO_CMP_SUBPROF_CALLS:-40}"
     for listing in no yes; do
         callgrind_annotate --threshold=100 --inclusive="$listing" "$cg_0" >"$idle.inclusive-$listing.txt" 2>&1
         callgrind_annotate --threshold=100 --inclusive="$listing" "$cg_lo" >"$lo.inclusive-$listing.txt" 2>&1
@@ -1927,7 +2007,7 @@ subprofile() {
     local slack="${PICO_CMP_SUBPROF_SLACK_S:-10}" guard="${PICO_CMP_SUBPROF_GUARD_MS:-1000}"
     local run tool variant n trial_rate seconds why status=0 counts=()
     for n in "$size" "$count" "$rate" "$base" "$cg_rate" "$slack" "$guard" "${PICO_CMP_SUBPROF_READY_S:-60}" \
-        "${PICO_CMP_SUBPROF_START_MS:-2000}" "${PICO_CMP_SUBPROF_TRIES:-3}"; do
+        "${PICO_CMP_SUBPROF_START_MS:-2000}" "${PICO_CMP_SUBPROF_TRIES:-3}" "${PICO_CMP_SUBPROF_CALLS:-40}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
     done
     [ "$rate" -gt 0 ] && [ "$cg_rate" -gt 0 ] && [ "$count" -gt "$base" ] \
@@ -2002,6 +2082,50 @@ subprofile() {
         fi
     fi
     echo "pico-compare: subprofile run $run (report.txt, record.txt, per-message.tsv, the tables and tool files of each run)"
+    return "$status"
+}
+
+# ── subprofile-calls: the calls a received message costs, read off an earlier subprofile run ─────────────────
+#
+# subprofile-calls <run> [top]: callgrind_call_table of each arm of an earlier run of subprofile, <run> its directory
+# (the one subprofile printed, or target/pico-compare/last/subprofile/<host>), [top] the functions listed (40): from
+# the window dumps its callgrind leg left of its larger count and of its idle run, the messages its subscriber
+# received in each window and the reads it made. So a run already made is read by call counts without running
+# callgrind again. A run whose callgrind leg kept the threads apart (record.txt separate_threads=1) is refused.
+subprofile_calls() {
+    local run="${1:-}" top="${2:-40}" count variant idle hi cg_0 cg_hi recv_0 recv_hi reads_0 reads_hi status=0
+    if [ -z "$run" ] || [ ! -f "$run/record.txt" ]; then
+        echo "pico-compare: NOT-MEASURED, '$run' holds no subprofile run (no record.txt)"
+        exit 2
+    fi
+    [[ "$top" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $top is not a whole number"; exit 2; }
+    count="$(sed -n 's/^size=.* count=\([0-9][0-9]*\) .*/\1/p' "$run/record.txt" | head -n 1)"
+    [ -n "$count" ] || { echo "pico-compare: NOT-MEASURED, $run/record.txt names no count"; exit 2; }
+    if grep -q '^separate_threads=1' "$run/record.txt"; then
+        echo "pico-compare: NOT-MEASURED, $run kept the threads apart; its calls are read by thread (op_stages.py received)"
+        exit 2
+    fi
+    echo "calls a received message and a read of the link, of the run $run (n=$count past the idle run):"
+    for variant in P W; do
+        idle="$run/callgrind-$variant-0"
+        hi="$run/callgrind-$variant-$count"
+        if ! cg_0="$(callgrind_window "$idle")" || ! cg_hi="$(callgrind_window "$hi")"; then
+            echo "  callgrind sub=$variant: NOT-MEASURED, no window dump of n=0 and n=$count (see $idle.sub and $hi.sub)"
+            status=2
+            continue
+        fi
+        recv_0="$(subprofile_number "$idle.sub" in_window)"
+        recv_hi="$(subprofile_number "$hi.sub" in_window)"
+        if [ -z "$recv_0" ] || [ -z "$recv_hi" ] || [ "$recv_hi" -le "$recv_0" ]; then
+            echo "  callgrind sub=$variant: NOT-MEASURED, the larger run received no more in its window than the idle run"
+            status=2
+            continue
+        fi
+        reads_0="$(callgrind_entries "$cg_0" "$SUBPROF_READS")"
+        reads_hi="$(callgrind_entries "$cg_hi" "$SUBPROF_READS")"
+        echo "  callgrind sub=$variant: received $((recv_hi - recv_0)) and read $((reads_hi - reads_0)) times past the idle run"
+        callgrind_call_table "$cg_0" "$cg_hi" $((recv_hi - recv_0)) $((reads_hi - reads_0)) "$top"
+    done
     return "$status"
 }
 
@@ -4208,6 +4332,12 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     bench_transport="$q"
     selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
         "$(bench_tree_digest)"
+    held=""
+    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_FIRST_LINK \
+        PICO_CMP_PACKAGE_PROFILE PICO_CMP_PACKAGE_PLATFORM WZ_PERF_EXTERNAL_LIB; do
+        [ "$(unset "$p"; bench_tree_stamp)" != "$(export "$p=other"; bench_tree_stamp)" ] || held="$held $p"
+    done
+    selftest_check "bench_tree_stamp: each setting that chooses a build names another build of one tree" "$held" ""
     bench_tree_digest >"$dir/tree-digest"
     (stamped_tree "$dir/tree-digest" "a build of this tree" >/dev/null)
     selftest_check "stamped_tree: a build made from this tree is read" "$?" 0
@@ -4391,8 +4521,18 @@ time.sleep(30)' "$port" &
     selftest_check "opprofile_cpuid: sse4.2 with cx16 and no avx" "$(opprofile_cpuid "$dir/cpuinfo")" sse42
     printf 'flags\t\t: fpu sse2 pni\n' >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: sse3 without cx16 is the baseline" "$(opprofile_cpuid "$dir/cpuinfo")" baseline
+    printf '%s\n' 'fn=(1) loop' 'cfn=(2) turn' 'calls=2 0' '0 5' 'cfn=(4) gone' 'calls=3 0' '0 3' >"$dir/idle.callgrind"
+    printf '%s\n' 'fn=(1) loop' 'cfn=(2) turn' 'calls=12 0' '0 50' 'cfn=(3) look' 'calls=20 0' '0 9' 'fn=(2)' \
+        'cfn=(3)' 'calls=10 0' '0 1' >"$dir/hi.callgrind"
+    selftest_check "callgrind_call_table: each function's calls past the idle run, a message and a read, the most first" \
+        "$(callgrind_call_table "$dir/idle.callgrind" "$dir/hi.callgrind" 10 5 5 \
+            | awk 'NR > 1 { printf "%s%s %s %s", (NR > 2 ? "/" : ""), $3, $1, $2 }')" \
+        "look 3.000 6.00/turn 1.000 2.00"
+    selftest_check "callgrind_call_table: a run that made no read of its link has no figure a read" \
+        "$(callgrind_call_table "$dir/idle.callgrind" "$dir/hi.callgrind" 10 0 1 | awk 'NR == 2 { print $1, $2, $3 }')" \
+        "3.000 - look"
     selftest_check "package_arm_refusal: a registered profile names the package arm" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL; package_arm_refusal host-peer-ext-admin)" ""
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=0; package_arm_refusal host-peer-ext-admin)" ""
     selftest_check "package_arm_refusal: a profile with no file is refused" \
         "$(package_arm_refusal no-such-profile)" \
         "PICO_CMP_PACKAGE_PROFILE=no-such-profile names no registered profile (configs/profiles/<id>.conf)"
@@ -4400,8 +4540,18 @@ time.sleep(30)' "$port" &
         "$(package_arm_refusal ../host-peer-ext-admin)" \
         "PICO_CMP_PACKAGE_PROFILE=../host-peer-ext-admin names no registered profile (configs/profiles/<id>.conf)"
     selftest_check "package_arm_refusal: a level of the shipped arm beside it is refused" \
-        "$(unset PICO_CMP_STDLIB; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB and PICO_CMP_LEVEL name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+        "$(unset PICO_CMP_STDLIB PICO_CMP_WZ_TURN_ON; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+    selftest_check "package_arm_refusal: a capability turned on in the shipped arm beside it is refused" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL; PICO_CMP_WZ_TURN_ON=prepared-group-puts package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+    printf 'prepared-group-puts\n' >"$dir/turned-on"
+    selftest_check "shipped_turn_on_refusal: an arm built with what is asked stands; another, or none recorded, is refused" \
+        "$(PICO_CMP_WZ_TURN_ON=prepared-group-puts shipped_turn_on_refusal "$dir")/$(unset PICO_CMP_WZ_TURN_ON; shipped_turn_on_refusal "$dir")/$(rm -f "$dir/turned-on"; shipped_turn_on_refusal "$dir")" \
+        "/PICO_CMP_WZ_TURN_ON='', and the shipped wz arm under $dir was built with 'prepared-group-puts' turned on/the shipped wz arm under $dir records no capability it turned on"
+    selftest_check "package_arm_refusal: the shipped arm's first link beside it is refused" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=1; package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile host-peer-ext-admin's package"
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"
@@ -4421,6 +4571,7 @@ case "$mode" in
     nodrop-c) nodrop_c "$@" ;;
     profile) profile "$@" ;;
     subprofile) subprofile "$@" ;;
+    subprofile-calls) subprofile_calls "$@" ;;
     subprofile-c) subprofile_c "$@" ;;
     opprofile) opprofile "$@" ;;
     parity) parity "$@" ;;
@@ -4435,7 +4586,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

@@ -26,6 +26,7 @@ import os
 import pathlib
 import sys
 import tempfile
+from collections.abc import Mapping
 
 #: The checkout this file belongs to.
 CHECKOUT = pathlib.Path(__file__).resolve().parents[2]
@@ -43,6 +44,13 @@ def artifact_root(env: dict[str, str] | None = None, checkout: pathlib.Path = CH
     if not root.is_absolute():
         raise ValueError(f"{ENV} must be an absolute path, got {value!r}")
     return pathlib.Path(os.path.normpath(root))
+
+
+def root_set(env: Mapping[str, str] | None = None) -> bool:
+    """Whether products go under a root (`ENV` set and not empty) and not into the checkout. A
+    caller that holds an environment of its own asks this, not the variable by an imported name,
+    so the one name of the variable is read here."""
+    return bool((os.environ if env is None else env).get(ENV, ""))
 
 
 def artifact(rel: str | os.PathLike[str], env: dict[str, str] | None = None,
@@ -85,6 +93,8 @@ def selftest() -> int:
         expect(artifact_root(unset, tree) == tree, "an unset root is not the checkout")
         expect(artifact_root(empty, tree) == tree, "an empty root is not the checkout")
         expect(artifact_root(on, tree) == root, "a set root is not used")
+        expect(not root_set(unset) and not root_set(empty) and root_set(on),
+               "root_set does not say whether a root is set and not empty")
         expect(artifact("target/zenohd", unset, tree) == tree / "target/zenohd",
                "an unset root moved a product")
         expect(artifact("target/zenohd", on, tree) == root / "target/zenohd",

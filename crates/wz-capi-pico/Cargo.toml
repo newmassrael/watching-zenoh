@@ -180,6 +180,9 @@ os-host = [
     "dep:wz-capi-coop",
     "dep:wz-cdylib-runtime",
     "dep:wz-host-sync",
+    # A thread the library starts on the host keeps its record in a block of the heap its last end
+    # gives back (`wz-host-sync`'s `spawn_fn`).
+    "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
     # zenoh-pico's put, delete and publisher write the Push.
     "wz-capi-coop/push",
@@ -798,8 +801,8 @@ entropy-source = ["unstable-api"]
 # surface makes no allocation for them either. The sessions they count are rows of its table of engines,
 # which the doors keep (`wz-capi-coop`'s `engine-rows`).
 object-pool = ["unstable-api", "wz-capi-coop?/engine-rows"]
-# `object-pool-region`: the same pools over memory the program hands over
-# (`zext_object_pool_place`), for a program that states where its memory lies.
+# `object-pool-region`: the library's context and the same pools after it, over memory the
+# program hands over (`zext_object_pool_place`), for a program that states where its memory lies.
 object-pool-region = ["object-pool"]
 # `memory-provider`: a program's own memory for an area of the library (`zext_memory_provide`):
 # the process pools', and the TLS library's arena's where the build has one. wz's own, off as the
@@ -1842,6 +1845,12 @@ required-features = [
 
 # The memory a program provides for an area of the library: a process of its own, as the areas are
 # the process's.
+# Listeners over the program's transport at the build's limits, opened at once: what their opens
+# reserve of the host, read from the process alone, so a binary of its own.
+[[test]]
+name = "app_transport_reserve"
+required-features = ["app-transport", "peer"]
+
 [[test]]
 name = "memory_provider_doors"
 required-features = ["memory-provider", "object-pool"]

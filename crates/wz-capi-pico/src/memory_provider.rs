@@ -257,6 +257,17 @@ impl ArenaMemory for Area {
         !self.is_provided() && self.own.reserves_zeroed()
     }
 
+    /// A program that provides the memory holds every byte of a session in it, so each link's
+    /// queues lie in the arena with the rows of its table; else they are the library's own
+    /// memory's to give.
+    #[cfg(feature = "app-transport")]
+    fn link_queues(&self) -> Option<&'static dyn wz_session_core::app_link_table::LinkQueueMemory> {
+        if self.is_provided() {
+            return None;
+        }
+        self.own.link_queues()
+    }
+
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
         // SAFETY: the caller's: this area gave the block, from what it still holds, which no
         // provide changes while the block is out.
