@@ -34,8 +34,10 @@ has named yet is not keyed.
 runs when a unit of it is not reused; a job another job needs, or one with a static matrix, then runs
 whole (its outputs and its instances are one); a job that runs makes every job it needs run; a job
 with no unit (bookkeeping) runs when it needs nothing or a job it needs runs. A dynamic matrix (one
-the plan writes, `matrices`) runs only its instances that are not reused. Outputs: `jobs`, `reuse`
-(the lane steps reused), `matrices`. Any failure of the plan's code is a plan that runs every job,
+the plan writes, `matrices`) runs only its instances that are not reused. A counted matrix (one a
+step of the plan job writes before the planner from the commit it judges, `check_counted`) runs
+whole as a static one, and its count of instances is in each instance's key. Outputs: `jobs`,
+`reuse` (the lane steps reused), `matrices`. Any failure of the plan's code is a plan that runs every job,
 and a red of the plan job: its last step (`--made`) fails when the plan it kept was not made, so a
 run that reused nothing for want of a plan says so, where a slower run alone would not. The planner
 reads the commit's workspaces with cargo, which loads a path dependency inside a submodule, so the
@@ -146,6 +148,12 @@ WORKFLOW_DIR = ".github/workflows"
 WORKFLOWS = ("ci.yml", "nightly.yml", "mutation.yml", "platform.yml")
 LANE = re.compile(r"^bash scripts/run-ci\.sh --layer ([A-Za-z0-9]+)\s*$", re.M)
 MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}")
+#: A matrix the plan job COUNTS from the commit it judges: one key whose value is the plan job's
+#: output of that name (`counted_outputs`). Unlike a dynamic matrix (`matrices`) it runs whole, as
+#: a static one does; its rows are read from the commit as the plan job's step reads them.
+COUNTED_MATRIX = re.compile(r"\$\{\{\s*fromJSON\(\s*needs\.plan\.outputs\.(\w+)\s*\)\s*\}\}")
+#: How many instances the job's matrix has, as GitHub puts it in (`strategy.job-total`).
+JOB_TOTAL = re.compile(r"\$\{\{\s*strategy\.job-total\s*\}\}")
 #: The job every other job of a planned workflow needs, and the name its outputs are read under.
 PLAN_JOB = "plan"
 #: A job's guard: it runs when the plan names it, and whenever the plan job did not pass. Its
@@ -237,23 +245,53 @@ def _canon(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
-def _sub(value: object, matrix: dict[str, str]) -> object:
-    """`value` with every `${{ matrix.<key> }}` of `matrix` put in, through lists and maps."""
+def _sub(value: object, matrix: dict[str, str], total: int | None = None) -> object:
+    """`value` with every `${{ matrix.<key> }}` of `matrix` put in, through lists and maps, and,
+    given `total`, every `${{ strategy.job-total }}` as that count of instances."""
     if isinstance(value, str):
-        return MATRIX_REF.sub(lambda m: matrix.get(m.group(1), m.group(0)), value)
+        value = MATRIX_REF.sub(lambda m: matrix.get(m.group(1), m.group(0)), value)
+        return JOB_TOTAL.sub(str(total), value) if total is not None else value
     if isinstance(value, list):
-        return [_sub(v, matrix) for v in value]
+        return [_sub(v, matrix, total) for v in value]
     if isinstance(value, dict):
-        return {k: _sub(v, matrix) for k, v in value.items()}
+        return {k: _sub(v, matrix, total) for k, v in value.items()}
     return value
+
+
+class Counted(NamedTuple):
+    """A matrix the plan job counts (`COUNTED_MATRIX`): the call of the plan job's step that writes
+    its output, the file of the commit that step reads, and its rows from that file's text (None
+    when the text is not in its form)."""
+    call: str
+    path: str
+    rows: Callable[[str], list[int] | None]
+
+
+def counted_outputs() -> dict[str, Counted]:
+    """The plan job's outputs a matrix may be counted by, each with how it is counted."""
+    import test_sets
+
+    return {test_sets.CENSUS_OUTPUT: Counted(test_sets.CENSUS_LIST_CALL, test_sets.SHARDS_FILE,
+                                             test_sets.census_rows)}
+
+
+def counted_output(job: dict) -> str | None:
+    """The plan job's output the job's matrix is counted by, or None."""
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(matrix, dict) or len(matrix) != 1:
+        return None
+    (_, value), = matrix.items()
+    m = COUNTED_MATRIX.fullmatch(str(value).strip()) if isinstance(value, str) else None
+    return m.group(1) if m else None
 
 
 def instances(job: dict, parts: Callable[[dict, str], list[str] | None] | None = None
               ) -> tuple[list[tuple[tuple[str, str], ...]], bool, str]:
     """The job's matrix instances, whether the plan writes the matrix, and why it cannot be read
     (or ""). A static matrix of lists is their product in its order; one of `include` alone is its
-    rows; one key whose value is an expression is the plan's, its values the parts `parts` gives
-    for (the job's lane, the key)."""
+    rows; one the plan job counts (`COUNTED_MATRIX`) is the rows `parts` reads of the commit, and
+    runs whole as a static one; one key whose value is any other expression is the plan's, its
+    values the parts `parts` gives for (the job's lane, the key)."""
     strategy = job.get("strategy") or {}
     if "matrix" not in strategy:
         return [()], False, ""
@@ -267,6 +305,11 @@ def instances(job: dict, parts: Callable[[dict, str], list[str] | None] | None =
         return [tuple((str(k), str(v)) for k, v in r.items()) for r in rows], False, ""
     if len(matrix) == 1:
         (key, values), = matrix.items()
+        if isinstance(values, str) and counted_output(job) is not None:
+            got = parts(job, str(key)) if parts else None
+            if got is None:
+                return [], False, "its job's matrix is a count the commit does not give"
+            return [((str(key), v),) for v in got], False, ""
         if isinstance(values, str):
             got = parts(job, str(key)) if parts else None
             if got is None:
@@ -309,14 +352,17 @@ def units(workflow: str, doc: dict, parts: Callable[[dict, str], list[str] | Non
         steps = job.get("steps") or []
         uses = tuple(sorted({str(s["uses"]) for s in steps if s.get("uses")}))
         lanes = [s for s in steps if lane_of(s.get("run"))]
+        # The count of instances is in each one's definition and env, so the unit of a shard of N
+        # is another than the same shard of N + 1, and a pass of the one is never the other's.
+        total = len(rows) if rows else None
         for row in rows or [()]:
             m = dict(row)
-            jd = _sub(job, m)
+            jd = _sub(job, m, total)
             runs_on = jd.get("runs-on")
             unkeyed = why or ("" if isinstance(runs_on, str) and "${{" not in runs_on
                               else f"its runner {runs_on!r} is no one label")
             job_def = _canon({"job": jd, **top}).decode()
-            name = job_name(job, job_id, row)
+            name = job_name(_sub(job, {}, total), job_id, row)
             env = {str(k): str(v) for k, v in {**top["env"], **(jd.get("env") or {})}.items()}
             if not lanes:
                 out.append(Unit(workflow, job_id, name, "", "", row, job_def, str(runs_on), uses, env, dynamic,
@@ -772,6 +818,8 @@ class Checkout(NamedTuple):
     cargo: Callable[..., subprocess.CompletedProcess]
     #: Seconds on a clock that only goes forward.
     clock: Callable[[], float]
+    #: The text of a file of the commit, None when it has none there.
+    show: Callable[[str], str | None]
 
 
 def checkout_at(root: Path, rev: str) -> Checkout:
@@ -793,7 +841,16 @@ def checkout_at(root: Path, rev: str) -> Checkout:
         digest=lambda unit_id: lane_digest.digest(root, rev, unit_id, env_reader=hosted_reader),
         reader=lane_digest._reader_version,
         cargo=subprocess.run,
-        clock=time.monotonic)
+        clock=time.monotonic,
+        show=lambda path: _shown(root, rev, path))
+
+
+def _shown(root: Path, rev: str, path: str) -> str | None:
+    """The text of `path` at `rev`, None when the commit has no such file."""
+    try:
+        return git(root, "show", f"{rev}:{path}")
+    except subprocess.CalledProcessError:
+        return None
 
 
 # -- the table of a commit's lanes (docs/design/hosted-verdict-flow.md, 2.8) ------------------------
@@ -946,6 +1003,12 @@ def parts_reader(co: Checkout, table: Table | None = None) -> Callable[[dict, st
     cache: dict[str, list[str]] = {}
 
     def parts(job: dict, key: str) -> list[str] | None:
+        counted = counted_output(job)
+        if counted is not None:
+            how = counted_outputs().get(counted)
+            text = co.show(how.path) if how is not None else None
+            rows = how.rows(text) if how is not None and text is not None else None
+            return None if rows is None else [str(r) for r in rows]
         env = job.get("env") or {}
         for lane, (part_key, _) in runci_plan.PARTED_LANES.items():
             m = MATRIX_REF.fullmatch(str(env.get(part_key, "")).strip())
@@ -1349,6 +1412,8 @@ SHELL_OPS = frozenset({"||", "&&", ";", "|", "&", ">", ">>", "<", "(", ")"})
 #: The plan job's outputs when its plan step wrote none: every job runs, no lane step is reused, and
 #: a dynamic matrix has every row the tree gives it (`parts_reader`), as a plan reusing nothing would.
 OUTPUT_DEFAULT = re.compile(r"^\$\{\{\s*steps\.plan\.outputs\.(\w+)\s*\|\|\s*'(.*)'\s*\}\}$", re.S)
+#: A plan job's output that is one step's output and no fallback.
+STEP_OUTPUT = re.compile(r"^\$\{\{\s*steps\.([\w-]+)\.outputs\.(\w+)\s*\}\}$")
 
 
 def call_argvs(run: str) -> list[list[str]]:
@@ -1418,6 +1483,48 @@ def check_calls(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | 
                 bad.append(f"{wf} [{PLAN_JOB}]: its output {name} is not ${{{{ steps.plan.outputs.{name} || "
                            f"'{json.dumps(want, separators=(',', ':'))}' }}}}")
         bad += check_plan_job(wf, plan)
+        bad += check_counted(wf, jobs)
+    return bad
+
+
+def check_counted(wf: str, jobs: dict[str, dict]) -> list[str]:
+    """Findings of a matrix the plan job counts (`COUNTED_MATRIX`): the output it reads is one of
+    `counted_outputs`, and the plan job writes it from a step of its own (`${{ steps.<id>.outputs.<key> }}`)
+    that runs the output's call on the commit the run judges (`--rev "$WZ_JUDGED_SHA"`), writes that
+    key, and comes before the plan step: a planner that did not plan then still leaves the rows, and
+    they are the rows of the commit the units are keyed at."""
+    bad: list[str] = []
+    plan = jobs.get(PLAN_JOB) or {}
+    outputs = plan.get("outputs") or {}
+    steps = [s for s in plan.get("steps") or [] if isinstance(s, dict)]
+    ids = [str(s.get("id") or "") for s in steps]
+    known = counted_outputs()
+    for job_id, job in sorted(jobs.items()):
+        name = counted_output(job or {})
+        if name is None or job_id == PLAN_JOB:
+            continue
+        how = known.get(name)
+        if how is None:
+            bad.append(f"{wf} [{job_id}]: its matrix reads the plan's output {name}, which no count of "
+                       f"this script's names ({', '.join(sorted(known))})")
+            continue
+        m = STEP_OUTPUT.fullmatch(str(outputs.get(name) or "").strip())
+        if m is None:
+            bad.append(f"{wf} [{PLAN_JOB}]: its output {name}, which {job_id}'s matrix reads, is not a "
+                       f"step's output (${{{{ steps.<id>.outputs.<key> }}}})")
+            continue
+        step_id, key = m.group(1), m.group(2)
+        if step_id not in ids or step_id == "plan":
+            bad.append(f"{wf} [{PLAN_JOB}]: its output {name} is of step {step_id!r}, which is not a step "
+                       "of its own but the planner's")
+            continue
+        run = str(steps[ids.index(step_id)].get("run") or "")
+        if how.call not in run or f'--rev "${JUDGED_ENV}"' not in run or f"echo \"{key}=" not in run:
+            bad.append(f"{wf} [{PLAN_JOB}]: its step {step_id!r} does not write {key} with "
+                       f'{how.call} --rev "${JUDGED_ENV}", the rows {job_id} runs')
+        if "plan" in ids and ids.index(step_id) > ids.index("plan"):
+            bad.append(f"{wf} [{PLAN_JOB}]: its step {step_id!r} comes after the plan step, so a planner "
+                       f"that did not plan leaves {job_id} no rows")
     return bad
 
 
@@ -1916,7 +2023,8 @@ def instance_names(doc: dict, job_id: str, parts: Callable[[dict, str], list[str
     """The names a run gives the job: as written (a job skipped whole), and each instance's."""
     job = (doc.get("jobs") or {}).get(job_id) or {}
     rows, _, _ = instances(job, parts)
-    return sorted({str(job.get("name") or job_id), *(job_name(job, job_id, r) for r in rows if r)})
+    total = len(rows) if rows else None
+    return sorted({str(job.get("name") or job_id), *(job_name(_sub(job, {}, total), job_id, r) for r in rows if r)})
 
 
 def check_runs(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | None] | None) -> list[str]:
@@ -2596,6 +2704,52 @@ def selftest() -> int:
     # Red if a matrix the plan cannot expand, or a runner that is no one label, gets a key.
     check("a matrix it cannot read and a runner that is no one label leave the unit with no key",
           [bool(u.unkeyed) for u in unread] == [True, True, True], [u.unkeyed for u in unread])
+    # A matrix the plan job counts. Red if its rows are read as a dynamic matrix (run in part, or
+    # written into `matrices`), if the count is not in each instance's definition and env (a pass of
+    # shard 0 of 3 would then be reused as shard 0 of 4), or if a count the commit does not give
+    # leaves the unit a key.
+    import test_sets
+
+    counted_job = {"runs-on": PLAN_RUNNER, "needs": "plan",
+                   "strategy": {"matrix": {"shard": test_sets.CENSUS_MATRIX}},
+                   "env": {"WZ_N_SHARDS": test_sets.CENSUS_COUNT, "WZ_N_SHARD": "${{ matrix.shard }}"},
+                   "steps": [{"name": "Layer N", "run": "bash scripts/run-ci.sh --layer N"}]}
+
+    def counted_rows(n: int) -> Callable[[dict, str], list[str] | None]:
+        return lambda job, key: [str(i) for i in range(n)]
+    three = units("x.yml", {"jobs": {"n": counted_job}}, counted_rows(3))
+    four = units("x.yml", {"jobs": {"n": counted_job}}, counted_rows(4))
+    check("a counted matrix runs whole, one keyed unit a row, its count in each row's env and definition",
+          [u.id for u in three] == ["n/N/0", "n/N/1", "n/N/2"] and not any(u.dynamic or u.unkeyed for u in three)
+          and three[0].env.get("WZ_N_SHARDS") == "3" and four[0].env.get("WZ_N_SHARDS") == "4"
+          and three[0].job_def != four[0].job_def, [(u.id, u.env, u.unkeyed) for u in three])
+    named = {**counted_job, "name": "N (shard ${{ matrix.shard }}/${{ strategy.job-total }})"}
+    # Red if a run's name of an instance keeps the count unread, which no run records.
+    check("a counted matrix's instance names carry its count, as a run names them",
+          "N (shard 2/3)" in instance_names({"jobs": {"n": named}}, "n", counted_rows(3)),
+          instance_names({"jobs": {"n": named}}, "n", counted_rows(3)))
+    check("a counted matrix whose count the commit does not give leaves its unit no key",
+          [bool(u.unkeyed) for u in units("x.yml", {"jobs": {"n": counted_job}}, lambda job, key: None)] == [True])
+    counter = ('shards="$(python3 -I ' + test_sets.CENSUS_LIST_CALL + ' --rev "$WZ_JUDGED_SHA")"\n'
+               'echo "shards=$shards" >> "$GITHUB_OUTPUT"\n')
+    planner = {"id": "plan", "run": "python3 scripts/lib/lane_verdicts.py --plan --workflow x.yml"}
+
+    def counted_plan(steps: list[dict], output: str = "${{ steps.census.outputs.shards }}") -> dict[str, dict]:
+        return {"plan": {"outputs": {test_sets.CENSUS_OUTPUT: output}, "steps": steps}, "n": counted_job}
+    good = check_counted("x.yml", counted_plan([{"id": "census", "run": counter}, planner]))
+    bad_counts = [check_counted("x.yml", jobs) for jobs in (
+        counted_plan([{"id": "census", "run": counter}, planner], "${{ steps.plan.outputs.census_shards }}"),
+        counted_plan([planner, {"id": "census", "run": counter}]),
+        counted_plan([{"id": "census", "run": counter.replace(' --rev "$WZ_JUDGED_SHA"', "")}, planner]),
+        {"plan": {"outputs": {}, "steps": [planner]},
+         "n": {**counted_job, "strategy": {"matrix": {"shard": "${{ fromJSON(needs.plan.outputs.other) }}"}}}})]
+    # Red if the planner's own output, a count read after the planner or of the checkout rather
+    # than the judged commit, or an output no counter names passes.
+    check("a counted matrix is read from a step of the plan job's own, before the planner, on the judged "
+          "commit, of an output a counter names",
+          good == [] and [len(b) for b in bad_counts] == [1, 1, 1, 1]
+          and "the planner's" in bad_counts[0][0] and "after the plan step" in bad_counts[1][0]
+          and "--rev" in bad_counts[2][0] and "no count" in bad_counts[3][0], (good, bad_counts))
     lanes_d: dict[str, dict] = {"X": {}, "Y": {}, "Y:p1": {}, "Z:a": {}, "Z:b": {}}
     parted = {"Y": ("WZ_Y_PART", []), "Z": ("WZ_Z_PART", [])}
     # Red if a step names a part it does not run, or a shard of a parted lane is keyed by less
@@ -3025,6 +3179,13 @@ def selftest() -> int:
     check("the parts of a lane parted by a product are not read from a checkout, which would make the product",
           reader({"env": {runci_plan.PARTED_LANES["FM"][0]: "${{ matrix.part }}"}}, "part") is None and product_asked == [],
           product_asked)
+    shards_text = test_sets.render_shards(2)
+    shown = parts_reader(checkout(show=lambda path: shards_text if path == test_sets.SHARDS_FILE else None))
+    absent_shards = parts_reader(checkout(show=lambda path: None))
+    # Red if the rows are not the commit's file's, or a commit with no file reads as some count.
+    check("a counted matrix's rows are read from the commit's file, and none when it has none",
+          shown(counted_job, "shard") == ["0", "1"] and absent_shards(counted_job, "shard") is None,
+          shown(counted_job, "shard"))
     rows = [{k: v for k, v in u.items() if k != "digest"} for u in table_doc["units"]]
     digests = {u["id"]: u["digest"] for u in table_doc["units"]}
     with __import__("tempfile").TemporaryDirectory() as tmp:

@@ -509,6 +509,72 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
     }
 }
 
+/// A peer that only dials the watcher, so that its one link is its first transport.
+#[cfg(feature = "declarations-synced-event")]
+unsafe fn open_dialling_peer(world: &World, streams: &Arc<Streams>) -> Node {
+    let mut cfg = config();
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_MODE_KEY,
+            c"peer".as_ptr()
+        ),
+        Z_OK
+    );
+    streams
+        .open_with(world, &mut cfg, &[(Z_CONFIG_CONNECT_KEY, Streams::LOCATOR)])
+        .expect("the dialling peer opens")
+}
+
+/// A peer that only dials, whose one link is its first transport, ends what it tells the watcher
+/// of its declarations with the end of its initial declarations where its build follows zenoh's
+/// rule (`initial-final-every-peer-link`), so the watch is told once that the peer has sent what it
+/// held; under zenoh-pico's rule it pushes nothing to its first transport and the watch is told
+/// no sync. The CONTROL is the peer's subscriber, declared once the sync was told where it is
+/// owed, told the watch after it. Turned red by the rule not following the build (`INITIAL_FINAL`
+/// in `src/session.rs`).
+#[cfg(feature = "declarations-synced-event")]
+#[test]
+fn a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says() {
+    let _program = crate::programs::admit();
+    let every = cfg!(feature = "initial-final-every-peer-link");
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: as the tests above.
+    unsafe {
+        let watcher = open_watcher(&world, &streams);
+        let log = Log::default();
+        let (mut handle, rc) = watch(&watcher, ZEXT_ENTITY_SUBSCRIBER, &log);
+        assert_eq!(rc, Z_OK);
+        let dialler = open_dialling_peer(&world, &streams);
+        world.until("the dialler's link is up", || world.faces_up(&dialler) == 1);
+        if every {
+            world.until(
+                "the watch is told the dialling peer's initial declarations are final",
+                || !log.of_kind(ZEXT_DECLARATION_SYNCED).is_empty(),
+            );
+        }
+        let mut declared = declare_all(&dialler);
+        world.until(
+            "CONTROL: the watch is told the dialler's subscriber",
+            || log.declared("demo/watch/sub").is_some(),
+        );
+        world.for_ms(300);
+        assert_eq!(
+            log.of_kind(ZEXT_DECLARATION_SYNCED).len(),
+            usize::from(every),
+            "a sync over the dialler's first transport only under zenoh's rule"
+        );
+
+        z_undeclare_subscriber(z_subscriber_move(&mut declared.subscriber));
+        z_undeclare_queryable(z_queryable_move(&mut declared.queryable));
+        z_liveliness_undeclare_token(z_liveliness_token_move(&mut declared.token));
+        drop_listener(&mut handle);
+        world.close(dialler);
+        world.close(watcher);
+    }
+}
+
 /// A watch of subscribers or queryables declared after the peer's declarations arrived is told
 /// them first, as declarations of the peer that holds them, each once, and then the peer's
 /// retraction of the same id: the order a watch declared before the link would have heard.

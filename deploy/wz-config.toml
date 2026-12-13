@@ -2448,7 +2448,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["object-pool"]
-help = "The object pools laid over memory the program hands over in place of one heap allocation (zext_object_pool_place, a wz-own door)."
+help = "The library's context and the object pools after it, laid over memory the program hands over in place of a block the library reserves (zext_object_pool_place, a wz-own door)."
 
 [[capability]]
 id = "memory-provider"
@@ -3384,6 +3384,41 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
+
+# A session's close that tells the peer of each of its links with a Close before it lets the link
+# go, as zenoh's close does (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+# `let msg: TransportMessage = Close {`). Off in a build that names nothing, as in the zenoh-pico
+# preset: zenoh-pico's close writes nothing on its transport
+# (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`),
+# and its peer reads the end of the link alone. A behaviour of the pico ABI's open, which builds
+# the session's queue to tell its end; the rest of the session's wire stays zenoh-pico's. Not a door.
+[[capability]]
+id = "close-tells-peers"
+kconfig = "WZ_CAP_CLOSE_TELLS_PEERS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset). Off, the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does."
+
+# Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
+# initial interest once the session's declarations were told it, as zenoh's peer tells every new
+# face (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`). Off in a build
+# that names nothing, as in the zenoh-pico preset: zenoh-pico pushes nothing to its first transport
+# and tells the Final to every other peer link (`vendor/zenoh-pico/src/session/interest.c` @
+# `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`). The engine's rule of the
+# zenoh-c ABI (`InitialFinal::EVERY_PEER_LINK`), which the pico ABI's open selects by value. Not a
+# door; a build without `peer` meets no peer and tells none.
+[[capability]]
+id = "initial-final-every-peer-link"
+kconfig = "WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "Every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it."
 
 [[capability]]
 id = "lease-expiry-close"
@@ -4661,38 +4696,6 @@ allocates each session it opens.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a process opens: zenoh-pico allocates each session on its heap (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`) and reaches it from a weak handle there. The count binds a build on the fixed storage policy, whose table lies in static memory, two words a row under one lock (4 KiB on a 64-bit host); a build on the heap policy takes a row of the heap for an open that finds none vacant and keeps it for the next open, so nothing bounds its sessions but the heap, as zenoh-pico's. Two hundred fifty-six rows hold the sessions a host program opens at once, and the parallel run of a test suite, whose tests open their sessions side by side in one process, stays under them."
-
-[[limit]]
-id = "HOST_THREADS"
-kconfig = "WZ_LIMIT_HOST_THREADS"
-kind = "bound"
-driven = "local"
-default = 64
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-crate = "wz-host-sync"
-help = '''
-The threads a host process runs at once through the library: the records of
-the one pool a host's threads are started from, which lie in static memory, a
-read task of each open session among them (two each for a library whose read
-task is a team). A thread past them is refused as a system that gives no
-thread refuses it, and the open that asked for it fails. A task a program
-starts through the zenoh-c ABI (z_task_init) is a thread of the same pool, so
-the z_task a program runs at once are bound by HOST_THREADS, and one past them
-is refused with Z_EINVAL. An MCU image sizes its own kernel's threads in its
-own Kconfig and holds no such pool.
-'''
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the threads a process runs: zenoh runs every session of a process on the worker threads of its one runtime, and zenoh-pico starts each session's tasks on the system's threads with no count of its own. A host build holds 64 records (one word of the pool's taken bits, 88 bytes a record on a 64-bit host, about 5.6 KiB), which a program of a few sessions never reaches."
-
-[limit.zenoh_preset]
-value = 1024
-reason = "A zenoh preset bounds no sessions of a process, so its threads must not bind before the engine table does: 1024 records start the two-thread read team of 512 sessions, twice the 256 rows of ENGINE_ROWS's fixed table, so the table binds first on the fixed policy and a heap-policy program opens five hundred sessions at once. It costs 1024 records of 88 bytes and sixteen 8-byte words of taken bits, about 88 KiB of zeroed static memory, resident only as records are taken. The tasks a program starts through the zenoh-c ABI (`z_task_init`) are threads of the same pool, so the z_task a program runs at once are bound by HOST_THREADS and one past them is refused with `Z_EINVAL`, where zenoh-c starts each on a thread of the system with no count of its own."
 
 [[limit]]
 id = "HELD_SAMPLES"

@@ -1759,7 +1759,10 @@ fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
 /// What every get of this subscriber asks: it reads each reply's timestamp (it is the
 /// runtime's own query, not an entity of the application), goes where the subscriber was told to,
 /// is bounded by the timeout so a get nobody answers ends, asks every queryable and not the best
-/// match, and takes every sample of a range and not the latest of each key.
+/// match, takes every sample of a range and not the latest of each key, and is asked at the
+/// request default QoS, as upstream's subscriber asks with the session's get
+/// (`zenoh-ext/src/advanced_subscriber.rs` @ `.get(Selector::from((query_expr, seq_num_range)))`),
+/// so a link with no room holds the get and the Final that ends it rather than dropping them.
 fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameters) -> QueryAsk<'a> {
     QueryAsk {
         expose_timestamp: ExposeTimestamp::Chosen(true),
@@ -1773,6 +1776,7 @@ fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameter
             timeout_ms: shared.timeout_ms,
             target: Some(QueryTarget::All),
             consolidation: Some(ConsolidationMode::None),
+            qos: QueryParts::PLAIN.dialect.request_qos(),
             ..QueryParts::PLAIN
         }
         .composed(),

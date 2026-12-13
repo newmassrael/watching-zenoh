@@ -468,6 +468,13 @@ query-replies-with-final = []
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
 # is named, so the feature only carries the capability's name.
 multicast-send-hold = []
+# A session's close that tells the peer of each link with a Close (`wz-capi-pico/close-tells-peers`)
+# and every peer link told the Final of the initial interest
+# (`wz-capi-pico/initial-final-every-peer-link`): what the pico ABI states to the cooperative
+# engine it opens its sessions on, which this engine is not, so each feature only carries the
+# capability's name.
+close-tells-peers = []
+initial-final-every-peer-link = []
 # A session's groups held beside its unicast links (`wz-capi-pico/multicast-beside-unicast`):
 # this engine holds its groups beside its links whatever is named, so the feature only carries the
 # capability's name.
