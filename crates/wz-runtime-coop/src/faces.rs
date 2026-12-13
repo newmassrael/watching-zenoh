@@ -1988,10 +1988,17 @@ pub struct EndpointTexts<P: Storage = Lent> {
     listen: EndpointRows<P>,
 }
 
+/// A row of a role's endpoint texts ([`EndpointRows`]): the text, whose bytes lie in the row and
+/// own nothing beside it, so a table of them is let go of with no walk over its rows. A
+/// `heapless` string has a drop of its own, which visits each byte to do nothing.
+pub type EndpointRow = core::mem::ManuallyDrop<LocatorText>;
+
+const _: () = assert!(!core::mem::needs_drop::<EndpointRow>());
+
 /// The rows of one role's endpoint texts ([`EndpointTexts`]). The two roles' tables are one type,
 /// bounded by the larger of their two limits, so one body writes and reads either.
 pub type EndpointRows<P = Lent> = BoundedVec<
-    LocatorText,
+    EndpointRow,
     {
         let dials = caps::MAX_STATIC_CONNECT;
         let listens = caps::MAX_ADMIN_LOCATORS;
@@ -2087,8 +2094,8 @@ impl<P: Storage> EndpointTexts<P> {
         // only a table that takes its rows at its first value asks it for.
         let bytes = at
             .saturating_add(free)
-            .saturating_mul(core::mem::size_of::<LocatorText>());
-        rows.push(row)
+            .saturating_mul(core::mem::size_of::<EndpointRow>());
+        rows.push(EndpointRow::new(row))
             .map_err(|_| EndpointTextRefused::NoMemory { bytes })?;
         Ok(at)
     }
@@ -2125,7 +2132,7 @@ impl<P: Storage> EndpointTexts<P> {
             EndpointRole::Dial => &self.dial,
             EndpointRole::Listen => &self.listen,
         };
-        rows.get(at).map_or("", LocatorText::as_str)
+        rows.get(at).map_or("", |row| row.as_str())
     }
 
     /// The text of the endpoint to dial at `at`; empty past the last.

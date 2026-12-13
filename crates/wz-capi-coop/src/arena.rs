@@ -140,6 +140,8 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
+#[cfg(not(wz_on_use))]
+use wz_runtime_coop::faces::EndpointRow;
 use wz_runtime_coop::faces::EndpointTexts;
 #[cfg(all(feature = "group", wz_on_use))]
 use wz_runtime_coop::group_transport::HeapGroups;
@@ -181,8 +183,6 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(wz_links_lent)]
 use wz_session_core::link::records::{LinkRecords, LinkRows};
 use wz_session_core::link::UDP_LINK_MTU;
-#[cfg(not(wz_on_use))]
-use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::policy_binding::PolicyValue;
@@ -2214,8 +2214,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let (dial_rows, listen_rows) = self.transport.endpoint_rows;
             let texts = self.sized(
                 match (
-                    Arena::table_bytes::<LocatorText>(dial_rows),
-                    Arena::table_bytes::<LocatorText>(listen_rows),
+                    Arena::table_bytes::<EndpointRow>(dial_rows),
+                    Arena::table_bytes::<EndpointRow>(listen_rows),
                 ) {
                     (Some(dial), Some(listen)) => dial.checked_add(listen),
                     _ => None,
