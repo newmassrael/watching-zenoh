@@ -18,6 +18,7 @@ pico C ABI library.
     pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--no-control]
                               [--until EPOCH] [--measure N --measure-bound S]  (on Linux)
     pico_upstream_programs.py --list [--host-library PROFILE | --prebuilt DIR] [--sets SETS] [--only IDS]
+                              [--no-control] [--seconds]
     pico_upstream_programs.py --host-program-env
     pico_upstream_programs.py --selftest
 
@@ -40,7 +41,11 @@ host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `test
 diagnosis. `--list` prints every scenario and every program left out, with its reason; given a
 library (`--host-library`, whose header is rendered with nothing built, or `--prebuilt`), only the
 ids of the scenarios a run on it plays, one a line: those of its arm in the sets and ids asked, less
-each whose gate its header leaves to a stub (`played_by_header`).
+each whose gate its header leaves to a stub (`played_by_header`). Each scenario it prints ends with the
+most seconds its turn can take (`turn_bound`), the time a deadline (`--until`) is to leave it for its
+verdict not to want for time; narrowed, `--seconds` adds them to the id after a tab. They are its plays'
+alone: building the programs comes on top, and the pairs past the fewest that can decide a scenario are
+played in what the deadline leaves and never past it.
 
 `--host-program-env` prints the `WZ_LIMIT_<NAME>=<n>` words of the counts zenoh-pico's own tests hold
 a host session to (`HOST_PROGRAM_LIMITS`), which `scripts/lib/wz-builds.sh` hands the build of the
@@ -255,6 +260,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -4480,6 +4486,29 @@ def deciding_pairs(declared: bool) -> int:
     return _DECIDING_PAIRS[declared]
 
 
+def plays_bound(sc: Scenario | ScriptCase, sandboxed: bool, paired: bool) -> float:
+    """The longest one play of a scenario can take, or, `paired`, the two of a pair, the control's and
+    the library's: each its bound, the router's start and, in a sandbox, the sandbox's grace."""
+    one = sc.bound_s + ROUTER_READY_S + (SANDBOX_GRACE_S if sandboxed else 0.0)
+    return one * (2 if paired else 1)
+
+
+def turn_bound(host_name: str, sc: Scenario | ScriptCase, sandboxed: bool, control: bool) -> tuple[int, float]:
+    """How many times a run plays a scenario at most in its turn, and the longest each can take: with the
+    control, the pairs that can decide it (`deciding_pairs`), which a scenario no row declares plays
+    once its control failed; without it, or where the host has no control for it, the library's one play,
+    and none of a scenario the host is declared not to carry."""
+    declared = (host_name, sc.id) in HOST_CANNOT_CARRY
+    if control and not (host_name == "windows" and needs_tls(sc)):
+        return deciding_pairs(declared), plays_bound(sc, sandboxed, True)
+    return (0 if declared and not control else 1), plays_bound(sc, sandboxed, False)
+
+
+def seconds_of(bound: tuple[int, float]) -> int:
+    """The whole seconds that hold a `turn_bound`."""
+    return math.ceil(bound[0] * bound[1])
+
+
 class Builder:
     """The programs of a run, each built against a library once (`build`) in `scratch`; given a tree
     built once (`prebuilt`, `--prebuilt`), read from that tree and never compiled, a build it does
@@ -4861,11 +4890,9 @@ class Runner:
         return need
 
     def need_s(self, sc: Scenario | ScriptCase, uncontrolled: bool) -> float:
-        """The longest the plays of a scenario can take on this run: each play its bound, the router's
-        start and, in a sandbox, the sandbox's grace, once for the library and once more for the
-        control where the run plays it."""
-        one = sc.bound_s + ROUTER_READY_S + (SANDBOX_GRACE_S if self.network.mode == "sandbox" else 0.0)
-        return one * (2 if self.control and not uncontrolled else 1)
+        """The longest the plays of a scenario can take on this run (`plays_bound`): the library's, and the
+        control's where the run plays it."""
+        return plays_bound(sc, self.network.mode == "sandbox", self.control and not uncontrolled)
 
     def left_s(self) -> float | None:
         """The seconds the run's deadline leaves (None: the run has none)."""
@@ -5451,7 +5478,10 @@ def cmd_list(args: argparse.Namespace | None = None,
              run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
     """Every scenario of each host and arm and every program left out, with its reason; narrowed to a
     library (`--host-library` or `--prebuilt`, with `--sets` and `--only`), the ids of the
-    scenarios a run on it plays alone, one a line (`played_ids`)."""
+    scenarios a run on it plays alone, one a line (`played_ids`), each with the most seconds its turn can
+    take when asked (`--seconds`, `seconds_of`). The whole list states them of every scenario, a Linux
+    host's as in a sandbox, where a play is given the longest."""
+    control = args is None or not getattr(args, "no_control", False)
     if args is not None and (getattr(args, "host_library", None) or getattr(args, "prebuilt", None)):
         if args.host_library and args.prebuilt:
             raise Refusal("--list reads one library: a host library's (--host-library) or a tree built once's "
@@ -5459,18 +5489,27 @@ def cmd_list(args: argparse.Namespace | None = None,
         sets = [s for s in args.sets.split(",") if s] if args.sets else None
         only = [s for s in args.only.split(",") if s] if args.only else None
         host_name, multi, on = list_library(args, run)
-        for sc_id in played_ids(host_name, sets, only, multi, on):
-            print(sc_id)
+        ids = played_ids(host_name, sets, only, multi, on)
+        if getattr(args, "seconds", False):
+            asked = {sc.id: sc for sc in selected(host_name, sets, only, multi)}
+            sandboxed = host_name == "linux" and linux_network().mode == "sandbox"
+            ids = [f"{i}\t{seconds_of(turn_bound(host_name, asked[i], sandboxed, control))}" for i in ids]
+        for line in ids:
+            print(line)
         return 0
+    if getattr(args, "seconds", False):
+        raise Refusal("--seconds goes with a list narrowed to a library; the whole list states them of itself")
     for host in HOSTS:
         for multi in BOTH_ARMS:
             where = f"{host} {ARM_WORDS[multi]}"
             for sc in selected(host, None, None, multi):
+                bound = turn_bound(host, sc, host == "linux", control)
+                most = f": at most {seconds_of(bound)} s ({bound[0]} of {bound[1]:.0f} s)"
                 if isinstance(sc, ScriptCase):
-                    print(f"{where}: {sc.id} with {', '.join(sc.programs)}")
+                    print(f"{where}: {sc.id} with {', '.join(sc.programs)}{most}")
                     continue
                 peer = f" with {sc.peer.program}" if sc.peer else ""
-                print(f"{where}: {sc.id}{peer}{'' if sc.router else ' (no router)'}")
+                print(f"{where}: {sc.id}{peer}{'' if sc.router else ' (no router)'}{most}")
     for path, why in sorted(NOT_RUN.items()):
         print(f"not run: {path}: {why}")
     for path, why in sorted(SCRIPTS_NOT_PLAYED.items()):
@@ -5863,6 +5902,38 @@ def selftest() -> int:
             def left_s(self):
                 return self.budget_s - self.spent
 
+        flips = {"control": ["it exited 1", ""], "subject": ""}
+        for sc in (carried, uncarried):
+            times, each = turn_bound("windows", sc, False, True)
+            whole, short = (Clocked(flips, times * each - cut, each / 2) for cut in (0.0, 1.0))
+            waiting: list[Paired] = []
+            whole.scenario(sc, waiting)
+            short.scenario(sc, [])
+            expect("a deadline of the most seconds a scenario's turn can take, each play taking its bound, leaves "
+                   "it every pair that can decide it, and one of a second less does not",
+                   len(waiting) == 1 and waiting[0].pairs == times == deciding_pairs(sc is uncarried)
+                   and whole.spent == times * each and len(short.played) < len(whole.played),
+                   (sc.id, times, each, whole.played, short.played))
+        tls_sc = next(sc for sc in by_id.values() if needs_tls(sc))
+        expect("a turn without the control is the library's one play, none of a scenario the host is declared not "
+               "to carry, and one where zenoh-pico has no control on the host",
+               turn_bound("windows", carried, False, False) == (1, carried.bound_s + ROUTER_READY_S)
+               and turn_bound("windows", uncarried, False, False)[0] == 0
+               and turn_bound("windows", tls_sc, False, True) == (1, tls_sc.bound_s + ROUTER_READY_S)
+               and turn_bound("linux", tls_sc, True, True)[1] == 2 * (tls_sc.bound_s + ROUTER_READY_S
+                                                                      + SANDBOX_GRACE_S))
+        whole_list = io.StringIO()
+        with contextlib.redirect_stdout(whole_list):
+            cmd_list()
+        most = seconds_of(turn_bound("windows", carried, False, True))
+        listed_lines = whole_list.getvalue().splitlines()
+        expect("the whole list ends each scenario's line with the most seconds its turn can take",
+               any(l.startswith(f"windows {ARM_WORDS[True]}: {carried.id}") and f": at most {most} s (" in l
+                   for l in listed_lines)
+               and all(": at most " in l for l in listed_lines if l.startswith(tuple(f"{h} " for h in HOSTS))),
+               listed_lines[:3])
+        expect("seconds are refused of a list no library narrows, which states them itself",
+               refused(lambda: cmd_list(argparse.Namespace(host_library=None, prebuilt=None, seconds=True))))
         carried_s = Played(True, {}).need_s(carried, False)
         clocked = Clocked({"control": "it exited 1", "subject": ""}, 1.5 * carried_s, carried_s / 2)
         expect("an undeclared scenario whose control failed, with no time left for a further pair, is not measured, "
@@ -6970,6 +7041,15 @@ def selftest() -> int:
         header = host_header(listed_profile, host_triple())[2]
         want_ids = played_ids("linux", ["tests"], None, header_multi_thread(header, listed_profile),
                               frozenset(wz_config.pico_flag_states(header)[0]))
+        with_seconds = io.StringIO()
+        with contextlib.redirect_stdout(with_seconds):
+            cmd_list(argparse.Namespace(host_library=listed_profile, prebuilt=None, sets="tests", only=None,
+                                        no_control=True, seconds=True))
+        rows = [line.split("\t") for line in with_seconds.getvalue().splitlines()]
+        expect("a list narrowed to a host library, asked for seconds, gives each id and the most its turn can take",
+               [row[0] for row in rows] == want_ids
+               and all(len(row) == 2 and (int(row[1]) > 0) == (("linux", row[0]) not in HOST_CANNOT_CARRY)
+                       for row in rows), rows)
         expect("a list narrowed to a host library prints its ids alone on standard output, one a line, as its "
                "rendered header plays them, and every diagnostic of rendering it on standard error",
                listed.returncode == 0 and want_ids and listed.stdout.splitlines() == want_ids
@@ -7083,6 +7163,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--mbedtls")
     parser.add_argument("--sanitizer", choices=sorted(SANITIZERS))
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--seconds", action="store_true")
     parser.add_argument("--host-program-env", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--play")
