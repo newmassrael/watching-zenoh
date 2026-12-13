@@ -81,9 +81,12 @@ const CLOSE_WAIT_US: u64 = 400_000;
 const READS_AGAIN_US: u64 = CLOSE_WAIT_US / 4;
 
 /// pico's queue profile, as the release library opens its sessions, with each message written as
-/// it is sent and the two waits [`DROP_WAIT_US`] and [`CLOSE_WAIT_US`].
+/// it is sent and the two waits [`DROP_WAIT_US`] and [`CLOSE_WAIT_US`]. A lane holds one batch, as
+/// a link of the arena does whatever its queue says, so the rest of a cut frame holds the room of
+/// the next where a link has lanes of its own (`link-pipeline`) too.
 fn queue() -> TxQueueConf {
     TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
         wait_before_drop_us: DROP_WAIT_US,
         wait_before_close_us: CLOSE_WAIT_US,
         no_progress_us: None,
