@@ -2722,10 +2722,13 @@ mod tests {
             (1, 0),
             "the one JOIN"
         );
+        // Judged once a lease, the group's next judgment, its cap after the one made at 30 s, comes
+        // before the JOIN.
+        let due_ms = crate::policy::LeaseExpiry::of_the_build(mine.join_interval_ms, 35_000);
         assert_eq!(
             step.held_due_ms(),
-            Some(mine.join_interval_ms),
-            "the due is the next JOIN"
+            Some(due_ms),
+            "the due is the next JOIN, or the judgment before it, and no tick's end"
         );
     }
 }
