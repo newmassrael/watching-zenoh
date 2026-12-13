@@ -1334,7 +1334,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
