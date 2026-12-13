@@ -3533,6 +3533,17 @@ impl<R: SessionRuntime> TxConduits<R> {
         }
     }
 
+    /// Whether the conduit `priority` rides owes its link's next room to what its place keeps
+    /// (`SendPlace::room_is_owed`). A conduit another holds now answers no, as for
+    /// [`Self::keeps_chain_for`].
+    #[cfg(wz_chain_to_end)]
+    pub(crate) fn room_is_owed(&self, priority: Priority) -> bool {
+        R::try_with_own_lock(conduit_row(&self.conduits, priority), |batch| {
+            batch.place.room_is_owed()
+        })
+        .unwrap_or(false)
+    }
+
     /// How many fragments left of the chain a conduit's place keeps for `sender`
     /// (`SendPlace::kept_chain_sent`), the most of any conduit's, `None` where none keeps one. A
     /// conduit another holds now answers for no chain, as for [`Self::keeps_chain_for`].

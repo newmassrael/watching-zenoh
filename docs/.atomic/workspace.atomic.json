@@ -9058,6 +9058,105 @@
       "carry_forward_bullets": [
         "pico-compare and perf_matrix selftests are run beside the landing"
       ]
+    },
+    "Round 5752": {
+      "decision_summary": "Refuse a script that calls a shell function nothing it sources defines.",
+      "changes_bullets": [
+        "feat(ci): Refuse a shell call of a function nothing defines.",
+        "fix(ci): Read the shell's process id as no expansion."
+      ],
+      "verification_bullets": [
+        "gate tests 6, change tests 10; deleting three definitions turns it red; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no lane was run"
+      ]
+    },
+    "Round 5753": {
+      "decision_summary": "Send a promised put longer than the ring to its end, a piece at a time.",
+      "changes_bullets": [
+        "test(capi-pico): Box the link history stage of the heap bench.",
+        "refactor(capi-coop): Walk the lent links in one shared body.",
+        "test(capi-pico): Count the heap of four more release capabilities.",
+        "fix(capi-coop): Send a promised put longer than a link's ring."
+      ],
+      "verification_bullets": [
+        "43 tests on the new base, the tree equal to the one tested before (coop 102, 101, 97; session-core 161; no_heap 1); ship -2748 then"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows; three of the new tests were not seen red"
+      ]
+    },
+    "Round 5754": {
+      "decision_summary": "Keep a query and a reply out of the shared frames they only passed through.",
+      "changes_bullets": [
+        "refactor(capi-pico): Take what a reply was moved in a frame of its own.",
+        "test(capi-pico): Hold a refused reply to consuming what it was moved.",
+        "refactor(capi-coop): Hand a query and a reply on where they were read.",
+        "refactor(capi-coop): Keep a query's answer out of the shared hand-out."
+      ],
+      "verification_bullets": [
+        "coop query 65, reply 68, router route 49, session-core 24, pico 28; clippy in eight forms; 14 static gates; size 0, -320, -448"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "frames and CPU are not read yet"
+      ]
+    },
+    "Round 5755": {
+      "decision_summary": "Keep an observer pair's row size where it is read.",
+      "changes_bullets": [
+        "fix(session-core): Keep an observer pair's row size where it is read."
+      ],
+      "verification_bullets": [
+        "clippy of runtime-coop and of session-core without default features, red before and green now; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5756": {
+      "decision_summary": "Hand a run's repeats in one delivery and carry window-joins in the release library.",
+      "changes_bullets": [
+        "feat(pico): Carry window-joins in the release library.",
+        "feat(capi-coop): Hand a run's repeats in one delivery."
+      ],
+      "verification_bullets": [
+        "push-run and window-join tests 46 and 84; clippy in three forms; static gates; ship +1444 flash, 0 RAM over the three switches"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows; the instruction count on this base is owed"
+      ]
+    },
+    "Round 5757": {
+      "decision_summary": "Name the workspace root of a lane declaration where the workspace now is.",
+      "changes_bullets": [
+        "fix(perf): Read the run-text script from the root in the bench test.",
+        "fix(lanes): Name the packages of the workspace at the root."
+      ],
+      "verification_bullets": [
+        "lane_graph selftest 177, lane_decl selftest 73; all 130 declarations resolve, 42 lanes did not"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check and the perf_matrix selftest are run beside the landing"
+      ]
     }
   },
   "inventory_entries": {
