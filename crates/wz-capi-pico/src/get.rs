@@ -661,14 +661,8 @@ pub(crate) unsafe fn marshal_reply(
     context: *mut c_void,
     view: &ReplyRef<'_>,
 ) {
-    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-    let call = unsafe {
-        core::mem::transmute::<
-            wz_capi_port::CCall,
-            unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
-        >(call)
-    };
-    hand_reply(call, context, view);
+    // SAFETY: the caller's.
+    unsafe { hand_reply(call, context, view) };
 }
 
 /// A C reply closure's parts as the cooperative engine's get holds them: this ABI's own get
@@ -707,19 +701,24 @@ fn erase_reply_call(
 /// Marshals the wz [`ReplyRef`] into a borrowed `z_loaned_reply_t` and invokes
 /// `call`. The marshal is valid only for that call — pico's contract, which is
 /// why the C side must copy anything it keeps.
-fn hand_reply(
-    call: unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
-    context: *mut c_void,
-    view: &ReplyRef<'_>,
-) {
+///
+/// # Safety
+/// [`marshal_reply`]'s.
+unsafe fn hand_reply(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
     // A reply lent walked that the payload pools hold no copy of is not handed, as zenoh-pico
     // drops a reply its heap cannot hold.
-    lend_whole(view, &mut |parts| hand_whole(call, context, view, parts));
+    lend_whole(view, &mut |parts| {
+        // SAFETY: the caller's.
+        unsafe { hand_whole(call, context, view, parts) }
+    });
 }
 
 /// [`hand_reply`] of `view` read with its byte strings in `parts`.
-fn hand_whole(
-    call: unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
+///
+/// # Safety
+/// [`marshal_reply`]'s.
+unsafe fn hand_whole(
+    call: wz_capi_port::CCall,
     context: *mut c_void,
     view: &ReplyRef<'_>,
     parts: Whole<'_>,
@@ -728,16 +727,14 @@ fn hand_whole(
     // SAFETY: the marshal is dropped at the end of this call, before `sample` and inside the
     // borrows of `view` and `parts`.
     let mut marshal = unsafe { ReplyMarshal::lent(view, &sample) };
-    let reply_ptr = &mut marshal as *mut ReplyMarshal as *mut z_loaned_reply_t;
-    // SAFETY: `call` is the C callback; `marshal` outlives it and the borrowed
-    // reply is valid only for its duration (pico contract). A panic unwinding
-    // OUT of the C callback across this `extern "C"` boundary is UB and would
-    // tear down the drive thread, so it is caught here.
-    crate::ffi::InCallback::run(&mut || {
-        let _ = crate::ffi::catch(|| unsafe {
-            call(reply_ptr, context);
-        });
-    });
+    // pico hands its reply callback a mutable reply (`z_closure_reply_callback_t`), so the pointer
+    // is the marshal's mutable one, erased to the port's argument.
+    let reply = core::ptr::from_mut(&mut marshal)
+        .cast::<c_void>()
+        .cast_const();
+    // SAFETY: the caller's; the marshal outlives the call, and the borrowed reply is valid only
+    // for its length (pico's contract).
+    unsafe { crate::ffi::InCallback::call(call, reply, context) };
 }
 
 /// A reply's payload, attachment and encoding schema, in that order, each in one slice: what its
@@ -1896,13 +1893,17 @@ pub(crate) struct PicoQueryQos {
 impl PicoQueryQos {
     /// The options-default triple, used when the caller passes a NULL options
     /// pointer. Mirrors `z_get_options_default`
-    /// (`vendor/zenoh-pico/src/api/api.c`): BLOCK / DATA / not-express. It packs
+    /// (`vendor/zenoh-pico/src/api/api.c`): BLOCK / DATA / not-express, the
+    /// congestion read from the pico preset's request default
+    /// (`WireDialect::request_congestion`). It packs
     /// to `QosLevel::DEFAULT`'s neighbourhood but NOT to it — pico's request
     /// default is BLOCK where the wire DEFAULT byte is DROP — so a default
     /// `z_get` does put a QoS ext on the wire, which is what pico itself does.
     pub(crate) const fn defaults() -> Self {
         Self {
-            congestion_control: crate::qos::Z_CONGESTION_CONTROL_BLOCK,
+            congestion_control: crate::qos::congestion_to_pico(
+                wz_session_core::wire_dialect::WireDialect::Pico.request_congestion(),
+            ),
             priority: crate::qos::Z_PRIORITY_DEFAULT,
             is_express: false,
             destination: crate::locality::default_locality!("local-queryable"),
@@ -2517,6 +2518,68 @@ mod tests {
                 );
             });
         });
+    }
+
+    /// What a C reply callback read of the reply it was handed, through the program's accessors.
+    #[derive(Debug, Default, PartialEq)]
+    struct ReadReply {
+        calls: usize,
+        ok: bool,
+        key: String,
+        payload: Option<Vec<u8>>,
+    }
+
+    unsafe extern "C" fn read_reply(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+        let read = &mut *context.cast::<ReadReply>();
+        read.calls += 1;
+        read.ok = z_reply_is_ok(reply);
+        let payload = if read.ok {
+            let sample = z_reply_ok(reply);
+            read.key = crate::keyexpr::keyexpr_str(crate::pubsub::z_sample_keyexpr(sample))
+                .expect("a key")
+                .to_owned();
+            crate::pubsub::z_sample_payload(sample)
+        } else {
+            z_reply_err_payload(z_reply_err(reply))
+        };
+        read.payload = crate::bytes::bytes_ref(payload).map(|bytes| bytes.as_slice().to_vec());
+    }
+
+    /// A get's callback hands its C closure a reply whose accessors read what the record holds: a
+    /// data reply's key and payload, and an error's payload. Turned red by a hand-out that passes
+    /// the program another pointer or context.
+    #[test]
+    fn a_gets_callback_reads_through_its_accessors_what_the_reply_holds() {
+        let mut read = ReadReply::default();
+        let context = (&mut read as *mut ReadReply).cast::<c_void>();
+        let callback = reply_callback(
+            CReplyClosure::uncounted(context, Some(read_reply), None),
+            None,
+        );
+        let hand = |reply: &ReplyRef<'_>| {
+            wz_session_core::callbacks::GetCallback::hand(&callback, reply);
+            // SAFETY: the context is `read`, which the callback wrote and returned from.
+            unsafe { core::mem::take(&mut *context.cast::<ReadReply>()) }
+        };
+        assert_eq!(
+            hand(&stamped(Some(42))),
+            ReadReply {
+                calls: 1,
+                ok: true,
+                key: "demo/stamped".to_owned(),
+                payload: Some(b"v".to_vec()),
+            }
+        );
+        assert_eq!(
+            hand(&ReplyRef::new(2, "", ReplyKind::Err, b"boom")),
+            ReadReply {
+                calls: 1,
+                ok: false,
+                key: String::new(),
+                payload: Some(b"boom".to_vec()),
+            }
+        );
+        drop(callback);
     }
 
     /// A reply whose byte strings its answerer lends along chains of its chunks, as a cache of the
@@ -3694,6 +3757,47 @@ mod tests {
                 assert_eq!(liveliness, want, "a zero timeout and no token");
             }
         }
+    }
+
+    /// A get and a querier asked with pico's default options, and a get given none, ask at the pico
+    /// preset's request default, which blocks. The CONTROL is pico's DROP, read as `Drop`. Turned
+    /// red by a default door that writes DROP, or by one that no longer reads the preset's value.
+    #[test]
+    fn a_default_get_and_querier_ask_at_the_presets_request_qos() {
+        use crate::qos::{congestion_from_pico, Z_CONGESTION_CONTROL_DROP};
+        use crate::querier::{z_querier_options_default, z_querier_options_t};
+        use wz_session_core::qos::CongestionControl;
+        use wz_session_core::wire_dialect::WireDialect;
+
+        let contract = WireDialect::Pico.request_congestion();
+        assert_eq!(
+            congestion_from_pico(Z_CONGESTION_CONTROL_DROP),
+            CongestionControl::Drop,
+            "CONTROL: DROP reads as Drop"
+        );
+        // SAFETY: each struct is zeroed, live and writable, and filled by its own door.
+        let (get, querier) = unsafe {
+            let mut get: z_get_options_t = core::mem::zeroed();
+            z_get_options_default(&mut get);
+            let mut querier: z_querier_options_t = core::mem::zeroed();
+            z_querier_options_default(&mut querier);
+            (get, querier)
+        };
+        assert_eq!(
+            congestion_from_pico(get.congestion_control),
+            contract,
+            "z_get"
+        );
+        assert_eq!(
+            congestion_from_pico(querier.congestion_control),
+            contract,
+            "z_querier"
+        );
+        assert_eq!(
+            congestion_from_pico(PicoQueryQos::defaults().congestion_control),
+            contract,
+            "a get given no options"
+        );
     }
 
     /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read

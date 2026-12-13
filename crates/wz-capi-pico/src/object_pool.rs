@@ -15,7 +15,9 @@
 //! A program that states its own counts reserves the pools before its first object: from the heap
 //! in one allocation (`zext_object_pool_reserve`) or, with the `object-pool-region` capability,
 //! over memory it hands over (`zext_object_pool_place`), whose size `zext_object_pool_storage_size`
-//! answers. A reservation is all or nothing: a refused one leaves no pool and touches no memory.
+//! answers. The block holds the library's context at its head, the pools after it, so a program
+//! that hands its memory over holds every byte the library keeps for the process outside a
+//! session. A reservation is all or nothing: a refused one leaves no pool and touches no memory.
 //! The counts are read as the pools' module says: the entity counts per session, bounded by the
 //! limits a session opens under; every other count as stated, zero being none, so a program that
 //! reserves its own pools states the configs it makes, the hellos it keeps and the bytes its
@@ -50,10 +52,11 @@
 //!
 //! # Releasing
 //!
-//! `zext_object_pool_release` gives the pools up when no object is held in them and no session is
-//! open: the memory the library reserved is given back where it came from (the heap's, or the
-//! build's pools' own, a host's pages) and the program's is the program's again, and the count of
-//! sessions they were reserved with bounds the opens no more. The next object reserves the build's
+//! `zext_object_pool_release` gives the pools up when no object is held in them, no session is
+//! open, and no sink is set on the library's log their block's head holds (`log-sink`): the
+//! memory the library reserved is given back where it came from (the heap's, or the build's pools'
+//! own, a host's pages) and the program's is the program's again, and the count of sessions they
+//! were reserved with bounds the opens no more. The next object reserves the build's
 //! pools again, unless the program reserves its own first.
 
 #[cfg(feature = "object-pool-region")]
@@ -440,8 +443,8 @@ unsafe fn planned(counts: *const zext_object_pool_counts_t) -> Result<(Plan, usi
     Ok((plan, stated.sessions))
 }
 
-/// The bytes the pools of `counts` take, in `out` (zero on every error): what memory a
-/// program hands `zext_object_pool_place`. With the event log (`event-ring`) or the clock registry
+/// The bytes the pools of `counts` take with the library's context at their head, in `out` (zero
+/// on every error): what memory a program hands `zext_object_pool_place`. With the event log (`event-ring`) or the clock registry
 /// (`clock-source`) the region holds, after the pools, the slots of the process's event log and the
 /// places of its registry as many as the process's runtime limits lend them now
 /// (`EVENT_RING_SLOTS`, `CLOCK_SOURCES`, which `zext_runtime_limits_apply_document` states before
@@ -597,7 +600,9 @@ pub unsafe extern "C" fn zext_object_pool_get_kind(
 /// reserved is given back where it came from (the heap's, or the build's pools' own, a host's
 /// pages), a program's is the program's again, and the count of sessions they were reserved with
 /// no longer bounds the opens. `Z_OK`, also when none are reserved; `Z_EINVAL` while an object is
-/// held in them or a session is open, which keeps them.
+/// held in them or a session is open, or while a sink is set on the library's log their block's
+/// head holds or while that sink's `write` or `drop` runs (`log-sink`), which keeps them. A
+/// thread writing a record into the log is waited for, and the block goes once it is done.
 #[no_mangle]
 pub extern "C" fn zext_object_pool_release() -> ZResult {
     guarded(|| {

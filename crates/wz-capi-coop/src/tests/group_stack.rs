@@ -328,10 +328,10 @@ impl Turns {
         Ok(engine)
     }
 
-    /// A session of `config` over `links` under `policy`, stepped by each turn from here, its open
-    /// taken only as far as its first dial is begun (`OpenUntil::DialBegun`): the turns, not the
-    /// open, complete a handshake, as no other session is stepped while an open waits. What the
-    /// tests of a node's group open (`tests/router_group.rs`).
+    /// A session of `config` over `links` under `policy`, holding `key_ids`, stepped by each turn
+    /// from here, its open taken only as far as its first dial is begun (`OpenUntil::DialBegun`):
+    /// the turns, not the open, complete a handshake, as no other session is stepped while an open
+    /// waits. What the tests of a node's group open (`tests/router_group.rs`).
     #[cfg(all(
         feature = "router",
         feature = "app-transport",
@@ -342,6 +342,7 @@ impl Turns {
         links: AppLinks,
         config: CoopConfig,
         policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
@@ -356,7 +357,7 @@ impl Turns {
                     self.sim.entropy(),
                     input,
                     policy,
-                    crate::OpenKeyIds::none(),
+                    key_ids,
                     storage,
                 )
             })

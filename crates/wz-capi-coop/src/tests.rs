@@ -373,6 +373,10 @@ enum Command {
         &'static str,
         wz_session_core::sample::QosLevel,
     ),
+    /// Ask a query of request id `.0` on the key `.1` that accepts replies under any key
+    /// (`_anyke`).
+    #[cfg(feature = "queryable")]
+    QueryAnyke(wz_session_core::wire_id::RequestId, &'static str),
     /// Ask a query of request id `.0` on the key `.1` whose parameters take `.2` bytes: past a
     /// batch, the Request crosses as a chain of fragments. Sent only in the forms that read a
     /// datagram with no lock of the session's held, and compiled where they are.
@@ -643,6 +647,10 @@ struct Seen {
     /// out, in the order they arrived.
     #[cfg(feature = "query")]
     consolidations: Vec<Option<u64>>,
+    /// The QoS each query the session asked carried, the wire's default where it left the
+    /// extension out, in the order they arrived.
+    #[cfg(feature = "query")]
+    request_qos: Vec<wz_session_core::sample::QosLevel>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
     #[cfg(all(
         feature = "advanced",
@@ -1343,6 +1351,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 &request.keyexpr.body,
                             );
                         seen.request_wire.push((id, rest.map(str::to_owned)));
+                        seen.request_qos.push(
+                            wz_session_core::sample::extract_qos_in(
+                                wz_session_core::ext_view::walked(request.extensions.as_option()),
+                            )
+                            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
+                        );
                         if let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) =
                             &request.body
                         {
@@ -1768,6 +1782,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             key,
                             query: wz_session_core::query_parts::QueryParts {
                                 qos,
+                                ..wz_session_core::query_parts::QueryParts::PLAIN
+                            },
+                        });
+                }
+            }
+            #[cfg(feature = "queryable")]
+            Command::QueryAnyke(rid, key) => {
+                if let Some(key) = wz_session_core::wire_key::WireKey::from_parts(0, Some(key)) {
+                    let _ = self
+                        .actions
+                        .send_get_parts(wz_session_core::query_parts::GetParts {
+                            rid,
+                            key,
+                            query: wz_session_core::query_parts::QueryParts {
+                                anyke: true,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
                         });
@@ -7034,6 +7063,9 @@ mod link_interest;
 #[cfg(all(feature = "push", feature = "listen"))]
 mod declared_put;
 mod link_sets;
+// A publisher gated on each link by its history, its links dialled beside the dial role's.
+#[cfg(all(feature = "link-history-gate", feature = "listen"))]
+mod history_gate;
 // A publish to all of its faces or none, on a build that carries it out.
 #[cfg(all(feature = "push", wz_atomic_tx))]
 mod atomic_tx;
@@ -7227,6 +7259,10 @@ mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "push")]
 mod tx_expiry;
+// A peer's frame its stream takes in part is finished before the next, and the puts made meanwhile
+// wait for the room or are dropped whole.
+#[cfg(feature = "push")]
+mod short_writes;
 // What a datagram link loses is what its receiver's socket had no room for, read from the host's
 // count of that socket's drops.
 #[cfg(all(feature = "push", target_os = "linux"))]

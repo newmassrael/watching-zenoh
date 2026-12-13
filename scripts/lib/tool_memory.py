@@ -71,9 +71,6 @@ from dataclasses import dataclass
 
 #: The table of budgets, a file beside the tool.
 TABLE = "tool_budgets.toml"
-# What every tool that calls `hold` reads through this module (scripts/lib/changed_gate_selftests.py):
-# a change to the budgets runs the declared arms of the tools that import it.
-MODULE_READS = ("scripts/lib/tool_budgets.toml",)
 WHERE = ("local", "bx")
 #: The status a tool past its budget ends with.
 OVER_BUDGET = 75

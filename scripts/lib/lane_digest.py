@@ -3798,23 +3798,33 @@ def _interpreter(word: str, shell: str) -> bool:
 _ARRAY_WORDS = re.compile(r'\$\{(\w+)\[@\]\+"\$\{\1\[@\]\}"\}|"\$\{(\w+)\[@\]\}"')
 
 
-def _array_variants(line: str, shell: str) -> list[str]:
-    """`line` once for each list of words an array it expands may hold (`_ARRAY_WORDS`), where every
-    binding of the array in `shell` is a list of literal words and none adds to it (`+=`, an
-    element assigned): the computed word is each list it can be. `line` alone where one is not."""
-    m = _ARRAY_WORDS.search(line)
-    if m is None:
-        return [line]
-    name = m.group(1) or m.group(2)
+@functools.lru_cache(maxsize=None)
+def _array_lists(shell: str, name: str) -> tuple[str, ...] | None:
+    """The lists of words the array `name` of a shell text may hold, each joined as a command takes
+    it, where every binding of it is a list of literal words and none adds to it (`+=`, an element
+    assigned); None where one is not. Read once for a text: finding an array's bindings reads the
+    whole text, and the runner's has hundreds of lines that expand one, read for each script."""
     body = executed(shell)
     bound = _bindings(body, name)
     added = re.search(rf"(?<![\w$]){re.escape(name)}(?:\[[^\]\n]*\])?\+=|(?<![\w$]){re.escape(name)}\[[^\]\n]*\]=",
                       body)
     if added or not bound or any(b is None or any("$" in w or "`" in w for w in b) for b in bound):
+        return None
+    return tuple(dict.fromkeys(" ".join(words) for words in bound if words is not None))
+
+
+def _array_variants(line: str, shell: str) -> list[str]:
+    """`line` once for each list of words an array it expands may hold (`_ARRAY_WORDS`,
+    `_array_lists`): the computed word is each list it can be. `line` alone where one is not read."""
+    m = _ARRAY_WORDS.search(line)
+    if m is None:
+        return [line]
+    lists = _array_lists(shell, m.group(1) or m.group(2))
+    if lists is None:
         return [line]
     out: list[str] = []
-    for words in bound:
-        out += _array_variants(line[:m.start()] + " ".join(words) + line[m.end():], shell)
+    for words in lists:
+        out += _array_variants(line[:m.start()] + words + line[m.end():], shell)
     return list(dict.fromkeys(out))
 
 
@@ -5776,7 +5786,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
 #: Where the products a lane of `runci_plan.PRODUCT_PARTED` is listed from are kept by their key, so
 #: a machine with no bx reads one bx laid (`formal_units.units_at`); None keeps none. In the plan
 #: store (`plan_store.py`).
-PRODUCT_STORE: Path | None = plan_store.store("lane-digest/formal-units")
+PRODUCT_STORE: Path | None = plan_store.store(formal_units.STORE)
 
 #: What a part of a lane of `runci_plan.PRODUCT_PARTED` lists its product with: the path the plan
 #: lays it at, whose value is its unit's line of it (`formal_units.unit_line`).
@@ -7569,8 +7579,19 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     if ctx.tree.tree not in _ASKS:
         _ASKS[ctx.tree.tree] = runci_plan.planner_asks(ctx.text, doors=_doors(ctx))
     entry = ctx.decls.get(lane)
+    hosted = ctx.hosted.get(lane)
+    image = runci_plan.tree_image(ctx.tree.text(BX_TOML) or "") if hosted is not None and hosted.image else None
     return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part,
-                           None if entry is None else entry.resources)
+                           None if entry is None else entry.resources, image)
+
+
+def _locked_image(ctx: Ctx, image: dict) -> str:
+    """The line of the tree's lock that a unit's `image` selects, as the tree holds it; empty when
+    the lock has none, and the unit then runs on the machine (docs/build-image.md)."""
+    import image_lock
+
+    line, _ = image_lock.select_line(ctx.tree.text(image["lock"]) or "", tuple(image["select"]))
+    return "" if line is None else " ".join(line.columns)
 
 
 class _Record(dict):
@@ -7613,16 +7634,20 @@ def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, de
     a = analyse(ctx, lane, part)
     entry = ctx.decls[lane]
     hosted = ctx.hosted.get(lane)
+    unit = _unit(ctx, lane, part)
     spec = {
         "lane": lane,
         "part": part,
         "fn": ctx.dispatch[lane],
         "decl": lane_decl.canonical(entry),
-        "unit": _unit(ctx, lane, part),
+        "unit": unit,
         "hosted": None if hosted is None else {"env": hosted.env, "prep": [[e, argv] for e, argv in hosted.prep]},
         "runci": a.runci,
         "scripts": sorted([p, oid] for p, oid in a.scripts.items()),
     }
+    if "image" in unit:
+        # The plan line names the image by its lock, so the line the lock holds is the environment.
+        spec["image"] = _locked_image(ctx, unit["image"])
     inputs = _whole_tree(ctx.tree) if a.opaque else _listing(ctx.tree, a)
     return _Record({
         "schema": SCHEMA,
@@ -7885,7 +7910,8 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                                     tables.get("packages"), parted, listed, tables.get("tools"),
                                     doors=_doors(ctx), modules_by_lane=tables.get("modules"),
                                     resources_by_lane={lane: e.resources for lane, e in ctx.decls.items()
-                                                       if e.resources is not None})
+                                                       if e.resources is not None},
+                                    image=runci_plan.tree_image(ctx.tree.text(BX_TOML) or ""))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -10308,6 +10334,15 @@ def selftest() -> int:
                        ('a=("$x")\npython3 scripts/lib/reader.py "${a[@]}"\n', None)):
         got_modes = call_modes(site, where, opts)
         expect(f"the modes of {site.strip()!r}", got_modes == want, got_modes)
+    # Red if each line that expands an array, or each script asked of the text, reads the array's
+    # bindings again: each reading is one of the whole text.
+    expanding = "a=(--audit)\n" + 'python3 scripts/lib/reader.py "${a[@]}"\n' * 3 + 'echo "${a[@]}"\n'
+    misses = _array_lists.cache_info().misses
+    got_modes = [call_modes(expanding, p, opts) for p in (where, "scripts/lib/other.py")]
+    expect("an array of a text is read once, whatever lines expand it and whatever script is asked",
+           got_modes == [frozenset({frozenset({"audit"})}), None]
+           and _array_lists.cache_info().misses == misses + 1,
+           (got_modes, _array_lists.cache_info().misses - misses))
     expect("a script whose options cannot be read runs in every mode", call_modes("python3 x.py --audit\n", "x.py", None) is None)
     # Red if an interpreter a variable holds is not read off its bindings in the whole file: a
     # function of a library that runs a script through it would read every mode of the script.
@@ -12582,6 +12617,30 @@ def selftest() -> int:
         expect("--tests prints one package|target|prefix line per module",
                (shown.returncode, shown.stdout) == (0, "core|mods|files::t::\n"), (shown.returncode, shown.stdout,
                                                                                   shown.stderr[-400:]))
+    # Red if a unit whose hosted job runs in the build image is keyed without the line its lock
+    # holds (its plan line names only the lock), if a unit on the runner is keyed by the lock, or if
+    # a line for another variant moves the unit.
+    with Fixture() as fxi:
+        imaged_ci = _CI_FIXTURE.replace("      - run: bash scripts/run-ci.sh --layer C\n", "") + (
+            "  image:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo the lock\n"
+            "  cost:\n    needs: image\n    runs-on: ubuntu-22.04\n"
+            "    container: ${{ " + runci_plan.IMAGE_CONTAINER + " }}\n"
+            "    steps:\n      - run: bash scripts/run-ci.sh --layer C\n")
+        lock = "scripts/image/image.lock"
+        bx_image = f'[image]\nlock = "{lock}"\nselect = ["noble", "build"]\nrepository = "images/x"\n'
+        built = f"noble build {'a' * 64} sha256:{'b' * 64}\n"
+        other = f"noble reference {'c' * 64} sha256:{'d' * 64}\n"
+        i0 = fxi.commit({**FIXTURE, WORKFLOWS[0]: imaged_ci, BX_TOML: bx_image, lock: "# no line\n"},
+                        lane_graph.FIXTURE_LINKS)
+        i1 = fxi.commit({lock: "# no line\n" + built})
+        i2 = fxi.commit({lock: "# no line\n" + built + other})
+
+        def di(rev: str, lane: str) -> str:
+            return digest(fxi.root, rev, lane, env_reader=reader)
+
+        expect("a unit in the build image is keyed by the line its lock holds", di(i0, "C") != di(i1, "C"))
+        expect("a unit on the runner is not keyed by the image's lock", di(i0, "G") == di(i1, "G"))
+        expect("a line for another variant does not move a unit in the image", di(i1, "C") == di(i2, "C"))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

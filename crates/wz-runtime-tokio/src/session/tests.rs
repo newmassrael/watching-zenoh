@@ -5755,20 +5755,20 @@ fn query_options_qos_reaches_the_request_wire() {
     );
 }
 
-// R311y326 — the `is_empty()` verdict for default options is now
-// build-dependent: with `query-timeout` ON, default options resolve the
-// timeout to `DEFAULT_QUERY_TIMEOUT_MS` (matching pico/zenoh, neither of which
-// has an empty-timeout default), so the metadata is NOT empty. With the atom
-// OFF the accessor still yields 0 and the metadata stays empty. Two lanes, two
-// tests, so the assertion matches the build it runs on rather than passing only
-// by coincidence on the one subset that omits query-timeout.
+// The metadata of default options is build-dependent: the request QoS is stated in every build,
+// as a query that states none is asked at its dialect's request default; with `query-timeout` ON
+// the timeout resolves to `DEFAULT_QUERY_TIMEOUT_MS` (matching pico/zenoh, neither of which has
+// an empty-timeout default) and is stated too. Two lanes, two tests, so the assertion matches the
+// build it runs on.
 #[cfg(all(feature = "query-get", not(feature = "query-timeout")))]
 #[test]
-fn query_options_default_query_metadata_is_empty() {
-    let meta = QueryOptions::default().query_metadata();
+fn query_options_default_query_metadata_states_the_request_qos_alone() {
+    let opts = QueryOptions::default();
+    let meta = opts.query_metadata();
+    assert_eq!(meta.qos, Some(opts.effective_qos()), "the request QoS");
     assert!(
-        meta.is_empty(),
-        "with query-timeout OFF, default options produce empty wire metadata"
+        wz_session_core::metadata::QueryMetadata { qos: None, ..meta }.is_empty(),
+        "with query-timeout OFF, default options state nothing else"
     );
 }
 
@@ -5786,13 +5786,13 @@ fn query_options_default_query_metadata_carries_default_timeout() {
     );
 }
 
+/// With `query-timeout` OFF a default query states the request QoS and nothing else: its Request
+/// is the one built from metadata holding the defaults the query resolves, the request QoS among
+/// them. The CONTROL is the request QoS itself, which is not the wire's default and so is carried.
+/// Turned red by a default query that leaves the request QoS off, or one that states more.
 #[cfg(all(feature = "query-get", not(feature = "query-timeout")))]
 #[test]
-fn query_wire_branch_with_empty_meta_emits_no_meta_fast_path_frame() {
-    // With query-timeout OFF, Session::query with default options
-    // (Locality::Any, no metadata) MUST take the no-meta fast path → wire
-    // frame is byte-identical to a standalone send_request_query call.
-    // Pins the R240 short-circuit invariant at the Session level.
+fn query_wire_branch_default_states_the_request_qos_alone() {
     let (session, driver) = build_session();
     session
         .query(
@@ -5802,35 +5802,49 @@ fn query_wire_branch_with_empty_meta_emits_no_meta_fast_path_frame() {
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
-    let session_frame = driver.frame_bytes(0);
-
-    // Mirror the call against an independent recording driver +
-    // SessionLinkActions, using the bare no-metadata API, and
-    // assert byte parity. The `recording_actions()` SSOT seeds both
-    // sides from the same `fixture_session_init_params()`, so the
-    // outbound Frame SN starts from the same initial_sn; the
-    // alloc_next_request_id counter also starts at 0 so the
-    // request_id matches.
-    let (actions2, driver2) = recording_actions();
-    let rid = actions2.alloc_next_request_id();
-    actions2
-        .send_request_query(rid, 0, Some("home/temp"))
-        .unwrap();
-    let baseline = driver2.frame_bytes(0);
-
-    assert_eq!(
-        session_frame, baseline,
-        "Session::query with default options must produce byte-stable parity"
+    assert_ne!(
+        QueryOptions::get().effective_qos(),
+        wz_session_core::sample::QosLevel::DEFAULT,
+        "CONTROL: the request QoS is one the wire carries"
+    );
+    let standalone_bytes = expected_query_request_bytes(
+        0,
+        Some("home/temp"),
+        wz_session_core::metadata::QueryMetadata::default(),
+    );
+    let frame = driver.frame_bytes(0);
+    assert!(
+        frame
+            .windows(standalone_bytes.len())
+            .any(|w| w == standalone_bytes),
+        "a default query's Request states the request QoS and nothing else"
     );
 }
 
-// R311y326 — with query-timeout ON, a default query no longer takes the
-// no-meta fast path: it resolves the 0 sentinel to DEFAULT_QUERY_TIMEOUT_MS and
-// carries the timeout ext, matching pico's z_get (which rewrites 0->default
-// before encoding) and zenoh (which always emits ext_timeout). Two independent
-// build_session() instances seed identically from fixture_session_init_params,
-// so a default query and an explicit with_timeout_ms(DEFAULT) query produce
-// byte-identical frames; both differ from the bare no-ext baseline.
+/// The frame a default query of the link's peer sends, from a session built as every test's is
+/// (`build_session`): what a query whose knob the build does not carry must send, since the knob
+/// must not reach the wire.
+#[cfg(all(feature = "query-get", not(feature = "query-timeout")))]
+fn default_query_frame() -> Vec<u8> {
+    let (session, driver) = build_session();
+    session
+        .query(
+            "home/temp",
+            QueryOptions::get().with_allowed_destination(Locality::Remote),
+            |_| {},
+            |_| {},
+        )
+        .expect("query-get feature is ON in this test build");
+    driver.frame_bytes(0)
+}
+
+// R311y326 — with query-timeout ON, a default query resolves the 0 sentinel to
+// DEFAULT_QUERY_TIMEOUT_MS and carries the timeout ext, matching pico's z_get
+// (which rewrites 0->default before encoding) and zenoh (which always emits
+// ext_timeout). Two independent build_session() instances seed identically from
+// fixture_session_init_params, so a default query and an explicit
+// with_timeout_ms(DEFAULT) query produce byte-identical frames; both differ from
+// the bare no-ext baseline.
 #[cfg(all(feature = "query-get", feature = "query-timeout"))]
 #[test]
 fn query_wire_branch_default_carries_the_default_timeout_ext() {
@@ -5883,17 +5897,21 @@ fn query_wire_branch_default_carries_the_default_timeout_ext() {
 // recorded frame — the trailing timeout ext lengthens the request and flips the
 // preceding ext's continuation bit. Build the expected via
 // `build_request_query_with_meta` carrying the knob under test AND the effective
-// timeout, so it matches on query-timeout ON (ext present) and OFF (ext absent,
-// short-circuiting to the same bytes as the bare builder per the R240 invariant).
+// timeout, so it matches on query-timeout ON (ext present) and OFF (ext absent).
+// The request QoS is back-filled in every build: a query that states none is asked
+// at its dialect's request default, which blocks and so is carried on the wire.
 #[cfg(all(test, feature = "query-get"))]
 fn expected_query_request_bytes(
     mapping_id: wz_session_core::wire_id::ExprId,
     keyexpr: Option<&str>,
-    #[allow(unused_mut)] mut meta: wz_session_core::metadata::QueryMetadata,
+    mut meta: wz_session_core::metadata::QueryMetadata,
 ) -> Vec<u8> {
     #[cfg(feature = "query-timeout")]
     if meta.timeout_ms == 0 {
         meta.timeout_ms = DEFAULT_QUERY_TIMEOUT_MS;
+    }
+    if meta.qos.is_none() {
+        meta.qos = Some(QueryOptions::get().effective_qos());
     }
     // R311y837 — the consolidation is the SECOND resolved default this helper
     // back-fills, and it is here for the reason the timeout is: `Session::query`
@@ -6141,16 +6159,12 @@ fn query_wire_branch_time_range_transmits_none_rather_than_latest() {
 /// otherwise proves `QueryOptions::with_target` actually elides. This
 /// guard pins the signature-stable no-op (R311o): with the feature
 /// off, calling `with_target` must leave the outbound frame
-/// byte-identical to the bare no-metadata baseline (no Q_T flag /
+/// byte-identical to a default query's frame (no Q_T flag /
 /// target ext on the wire). A regression that silently un-gated the
 /// setter — making the field always-on — would break this parity.
-// R311y326 — `not(query-timeout)` is load-bearing, not incidental: this guard
-// compares against the BARE no-metadata baseline, and a default query only
-// produces bare bytes when query-timeout is also off. With query-timeout ON the
-// default resolves a 10s timeout ext, so the frame is bare+timeout, not bare.
-// Without this clause the guard fails on the valid query-get+query-timeout,
-// query-target-off combo (e.g. a future ext-pubsub-advanced-recovery test lane)
-// for a reason unrelated to what it guards.
+// `not(query-timeout)` keeps this guard in the subsets it was written for. Its
+// frame is held to a default query's (`default_query_frame`), built the same
+// way, so it holds whatever every query resolves (the request QoS among it).
 #[cfg(all(
     feature = "query-get",
     not(feature = "query-target"),
@@ -6171,19 +6185,13 @@ fn query_with_target_is_silent_noop_when_query_target_feature_disabled() {
         .expect("query-get feature is ON in this test build");
     let session_frame = driver.frame_bytes(0);
 
-    // Baseline: the bare no-metadata send_request_query path, the
-    // same construction the empty-meta fast-path test pins.
-    let (actions2, driver2) = recording_actions();
-    let rid = actions2.alloc_next_request_id();
-    actions2
-        .send_request_query(rid, 0, Some("home/temp"))
-        .unwrap();
-    let baseline = driver2.frame_bytes(0);
+    // Baseline: a default query's frame, which carries no knob.
+    let baseline = default_query_frame();
 
     assert_eq!(
         session_frame, baseline,
         "with query-target OFF, with_target() must be a no-op: the wire \
-             frame must equal the bare no-metadata baseline (no Q_T on the wire)"
+             frame must equal a default query's (no Q_T on the wire)"
     );
 }
 
@@ -6202,8 +6210,8 @@ fn query_with_target_is_silent_noop_when_query_target_feature_disabled() {
 /// the wire is the consequence: this is the emit-path shape R311y315 closed
 /// for `QueryResponder::send_err`, not the read-surface shape R311y316 ruled
 /// benign for the query's record.
-// R311y326 — `not(query-timeout)`: bare-baseline comparison, valid only when a
-// default query emits no timeout ext (see the sibling silent-noop guard above).
+// `not(query-timeout)`: the subsets of the sibling silent-noop guard above, and
+// the same baseline.
 #[cfg(all(
     feature = "query-get",
     not(feature = "query-target"),
@@ -6220,12 +6228,7 @@ fn query_target_pub_field_cannot_bypass_the_query_target_gate() {
         .expect("query-get feature is ON in this test build");
     let session_frame = driver.frame_bytes(0);
 
-    let (actions2, driver2) = recording_actions();
-    let rid = actions2.alloc_next_request_id();
-    actions2
-        .send_request_query(rid, 0, Some("home/temp"))
-        .unwrap();
-    let baseline = driver2.frame_bytes(0);
+    let baseline = default_query_frame();
 
     assert_eq!(
         session_frame, baseline,
@@ -6317,10 +6320,10 @@ fn loopback_target_pub_field_cannot_bypass_the_query_target_gate() {
 /// (see the `query-target` guard above for the rationale). With the
 /// feature off, `QueryOptions::with_consolidation` is a
 /// signature-stable no-op: the Q_C flag and its consolidation byte
-/// must be absent, so the outbound frame must equal the bare
-/// no-metadata baseline.
-// R311y326 — `not(query-timeout)`: bare-baseline comparison, valid only when a
-// default query emits no timeout ext (see the query-target silent-noop guard).
+/// must be absent, so the outbound frame must equal a default
+/// query's.
+// `not(query-timeout)`: the subsets of the query-target silent-noop guard, and
+// the same baseline.
 #[cfg(all(
     feature = "query-get",
     not(feature = "query-consolidation"),
@@ -6341,17 +6344,12 @@ fn query_with_consolidation_is_silent_noop_when_query_consolidation_feature_disa
         .expect("query-get feature is ON in this test build");
     let session_frame = driver.frame_bytes(0);
 
-    let (actions2, driver2) = recording_actions();
-    let rid = actions2.alloc_next_request_id();
-    actions2
-        .send_request_query(rid, 0, Some("home/temp"))
-        .unwrap();
-    let baseline = driver2.frame_bytes(0);
+    let baseline = default_query_frame();
 
     assert_eq!(
         session_frame, baseline,
         "with query-consolidation OFF, with_consolidation() must be a \
-             no-op: the wire frame must equal the bare no-metadata baseline \
+             no-op: the wire frame must equal a default query's \
              (no Q_C on the wire)"
     );
 }
@@ -6367,7 +6365,7 @@ fn query_with_consolidation_is_silent_noop_when_query_consolidation_feature_disa
 /// signature-stable): with the feature off it leaves `timeout_ms` at
 /// the `0` "never-expire" sentinel, so the `!= 0` wire branch and the
 /// `(opts.timeout_ms > 0).then(..)` deadline elide together. Pinning
-/// the outbound frame to the bare no-metadata baseline therefore
+/// the outbound frame to a default query's therefore
 /// guards both effects at once — a regression that silently un-gated
 /// the setter would push the field above zero, emitting the timeout
 /// ext (this assertion fails) and arming a spurious deadline. No
@@ -6390,19 +6388,13 @@ fn query_with_timeout_ms_is_silent_noop_when_query_timeout_feature_disabled() {
         .expect("query-get feature is ON in this test build");
     let session_frame = driver.frame_bytes(0);
 
-    // Baseline: the bare no-metadata send_request_query path, the
-    // same construction the target / consolidation guards pin.
-    let (actions2, driver2) = recording_actions();
-    let rid = actions2.alloc_next_request_id();
-    actions2
-        .send_request_query(rid, 0, Some("home/temp"))
-        .unwrap();
-    let baseline = driver2.frame_bytes(0);
+    // Baseline: a default query's frame, as the target / consolidation guards.
+    let baseline = default_query_frame();
 
     assert_eq!(
         session_frame, baseline,
         "with query-timeout OFF, with_timeout_ms() must be a no-op: the \
-             wire frame must equal the bare no-metadata baseline (no timeout \
+             wire frame must equal a default query's (no timeout \
              ext on the wire) and no local deadline is armed"
     );
 }
@@ -6423,12 +6415,7 @@ fn query_timeout_pub_field_cannot_bypass_the_query_timeout_gate() {
         .expect("query-get feature is ON in this test build");
     let session_frame = driver.frame_bytes(0);
 
-    let (actions2, driver2) = recording_actions();
-    let rid = actions2.alloc_next_request_id();
-    actions2
-        .send_request_query(rid, 0, Some("home/temp"))
-        .unwrap();
-    let baseline = driver2.frame_bytes(0);
+    let baseline = default_query_frame();
 
     assert_eq!(
         session_frame, baseline,
@@ -6452,8 +6439,8 @@ fn query_timeout_pub_field_cannot_bypass_the_query_timeout_gate() {
 
 /// R311y317 — field-path twin for `query-consolidation` (see
 /// `query_target_pub_field_cannot_bypass_the_query_target_gate`).
-// R311y326 — `not(query-timeout)`: bare-baseline comparison, valid only when a
-// default query emits no timeout ext (see the query-target silent-noop guard).
+// `not(query-timeout)`: the subsets of the query-target silent-noop guard, and
+// the same baseline.
 #[cfg(all(
     feature = "query-get",
     not(feature = "query-consolidation"),
@@ -6470,12 +6457,7 @@ fn query_consolidation_pub_field_cannot_bypass_the_gate() {
         .expect("query-get feature is ON in this test build");
     let session_frame = driver.frame_bytes(0);
 
-    let (actions2, driver2) = recording_actions();
-    let rid = actions2.alloc_next_request_id();
-    actions2
-        .send_request_query(rid, 0, Some("home/temp"))
-        .unwrap();
-    let baseline = driver2.frame_bytes(0);
+    let baseline = default_query_frame();
 
     assert_eq!(
         session_frame, baseline,
@@ -6569,9 +6551,8 @@ fn query_aliased_locality_remote_fires_wire_with_mapping_id() {
     assert_eq!(driver.frame_count(), 1, "wire frame emitted");
 
     // Verify the recorded frame carries the (mapping_id=7, suffix=None) aliased
-    // pair. A default query now resolves the platform timeout, so the expected
-    // bytes carry it too (on a query-timeout build); on an OFF build the empty
-    // meta short-circuits to the bare build_request_query bytes.
+    // pair. A default query resolves the platform timeout (on a query-timeout
+    // build) and the request QoS, so the expected bytes carry both.
     let standalone_bytes =
         expected_query_request_bytes(7, None, wz_session_core::metadata::QueryMetadata::default());
     let frame = driver.frame_bytes(0);
