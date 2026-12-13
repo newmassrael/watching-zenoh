@@ -70,8 +70,9 @@ pub use wz_runtime_coop::locator_text::{parse_listen_locator, parse_locator, par
 
 /// What a stack's refusal to open a link means for the dial: a protocol it has
 /// no link for is permanent for the endpoint, and an end that did not take the
-/// link, a stack with nothing left to give or an address another socket holds is
-/// a failed attempt of the outage.
+/// link, a stack with nothing left to give, an address another socket holds or a
+/// heap with no room for the link is a failed attempt of the outage, as a session
+/// the heap has no room for is ([`bundle_refused`]).
 pub fn dial_failed(refused: LinkOpenError) -> DialFailed {
     match refused {
         // A dial is no group, so it meets no group's shared port; were one reported, it is as
@@ -80,7 +81,9 @@ pub fn dial_failed(refused: LinkOpenError) -> DialFailed {
             DialFailed::Refused(DialRefused::Unsupported)
         }
         LinkOpenError::Refused => DialFailed::Unreachable,
-        LinkOpenError::Exhausted | LinkOpenError::AddressInUse => DialFailed::Exhausted,
+        LinkOpenError::Exhausted | LinkOpenError::AddressInUse | LinkOpenError::NoMemory => {
+            DialFailed::Exhausted
+        }
     }
 }
 
@@ -402,6 +405,7 @@ mod parse_tests {
             dial_failed(LinkOpenError::AddressInUse),
             DialFailed::Exhausted
         );
+        std::assert_eq!(dial_failed(LinkOpenError::NoMemory), DialFailed::Exhausted);
     }
 
     /// A session the heap has no room for is a failed attempt the manager retries, and not a

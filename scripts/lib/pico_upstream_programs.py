@@ -1641,9 +1641,24 @@ def _perf_end() -> str:
             "one counting each length from 65536 down to 8 and the other three hearing no end packet")
 
 
+# The Platform run whose control plays read zenoh-pico's receiver of the perf pair on a Windows host.
+PERF_UNHEARD_RUN = 48910193904
+
+
+def _perf_unheard() -> str:
+    return ("zenoh-pico's receiver of the perf pair hears nothing of the group on a Windows host: with zenoh-pico "
+            "on both sides in the peer arm, the group on the host's loopback adapter (`with_loopback`), the "
+            "receiver printed that it started listening and no line after, while the sender sent every length "
+            "and the end packet and exited 0, in every control play of Platform run "
+            f"{PERF_UNHEARD_RUN} (22 of 22 on x64 and 21 of 21 on x86, and as many with the library as the "
+            "sender); the library's receiver heard zenoh-pico's sender to the end in 3 of 3 plays on each width "
+            "there, so the other order, whose receiver is the library's, is not declared")
+
+
 HOST_CANNOT_CARRY = {
     ("linux", "tests/z_perf_tx"): _perf_end(),
     ("linux", "tests/z_perf_rx"): _perf_end(),
+    ("windows", "tests/z_perf_tx"): _perf_unheard(),
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
     ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
@@ -3076,12 +3091,18 @@ def windows_run_refusal(args: argparse.Namespace, sanitizer: str) -> str | None:
     return None
 
 
-def export_pico(into: pathlib.Path) -> pathlib.Path:
+def export_pico(into: pathlib.Path, pico: pathlib.Path = PICO) -> pathlib.Path:
     """The pinned zenoh-pico tree, exported afresh: its configure writes a header into its source
-    tree, which must not dirty the submodule."""
-    archive = subprocess.run(["git", "-C", str(PICO), "archive", "--format=tar", "HEAD"], capture_output=True)
+    tree, which must not dirty the submodule. A tree sent with no git holds the pin's files alone,
+    which are copied."""
+    if not pwp.holds_git(pico):
+        if not (pico / "CMakeLists.txt").is_file():
+            raise Refusal(f"{pico} is empty; run `git submodule update --init vendor/zenoh-pico`")
+        shutil.copytree(pico, into, dirs_exist_ok=True)
+        return into
+    archive = subprocess.run(["git", "-C", str(pico), "archive", "--format=tar", "HEAD"], capture_output=True)
     if archive.returncode != 0:
-        raise Refusal(f"git could not export {PICO}: {archive.stderr.decode(errors='replace').strip()}")
+        raise Refusal(f"git could not export {pico}: {archive.stderr.decode(errors='replace').strip()}")
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
         tar.extractall(into, filter="data")
     return into
@@ -6244,12 +6265,16 @@ def selftest() -> int:
            len(perf) == 2 and all(not sc.router and sc.router_port is None and sc.own_network == PERF_GROUP
                                   and sc.hosts == HOSTS and sc.subject.args == PERF_PEER
                                   and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf), perf)
-    # Red if the perf pair is declared on a host other than Linux, or for a reason other than the end
-    # packet its own text puts droppable and waits on.
+    # Red if the perf pair is declared on Linux for a reason other than the end packet its own text puts
+    # droppable and waits on, on Windows other than where zenoh-pico is the receiver, or on another host.
     perf_rows = {key: why for key, why in HOST_CANNOT_CARRY.items() if key[1].startswith("tests/z_perf_")}
-    expect("the perf pair is declared not carried on Linux alone, for the end packet its own text waits on",
-           perf_rows == {("linux", "tests/z_perf_tx"): _perf_end(), ("linux", "tests/z_perf_rx"): _perf_end()}
-           and all(_perf_end_site(name) in why for name in PERF_END_SITES for why in perf_rows.values()),
+    expect("the perf pair is declared not carried on Linux in both orders, for the end packet its own text waits "
+           "on, and on Windows where zenoh-pico's receiver hears nothing, for the run that measured it",
+           perf_rows == {("linux", "tests/z_perf_tx"): _perf_end(), ("linux", "tests/z_perf_rx"): _perf_end(),
+                         ("windows", "tests/z_perf_tx"): _perf_unheard()}
+           and all(_perf_end_site(name) in perf_rows[("linux", sc_id)]
+                   for name in PERF_END_SITES for sc_id in ("tests/z_perf_tx", "tests/z_perf_rx"))
+           and str(PERF_UNHEARD_RUN) in perf_rows[("windows", "tests/z_perf_tx")],
            sorted(perf_rows))
     if (PICO / "CMakeLists.txt").is_file():
         shifted = {name: (path, line, text) for name, (path, line, text) in PERF_END_SITES.items()
@@ -6913,6 +6938,16 @@ def selftest() -> int:
                and build_dir_refusal(base / "none", base / "checkout", lambda path: False) is None
                and build_dir_refusal(inside, base / "checkout", lambda path: False) is not None
                and build_dir_refusal(inside, base / "checkout", lambda path: True) is None)
+    with tempfile.TemporaryDirectory() as tmp:
+        sent = pathlib.Path(tmp) / "zenoh-pico"
+        (sent / "src").mkdir(parents=True)
+        expect("an empty zenoh-pico with no git is refused", refused(lambda: export_pico(sent.parent / "none", sent)))
+        (sent / "CMakeLists.txt").write_text("project(zenohpico)\n", encoding="utf-8")
+        (sent / "src" / "a.c").write_text("int a;\n", encoding="utf-8")
+        copied = export_pico(sent.parent / "copy", sent)
+        expect("a zenoh-pico sent with no git is exported by its files",
+               sorted(p.relative_to(copied).as_posix() for p in copied.rglob("*") if p.is_file())
+               == ["CMakeLists.txt", "src/a.c"])
     if sys.platform.startswith("linux"):
         read_twice = [build_inputs("p", ""), build_inputs("p", "")]
         expect("this checkout's inputs are read alike twice: its tree by its identity, the profile, and each tool",

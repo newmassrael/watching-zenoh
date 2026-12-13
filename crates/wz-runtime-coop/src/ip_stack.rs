@@ -235,7 +235,8 @@ pub type IpOpened<N, P, X = NoLink> = Result<OpenedLink<IpPump<N, P, X>, N>, Lin
 /// session never stands on a link its faces' rows would have to hold on the heap. A session that
 /// lent its links cells places each in one: past them the link is refused
 /// [`LinkOpenError::Exhausted`], as one past the session's buffers is, and none is placed on the
-/// heap. A link refused is never made, and what it would have been made of (its socket, its
+/// heap; a cell the heap has no room for is refused [`LinkOpenError::NoMemory`]
+/// ([`CellRc::try_claim_of`]). A link refused is never made, and what it would have been made of (its socket, its
 /// buffers) is let go of where it lies.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub(crate) fn heap_link<K, N: CountKind>(
@@ -245,9 +246,7 @@ pub(crate) fn heap_link<K, N: CountKind>(
     if !fits {
         return Err(LinkOpenError::Unsupported);
     }
-    CellRc::<K, N>::claim_of(cells)
-        .map(LinkCell)
-        .ok_or(LinkOpenError::Exhausted)
+    CellRc::<K, N>::try_claim_of(cells).map(LinkCell)
 }
 
 /// The cell of a link that opens, had and not yet written (`heap_link`); let go of unwritten,
@@ -1141,10 +1140,9 @@ where
                 // heap; one with no cell free is not opened, as a stack with no port left opens
                 // none. Both are asked before the socket is bound, so a refused port binds nothing.
                 let book = self.ports.as_ref().ok_or(LinkOpenError::Exhausted)?;
-                let cell = CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::claim_of(
+                let cell = CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::try_claim_of(
                     &self.shape.place.cells,
-                )
-                .ok_or(LinkOpenError::Exhausted)?;
+                )?;
                 let socket = U::bind(&self.net, ip.at).map_err(bind_refused::<U>)?;
                 let port = UdpPort::in_book(socket, book).ok_or(LinkOpenError::Exhausted)?;
                 return Ok(LinkPort::Datagram(DatagramPort {

@@ -651,6 +651,19 @@ pub(super) fn engine_stack_of(
     }
 }
 
+/// What the engine's answer to `publication` comes to for its caller: sent, or the error the engine
+/// refused it with (`publish_error`). A group whose link was lost is not told: upstream's put hands
+/// the message to its transports and is told nothing of a link that failed under one.
+pub(super) fn publish_answer(
+    answer: Result<usize, FanoutError>,
+    publication: &Publication<'_>,
+) -> ZResult<()> {
+    match answer {
+        Ok(_) | Err(FanoutError::LinkLost) => Ok(()),
+        Err(refusal) => Err(publish_error(refusal, publication)),
+    }
+}
+
 /// A publication the engine refused.
 pub(super) fn publish_error(
     refusal: FanoutError,
@@ -697,6 +710,11 @@ pub(super) fn publish_error(
         .into(),
         FanoutError::NoPush => zerror!(
             "the publication on {} was not sent: the engine was built without the Push",
+            publication.key
+        )
+        .into(),
+        FanoutError::LinkLost => zerror!(
+            "the publication on {} was not sent: the link of a group it was for was lost",
             publication.key
         )
         .into(),

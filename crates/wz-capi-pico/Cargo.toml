@@ -1273,6 +1273,13 @@ transport-qos = ["wz-capi-coop?/transport-qos"]
 # read slot alone (docs/design/session-pico-preset.md, stage 1); with the switch each face keeps
 # its own place and the plans its sends are written from.
 face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
+# `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
+# (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
+# place it is sent under: each group row's own with `face-send-places`, the session's send lock in
+# the multi-threaded library without it, where the session's transport is its groups. Off, each put
+# to the groups is decided by a take of the session before it is sent, and the library keeps none.
+# A build with no group has no put to keep, and the switch builds nothing there.
+prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
 # its peer declared reaches the subscribers the plan in the alias's row names, compiled again only
 # after a subscriber came or went, and matches no subscriber's key. Off, as zenoh-pico matches each
@@ -1294,6 +1301,15 @@ concurrent-reads = [
     "wz-capi-coop?/concurrent-reads",
     "wz-session-core/carries-concurrent-reads",
 ]
+# `thread-names`: each thread the library starts (the read task, a team's owners, a stream's
+# supervision) names itself by its role and how many of the role's threads were started before it
+# (`wz-host-sync`'s `thread-names`), as zenoh names each thread of its runtimes, so the system's
+# tools and a reader of the process's threads tell it apart. Off, as zenoh-pico starts its tasks
+# with no name (`vendor/zenoh-pico/src/system/unix/system.c` @
+# `_Z_CHECK_SYS_ERR(pthread_create(task, attr, fun, arg));`), a thread keeps the name of the
+# thread that started it, and the library links no name of a role. Only the multi-threaded library
+# starts threads, so it implies `multi-thread`.
+thread-names = ["multi-thread", "wz-capi-coop?/thread-names", "wz-host-sync?/thread-names"]
 # `reassembly-router`: a link's fragmented messages rejoin in the reassembly Router of its face
 # (`wz-capi-coop`'s `reassembly-router`): a pool of chains the session's faces share, a quota of
 # chains a face, a deadline a chain, and a reliable first fragment left unread while no buffer is
@@ -1709,8 +1725,10 @@ pinning-lock = [
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
+    "prepared-group-puts",
     "rx-key-plans",
     "concurrent-reads",
+    "thread-names",
     "reassembly-router",
     "config-document",
     "config-e2e",
@@ -1892,7 +1910,7 @@ required-features = ["app-transport", "peer", "query", "queryable", "liveliness"
 # sessions are stepped by their own threads, so a cooperative build needs `multi-thread`.
 [[test]]
 name = "allocation_faults"
-required-features = ["app-transport", "peer", "query", "queryable", "multi-thread"]
+required-features = ["app-transport", "peer", "query", "queryable", "multi-thread", "thread-names"]
 
 # The no-heap measurement of Layer C1nh: the allocations each operation family makes after a
 # session opens, on the cooperative engine, held by `deploy/no_heap_ratchet.json`. An executable

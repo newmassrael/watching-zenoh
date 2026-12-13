@@ -705,13 +705,13 @@ mod tests {
     }
 
     /// A heap link over lwIP is the datagram body of the engine's one link type: it reads each
-    /// datagram where lwIP queued it, holding no receive buffer, and lends its session one slot,
-    /// as long as the longest datagram the socket holds whatever was asked, the same memory lent
-    /// again once given back. CONTROL: a
-    /// datagram sent through the link reaches its peer, and the peer's answer reaches the link.
-    /// Once it sent, the link names its end by the address lwIP routes the peer from. Turned red
-    /// by heap links over lwIP that are not the engine's (`lwip_ip_links`), by a stack that
-    /// raises the one slot to the session's need, by one that sizes the link's buffers by a
+    /// datagram where lwIP queued it, holding no receive buffer, and lends its session from a ring
+    /// one longest datagram long: a lend holds what was asked, held to that datagram, and the
+    /// longest held leaves no room for a second frame, the same memory lent again once given back.
+    /// CONTROL: a datagram sent through the link reaches its peer, and the peer's answer reaches
+    /// the link. Once it sent, the link names its end by the address lwIP routes the peer from.
+    /// Turned red by heap links over lwIP that are not the engine's (`lwip_ip_links`), by a stack
+    /// that raises the one slot to the session's need, by one that sizes the link's buffers by a
     /// receive length (`LinkShape::datagram_buffers`), and by links that bind a fixed address
     /// in place of the unspecified one.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -735,18 +735,33 @@ mod tests {
         assert!(matches!(sink, LinkBody::Datagram(_)), "the datagram body");
         assert_eq!(sink.link_rx_capacity(), SESSION_RX_SLOT_SIZE);
 
-        let mut first = None;
-        for (round, want) in [1, 1_000_000].into_iter().enumerate() {
+        for (round, want) in [1, 8, SESSION_RX_SLOT_SIZE, 1_000_000]
+            .into_iter()
+            .enumerate()
+        {
             let lent = sink
                 .tx_lend(want, Priority::DEFAULT)
-                .unwrap_or_else(|| panic!("round {round}: the one slot"));
+                .unwrap_or_else(|| panic!("round {round}: the ring has room once given back"));
             assert_eq!(
                 lent.grant.headroom, 0,
                 "lwIP writes its own headers in front"
             );
             assert_eq!(
+                lent.len,
+                want.min(SESSION_RX_SLOT_SIZE),
+                "round {round}: what was asked, held to the longest datagram"
+            );
+            sink.tx_slot_abort(lent.grant.slot);
+        }
+
+        let mut first = None;
+        for round in 0..2 {
+            let lent = sink
+                .tx_lend(usize::MAX, Priority::DEFAULT)
+                .unwrap_or_else(|| panic!("round {round}: the longest datagram"));
+            assert_eq!(
                 lent.len, SESSION_RX_SLOT_SIZE,
-                "round {round}: the whole slot, whatever was asked"
+                "round {round}: the whole ring"
             );
             assert_eq!(
                 *first.get_or_insert(lent.base),
@@ -755,7 +770,7 @@ mod tests {
             );
             assert!(
                 sink.tx_lend(8, Priority::DEFAULT).is_none(),
-                "round {round}: no second slot"
+                "round {round}: no room for a second frame beside the longest"
             );
             sink.tx_slot_abort(lent.grant.slot);
         }

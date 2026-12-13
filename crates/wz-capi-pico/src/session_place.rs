@@ -35,35 +35,53 @@ impl<T, S> HeldPlace<T, S> {
     /// The layout the place is asked for, of the cooperative engine's arena.
     pub(crate) const LAYOUT: Layout = Layout::new::<Self>();
 
-    /// Write `value` into the place at `at`, which holds it from then on, with what
-    /// `write_beside` makes beside it, where it stays, and answer the place. What stays may hold a
-    /// lock, which a kernel makes where it stays and never moves.
+    /// Make the value in the place at `at` with `make`, which writes it where it lies, so a value
+    /// however large is never on the stack of what makes it; then the place holds it from then on,
+    /// with what `write_beside` makes beside it from the value made, where it stays, and the place
+    /// is answered. What stays may hold a lock, which a kernel makes where it stays and never
+    /// moves. A value `make` refuses leaves the place holding nothing and nothing made beside it.
     ///
     /// # Safety
     /// `at` is valid for writes of [`Self::LAYOUT`], aligned to it, and holds no live value;
-    /// `write_beside` leaves a valid `S` in the place it is handed.
-    pub(crate) unsafe fn fill(
+    /// `make` leaves a valid `T` where it is handed when it answers `Ok`, and nothing that needs
+    /// dropping when it answers `Err`; `write_beside` leaves a valid `S` in the place it is
+    /// handed.
+    // Inlined: each build fills a place from one caller, and an outlined body only adds the call
+    // and the closures' environment to it.
+    #[inline(always)]
+    pub(crate) unsafe fn fill_in<E>(
         at: NonNull<u8>,
-        value: T,
-        write_beside: impl FnOnce(NonNull<S>),
-    ) -> *mut Self {
+        make: impl FnOnce(NonNull<T>) -> Result<(), E>,
+        write_beside: impl FnOnce(&T, NonNull<S>),
+    ) -> Result<*mut Self, E> {
+        // Every field named, so a field added to the place and not written here does not compile.
+        let _every_field = |place: &Self| {
+            let Self {
+                held: _,
+                value: _,
+                beside: _,
+            } = place;
+        };
         let place = at.cast::<Self>().as_ptr();
         // SAFETY: the caller's contract: each field is written once through a pointer to it, not
-        // null as `at` is valid.
+        // null as `at` is valid, and the word that says the place holds its value only once the
+        // value is made.
         unsafe {
+            let value = core::ptr::addr_of_mut!((*place).value).cast::<T>();
+            make(NonNull::new_unchecked(value))?;
+            write_beside(
+                &*value,
+                NonNull::new_unchecked(core::ptr::addr_of_mut!((*place).beside)),
+            );
             core::ptr::addr_of_mut!((*place).held).write(AtomicBool::new(true));
-            core::ptr::addr_of_mut!((*place).value).write(MaybeUninit::new(value));
-            write_beside(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*place).beside
-            )));
         }
-        place
+        Ok(place)
     }
 
     /// What lies beside the value, whether the place still holds it or not.
     ///
     /// # Safety
-    /// `place` is a place [`Self::fill`] made, whose memory stands as long as the answer is used.
+    /// `place` is a place [`Self::fill_in`] made, whose memory stands as long as the answer is used.
     pub(crate) unsafe fn beside<'a>(place: *const Self) -> &'a S {
         // SAFETY: the caller's: the place was filled, so what lies beside its value is valid.
         unsafe { &*core::ptr::addr_of!((*place).beside) }
@@ -89,7 +107,7 @@ impl<T, S> HeldPlace<T, S> {
     /// owned value are.
     ///
     /// # Safety
-    /// `place` is a place [`Self::fill`] made whose memory still stands, its value's drop included,
+    /// `place` is a place [`Self::fill_in`] made whose memory still stands, its value's drop included,
     /// and no reference to its value is held across this call.
     pub(crate) unsafe fn let_go(place: *mut Self) -> bool {
         // SAFETY: the caller's: the place's memory stands; the word is read by itself.
@@ -120,6 +138,32 @@ mod tests {
         }
     }
 
+    /// `value` made in the place at `at`, with what `write_beside` makes beside it.
+    ///
+    /// # Safety
+    /// As [`HeldPlace::fill_in`].
+    unsafe fn filled<T, S>(
+        at: NonNull<u8>,
+        value: T,
+        write_beside: impl FnOnce(NonNull<S>),
+    ) -> *mut HeldPlace<T, S> {
+        // SAFETY: the caller's; the value is written whole where it is handed.
+        let made: Result<_, core::convert::Infallible> = unsafe {
+            HeldPlace::<T, S>::fill_in(
+                at,
+                |place| {
+                    place.as_ptr().write(value);
+                    Ok(())
+                },
+                |_, beside| write_beside(beside),
+            )
+        };
+        match made {
+            Ok(place) => place,
+            Err(never) => match never {},
+        }
+    }
+
     /// A filled place holds its value; let go of, it is vacant, so a copy of the handle kept past
     /// that reads nothing and a second call lets go of nothing, and the value is dropped once.
     /// Turned red by a place that still says it holds the value it let go of.
@@ -130,7 +174,7 @@ mod tests {
         let at = NonNull::from(&mut memory).cast::<u8>();
         // SAFETY: `memory` is a place of the layout, aligned, holding nothing.
         let place = unsafe {
-            HeldPlace::fill(at, Counted(&drops), |beside: NonNull<()>| {
+            filled(at, Counted(&drops), |beside: NonNull<()>| {
                 beside.as_ptr().write(())
             })
         };
@@ -180,7 +224,7 @@ mod tests {
         // SAFETY: `memory` is a place of the layout, aligned, holding nothing, and stands for the
         // whole test.
         unsafe {
-            let place = HeldPlace::fill(
+            let place = filled(
                 NonNull::new_unchecked(at.cast::<u8>()),
                 Reads(at, Cell::new(0)),
                 |beside: NonNull<u32>| beside.as_ptr().write(7),
@@ -208,7 +252,7 @@ mod tests {
         // SAFETY: `memory` is a place of the layout, aligned, holding nothing, and stands for the
         // whole test.
         unsafe {
-            let place = HeldPlace::fill(at, Counted(&drops), |beside: NonNull<u32>| {
+            let place = filled(at, Counted(&drops), |beside: NonNull<u32>| {
                 beside.as_ptr().write(7)
             });
             assert_eq!(*HeldPlace::beside(place), 7);
@@ -217,5 +261,55 @@ mod tests {
             assert_eq!(*HeldPlace::beside(place), 7, "what lies beside stays");
         }
         assert_eq!(drops.get(), 1);
+    }
+
+    /// What is made beside a value is made from the value where it lies: a tail that holds a hold
+    /// on what the value holds takes it from the value made. Turned red by a tail made before the
+    /// value or from another.
+    #[test]
+    fn what_lies_beside_is_made_from_the_value_made() {
+        let mut memory = MaybeUninit::<HeldPlace<u32, u32>>::uninit();
+        let at = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: `memory` is a place of the layout, aligned, holding nothing, and stands for the
+        // whole test.
+        unsafe {
+            let made: Result<_, ()> = HeldPlace::<u32, u32>::fill_in(
+                at,
+                |place| {
+                    place.as_ptr().write(41);
+                    Ok(())
+                },
+                |value: &u32, beside: NonNull<u32>| beside.as_ptr().write(*value + 1),
+            );
+            let place = made.expect("the value is made");
+            assert_eq!(HeldPlace::held(place), Some(&41));
+            assert_eq!(*HeldPlace::beside(place), 42);
+            assert!(HeldPlace::let_go(place));
+        }
+    }
+
+    /// A value its maker refuses leaves the place holding nothing, nothing made beside it, and the
+    /// refusal answered. Turned red by the place marked as holding before its value is made, or by
+    /// what lies beside made for a refused value.
+    #[test]
+    fn a_value_refused_where_it_would_lie_leaves_the_place_holding_nothing() {
+        let beside_made = Cell::new(false);
+        // A place whose word says it holds nothing, so a word written by the refused fill shows.
+        let mut memory = MaybeUninit::<HeldPlace<u32, u32>>::zeroed();
+        let at = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: `memory` is a place of the layout, aligned, holding nothing, and stands for the
+        // whole test.
+        let made = unsafe {
+            HeldPlace::<u32, u32>::fill_in(
+                at,
+                |_| Err("no room"),
+                |_: &u32, _: NonNull<u32>| beside_made.set(true),
+            )
+        };
+        assert_eq!(made.err(), Some("no room"));
+        assert!(!beside_made.get(), "nothing is made beside a refused value");
+        // SAFETY: the word of the place is read by itself; its value is never read.
+        let held = unsafe { HeldPlace::held(at.cast::<HeldPlace<u32, u32>>().as_ptr()) };
+        assert!(held.is_none(), "the place holds nothing");
     }
 }

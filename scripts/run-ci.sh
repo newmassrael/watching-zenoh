@@ -14147,13 +14147,18 @@ layer_c1co_pico_client_dials_a_listener() {
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
-    # and a build that stopped linking them would fail to compile or to run them.
-    local door
+    # and a build that stopped linking them would fail to compile or to run them. The supervisor's
+    # doors run on the model checker's clock (`model`, `tests/supervision_doors.rs`).
+    local door features
     for door in supervision_doors event_log_doors; do
+        features="os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot"
+        if [ "$door" = supervision_doors ]; then
+            features+=",model"
+        fi
         _runci_leg "observation-plane-os-host.${door//_/-}" -- \
             _runci_guarded_test "C1co observation plane os-host ${door}" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot" \
+            --features "$features" \
             --test "$door"
     done
     _runci_legs_close
@@ -14525,17 +14530,15 @@ layer_c1nh_no_heap_after_open() {
 
 # The build a lane gives the environment `wz_config.py --resolve-stand-in-env` resolves: the family's
 # zenoh on the cooperative engine with the features of the cooperative arm of pico-compare.sh's Rust
-# examples (`parity_stand_in_env`), compiled under that environment. A policy it states of code the
+# examples (`parity_stand_in_env`; the form `zenoh-examples coop`, which `wz_config.py --write`
+# derives from the same reader), compiled under that environment. A policy it states of code the
 # build lacks, or a default its allowances leave out, stops the compile (`default_is_allowed` of the
 # session core's generated policies); `wz_config.py --check` reads the same of the environment alone,
 # and this is the compiler's word on it, which no other lane asks of that environment.
 _c1cn_stand_in_build() {
     local feats resolved
     local -a env_lines=()
-    if ! feats="$(python3 scripts/lib/z8_upstream_suite.py examples-features --arm wz --engine coop)"; then
-        echo "  C1cn FAIL: the features of the family's zenoh on the cooperative engine were not read" >&2
-        return 1
-    fi
+    _runci_form_of feats zenoh-examples coop || return 1
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-stand-in-env core wz-zenoh "$feats")"; then
         echo "  C1cn FAIL: configs/zenoh_defconfig gave no environment for zenoh with $feats" >&2
         return 1
@@ -19239,7 +19242,8 @@ layer_c2_cargo_clippy() {
     # linted here, as the workspace is. An image takes the stand-ins the no-allocator census
     # builds a Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set
     # does; the fuzz package takes every door it forwards, the largest host form of the library,
-    # of which the release profile is a subset.
+    # of which the release profile is a subset. Its library's tests run beside its lint: they hold
+    # the table its targets judge each door's answer by, which a fuzz run reads and does not check.
     _c2_zephyr_images() {
         local standins image
         local -a zephyr_values refused_images=()
@@ -19282,6 +19286,8 @@ layer_c2_cargo_clippy() {
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
+    _runci_leg fuzz-pico-ext-lib -- _runci_guarded_test "C2 wz-fuzz-pico-ext lib" \
+        cargo test --locked --manifest-path wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-features --lib --quiet
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.
@@ -22551,10 +22557,17 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # closed after a call that returned) and prints its counts; a put is held to no allocation; a
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
+    # Run in two forms: the fewest capabilities the legs need, and the preset's default build,
+    # whose tables are taken at their first row (`tables-on-use`), so a link the heap has no room
+    # for meets the default's own allocations at the open. Both name the library's threads
+    # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread \
+        --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread,thread-names \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    _runci_leg allocation-faults-default -- _runci_guarded_test "S allocation faults, default build" \
+        cargo test -p wz-capi-pico --features app-transport,thread-names \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one
