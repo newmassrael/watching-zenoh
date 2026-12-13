@@ -7,12 +7,16 @@
 //! InitAck that names the node, and stands by for the node; it dials again only once no face
 //! holds the node, the session with it lost. The sessions are the engine against itself in the
 //! simulated world (`tests::sim`), under each seed of its list, each pair under every mix of
-//! `crossing-links` and `link-admission` its two nodes may state.
+//! `crossing-links` and `link-admission` its two nodes may state. A build without
+//! `link-admission` asks no link anything in its handshake: there the dial role's link comes up
+//! and is cut by a node that holds another, and the dial role stands by from `Up` all the same.
 
 use std::net::SocketAddr;
 
 use wz_runtime_coop::ClockSource;
-use wz_session_core::policy::{CrossingLinks, LinkAdmission, SessionPolicy};
+#[cfg(feature = "link-admission")]
+use wz_session_core::policy::LinkAdmission;
+use wz_session_core::policy::{CrossingLinks, SessionPolicy};
 
 use super::config_zid;
 use super::listen::{host, world_listener_under};
@@ -33,6 +37,7 @@ enum Holds {
     /// `crossing-links` `tie-by-zid`, the admission off: the build's default.
     TieByZid,
     /// `link-admission` on: zenoh's and zenoh-c's sessions.
+    #[cfg(feature = "link-admission")]
     Admits,
 }
 
@@ -46,6 +51,7 @@ impl Holds {
             Self::TieByZid => policy
                 .select_crossing_links(CrossingLinks::TieByZid)
                 .expect("a build that selects policies holds every value of crossing-links"),
+            #[cfg(feature = "link-admission")]
             Self::Admits => policy
                 .select_link_admission(LinkAdmission::On)
                 .expect("a build carrying link-admission admits it on"),
@@ -127,6 +133,7 @@ fn redial_meets_a_held_node(sim: &Sim, a: (u8, Holds), b: (u8, Holds)) -> Watche
 /// handshake under `keep-each` with no stand-by, or the dial role's link given no place in the
 /// admission while the policy is off): a link made at every redial, at once or every
 /// [`REDIAL_MS`].
+#[cfg(feature = "link-admission")]
 #[test]
 fn a_dial_role_that_reaches_a_node_it_holds_dials_it_once() {
     let mixes = [
@@ -165,6 +172,44 @@ fn a_dial_role_that_reaches_a_node_it_holds_dials_it_once() {
     });
 }
 
+/// A node that keeps each link and one that judges two links to a node by the zids, whichever
+/// dials and whichever has the lower zid, with or without `link-admission`: the dial role's link
+/// to the node that came back comes up there, or the node's own link to it does, and the node
+/// that judges by the zids cuts the one it does not keep, up or in its handshake. A dial role
+/// whose link is cut so, while the session holds the node by the other link, stands by for it
+/// and dials it no more, and the pair ends with one face each. Turned red by a dial role whose
+/// link up is read as lost wherever another face holds its node (`LinkSupervisor::read_node`,
+/// `link.held` of `sources/session/unicast_link.scxml`): it dials the node again at once each
+/// time the node cuts that link, which a build without `link-admission` asks nothing of in its
+/// handshake.
+#[test]
+fn a_dial_role_whose_link_up_is_cut_at_a_held_node_dials_it_no_more() {
+    let mixes = [
+        (Holds::KeepEach, Holds::TieByZid),
+        (Holds::TieByZid, Holds::KeepEach),
+    ];
+    each_seed(|seed| {
+        for (holds_a, holds_b) in mixes {
+            for (zid_a, zid_b) in [(0x11, 0x99), (0x99, 0x11)] {
+                let sim = Sim::new(seed);
+                let watched = redial_meets_a_held_node(&sim, (zid_a, holds_a), (zid_b, holds_b));
+                let said = format!(
+                    "seed {seed:#x}, a {holds_a:?} {zid_a:#x}, b {holds_b:?} {zid_b:#x}: {watched:?}"
+                );
+                assert!(
+                    watched.dialled[0] <= 1,
+                    "the dial role dialled the node it holds more than once: {said}"
+                );
+                assert_eq!(
+                    watched.dialled[1], 0,
+                    "the node that came back dialled again: {said}"
+                );
+                assert_eq!(watched.faces, [1, 1], "the faces each holds: {said}");
+            }
+        }
+    });
+}
+
 /// The CONTROL of [`a_dial_role_that_reaches_a_node_it_holds_dials_it_once`]: the session with the
 /// node is what the dial role dials again for. Once the dial role stood by for the node that came
 /// back, that node goes again; with no face holding it, the dial role dials it once more and
@@ -172,7 +217,12 @@ fn a_dial_role_that_reaches_a_node_it_holds_dials_it_once() {
 #[test]
 fn a_dial_role_that_stood_by_dials_again_once_the_session_is_lost() {
     each_seed(|seed| {
-        for holds in [Holds::KeepEach, Holds::TieByZid, Holds::Admits] {
+        for holds in [
+            Holds::KeepEach,
+            Holds::TieByZid,
+            #[cfg(feature = "link-admission")]
+            Holds::Admits,
+        ] {
             let sim = Sim::new(seed);
             let first = node(&sim, 4, 0x99, holds, None);
             let dialler = node(&sim, 3, 0x11, holds, Some(4));
