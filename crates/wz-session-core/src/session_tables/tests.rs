@@ -1077,11 +1077,12 @@ fn compiles() -> usize {
     crate::session_tables::plans::COMPILES.with(core::cell::Cell::get)
 }
 
-/// A key meets the pattern of a subscriber, of a queryable, of a liveliness subscriber and of the
-/// session's own token alike, and as the matcher answers the two texts: a pattern that is the key's
-/// text, one that covers it, one that parts from it, a key with an empty chunk and one deeper than
-/// the fixed backing's bound. Turned red by a kind left out of the rule, or by a pair whose facts
-/// answer otherwise than the walk of the texts (`pattern_meets`).
+/// A key meets the pattern of a subscriber, of a queryable and of a liveliness subscriber alike,
+/// and as the matcher answers the two texts: a pattern that is the key's text, one that covers it,
+/// one that parts from it, a key with an empty chunk and one deeper than the fixed backing's bound.
+/// The session's own token, handed no record, meets no key. Turned red by a kind left out of the
+/// rule or one taken into it, or by a pair whose facts answer otherwise than the walk of the texts
+/// (`pattern_meets`).
 #[test]
 fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
     let deep = "a/".repeat(crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) + "b";
@@ -1104,9 +1105,10 @@ fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
                 .entity_rows()
                 .map(|(_, row)| pattern_meets(row, key, facts))
                 .collect();
+            let want = keyexpr_intersects(pattern, key);
             assert_eq!(
                 met,
-                std::vec![keyexpr_intersects(pattern, key); 4],
+                std::vec![want, want, want, false],
                 "{pattern:?} and {key:?}"
             );
         }
