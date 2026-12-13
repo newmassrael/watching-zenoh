@@ -133,13 +133,7 @@ mod kept;
 
 /// What a put sends on one face under the hold of its send place, lent to a walk that is one body
 /// for whichever put it is.
-#[cfg(all(
-    wz_face_places,
-    any(
-        wz_promises,
-        all(feature = "push", feature = "admission-retry", feature = "listen")
-    )
-))]
+#[cfg(all(wz_promises, wz_face_places))]
 type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
 
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
