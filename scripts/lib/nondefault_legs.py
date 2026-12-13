@@ -1275,6 +1275,12 @@ def selftest() -> int:
     assert [[leg.idx for leg in k.legs] for k in split] == [[0], [8]], split
     assert split[1].spelling.dep_features == ("wz-dep/q",) and build_argv(split[1])[3:6] == [
         "--no-default-features", "--features", "default,x,y,wz-dep/q"], build_argv(split[1])
+    # Red if a record of no feature argument, a package in its own default form, is refused or is
+    # built as anything but what the defaults resolve to.
+    resolved[("a", False, ())] = ("default",)
+    (plain,) = group(parse_records(rec(9, "a:*:9", "a", "") + "\n"), resolve)
+    assert leg_argv(plain.legs[0])[:4] == ["test", "-p", "a", "--quiet"], leg_argv(plain.legs[0])
+    assert build_argv(plain)[3:6] == ["--no-default-features", "--features", "default"], build_argv(plain)
     by_first = {k.legs[0].idx: k for k in keys}
     assert [leg.idx for leg in by_first[0].legs] == [0, 1] and by_first[0].targets is None
     # Legs that each name a target build exactly the union of the targets.
@@ -1363,6 +1369,17 @@ def selftest() -> int:
     assert found == [] and said.startswith("1 of 2 legs have a weight"), (found, said)
     found, _ = check_tables(legs_toml, f"{leg_names[0]} 3\na:gone:1 2\n", "b:renamed:2 9\n")
     assert [f.split(" weighs ")[1].split(",")[0] for f in found] == ["a:gone:1", "b:renamed:2"], found
+    # Red if a leg with no record (a row the script dropped), a record out of the table's order, or
+    # one that asks cargo for other features than its rows passes, or if a package in its own
+    # default form, which asks for none, does not.
+    spelled = row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||", "c|lane|||"])
+    emitted = [rec(0, "a:m:::0", "a", US.join(("--features", "x")), "m::"),
+               rec(1, "b:*:1", "b", US.join(("--no-default-features", "--features", "z"))), rec(2, "c:*:2", "c", "")]
+    assert check_records(spelled, "\n".join(emitted)) == [], check_records(spelled, "\n".join(emitted))
+    assert "none for c:*:2" in check_records(spelled, "\n".join(emitted[:2]))[0]
+    assert "in its order" in check_records(spelled, "\n".join(emitted[::-1]))[0]
+    wrong = check_records(spelled, "\n".join([*emitted[:2], rec(2, "c:*:2", "c", US.join(("--features", "y")))]))
+    assert len(wrong) == 1 and "the record of c:*:2 asks" in wrong[0], wrong
     # A run log refreshes the tables: a timestamped line reads, the later line of a name wins.
     log = ["2026-12-01T00:00:00Z   nondefault-tests: build a:0000000a -> 40s",
            "  nondefault-tests: build a:*:1 a:0000000b -> 41s",
@@ -1495,8 +1512,6 @@ def selftest() -> int:
             reach(f"ran {legs[0].key}")
             assert said.read_text(encoding="utf-8") == f"planned 0\nran {legs[0].key}\n", said.read_text()
             said.unlink()
-            import contextlib
-
             printed = io.StringIO()
             with contextlib.redirect_stdout(printed):
                 assert run([by_first[0]], drive) == 7, driven
@@ -1510,10 +1525,17 @@ def selftest() -> int:
         os.environ.pop(REACH_ENV, None)
         if held is not None:
             os.environ[REACH_ENV] = held
-    leg_forms.selftest()
-    # The mode reaches it: neither a range nor a file, and both, are refused.
-    with contextlib.redirect_stderr(io.StringIO()):
-        assert main(["forms"]) == 2 and main(["forms", "--range", "a..b", "c.rs"]) == 2
+    # The mode `forms` hands what it was given to the one that answers (`leg_forms.main`, which
+    # refuses neither a range nor a file, and both).
+    asked: list[tuple[str | None, list[str]]] = []
+
+    def answer(_root: Path, span: str | None, paths: list[str]) -> int:
+        asked.append((span, paths))
+        return 2
+
+    for words in ([], ["--range", "a..b", "c.rs"], ["a.rs", "b.rs"]):
+        assert forms_mode(arguments().parse_args(["forms", *words]), answer) == 2, words
+    assert asked == [(None, []), ("a..b", ["c.rs"]), (None, ["a.rs", "b.rs"])], asked
     print("nondefault-legs selftest: OK")
     return 0
 
@@ -1542,11 +1564,46 @@ def check_tables(legs_text: str, leg_weights_text: str, build_text: str) -> tupl
                       f"(a plan of shards needs {WEIGHED_SHARE:.0%} of its legs and its keys)")
 
 
-def main(argv: list[str]) -> int:
+def check_records(legs_text: str, records: str) -> list[str]:
+    """The records the gate's script emits for its whole table (`--records`) held to the table: one
+    a leg, in its order, its feature arguments asking what its tokens say."""
+    table = row_table.legs(row_table.parse(legs_text))
+    legs = parse_records(records)
+    if [leg.key for leg in legs] != [leg.name for leg in table]:
+        missing = sorted({leg.name for leg in table} - {leg.key for leg in legs})
+        return [f"nondefault-tests-gate.sh --records is not the table's legs in its order: {len(legs)} "
+                f"records for {len(table)} legs, none for {', '.join(missing[:5]) or 'no leg'}"]
+    findings = []
+    for leg, row in zip(legs, table):
+        asked = ("-default" in row.tokens,
+                 tuple(sorted(t for t in row.tokens if t != "-default" and not t.startswith("@env:"))))
+        if requested(leg) != asked:
+            findings.append(f"the record of {leg.key} asks cargo for {requested(leg)}, its rows for {asked}")
+    return findings
+
+
+def gate_records() -> str:
+    """What `nondefault-tests-gate.sh --records` prints. Raises `ValueError` with the script's own
+    words when it refuses a row."""
+    ran = subprocess.run(["bash", str(HERE / "nondefault-tests-gate.sh"), "--records"], text=True,
+                         capture_output=True, check=False)
+    if ran.returncode:
+        raise ValueError(f"nondefault-tests-gate.sh --records exited {ran.returncode}: "
+                         f"{ran.stderr.strip() or 'it said nothing'}")
+    return ran.stdout
+
+
+def forms_mode(args: argparse.Namespace, ask: Callable[[Path, str | None, list[str]], int]) -> int:
+    """The mode `forms` over this checkout, answered by `ask` (`leg_forms.main`)."""
+    return ask(HERE.parents[1], args.range, args.files)
+
+
+def arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--check", action="store_true",
-                        help="hold the weight tables to the table of legs (`check_tables`)")
+                        help="hold the weight tables and the gate's records to the table of legs "
+                             "(`check_tables`, `check_records`)")
     sub = parser.add_subparsers(dest="mode")
     for mode in ("plan", "shard", "run"):
         p = sub.add_parser(mode)
@@ -1571,15 +1628,22 @@ def main(argv: list[str]) -> int:
     reached = sub.add_parser("forms", help="the clippy commands of the forms a change has to compile in")
     reached.add_argument("--range", metavar="BASE..TIP", help="what the commits since the merge base changed")
     reached.add_argument("files", nargs="*", help="sources, every line of them asked for")
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    parser = arguments()
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
     if args.check:
         try:
+            table = (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8")
             findings, said = check_tables(
-                (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8"),
+                table,
                 (HERE / "c1bnl_leg_weights.tsv").read_text(encoding="utf-8"),
                 (HERE / "c1bnl_build_weights.tsv").read_text(encoding="utf-8"))
+            findings += check_records(table, gate_records())
         except (OSError, ValueError, row_table.Malformed) as err:
             findings, said = [str(err)], ""
         for finding in findings:
@@ -1590,7 +1654,7 @@ def main(argv: list[str]) -> int:
     if args.mode is None:
         parser.error("give --selftest or a mode")
     if args.mode == "forms":
-        return leg_forms.main(HERE.parents[1], args.range, args.files)
+        return forms_mode(args, leg_forms.main)
     if args.mode == "parts":
         try:
             names = parts(args.table.read_text(encoding="utf-8"))

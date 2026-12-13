@@ -2194,6 +2194,7 @@ fn client_config() -> CoopConfig {
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,
+        interest_timeout: None,
         namespace: None,
         gossip: None,
         node: None,
@@ -5979,9 +5980,12 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
 /// A build without the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset) holds
 /// each accept itself and mints no cookie, so it draws no cookie key for a dial: a session whose
 /// config states its zid and whose source gives nothing opens to the router, as zenoh-pico's
-/// acceptor draws nothing for its empty cookie. Twin of
+/// acceptor draws nothing for its empty cookie. A build whose open draws the keys of a table a
+/// remote's keys index (a router's, a growing group's member index) asks the source at its open
+/// and is refused there with the entropy refusal, before anything is dialled. Twin of
 /// `an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal`. Turned red by
-/// a key drawn for each attempt in a build that signs nothing with it (`CookieKey::draw`).
+/// a key drawn for each attempt in a build that signs nothing with it (`CookieKey::draw`), or
+/// by an open that draws a table's keys where no table hashes under them.
 #[cfg(not(feature = "accept-cookie"))]
 #[test]
 fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
@@ -6001,11 +6005,22 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
         Dry,
         config(&router),
     );
-    assert!(
-        opened.is_ok(),
-        "a dial that draws no cookie key opens: {:?}",
-        opened.err()
-    );
+    if cfg!(any(
+        feature = "router",
+        all(feature = "group", feature = "grow-with-peers")
+    )) {
+        assert_eq!(
+            opened.err(),
+            Some(crate::OpenError::EntropyUnavailable),
+            "an open that draws its tables' keys is refused by a source that gives none"
+        );
+    } else {
+        assert!(
+            opened.is_ok(),
+            "a dial that draws no cookie key opens: {:?}",
+            opened.err()
+        );
+    }
 }
 
 /// Bytes the open makes a zid of (drawn or derived) are refused when they are no zid: all zero
@@ -7066,6 +7081,17 @@ mod host_unixsock;
 ))]
 #[cfg(feature = "push")]
 mod host_app;
+// A publish to one node that falls back to its groups, over a program that carries a stream
+// beside the groups, the sessions stepped by the test's turns on the simulated world's clock.
+#[cfg(all(
+    unix,
+    feature = "publish-fallback",
+    feature = "app-transport",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "threads"
+))]
+mod publish_fallback;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(
     feature = "push",

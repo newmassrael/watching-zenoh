@@ -215,6 +215,8 @@ pub struct ProtoDiagnostic {
     pub reason: String,
 }
 
+wz_session_core::nested_pieces!(ProtoDiagnostic);
+
 impl Pieces for ProtoDiagnostic {
     /// `{file}: line {line}: {reason}` for a place in a file, `{file}: {reason}` for a whole
     /// file, and the reason alone otherwise.

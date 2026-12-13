@@ -3515,7 +3515,7 @@ mod tests {
 
     /// A value the build's domain leaves out is refused with the domain's reason: outside the
     /// declared range, or, where the build keeps its own value alone, another value; and a
-    /// parameter is never `unbounded`. The document's reader selects through the parameter's
+    /// parameter is never `unbounded`, whatever the domain keeps. The document's reader selects through the parameter's
     /// entry, and each refusal leaves the snapshot as it was.
     #[test]
     fn a_limit_value_outside_the_domain_is_refused_with_the_domains_reason() {
@@ -3531,18 +3531,15 @@ mod tests {
         let build = entry.value_in(&SessionLimits::defaults());
         let pinned = entry.domain().is_singleton();
         let mut snapshot = SessionLimits::defaults();
-        for (value, open) in [
-            (
-                LimitValue::Integer(17),
-                Outside::OutsideRange { least: 1, most: 16 },
-            ),
+        let past = if pinned {
+            Outside::Pinned { only: build }
+        } else {
+            Outside::OutsideRange { least: 1, most: 16 }
+        };
+        for (value, why) in [
+            (LimitValue::Integer(17), past),
             (LimitValue::Unbounded, Outside::UnboundedParameter),
         ] {
-            let why = if pinned {
-                Outside::Pinned { only: build }
-            } else {
-                open
-            };
             assert_eq!(
                 select_limit(entry, &mut snapshot, value),
                 Err(Reason::LimitOutsideDomain {
@@ -4007,22 +4004,22 @@ mod tests {
                 written_as_recorded(base, DocumentLayers::default(), overrides);
             }
         }
-        // CONTROL: the document's limit is written into the session's snapshot.
+        // CONTROL: the document's limit is written into the session's snapshot, or refused by a
+        // build that keeps its own value alone.
         let mut policy = SessionPolicy::defaults();
         let mut session = SessionLimits::defaults();
-        assert_eq!(
-            resolve_layers_into(
-                layers(None, &[], &limit),
-                Overrides::default(),
-                &mut policy,
-                &mut session,
-                None,
-            ),
-            Ok(())
+        let written = resolve_layers_into(
+            layers(None, &[], &limit),
+            Overrides::default(),
+            &mut policy,
+            &mut session,
+            None,
         );
-        assert_ne!(
-            session,
-            SessionLimits::defaults(),
+        let pinned = MaxSubscriptions::DOMAIN.is_singleton();
+        assert_eq!(written.is_err(), pinned, "{written:?}");
+        assert_eq!(
+            session == SessionLimits::defaults(),
+            pinned,
             "the limit moved the snapshot"
         );
     }
@@ -4844,8 +4841,18 @@ mod tests {
             let Some(ring) = another::<EventRingFull>() else {
                 return;
             };
+            // A count the build's domain holds: its own, where it keeps that alone.
+            let count = if MaxSubscriptions::DOMAIN.is_singleton() {
+                subscriptions().as_value()
+            } else {
+                LimitValue::Integer(other_subscriptions())
+            };
+            let count = match count {
+                LimitValue::Integer(count) => format!("{count}"),
+                LimitValue::Unbounded => String::from(r#""unbounded""#),
+            };
             let text = format!(
-                r#"{{ zext: {{ policies: {{ "event-ring-full": "{}" }}, limits: {{ MAX_SUBSCRIPTIONS: 3 }} }} }}"#,
+                r#"{{ zext: {{ policies: {{ "event-ring-full": "{}" }}, limits: {{ MAX_SUBSCRIPTIONS: {count} }} }} }}"#,
                 id_of(ring)
             );
             let tree = parse(&text).unwrap();

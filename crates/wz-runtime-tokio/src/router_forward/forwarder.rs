@@ -76,11 +76,8 @@ impl RouterBuild {
 
     /// The router's `with_local_namespace`.
     #[cfg(feature = "routing-namespace")]
-    pub fn with_local_namespace(
-        self,
-        prefix: wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
-    ) -> Self {
-        self.map(|router| router.with_local_namespace(prefix))
+    pub fn with_local_namespace(self, namespace: wz_session_core::namespace::Namespace) -> Self {
+        self.map(|router| router.with_local_namespace(namespace))
     }
 
     /// The router's `with_south_partition`.
