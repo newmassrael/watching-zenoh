@@ -6851,6 +6851,9 @@ mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod listener_heap;
+// What a put sent under promises of its faces' room allocates.
+#[cfg(wz_promises)]
+mod promised_put_heap;
 // What a session allocates when it listens on a port again after its open.
 #[cfg(all(feature = "listen", feature = "listen-in-background"))]
 mod relisten_heap;
