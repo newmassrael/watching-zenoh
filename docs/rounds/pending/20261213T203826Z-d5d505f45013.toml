@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hand each step of a turn the row the turn found.
+'''
+changes = '''
+- docs(size): Record the row step and its measured bytes.
+- refactor(coop): Hand each step's sink the row the turn found.
+'''
+verification = '''
+- 363 coop named tests in five forms; clippy in three forms; 15 static gates; size 0, -896, -976 before the merge with main
+'''
+carry = '''
+- the doors are read body by body next
+'''
