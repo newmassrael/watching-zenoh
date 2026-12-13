@@ -19833,7 +19833,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_reply(
         &self,
         answer: &query::answering::Answer,
-        parts: ReplyParts<'_>,
+        parts: &ReplyParts<'_>,
     ) -> Result<(), ReplyError> {
         let (generation, raised) = (answer.generation, &answer.raised);
         let fits = |core: &EngineState<L, C, Abi>| {
@@ -19856,7 +19856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             fits(&core.0)?;
             // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
             // a buffer of shared memory as its page, as it keeps the owned projection's.
-            let reply = wz_session_core::reply::LocalReplyView::new(parts);
+            let reply = wz_session_core::reply::LocalReplyView::new(*parts);
             let reply = reply.record();
             // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
             #[cfg(feature = "pubsub-ts-stack")]
@@ -19923,7 +19923,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if !raised.get() {
                         raised.set(sink.hold_replies());
                     }
-                    sink.send_reply_parts(parts);
+                    sink.send_reply_parts(*parts);
                 });
             },
         };
