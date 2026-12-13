@@ -344,6 +344,7 @@ bench_tree_stamp() {
     {
         bench_tree_digest
         echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
+        echo "level=${PICO_CMP_LEVEL:-} turned_on=${PICO_CMP_WZ_TURN_ON:-}"
         echo "package=${PICO_CMP_PACKAGE_PROFILE:-} platform=${PICO_CMP_PACKAGE_PLATFORM:-}"
     } | sha256sum | cut -d' ' -f1
 }
@@ -4209,6 +4210,12 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     bench_transport="$q"
     selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
         "$(bench_tree_digest)"
+    held=""
+    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_PACKAGE_PROFILE \
+        PICO_CMP_PACKAGE_PLATFORM WZ_PERF_EXTERNAL_LIB; do
+        [ "$(unset "$p"; bench_tree_stamp)" != "$(export "$p=other"; bench_tree_stamp)" ] || held="$held $p"
+    done
+    selftest_check "bench_tree_stamp: each setting that chooses a build names another build of one tree" "$held" ""
     bench_tree_digest >"$dir/tree-digest"
     (stamped_tree "$dir/tree-digest" "a build of this tree" >/dev/null)
     selftest_check "stamped_tree: a build made from this tree is read" "$?" 0
