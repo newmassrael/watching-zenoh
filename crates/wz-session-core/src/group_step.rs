@@ -1896,10 +1896,11 @@ mod tests {
 
         fn sweep<F: EventSink + ?Sized>(
             &mut self,
-            _table: &mut TableRef<'_, MAX_PEERS, G, W>,
-            _now_ms: u64,
-            _events: &mut Held<'_, F>,
+            table: &mut TableRef<'_, MAX_PEERS, G, W>,
+            now_ms: u64,
+            events: &mut Held<'_, F>,
         ) {
+            NoChains.sweep(table, now_ms, events);
         }
 
         fn due_ms(&self) -> u64 {
@@ -1912,9 +1913,11 @@ mod tests {
     }
 
     /// A run ends inside a datagram the socket keeps, whose rest the next step reads, with no wait
-    /// for another, though the hand takes one. The CONTROL is the same run whose walks stop inside
-    /// nothing, which waits on past each. Turned red by a run that waits again past a datagram its
-    /// reads stopped inside (`StepReads::run` without its ask of `kept`).
+    /// for another, though the hand takes one, and that step is due at once, as no wait on the
+    /// socket sees the rest. The CONTROL is the same run whose walks stop inside nothing, which
+    /// waits on past each and holds its next due. Turned red by a run that waits again past a
+    /// datagram its reads stopped inside (`StepReads::run` without its ask of `kept`), or an end
+    /// that holds a due over a datagram kept (`GroupStep::settle`).
     #[cfg(feature = "session-unicast")]
     #[test]
     fn a_run_ends_inside_a_datagram_the_socket_keeps() {
@@ -1942,6 +1945,7 @@ mod tests {
             reads.settle(&mut reader.hand);
             assert_eq!(wire.waits.len(), waits, "stops inside: {stops}");
             assert_eq!(wire.inbound.len(), left, "kept for the next step: {stops}");
+            assert_eq!(step.held_due_ms().is_none(), stops, "due at once: {stops}");
         }
     }
 
