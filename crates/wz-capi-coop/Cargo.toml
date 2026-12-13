@@ -796,6 +796,10 @@ dial-address-reader = [
     "wz-runtime-coop/dial-address-reader",
     "wz-session-core/carries-dial-address-reader",
 ]
+# `listen-host-names`: an endpoint to listen on may name its host, bound on the first of the
+# addresses the host's resolver answers that takes the port, as zenoh's listener binds one. The
+# runtime's feature of the same name. Without it a listener's endpoint names an address.
+listen-host-names = ["listen", "wz-runtime-coop/listen-host-names"]
 # `handshake-regions`: the region extensions of the unicast establishment, the session core's
 # feature of the same name: the peer's region name and bound read, a malformed one refusing the
 # handshake, and the bound announced for the peer decided. Without it each is an extension the
@@ -1035,8 +1039,11 @@ raweth = ["group-host", "wz-runtime-coop/raweth", "wz-runtime-posix/raweth"]
 # the same counter, so the group's face reads each record under the tag of the member that sent it
 # (the session core's lent group walk, `MemberRecords`) and keys its aliases by tag and id; the walk
 # stays where the datagram lies. The face holds `MAX_MEMBER_KEYEXPRS` aliases for each of its
-# `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open. Off, which is pico's
-# default build, whose members declare no keyexpr on a group, the face holds one peer's aliases.
+# `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open, on a group whose session
+# keeps them (`GroupDeclarations::keeps_members_keyexprs`): zenoh's, and pico's whose
+# `multicast-declarations` policy is on. Off, which is pico's default build, whose members declare
+# no keyexpr on a group, and on a group of a session that keeps them not, the face holds one peer's
+# aliases.
 multicast-declarations = ["group", "wz-session-core/carries-multicast-declarations"]
 # The `tls/` link on a host (`tls::HostTls`): the secure channel `wz-tls-mbedtls` runs, made from
 # the PEM material a C ABI resolved, for both roles. The library is built from the pinned
@@ -1135,6 +1142,17 @@ link-accessors = [
     "link-interfaces",
     "peer-cert-names",
     "wz-session-core/row-said-at",
+]
+# A watcher of the faces' snapshots (`Session::watch_faces`) is told of each link what the
+# snapshot of the standing face says of it beyond its row (`wz-session-core`'s
+# `told-link-facts`): its NICs, the name on its peer's certificate, the band and the class its
+# handshake settled, kept in the face's place until its departure is told. Off, a change is told
+# by its row alone, as a watcher of rows reads it, and the place keeps none of them.
+told-link-facts = [
+    "connectivity",
+    "link-interfaces",
+    "peer-cert-names",
+    "wz-session-core/told-link-facts",
 ]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
 # (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
@@ -1454,6 +1472,11 @@ negotiated-axes = ["connectivity"]
 # face by the same partition. Off, a node's links announce none, as zenoh-pico's never do, and the
 # node still places its faces by the partition. The zenoh crate's coop engine turns it on.
 south-bound = ["router", "wz-runtime-coop/south-bound"]
+# The region the session names itself by (zenoh's `region_name`, `CoopConfig::region`), announced
+# in the Init of each unicast link it dials or takes, which a router that filters its south
+# subregions by `region_names` places it by. The open plan reads the key. Off, the config's field
+# holds no value, and a plan that names a region is refused.
+region-name = []
 # The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
 # each link the session dials or takes presents an ephemeral RSA key the open makes for the session
 # and learns its peer's, so a later link to the same peer is known by its key (the runtime's

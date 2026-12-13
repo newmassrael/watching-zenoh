@@ -169,6 +169,61 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
     });
 }
 
+/// The router holds the interest of each publisher and querier of the routing session that writes
+/// to other nodes: one declared before the router was made, one declared after, one whose reach
+/// came to admit other nodes, and none once undeclared or once its reach admits the session
+/// alone. CONTROL: the filter of an entity that writes to its own session is held by none, which
+/// only a build that delivers to the session's own entities declares. Turned
+/// red by a router made without the filters the session holds (`Session::host_session_entities`),
+/// a declaration, a change of reach or an undeclaration of a filter the router is not told of
+/// (`Session::ask_in_router`, `Session::ask_in_router_anew`, `Session::undeclare_write_filter`).
+#[cfg(all(
+    feature = "local-subscriber",
+    any(feature = "query", feature = "queryable")
+))]
+#[test]
+fn the_router_holds_the_interest_of_each_publisher_that_writes_to_other_nodes() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, _) = hub(&sim);
+        let filtering = |plane, destination: Locality| {
+            let ask = destination.allows_remote().then_some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(KEY),
+                aggregate: false,
+            });
+            hub.declare_write_filter(plane, KEY, &WireKey::literal(), ask, destination, None)
+                .expect("the hub declares the filter")
+                .id
+        };
+        let held = || {
+            (
+                hub.router_held_interests(false),
+                hub.router_held_interests(true),
+            )
+        };
+        let early = filtering(FilterPlane::Subscribers, Locality::Any);
+        assert_eq!(held(), (None, None), "no router is made yet");
+        hub.route_faces();
+        assert_eq!(held(), (Some(1), Some(0)), "the publisher declared before");
+        let querier = filtering(
+            FilterPlane::Queryables {
+                complete_required: false,
+            },
+            Locality::Remote,
+        );
+        let own = filtering(FilterPlane::Subscribers, Locality::SessionLocal);
+        assert_eq!(held(), (Some(1), Some(1)), "CONTROL: not the session's own");
+        hub.reach_write_filter(own, Locality::Any);
+        assert_eq!(held(), (Some(2), Some(1)));
+        hub.reach_write_filter(own, Locality::SessionLocal);
+        assert_eq!(held(), (Some(1), Some(1)));
+        hub.undeclare_write_filter(early);
+        hub.undeclare_write_filter(querier);
+        assert_eq!(held(), (Some(0), Some(0)));
+    });
+}
+
 /// A subscriber C declared before the hub's router is made hears the put the hub publishes after:
 /// the router that holds C's face holds what C declared on it before, as the session read it.
 /// CONTROL: the hub's filter on the key opens on C's declaration before the router is made.

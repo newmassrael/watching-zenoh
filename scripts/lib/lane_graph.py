@@ -60,6 +60,8 @@ read as cargo reads it laid out: a path under its `wz/` is that path of this tre
     graph_file(path) -> bool                       whether cargo reads what that path holds when
                                                    it reads the graph, and not only that it is there
     resolve(spaces, spec) -> [(ws_root, key)]      a `lanes.toml` package spec or a cargo `-p`
+    product_package(spaces, name) -> [(ws_root, key)]
+                                                   the package of wz's own workspace by that name
     named_reach(tree, spaces, paths, views) -> (paths, gitlinks)
                                                    what a build's inputs name outside themselves:
                                                    the files below a place a source's string
@@ -2424,9 +2426,11 @@ def owners(spaces: dict[str, Workspace], path: str) -> list[tuple[str, str]]:
 def resolve(spaces: dict[str, Workspace], spec: str) -> list[tuple[str, str]]:
     """The (workspace, key) pairs a package spec names: "<ws>:*" every member of <ws>, "<ws>:<name>"
     the local package of that name there, "<name>" the package where it is a member (in every such
-    workspace), or else every workspace where it is local. Empty when nothing matches."""
+    workspace), or else every workspace where it is local. <ws> is the workspace's root directory,
+    "." the tree's root. Empty when nothing matches."""
     ws_name, name = (spec.split(":", 1) if ":" in spec else (None, spec))
     if ws_name is not None:
+        ws_name = "" if ws_name == "." else ws_name
         ws = spaces.get(ws_name)
         if ws is None:
             return []
@@ -2436,6 +2440,13 @@ def resolve(spaces: dict[str, Workspace], spec: str) -> list[tuple[str, str]]:
     local = [(r, k) for r, ws in spaces.items() for k in ws.find(name) if not ws.packages[k].source]
     members = [(r, k) for r, k in local if spaces[r].packages[k].member]
     return sorted(members or local)
+
+
+def product_package(spaces: dict[str, Workspace], name: str) -> list[tuple[str, str]]:
+    """The (workspace, key) pairs of the local package `name` of wz's own workspace: the one at the
+    tree's root, or `crates/` in a tree from before it was rooted there, which a plan still reads as
+    the base of a branch."""
+    return resolve(spaces, f"{'.' if '' in spaces else 'crates'}:{name}")
 
 
 # -- the selftest and the check ------------------------------------------------------------------
@@ -2654,6 +2665,17 @@ def selftest() -> int:
            root_ws is not None and root_ws.members == tuple(root_ws.find("a"))
            and [root_ws.packages[k].dirs for k in root_ws.find("x")] == [("third/x",)],
            root_ws)
+    # Red if a spec cannot name the workspace at the tree's root, which leaves every lane that
+    # declares its packages there opaque, or if a tree whose workspace is in crates/ has no product.
+    root_spaces = workspaces(MemoryTree(rooted, {}))
+    at_root = [("", root_spaces[""].find("a")[0])]
+    expect("a spec of . names the workspace at the tree's root", resolve(root_spaces, ".:*") == at_root
+           and resolve(root_spaces, ".:a") == at_root and resolve(root_spaces, ".:gone") == [], resolve(root_spaces, ".:*"))
+    expect("a tree with no root workspace has none at .", resolve(spaces, ".:*") == [], resolve(spaces, ".:*"))
+    expect("the product's package is the root workspace's, or that of crates/ where the root has none",
+           product_package(root_spaces, "a") == at_root
+           and product_package(spaces, "core") == [("crates", ws.find("core")[0])]
+           and product_package(spaces, "tool") == [], product_package(spaces, "core"))
     unexcluded = workspaces(MemoryTree({**rooted, "Cargo.toml": rooted["Cargo.toml"].replace(
         'exclude = [\n    "third", # copies\n]\n', "")}, {})).get("")
     expect("without the exclude the copy under the root is a member",

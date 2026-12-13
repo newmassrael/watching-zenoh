@@ -1856,13 +1856,16 @@ mod models {
     }
 
     /// zenoh-pico's contract: a callback runs on the read task, and the session's keep-alives on
-    /// the same executor, so one that blocks past the lease stops them with the read, and the
-    /// dialling session's lease of the listener runs out before the callback returns. Turned red
-    /// by a session that sends its keep-alives beside its read.
+    /// the same executor, so one that blocks stops them with the read, and the dialling session's
+    /// lease of the listener runs out before the callback returns once the block passes two
+    /// leases: the lease is judged once a lease and a judgment keeps a peer heard since the one
+    /// before (`lease-expiry = once-a-lease`, the pico ABI's), so a quiet peer is let go after
+    /// between one and two leases. Turned red by a session that sends its keep-alives beside its
+    /// read.
     #[test]
     fn a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read() {
         model::check_with(SAMPLED, || {
-            let blocked = block_once(LEASE_MS + 3_000);
+            let blocked = block_once(2 * LEASE_MS + 3_000);
             assert_ne!(
                 blocked.released_ns, 0,
                 "the blocked callback never returned"

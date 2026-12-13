@@ -629,6 +629,9 @@ pub trait Presence: sealed::Presence {
     /// The value `record` holds.
     fn read<T>(record: &Self::Record<T>) -> &T;
 
+    /// The value `record` holds, to write.
+    fn read_mut<T>(record: &mut Self::Record<T>) -> &mut T;
+
     /// The value `record` holds, taken out of it.
     fn take<T>(record: Self::Record<T>) -> T;
 
@@ -747,6 +750,10 @@ impl Presence for Present {
         record
     }
 
+    fn read_mut<T>(record: &mut T) -> &mut T {
+        record
+    }
+
     fn take<T>(record: T) -> T {
         record
     }
@@ -834,6 +841,10 @@ impl Presence for Absent {
     }
 
     fn read<T>(record: &Unkept<T>) -> &T {
+        record.absurd()
+    }
+
+    fn read_mut<T>(record: &mut Unkept<T>) -> &mut T {
         record.absurd()
     }
 
