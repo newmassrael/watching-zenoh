@@ -195,8 +195,8 @@ mod tests {
                 ("docs/design.md", Some("The doors keep the places.\n")),
                 (REGISTER, Some(REGISTERED)),
                 (
-                    "crates/Cargo.toml",
-                    Some("[workspace]\nmembers = [\"wz-capi-demo\"]\n"),
+                    "Cargo.toml",
+                    Some("[workspace]\nmembers = [\"crates/wz-capi-demo\"]\n"),
                 ),
                 (
                     "crates/wz-capi-demo/Cargo.toml",

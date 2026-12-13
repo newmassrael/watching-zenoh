@@ -135,7 +135,7 @@ fn metadata(cx: &Context, corpus: &Corpus) -> Result<(Features, Dirs), String> {
 
 /// [`metadata`] of a tree cargo cannot run in, a commit not made yet: what its manifests state.
 fn stated(corpus: &Corpus) -> Result<(Features, Dirs), String> {
-    const WORKSPACE: &str = "crates/Cargo.toml";
+    const WORKSPACE: &str = "Cargo.toml";
     let manifest = |path: &str| {
         corpus
             .toml(path)
@@ -149,7 +149,7 @@ fn stated(corpus: &Corpus) -> Result<(Features, Dirs), String> {
     let mut feats = Features::new();
     let mut dirs = Dirs::new();
     for member in members {
-        let dir = format!("crates/{}", member.as_str().unwrap_or(""));
+        let dir = member.as_str().unwrap_or("").to_string();
         let table = manifest(&format!("{dir}/Cargo.toml"))?;
         let name = table
             .get("package")
