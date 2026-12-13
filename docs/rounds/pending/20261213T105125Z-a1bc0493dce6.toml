@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Put the retraction of a token a session never held behind a switch, silent in the pico preset as zenoh-pico is and told in the others as zenoh does.
+'''
+changes = '''
+- build(config): Write what the unheld token switch derives.
+- test(session-core): Take the dropped retraction's leg on one link.
+- feat(session-core): Put an unheld token's retraction under a switch.
+'''
+verification = '''
+- 51 named tests in two crates and two forms; clippy of four crates; size-verdict 0/-288/-368, RAM 0; on the merge, every target of wz-capi-coop with listen and of wz-capi-c checked
+'''
+carry = '''
+- none
+'''
