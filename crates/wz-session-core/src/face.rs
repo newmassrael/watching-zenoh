@@ -740,7 +740,9 @@ impl LinkTexts {
     }
 
     /// `row`, read through `from`, the table of texts of its maker, as a reader is handed it: the
-    /// texts its handles name copied here, and the row naming them here.
+    /// texts its handles name copied here, and the row naming them here. Out of line: each reader
+    /// handed a row takes it through this one body.
+    #[inline(never)]
     pub fn copied<T: RowTexts + ?Sized>(row: &FaceLinkRow, from: &T) -> (FaceLinkRow, Self) {
         // The row is copied whole and its handles named anew where they lie: a row put together
         // again, end by end, was a copy of the reading and the holding at each of them.

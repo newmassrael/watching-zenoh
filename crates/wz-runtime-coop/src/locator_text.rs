@@ -505,16 +505,29 @@ enum MetadataReader {
 }
 
 impl MetadataReader {
-    /// Whether some reader here takes `key`: the QoS band and class on every link, and the keys
-    /// a link of this kind reads itself.
-    fn knows(self, key: &str) -> bool {
+    /// The reader here that takes `key`: the link of this kind for the keys it reads itself, and
+    /// the transport for the QoS band and class on every other.
+    fn taker(self, key: &str) -> KeyTaker {
         match key {
-            "prio" | "rel" => true,
             #[cfg(feature = "quic")]
-            "multistream" | "mixed_rel" => self == Self::Quic,
-            _ => false,
+            "rel" | "multistream" | "mixed_rel" if self == Self::Quic => KeyTaker::Link,
+            "prio" | "rel" => KeyTaker::Transport,
+            _ => KeyTaker::None,
         }
     }
+}
+
+/// Which reader takes a key of a `?metadata` span ([`MetadataReader::taker`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeyTaker {
+    /// The link, for how it carries its frames.
+    #[cfg(feature = "quic")]
+    Link,
+    /// The transport, for the band and the class of the link, which a build without the QoS
+    /// metadata of a link reads by no reader.
+    Transport,
+    /// No reader here: the key is passed over.
+    None,
 }
 
 /// An endpoint's `?metadata` span read as every link here reads it, whatever its scheme. Upstream's
@@ -543,15 +556,8 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
     let mut formed = false;
     #[cfg(not(feature = "session-extqos"))]
     let mut states_qos = false;
-    #[cfg(all(not(feature = "session-extqos"), feature = "quic"))]
-    let link_reads_class = reader == MetadataReader::Quic;
-    #[cfg(all(not(feature = "session-extqos"), not(feature = "quic")))]
-    let link_reads_class = false;
     let mut passed_over = None;
     for pair in pairs(metadata) {
-        if pair == Err("") {
-            continue;
-        }
         formed = true;
         // A pair with no `=` names no key; one whose `=` opens it names an empty one, which
         // upstream refuses (`commons/zenoh-protocol/src/core/parameters.rs` @
@@ -562,12 +568,16 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
         if key.is_empty() {
             return Err(DialRefused::BadAddress);
         }
-        #[cfg(not(feature = "session-extqos"))]
-        {
-            states_qos |= key == "prio" || (key == "rel" && !link_reads_class);
-        }
-        if passed_over.is_none() && !reader.knows(key) {
-            passed_over = Some(key);
+        match reader.taker(key) {
+            #[cfg(feature = "quic")]
+            KeyTaker::Link => {}
+            KeyTaker::Transport => {
+                #[cfg(not(feature = "session-extqos"))]
+                {
+                    states_qos = true;
+                }
+            }
+            KeyTaker::None => passed_over = passed_over.or(Some(key)),
         }
     }
     if !formed {
@@ -2240,13 +2250,24 @@ mod tests {
     #[test]
     fn a_key_a_link_reads_itself_is_known_to_its_kind_alone() {
         for reader in [MetadataReader::Link, MetadataReader::Udp] {
-            std::assert!(reader.knows("prio") && reader.knows("rel"), "{reader:?}");
-            std::assert!(!reader.knows("meta"), "{reader:?}");
-            std::assert!(!reader.knows("multistream"), "{reader:?}");
+            for (key, taker) in [
+                ("prio", KeyTaker::Transport),
+                ("rel", KeyTaker::Transport),
+                ("meta", KeyTaker::None),
+                ("multistream", KeyTaker::None),
+            ] {
+                std::assert_eq!(reader.taker(key), taker, "{reader:?} {key}");
+            }
         }
         #[cfg(feature = "quic")]
-        for key in ["prio", "rel", "multistream", "mixed_rel"] {
-            std::assert!(MetadataReader::Quic.knows(key), "{key}");
+        for (key, taker) in [
+            ("prio", KeyTaker::Transport),
+            ("rel", KeyTaker::Link),
+            ("multistream", KeyTaker::Link),
+            ("mixed_rel", KeyTaker::Link),
+            ("meta", KeyTaker::None),
+        ] {
+            std::assert_eq!(MetadataReader::Quic.taker(key), taker, "{key}");
         }
     }
 
