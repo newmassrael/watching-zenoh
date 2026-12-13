@@ -23,7 +23,8 @@
 //! | `Handshaking` | `Established` | `Up` |
 //! | `Handshaking` | `Ended`, or the deadline | end the handshake; dial the next endpoint; none left: back off or end |
 //! | `Up` | `Ended` | lose the link; once its departure is told, dial the first endpoint, or end |
-//! | `Departing` | `DepartureTold` | dial the first endpoint (`face-departures` only) |
+//! | `Up` | `HeldElsewhere` | the dial role's: lose the link; once its departure is told, stand by (`Held`); else as `Ended` |
+//! | `Departing` | `DepartureTold` | dial the first endpoint, or stand by after a link held elsewhere (`face-departures` only) |
 //! | `Backoff` | its end | dial the first endpoint |
 //! | `Idle` | `Taken` | a link accepted on a port: its handshake runs, given up `accept_timeout_ms` from now |
 //! | `Handshaking` | `HeldElsewhere` | end the handshake; stand by (`Held`) |
@@ -681,6 +682,10 @@ struct LinkData {
     /// where its endpoint states one apart from the open's timeout ([`UnicastLink::bound_dial`]).
     #[cfg(feature = "link-settings")]
     dial_open_us: Option<u64>,
+    /// Whether the departure the life waits for is of a link cut while another face holds its
+    /// node, which stands by once it is told rather than dial (`UnicastLink::held_up`).
+    #[cfg(feature = "face-departures")]
+    held_after_departure: bool,
 }
 
 impl LinkData {
@@ -791,6 +796,8 @@ impl UnicastLink {
                 rests_lost: false,
                 #[cfg(feature = "link-settings")]
                 dial_open_us: None,
+                #[cfg(feature = "face-departures")]
+                held_after_departure: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -1094,6 +1101,10 @@ impl UnicastLink {
                         #[cfg(feature = "group-role")]
                         now_us,
                     )),
+                    LinkInput::HeldElsewhere => Some(self.held_up(
+                        #[cfg(feature = "group-role")]
+                        now_us,
+                    )),
                     _ => None,
                 },
                 UnicastLinkState::Backoff if now_us >= self.data.until_us => {
@@ -1112,6 +1123,11 @@ impl UnicastLink {
                 },
                 #[cfg(feature = "face-departures")]
                 UnicastLinkState::Departing => match input {
+                    LinkInput::DepartureTold
+                        if core::mem::take(&mut self.data.held_after_departure) =>
+                    {
+                        Some(UnicastLinkEvent::DepartureHeld)
+                    }
                     LinkInput::DepartureTold => {
                         self.dial_row(0);
                         Some(UnicastLinkEvent::DepartureTold)
@@ -1265,6 +1281,28 @@ impl UnicastLink {
         UnicastLinkEvent::LinkLost
     }
 
+    /// The event the dial role's established link, cut at `now_us` while another face holds its
+    /// node, comes to: a stand-by for the node (`Held`), once the link's departure is told where
+    /// departures are held, as for a handshake that reached it. The session with the node stands,
+    /// and the dial role dials for that session, so it dials the node again only once no face
+    /// holds it, as zenoh's runtime dials only the endpoints of a session that closed
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(`). Any other
+    /// face's link, and the dial role's of a session that dials nothing again, is lost as any link
+    /// that ends (`Self::lost`).
+    fn held_up(&mut self, #[cfg(feature = "group-role")] now_us: u64) -> UnicastLinkEvent {
+        if self.data.role == LinkRole::Dial && self.data.redials() && self.data.endpoints > 0 {
+            #[cfg(feature = "face-departures")]
+            {
+                self.data.held_after_departure = true;
+            }
+            return UnicastLinkEvent::LinkHeld;
+        }
+        self.lost(
+            #[cfg(feature = "group-role")]
+            now_us,
+        )
+    }
+
     /// The event a group lost once joined at `now_us` comes to: a wait of the redial, past which
     /// the group is joined again, as zenoh-pico's reopen of a lost multicast transport waits the
     /// period it redials a lost link at; the group's rest where the session joins nothing again
@@ -1313,7 +1351,10 @@ impl UnicastLink {
             gone: gone && goes,
             rests: gone && !goes,
             #[cfg(feature = "face-departures")]
-            departs: event == UnicastLinkEvent::LinkLost,
+            departs: matches!(
+                event,
+                UnicastLinkEvent::LinkLost | UnicastLinkEvent::LinkHeld
+            ),
         }
     }
 }
@@ -3488,6 +3529,71 @@ mod tests {
         let gone = other.input(LinkInput::HeldElsewhere, 1);
         assert_eq!(gone.end_handshake(), Some(0));
         assert!(gone.removes());
+    }
+
+    /// The dial role's link up that ended while another face holds its node stands by for the
+    /// node, its link lost and nothing dialled, and dials the first endpoint once the node is free:
+    /// the session with the node stood all along. Where departures are held it stands by once the
+    /// lost link's departure is told, and a loss after that is dialled again as any loss is. A
+    /// taken face's link held so goes with it, and the dial role of a session that dials nothing
+    /// again ends it as a loss does. CONTROL: the same link up ended with no other face holding the
+    /// node is dialled again. Turned red by a link up held elsewhere read as lost
+    /// (`UnicastLink::held_up`), or by `link.held` of `sources/session/unicast_link.scxml`
+    /// leading anywhere but `Held`.
+    #[test]
+    fn a_dial_roles_link_up_cut_at_a_held_node_stands_by_for_it() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 2);
+        bring_up(link, 0);
+        let held = link.input(LinkInput::HeldElsewhere, 10);
+        assert!(held.lose(), "the link that ended is lost");
+        assert_eq!(held.dial(), None);
+        assert!(!held.ends_session() && !held.removes());
+        #[cfg(feature = "face-departures")]
+        {
+            assert!(held.departs());
+            assert_eq!(link.phase(), LinkPhase::Departing);
+            let told = link.input(LinkInput::DepartureTold, 11);
+            assert_eq!(told.dial(), None, "told, it stands by");
+            assert!(!told.departs());
+        }
+        assert_eq!(link.phase(), LinkPhase::Held);
+        assert!(link.input(LinkInput::Tick, 1_000_000 * MS).is_empty());
+        assert_eq!(link.input(LinkInput::NodeFree, 12).dial(), Some(0));
+        assert!(link.input(LinkInput::DialMade, 12).begin_handshake());
+        link.input(LinkInput::HandshakeBegun, 12);
+        assert!(link.input(LinkInput::Established, 12).bring_up());
+        let lost = link.input(LinkInput::Ended, 13);
+        assert_eq!(
+            redial_of(link, lost, 13).dial(),
+            Some(0),
+            "CONTROL: a loss after the stand-by is dialled again"
+        );
+
+        let mut slot = MaybeUninit::uninit();
+        let other = taken(&mut slot, 1);
+        other.input(LinkInput::Taken, 0);
+        assert!(other.input(LinkInput::Established, 1).bring_up());
+        let gone = other.input(LinkInput::HeldElsewhere, 2);
+        assert!(
+            gone.lose() && gone.removes(),
+            "a taken face goes with its link"
+        );
+
+        let mut slot = MaybeUninit::uninit();
+        let once = made(
+            &mut slot,
+            LinkTimes {
+                redial_ms: None,
+                ..TIMES
+            },
+            2,
+        );
+        bring_up(once, 0);
+        assert!(
+            once.input(LinkInput::HeldElsewhere, 1).ends_session(),
+            "a session that dials nothing again ends as at a loss"
+        );
     }
 
     /// Stand `link`, the dial role's over two endpoints, by: its handshake at the last endpoint

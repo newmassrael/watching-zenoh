@@ -4208,9 +4208,10 @@ impl<
     ///
     /// Under `keep-each` no link is judged by its node, and no face but the dial role's reads
     /// one: a link that comes up beside another to its node is kept. The dial role whose
-    /// handshake was cut at a node another face holds stands by for it all the same: what it dials
-    /// for is a session with the node, and that session stands, so it dials again only once no
-    /// face holds the node, as zenoh's runtime dials again only the endpoints of a session that
+    /// handshake was cut at a node another face holds stands by for it all the same, and so does
+    /// one whose link up ended there, under either rule (`link.held` of
+    /// `sources/session/unicast_link.scxml`): what it dials for is a session with the node, and
+    /// that session stands, so it dials again only once no face holds the node, as zenoh's runtime dials again only the endpoints of a session that
     /// closed (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `pub(super) fn closed_session(session: &RuntimeSession) {`) and zenoh-pico's peer dials no
     /// lost peer again (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
@@ -4237,16 +4238,19 @@ impl<
         #[cfg(feature = "link-settings")]
         let keeps_each = self.keeps_each(own.as_ref().and_then(FaceSession::crossing));
         let node = own.as_ref().and_then(FaceSession::node);
+        // The dial role's link that ended up, its node reached, stands by as a handshake cut there.
+        let cut_up = role == LinkRole::Dial && input == LinkInput::Ended && phase == LinkPhase::Up;
         // Under `keep-each` a face beside the dial role's is a face of its own, held by no node.
-        if over && (role == LinkRole::Dial || !keeps_each) {
+        if cut_up || (over && (role == LinkRole::Dial || !keeps_each)) {
             if let Some(node) = node.filter(|node| self.node_is_held(faces, node.as_slice(), id)) {
                 if role == LinkRole::Dial {
                     self.stood_by = Some(node);
-                    // The handshake over here reached no node; whether a link it stands by for
+                    // A handshake over here reached no node; whether a link it stands by for
                     // did is read off those links.
-                    self.unreached = self
-                        .link_to_node(faces, node.as_slice(), id, false, NodeLinks::Reached)
-                        .is_none();
+                    self.unreached = !cut_up
+                        && self
+                            .link_to_node(faces, node.as_slice(), id, false, NodeLinks::Reached)
+                            .is_none();
                 }
                 return LinkInput::HeldElsewhere;
             }
@@ -10153,6 +10157,75 @@ mod tests {
             LinkInput::NodeFree,
             "the dial role dials the node again once no face holds it"
         );
+    }
+
+    /// The dial role's link up that ends while a taken face holds its node stands by for the node,
+    /// under either crossing rule, with the `link-admission` policy off: the session with the node
+    /// stands, so the dial role dials nothing while that face holds the node, and is told it free
+    /// once none does, a node a link reached. The same question about the node serves a handshake
+    /// cut there and a link up that ended. A taken face's link up that ends beside it is read as
+    /// it came. CONTROL: with no other face the end is read as it came, a loss dialled again.
+    /// Turned red by a reading that stands the dial role by only for a handshake cut
+    /// (`LinkSupervisor::read_node`), which reads a link up that a node cut for the one it keeps
+    /// as lost and dials the node again at once, as often as it cuts.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_dial_roles_link_up_cut_at_a_held_node_stands_by_for_it() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        for crossing in [CrossingLinks::TieByZid, CrossingLinks::KeepEach] {
+            if !<CrossingLinks as PolicyValue>::DOMAIN.contains(crossing) {
+                continue;
+            }
+            let mut faces = supervisor(
+                Link::Placed(wire(
+                    &local,
+                    dialled(session(true, Some(&node))),
+                    false,
+                    true,
+                )),
+                2,
+            );
+            faces
+                .links
+                .tie_links_by(below_the_node(), SessionPolicy::defaults().link_tie_order());
+            faces.links.admit_links(false);
+            faces.links.cross_links_by(crossing);
+            assert_eq!(
+                faces.read_dial_node(&(), 0, 100, LinkPhase::Up, LinkInput::Ended, false),
+                LinkInput::Ended,
+                "CONTROL, {crossing:?}: no other face holds the node"
+            );
+            let taken = TestFace {
+                life: up_life(),
+                id: 1,
+                link: Link::Placed(wire(&local, session(true, Some(&node)), false, true)),
+            };
+            assert!(faces.place_face(1, taken).is_ok());
+            assert_eq!(
+                faces.read_dial_node(&(), 1, 1, LinkPhase::Up, LinkInput::Ended, false),
+                LinkInput::Ended,
+                "{crossing:?}: a taken face's link up ends as it came"
+            );
+            assert_eq!(
+                faces.read_dial_node(&(), 0, 100, LinkPhase::Up, LinkInput::Ended, false),
+                LinkInput::HeldElsewhere,
+                "{crossing:?}: the dial role's link up cut at a held node stands by"
+            );
+            faces.put_link(0, Link::Idle);
+            assert_eq!(
+                faces.read_dial_node(&(), 0, 100, LinkPhase::Held, LinkInput::Tick, false),
+                LinkInput::Tick,
+                "{crossing:?}: nothing is dialled while the taken face holds the node"
+            );
+            assert!(faces.drop_face(&(), 1).is_some());
+            assert_eq!(
+                faces.read_dial_node(&(), 0, 100, LinkPhase::Held, LinkInput::Tick, false),
+                LinkInput::NodeFree,
+                "{crossing:?}: a node its own link reached is free once no face holds it"
+            );
+        }
     }
 
     /// A link up, as its life brought it up.
