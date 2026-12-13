@@ -95,7 +95,7 @@ macro_rules! refusal {
         ::wz_session_core::pieces_call!(
             $crate::json_doc::Pointer::refuse_pieces,
             (&$at),
-            [] $($pieces)+
+            [] [] $($pieces)+
         )
     };
 }
@@ -213,8 +213,8 @@ impl<'a> Pointer<'a> {
     /// The refusal of what stands here, for the sentence `reason` makes ([`refusal!`]).
     #[doc(hidden)]
     #[inline(never)]
-    pub fn refuse_pieces(&self, reason: &[Piece<'_>]) -> Refused {
-        self.refuse_for(text_of(reason))
+    pub fn refuse_pieces(&self, text: &str, stated: &[Piece<'_>]) -> Refused {
+        self.refuse_for(text_of(text, stated))
     }
 
     /// The refusal of what stands here, for a `reason` already written.

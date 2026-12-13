@@ -241,13 +241,13 @@ type Refused = Box<Refusal>;
 /// call, whatever the sentence is made of.
 macro_rules! refused {
     ($kind:expr, $at:expr, $($pieces:tt)+) => {
-        wz_session_core::pieces_call!(refuse, ($kind, &$at), [] $($pieces)+)
+        wz_session_core::pieces_call!(refuse, ($kind, &$at), [] [] $($pieces)+)
     };
 }
 
 #[inline(never)]
-fn refuse(kind: RefusalKind, at: &Pointer<'_>, reason: &[Piece<'_>]) -> Refused {
-    refuse_for(kind, at, text_of(reason))
+fn refuse(kind: RefusalKind, at: &Pointer<'_>, text: &str, stated: &[Piece<'_>]) -> Refused {
+    refuse_for(kind, at, text_of(text, stated))
 }
 
 /// The refusal of the rule `kind` at `at`, for a `reason` already written.
