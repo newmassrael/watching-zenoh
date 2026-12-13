@@ -166,14 +166,13 @@ members = ["wz-capi-c", "wz-capi-pico"]
 
 [[layer]]
 name = "application"
-about = "What composes the stack for a use: the facade crate, the REST bridge, a hosted storage, the analyzer and the replayer, the demo application."
+about = "What composes the stack for a use: the facade crate, the REST bridge, a hosted storage, the analyzer, the demo application."
 members = [
   "wz",
   "wz-rest",
   "wz-storage-host",
   "wz-mesh-client",
   "wz-analyze",
-  "wz-replay",
   "wz-ap-demo-app",
   "wz-switchboard-example",
 ]
@@ -186,6 +185,9 @@ members = [
   "wz-capi-pico-ext",
   "wz-capi-dissect",
   "wz-capi-replay",
+  # A program with a library: whatever names the library is a program's last crate too, so the
+  # engine its default features choose is no choice made below a program.
+  "wz-replay",
   "wz-plugin-example",
   "wz-volume-example",
   "wz-ap-demo",
@@ -257,6 +259,10 @@ on = ["wz-session-mcu"]
 [[peer]]
 crate = "wz-capi-core"
 on = ["wz-runtime-tokio"]
+
+[[peer]]
+crate = "wz-capi-replay"
+on = ["wz-replay"]
 
 [[peer]]
 crate = "wz-capture"
@@ -335,10 +341,6 @@ on = [
   "wz-router-core",
   "wz-routing-graph",
 ]
-
-[[peer]]
-crate = "wz-replay"
-on = ["wz", "wz-analyze"]
 
 [[peer]]
 crate = "wz-router-core"
