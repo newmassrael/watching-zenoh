@@ -67,6 +67,8 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep
 # opens.
 engine-coop = [
     "dep:wz-capi-coop",
+    # A session's put, delete and publisher write the Push.
+    "wz-capi-coop/push",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",

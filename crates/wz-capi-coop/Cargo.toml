@@ -76,11 +76,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "transport-tx-lend",
     "codec-keep-alive",
     "codec-close",
-    "codec-push",
     "codec-declare",
     "transport-fragmentation",
-    "pubsub-put",
-    "pubsub-delete",
     "pubsub-encoding",
     "pubsub-timestamp",
     "pubsub-attachment",
@@ -198,6 +195,7 @@ default = [
     "reassembly-router",
     "engine-rows",
     "multicast-beside-unicast",
+    "push",
 ]
 std = [
     "wz-capi-port/std",
@@ -483,6 +481,8 @@ gossip = [
 # reached from another host (`host-locators`), the list a Hello names, as upstream's network asks
 # its runtime for that one list.
 router = [
+    # The router forwards the Pushes of its faces and routes the session's own.
+    "push",
     "std",
     "threads",
     "listen",
@@ -502,6 +502,12 @@ router = [
     "wz-router-core/transport-batching",
     "wz-router-core/transport-keepalive",
     "wz-router-core/codec-close",
+    # A group the session joins is a face of its router (`group`), the engine naming what the
+    # group is sent through.
+    "wz-router-core/router-multicast-faces",
+    # The router tells the nodes it federates with what each member of its group declared, so
+    # it reads each member's keyexprs apart, as the tokio engine's group face does.
+    "multicast-declarations",
     # A node's south partition, which the open plan reads from `gateway/south` and this router
     # places its remotes by.
     "wz-open-plan?/routing-router-hat",
@@ -537,6 +543,17 @@ link-admission = [
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
 # builds it.
 link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
+# `entity-link-rules`: an entity's set read by a rule it states (`wz-session-core`'s
+# `entity-link-rules`): the links the session numbers and the peers its table names as two
+# conditions that must both hold, a peer no table names admitted on the set's links unless the rule
+# keeps registered peers alone, and a subscriber that hears every link while it is declared to its
+# set alone. The row is made once at the declaration, against the table of peers as it stands.
+# Without it the engine refuses a rule by name, and its rows keep no byte of one.
+entity-link-rules = [
+    "link-sets",
+    "wz-session-core/entity-link-rules",
+    "wz-capi-port/entity-link-rules",
+]
 # `filter-links`: a write filter answered link by link (`wz_capi_port::SessionApi::write_filter_links`): on
 # which faces and groups that are up a peer declared what the filter counts, and to which a write of
 # its entity goes now, each by the slot `link-sets` numbers it with. Without it the engine answers
@@ -880,6 +897,8 @@ app-transport = [
 # A session holds one group and no unicast link beside it unless `multicast-beside-unicast` is
 # named too.
 group = [
+    # A group's stage writes and reads the Pushes of its members.
+    "push",
     "wz-runtime-coop/group",
     "wz-session-control/group",
     "wz-session-mcu/transport-multicast",
@@ -1119,6 +1138,14 @@ liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
 # beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
 # and asks its peers alone, so the pico ABI names none and its engine carries neither.
 liveliness-to-self = ["liveliness"]
+# The Push: what a put or a delete writes and what a subscriber reads, and the put pipeline that
+# writes it (`engine::put`). A build that only asks, answers and keeps tokens leaves both out.
+push = [
+    "wz-capi-port/push",
+    "wz-session-core/codec-push",
+    "wz-session-core/pubsub-put",
+    "wz-session-core/pubsub-delete",
+]
 # The requesting end of a query: a get, the slots of its request (target, timeout,
 # consolidation, attachment, parameters, source info, value) and everything a reply carries back
 # to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.
@@ -1146,6 +1173,11 @@ query = [
 # engine before its open (`Session::hold_key_set`), or over no key, on the session's tables, each
 # face's replies and its own queryables' replies. Without it every gate is the build's.
 key-set-closed = ["wz-session-core/key-set-closed"]
+# The receive key plans (`wz-session-core`'s `rx-key-plans`): a Push that names a key its peer
+# declared reaches the rows the plan in the alias's row names, and the engine forgets every face's
+# plans as the tables' count of moves turns (`Dispatch::lend_push`). Without it each Push walks
+# the subscribers' rows, as zenoh-pico's matches each subscription.
+rx-key-plans = ["wz-session-core/rx-key-plans"]
 # What a link states apart from the session's (`OpenInput::link_settings`): the width each link and
 # each group offers and the origin it starts at, by the endpoint it is dialled to, taken on or joined
 # on (`docs/design/zext-link-settings.md`). Without it every link opens as the session's.
@@ -1558,9 +1590,11 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # build alone (the latter in the C library's form), and state each statement of a publish the
 # engine refuses or honours (`publish-statements`, `tests::link_sets`), which a library without
 # them never sees. They read the paths a link's units were read by (`rx-path-counts`), which no
-# library counts.
+# library counts. They set the count of moves the delivery plans are read under (`test-doors`), to
+# reach its turn without that many moves.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
+    "test-doors",
     "policy-selection",
     "rx-path-counts",
     "publish-statements",
@@ -1578,7 +1612,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # built without a kind an order of it, as another crate of a build may, and reads the refusal.
 # And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the tokio engine's tests take.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness", "test-groups"] }
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness", "test-groups", "push"] }
 
 [lints]
 workspace = true

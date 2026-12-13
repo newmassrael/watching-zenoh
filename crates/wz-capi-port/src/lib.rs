@@ -79,7 +79,7 @@ use core::ops::Deref;
 
 use wz_session_core::decl_watch::DeclWatchId;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
-use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
 use wz_session_core::sink::SampleRef;
 
 // The places an ABI keeps in a session's region and the rows they ask the session's plan for.
@@ -1455,6 +1455,11 @@ pub enum FanoutError {
     /// face, and the retry ends with the pass; a face offered the publish earlier in the pass may
     /// have taken it.
     RetriedChain,
+    /// The engine was built without the Push, so it writes no publish at all: the answer an
+    /// engine gives that leaves the publishes of [`crate::SessionApi`] to their provided
+    /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
+    /// link or to a subscriber of the session.
+    NoPush,
 }
 
 impl From<StatementNotHonoured> for FanoutError {
@@ -1617,6 +1622,16 @@ impl LinksNotHonoured {
     /// refused.
     pub const fn unless_unrestricted(links: LinkRestriction) -> Result<(), Self> {
         if links.is_restricted() {
+            Err(Self)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The answer of an engine that reads no rule of a set (`entity-link-rules`): a statement of
+    /// none passes, and one of a rule is refused, whatever its set.
+    pub const fn unless_unruled(links: EntityLinks) -> Result<(), Self> {
+        if links.states_rule() {
             Err(Self)
         } else {
             Ok(())
@@ -3644,9 +3659,33 @@ mod tests {
             Err(LinksNotHonoured)
         );
         assert_eq!(
+            LinksNotHonoured::unless_unruled(EntityLinks::of(one)),
+            Ok(()),
+            "a set read with no rule is the set's to judge"
+        );
+        assert_eq!(
             FanoutError::from(LinksNotHonoured),
             FanoutError::NotHonoured(StatementNotHonoured::Links)
         );
+    }
+
+    /// An engine that reads no rule refuses a statement of one, over a set or over every link,
+    /// as it refuses a set it cannot honour. Turned red by `LinksNotHonoured::unless_unruled`
+    /// reading the set.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn an_engine_that_reads_no_rule_refuses_one_whatever_its_set() {
+        use wz_session_core::link_restriction::LinkRule;
+        let rule = LinkRule::of_bits(LinkRule::PATH_AND_PEERS, false).expect("a rule");
+        for set in [
+            LinkRestriction::only([1]).expect("one slot"),
+            LinkRestriction::Any,
+        ] {
+            assert_eq!(
+                LinksNotHonoured::unless_unruled(EntityLinks::ruled(set, rule)),
+                Err(LinksNotHonoured)
+            );
+        }
     }
 
     /// Each statement of a publish and of a query is refused by its own name, the defaults are

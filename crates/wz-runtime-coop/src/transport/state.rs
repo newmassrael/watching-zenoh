@@ -416,6 +416,10 @@ pub struct OpenedAs<'e> {
     /// `// Check if the expected_zid matches the peer's ZID`); `None` for a link dialled for no
     /// node, and for one taken on a port.
     pub node: Option<crate::faces::NodeZid>,
+    /// Whether the link is the dial role's, which dials for a session with the node it reaches and
+    /// yields at its InitAck to an established link to that node
+    /// (`wz_session_core::link_admission::LinkAdmission::open_dial_role`).
+    pub dial_role: bool,
 }
 
 /// Where the session of a link its owner steps itself is built ([`TransportState::place_wire`]).
@@ -719,11 +723,13 @@ impl<T: TransportFaces> TransportState<T> {
     /// references that count nothing, neither
     /// half is a value of a frame on the way to its place, and nothing on the link is counted: its
     /// owner is the hold, whose drop retires the gate before the link goes.
-    /// With `link-admission`, under the session's policy of that name, the link has its place in
-    /// the session's admission before its handshake runs, which asks it once the remote's zid is
-    /// known: a second link to a node the session holds is refused there, with nothing declared
-    /// over it by either end, and not closed after it came up. Without it, or with the policy off,
-    /// no link is asked about, and each that ends its handshake is a face of its own.
+    /// With `link-admission` the link has its place in the session's admission before its
+    /// handshake runs, which asks it once the remote's zid is known. Under the session's policy of
+    /// that name a second link to a node the session holds is refused there, with nothing declared
+    /// over it by either end, and not closed after it came up. With the policy off only the dial
+    /// role's link (`dial_role`, of the pair `(role, dial_role)`) is refused, and only by an
+    /// established link to its node; each other link that ends its handshake is a face of its own,
+    /// as without the feature, where no link is asked about.
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
     fn place_actions(
@@ -731,13 +737,9 @@ impl<T: TransportFaces> TransportState<T> {
         sink: OwnerOf<T>,
         params: SessionInitParams,
         clock: LinkTime<T>,
-        role: SessionRole,
+        (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
     ) -> PlacedActions<T> {
-        // A link is asked about only where the session admits its links: off, upstream's, each
-        // link that ends its handshake is a face of its own.
-        #[cfg(feature = "link-admission")]
-        let admits = params.policy.link_admission();
         let RowLend { due, session, gate } = row;
         // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
         // any link it holds; the link lies in the cell the hold keeps, whose drop retires
@@ -759,15 +761,19 @@ impl<T: TransportFaces> TransportState<T> {
             actions: handle,
             held: RowCell::new(place, sink),
         };
+        // Every link has its row, the policy off included: the dial role's is refused by the
+        // links the admission holds rows of, whichever way they went.
         #[cfg(feature = "link-admission")]
-        if admits {
+        {
+            let dialled = matches!(role, SessionRole::Initiator);
             placed.actions.install_placed_link_admission(
                 self.admission,
-                matches!(role, SessionRole::Initiator),
+                dialled,
+                dial_role && dialled,
             );
         }
         #[cfg(not(feature = "link-admission"))]
-        let _ = role;
+        let _ = (role, dial_role);
         placed
     }
 
@@ -1080,6 +1086,7 @@ impl<T: TransportFaces> TransportState<T> {
             role,
             endpoint,
             node,
+            dial_role,
         } = opened_as;
         #[cfg(not(any(
             feature = "link-settings",
@@ -1146,7 +1153,7 @@ impl<T: TransportFaces> TransportState<T> {
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
         let PlacedActions { held, actions } =
-            self.place_actions(sink, params, clock.clone(), role, row);
+            self.place_actions(sink, params, clock.clone(), (role, dial_role), row);
         // The rule a second link to the node, gone the other way, is judged by, where the endpoint
         // states one, is read back by the supervisor as the link reaches its node.
         #[cfg(feature = "link-settings")]

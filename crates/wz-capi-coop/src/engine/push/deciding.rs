@@ -143,7 +143,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Options(opts) => {
                 #[cfg(feature = "publish-targets")]
                 if opts.target_nodes().is_some() {
-                    let reach = Reach::new(link_sets::of_put(put.links(), key.links), None);
+                    let reach = Reach::new(statements::of_put(put.links(), key.links), None);
                     let remote = opts.allowed_destination.allows_remote();
                     // A group is no one node's link, and reaches none.
                     // A node whose link's gate is closed is not reached now.

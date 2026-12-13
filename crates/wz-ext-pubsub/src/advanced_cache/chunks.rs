@@ -520,21 +520,7 @@ fn write_sample(
                 .write(shared)
         };
     }
-    let sample = HeadIn {
-        kind: body.kind,
-        payload: body.payload.len(),
-        attachment: body.attachment.map(<[u8]>::len),
-        encoding: body.encoding.map(|encoding| encoding.packed_id),
-        schema: schema.map(<[u8]>::len),
-        source_info,
-        timestamp: Some(timestamp),
-        qos: None,
-        reliability: Reliability::Reliable,
-        #[cfg(feature = "transport-shm")]
-        shared: body.shared.is_some(),
-        #[cfg(not(feature = "transport-shm"))]
-        shared: false,
-    };
+    let sample = head_in(body, source_info, timestamp);
     fn flat(part: Option<&[u8]>) -> RunRef<'_> {
         part.map_or(RunRef::EMPTY, RunRef::of)
     }
@@ -553,6 +539,33 @@ fn write_sample(
                 flat(body.attachment),
             ],
         );
+    }
+}
+
+/// The header of a cache's sample `body`, sent with `source_info` and `timestamp`: what a cache in
+/// chunks and one on the heap write before the sample's parts.
+pub(crate) fn head_in<'a>(
+    body: &SampleBody<'_>,
+    source_info: Option<&'a SourceInfo>,
+    timestamp: &'a TimestampHint,
+) -> HeadIn<'a> {
+    HeadIn {
+        kind: body.kind,
+        payload: body.payload.len(),
+        attachment: body.attachment.map(<[u8]>::len),
+        encoding: body.encoding.map(|encoding| encoding.packed_id),
+        schema: body
+            .encoding
+            .and_then(|encoding| encoding.schema)
+            .map(<[u8]>::len),
+        source_info,
+        timestamp: Some(timestamp),
+        qos: None,
+        reliability: Reliability::Reliable,
+        #[cfg(feature = "transport-shm")]
+        shared: body.shared.is_some(),
+        #[cfg(not(feature = "transport-shm"))]
+        shared: false,
     }
 }
 

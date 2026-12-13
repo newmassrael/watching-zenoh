@@ -216,6 +216,10 @@
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`): tcp, the default, or multicast, the transport the pair
 # measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
 # the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
+# PICO_CMP_KEYS=N (`subprofile`): the publisher puts on N keys in turn (paced_pub -K: thr/0 to thr/N-1, each its
+# own publisher and so its own declared id) and the subscriber takes thr/*, so every message names another key than
+# the one before it: the worst shape for a receive that keeps the keys it saw (zenoh-pico keeps Z_RX_CACHE_SIZE,
+# 10, of them), which 16 keys reads. Unset or 1, the one key thr.
 # PICO_CMP_OPPROF_INCLUSIVE=N (`opprofile`, `opcount`): beside the top functions by their own instructions, the
 # top N by the instructions of their calls too (callgrind_annotate --inclusive=yes), which names the body a cost
 # is spent under; unset or 0, none.
@@ -1181,6 +1185,21 @@ bench_ends() {
 
 SUBPROF_EVENTS=instructions,cycles,context-switches,cpu-migrations,cache-misses,branch-misses
 
+# The words of PICO_CMP_KEYS (above) for the publisher and the subscriber of a subprofile run: none for one key.
+SUBPROF_KEYS="${PICO_CMP_KEYS:-1}"
+case "$SUBPROF_KEYS" in
+    '' | *[!0-9]*)
+        echo "pico-compare: PICO_CMP_KEYS is a count of keys, not $SUBPROF_KEYS" >&2
+        exit 2
+        ;;
+esac
+KEYS_PUB=()
+KEYS_SUB=()
+if [ "$SUBPROF_KEYS" -gt 1 ]; then
+    KEYS_PUB=(-K "$SUBPROF_KEYS")
+    KEYS_SUB=(-k 'thr/*')
+fi
+
 # monotonic_ns: CLOCK_MONOTONIC now, in nanoseconds: the clock of the instants the benches take with -a.
 monotonic_ns() {
     python3 -I -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))'
@@ -1469,14 +1488,14 @@ subprofile_trial() {
     # for timeout(1) only.
     life=$((3 * ready + seconds + slack + 120))
     compose "$variant" "$sub_cpus" timeout "$life" "${SUBPROF_WORDS[@]}" "$subprofile_bin/count_sub_$variant" \
-        -m peer "${LISTEN_END[@]}"
+        -m peer "${LISTEN_END[@]}" "${KEYS_SUB[@]}"
     bench_launch_ready "the subscriber on ${LISTEN_END[1]}" "$stem.sub" "$ready" || why="$BENCH_WHY"
     sub="$BENCH_PID"
     sub_gate="$BENCH_GATE_FD"
     if [ -z "$why" ]; then
         compose "$variant" "$pub_cpus" timeout "$life" "$subprofile_bin/paced_pub_$variant" -m peer \
             "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready" \
-            "${batch[@]}"
+            "${batch[@]}" "${KEYS_PUB[@]}"
         bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
         pub="$BENCH_PID"
         pub_gate="$BENCH_GATE_FD"
@@ -1531,14 +1550,14 @@ subprofile_window_trial() {
         subprofile_words callgrind "$stem"
         compose "$variant" "$sub_cpus" timeout "$life" "${SUBPROF_WORDS[@]}" "--zero-before=bench_window_open*" \
             "--dump-before=bench_window_close*" "$subprofile_bin/count_sub_$variant" -m peer \
-            "${LISTEN_END[@]}" -a - -t $((seconds + slack)) -g "$guard"
+            "${LISTEN_END[@]}" -a - -t $((seconds + slack)) -g "$guard" "${KEYS_SUB[@]}"
         bench_launch_ready "the subscriber on ${LISTEN_END[1]}" "$stem.sub" "$ready" || why="$BENCH_WHY"
         sub="$BENCH_PID"
         sub_gate="$BENCH_GATE_FD"
         if [ -z "$why" ]; then
             compose "$variant" "$pub_cpus" timeout "$life" "$subprofile_bin/paced_pub_$variant" -m peer \
                 "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready" \
-                -g $((slack * 1000 + 2 * guard)) "${batch[@]}"
+                -g $((slack * 1000 + 2 * guard)) "${batch[@]}" "${KEYS_PUB[@]}"
             bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
             pub="$BENCH_PID"
             pub_gate="$BENCH_GATE_FD"
@@ -1933,7 +1952,7 @@ subprofile() {
         echo "family=$subprofile_family"
         echo "size=$size base=$base count=$count rate=$rate callgrind_rate=$cg_rate slack_s=$slack guard_ms=$guard"
         echo "ready_s=${PICO_CMP_SUBPROF_READY_S:-60} start_ms=${PICO_CMP_SUBPROF_START_MS:-2000} start=on readiness (count_sub's ready line; under callgrind -a -)"
-        echo "transport=$bench_transport batching=${PICO_CMP_BATCH:-0}"
+        echo "transport=$bench_transport batching=${PICO_CMP_BATCH:-0} keys=$SUBPROF_KEYS"
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
         echo "separate_threads=$(subprofile_separate && echo 1 || echo 0) callback=${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}"
         echo "sub_cpus=$sub_cpus pub_cpus=$pub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"

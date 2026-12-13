@@ -186,7 +186,7 @@ impl<'a> PutOn<'a> {
     /// which states none.
     pub(in crate::engine) fn links(&self) -> RowLinks {
         match self.by {
-            PutBy::Options(opts) => link_sets::of_set(link_sets::of_publish(opts)),
+            PutBy::Options(opts) => link_sets::of_set(statements::of_publish(opts)),
             PutBy::Plain { .. } => RowLinks::ANY,
         }
     }
@@ -252,7 +252,7 @@ impl<'a> PutOn<'a> {
         let reach = match planned {
             Some(_) => self.reach(self.links(), None, None),
             None => key.reach_of(self.reach(
-                link_sets::of_put(self.links(), key.links),
+                statements::of_put(self.links(), key.links),
                 key.matching,
                 key.node,
             )),
@@ -1010,51 +1010,6 @@ pub(in crate::engine) fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSin
     }
 }
 
-/// Whether the link `wire` holds keeps a chain for `sender`
-/// (`SessionLinkActions::keeps_chain_for`), read where [`publish_through`] would send to it: through
-/// the hold `tx` has of the face's place, or a try of the link's session otherwise. `false` while
-/// the link is not lent, as a send to it would reach nothing.
-#[cfg(not(any(wz_face_places, wz_send_lock, wz_dial_alone)))]
-pub(in crate::engine) fn keeps_chain_through<
-    L: CoopLinks + 'static,
-    C: ClockSource + 'static,
-    Abi: EngineCallbacks,
->(
-    wire: &direct::DirectWire<'_, L, C, Abi>,
-    tx: LinkTxOf<'_, C, L>,
-    sender: u64,
-) -> bool {
-    match tx.held_wire(wire) {
-        Some(held) => held.is_some_and(|held| held.actions.keeps_chain_for(sender)),
-        None => matches!(
-            wire.try_session(|session| session.actions.keeps_chain_for(sender)),
-            Lend::Lent(true)
-        ),
-    }
-}
-
-/// How many fragments left of the chain the link `wire` holds keeps for `sender`
-/// (`SessionLinkActions::kept_chain_sent`), read as [`keeps_chain_through`] reads whether it keeps
-/// one. `None` where it keeps none, or while the link is not lent.
-#[cfg(not(any(wz_face_places, wz_send_lock, wz_dial_alone)))]
-pub(in crate::engine) fn kept_chain_through<
-    L: CoopLinks + 'static,
-    C: ClockSource + 'static,
-    Abi: EngineCallbacks,
->(
-    wire: &direct::DirectWire<'_, L, C, Abi>,
-    tx: LinkTxOf<'_, C, L>,
-    sender: u64,
-) -> Option<usize> {
-    match tx.held_wire(wire) {
-        Some(held) => held.and_then(|held| held.actions.kept_chain_sent(sender)),
-        None => match wire.try_session(|session| session.actions.kept_chain_sent(sender)) {
-            Lend::Lent(sent) => sent,
-            Lend::Held | Lend::Empty => None,
-        },
-    }
-}
-
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -1151,7 +1106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // link or to a subscriber of the session: a refusal of the call, whatever its filter
         // answers.
         if let PutBy::Options(opts) = put.by {
-            if let Err(refused) = link_sets::refused_of_publish(
+            if let Err(refused) = statements::refused_of_publish(
                 opts,
                 || self.refuses_links(),
                 || self.refuses_retry(),
@@ -2019,8 +1974,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::route_own_put`): no face's leg is built here.
         #[cfg(feature = "router")]
         let faces_awake = faces_awake && self.router().is_none();
+        // Nor does a node's put reach its groups' rows once its router holds the groups
+        // (`Self::route_groups`): the router sends them the put as it sends the faces theirs.
+        #[cfg(all(feature = "group", feature = "router"))]
+        let joins_groups = self.joins_groups && !self.routes_groups();
+        #[cfg(all(feature = "group", not(feature = "router")))]
+        let joins_groups = self.joins_groups;
         #[cfg(feature = "group")]
-        let reaches_rows = faces_awake || self.joins_groups;
+        let reaches_rows = faces_awake || joins_groups;
         #[cfg(not(feature = "group"))]
         let reaches_rows = faces_awake;
         if !reaches_rows {
@@ -4134,8 +4095,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             shm: InShm::default(),
                             reach: named.reach_of(
                                 Reach::new(
-                                    link_sets::of_put(
-                                        link_sets::of_set(link_sets::of_publish(&opts)),
+                                    statements::of_put(
+                                        link_sets::of_set(statements::of_publish(&opts)),
                                         named.links,
                                     ),
                                     named.matching,
@@ -4289,6 +4250,212 @@ fn send_promised<C: ClockSource + 'static, D: ?Sized + DynSink>(
     leg_outcome(sent)
 }
 
+/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]).
+pub(in crate::engine) enum ToPublish<Live> {
+    /// The session, held for the publish.
+    Live(Live),
+    /// The session is closed.
+    Closed,
+    /// The publish may be dropped, and found the session held by a send that waits on `faces`:
+    /// it is dropped on them, and the caller is told when `told` (the pico profile). A build of
+    /// the dial face alone names no face: the one it holds is the one the publish is dropped on.
+    DroppedOn {
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        faces: DroppedOn,
+        told: bool,
+    },
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// The session's state for a publish's leg to its links. A publish that may not be dropped
+    /// waits for it ([`Self::live`]). One that may is not held behind a send that holds the
+    /// session while it waits for room on a link, up to `wait_before_close` for a blocking one:
+    /// zenoh bounds a droppable message's wait by `wait_before_drop`
+    /// (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`), where its own pipeline
+    /// would queue it behind the blocking one on the stage that one holds
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
+    /// So it takes the session when it is free, and while it is held asks the faces that are up
+    /// for room with nothing of the session held, or the one face whose send place the leg holds,
+    /// at place `leg`, where each face's place is taken on its own. A face with no room within `wait_before_drop`
+    /// is the congestion drop, which zenoh answers the put with success; room on every face means
+    /// the holder is not waiting on one, and the session is tried again. A session whose faces
+    /// give no wait to ask is waited for. Under the pico profile the publish is dropped at once on
+    /// the face another publish is sending on, with nothing asked ([`LinkRooms::for_held`]), and
+    /// the caller is told ([`FanoutError::HeldConduit`]), as pico's put fails when its held
+    /// transmit lock drops it; behind a publish between its sends it tries the session again, and
+    /// behind what is not a publish it waits for the session, blocked, since that holder holds no
+    /// send and lets go once its step is done. Either drop is the faces' it names alone, as each
+    /// of zenoh's transports drops on its own queue: the publish is still owed to the others
+    /// ([`ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
+    /// where it is taken (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
+    // Out of line: the loop that asks the faces for room is taken only when the session is held.
+    #[inline(never)]
+    pub(in crate::engine) fn live_to_publish<'s, T>(
+        &'s self,
+        droppable: bool,
+        leg: Option<usize>,
+        live: impl Fn(LiveCore<'s, L, C, Abi>) -> T,
+    ) -> ToPublish<T> {
+        if !droppable {
+            return self
+                .live_to_send()
+                .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
+        }
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                return ToPublish::Closed;
+            }
+            // Where the faces share the send lock it is tried first, as zenoh-pico's droppable
+            // put tries its transmit lock: one another send holds is answered by what that send
+            // marks it is doing (`SendingOn`), whether it holds the session's lock or writes the
+            // faces with it let go of (`Self::legs_after_take`).
+            #[cfg(wz_send_lock)]
+            let send = self.try_send_held();
+            #[cfg(wz_send_lock)]
+            let guard = send.as_ref().and_then(|_| self.try_lock());
+            #[cfg(not(wz_send_lock))]
+            let guard = self.try_lock();
+            if let Some(guard) = guard {
+                #[cfg(test)]
+                self.takes.core.fetch_add(1, Ordering::Relaxed);
+                // A close that took the session first is seen under it, as `live` sees it.
+                if self.closed.load(Ordering::Acquire) {
+                    return ToPublish::Closed;
+                }
+                return ToPublish::Live(live(LiveCore {
+                    core: core::mem::ManuallyDrop::new(guard),
+                    #[cfg(wz_send_lock)]
+                    send,
+                }));
+            }
+            #[cfg(wz_send_lock)]
+            drop(send);
+            let room =
+                self.rooms
+                    .for_held(self.held_drop, self.holder(), self.wait_before_drop_us, leg);
+            let dropped = match room.behind() {
+                Behind::TryAgain => {
+                    #[cfg(test)]
+                    self.takes.spins.fetch_add(1, Ordering::Relaxed);
+                    wz_host_sync::spin_loop();
+                    continue;
+                }
+                Behind::WaitForSession => {
+                    return self
+                        .live_to_send()
+                        .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
+                }
+                #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+                Behind::Dropped { on, told } => ToPublish::DroppedOn {
+                    faces: match on {
+                        DropSet::Faces(faces) => faces,
+                        DropSet::Face(place) => self.rooms.dropped_on(place_of_mark(place)),
+                    },
+                    told,
+                },
+                // The dial face alone: the face congested, or held by another publish's send, is
+                // that face, and there is no other to owe the publish to.
+                #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+                Behind::Dropped { told, .. } => ToPublish::DroppedOn { told },
+            };
+            return dropped;
+        }
+    }
+
+    /// Who holds the session now, as its holder marked itself ([`SendingOn`]).
+    fn holder(&self) -> Holder {
+        // Acquire, as the marks are released ([`SendingOn`] says why that is enough).
+        Holder::of_mark(self.sending_on.load(Ordering::Acquire))
+    }
+
+    /// Whether this session refuses an admission retry: a build that cannot carry one out
+    /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, and a session opened with its
+    /// `publisher-admission-retry` off. A closed session refuses none here, as
+    /// `Self::refuses_links` says.
+    fn refuses_retry(&self) -> bool {
+        !crate::CARRIES_ADMISSION_RETRY
+            || self
+                .live()
+                .is_some_and(|core| !core.0.engine.policy.publisher_admission_retry())
+    }
+
+    /// Whether this session refuses the all-or-none form of a publish: a build that cannot carry it
+    /// out ([`crate::CARRIES_ATOMIC_TX`]) always, a session that joins a group, whose rows the form
+    /// does not promise room on, and a session opened with its `multi-route-atomic-tx` off. A
+    /// closed session refuses none here, as `Self::refuses_links` says.
+    fn refuses_atomic(&self) -> bool {
+        #[cfg(feature = "group")]
+        if self.joins_groups {
+            return true;
+        }
+        !crate::CARRIES_ATOMIC_TX
+            || self
+                .live()
+                .is_some_and(|core| !core.0.engine.policy.multi_route_atomic_tx())
+    }
+}
+
+/// How a send made as `how` says asks a link's egress gate of the put it sends: its QoS alone
+/// where a probe already asked whether it leaves (`FaceSend::Spent`), and whole otherwise.
+fn asked_by(how: FaceSend) -> EgressAsk {
+    if how == FaceSend::Spent {
+        EgressAsk::Qos
+    } else {
+        EgressAsk::Admission
+    }
+}
+
+/// What one send's failure means for a publish: a link that is down skips it, a link that is up
+/// but took nothing within the deadline fails it, and anything else is a message no link could
+/// have carried.
+fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> {
+    // A link that lent no slot for the frame refused it before a byte left. Read as a link that is
+    // down, as its publish error reads it, a blocking put would be answered as sent and never
+    // reach the peer; it is a send that failed, as the refusal of a declaration is.
+    #[cfg(feature = "tx-lend-only")]
+    if let Err(SendWireError::LinkRefused(wz_session_core::link::LinkDropCause::NoTxSlot)) = result
+    {
+        return Err(FanoutError::ExceedsCapacity);
+    }
+    match result.map_err(PublishError::from) {
+        Ok(()) => Ok(0),
+        Err(PublishError::TransportUnavailable | PublishError::RequiresUnicast) => Ok(0),
+        // The link's queue profile dropped the put behind a held conduit and says so: the other
+        // links are still sent it, and the publish is answered as dropped.
+        Err(PublishError::HeldConduit) => Err(FanoutError::HeldConduit),
+        // The policy kept the session through the expiry and the message is dropped: read as a
+        // link that is down, the put would be answered as sent and never reach the peer.
+        Err(PublishError::Expired) => Err(FanoutError::Expired),
+        Err(_) => Err(FanoutError::ExceedsCapacity),
+    }
+}
+
+/// The key a put names on the link of `actions`: as the link names any key (`key_on_link`), then
+/// by its id in the build's key table where the link's peer announced the same table and the key
+/// is named whole (`SessionLinkActions::named_by_key_table`). Only a put's key is named by the
+/// table: a declaration, an Interest or a query names its key as any link does, so what a peer
+/// that holds no table is told is never an id of it.
+#[cfg(feature = "static-key-ids")]
+#[inline(never)]
+fn put_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    key: NamedKey<'k>,
+) -> NamedKey<'k> {
+    actions.named_by_key_table(key_on_link(actions, key))
+}
+
+/// A build without a key table names a put's key as any key (`key_on_link`).
+#[cfg(not(feature = "static-key-ids"))]
+#[inline(always)]
+fn put_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    key: NamedKey<'k>,
+) -> NamedKey<'k> {
+    key_on_link(actions, key)
+}
+
 #[cfg(all(test, not(any(wz_face_places, wz_send_lock))))]
 mod asked_tests {
     use super::{Answer, Asked};
@@ -4418,5 +4585,64 @@ mod put_record_tests {
             }
         );
         assert!(decided.plans);
+    }
+}
+
+#[cfg(test)]
+mod leg_outcome_tests {
+    //! What a publish's leg answers for each way its send ended.
+    use super::{leg_outcome, LegFate};
+    use wz_session_core::send_wire_error::SendWireError;
+
+    /// A link that is down is skipped by the publish as a link that took the leg is passed, both
+    /// `Ok(0)`, but took nothing of it: the fate tells the two apart, and so does a send the link
+    /// refused. Red if a link that is down reads as one that took the leg.
+    #[test]
+    fn a_link_that_is_down_took_nothing_though_the_publish_skips_it() {
+        let down = Err(SendWireError::TransportUnavailable);
+        assert_eq!(LegFate::of(&down), LegFate::TookNothing);
+        assert_eq!(leg_outcome(down), Ok(0), "CONTROL: the publish skips it");
+        assert_eq!(LegFate::of(&Ok(())), LegFate::Took);
+        assert_eq!(
+            LegFate::of(&Err(SendWireError::Expired)),
+            LegFate::TookNothing
+        );
+    }
+
+    /// A send the link refused for want of a slot is a failed send, where a link that is down is
+    /// skipped and a sent frame is sent. Turned red by a `leg_outcome` that answers the refusal
+    /// as it answers a link that is down (`Ok(0)`), which a blocking put reads as sent.
+    #[cfg(feature = "tx-lend-only")]
+    #[test]
+    fn a_frame_the_link_lent_no_slot_for_is_a_failed_send() {
+        use wz_capi_port::FanoutError;
+        use wz_session_core::link::LinkDropCause;
+        assert_eq!(
+            leg_outcome(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot))),
+            Err(FanoutError::ExceedsCapacity)
+        );
+        assert_eq!(
+            leg_outcome(Err(SendWireError::LinkRefused(LinkDropCause::WriterGone))),
+            Ok(0),
+            "CONTROL: a link whose writer is gone is down, and skipped"
+        );
+    }
+
+    /// A sent frame and a link that is not there are no failure of the publish.
+    #[test]
+    fn a_sent_frame_and_a_link_that_is_down_are_no_failure() {
+        assert_eq!(leg_outcome(Ok(())), Ok(0));
+        assert_eq!(leg_outcome(Err(SendWireError::TransportUnavailable)), Ok(0));
+    }
+
+    /// A message its link took nothing of within the deadline, the session kept, fails the
+    /// publish: it is not a link that is down. Turned red by an expiry read through the publish
+    /// error, which folds it into the transport not taking it and answers it as sent.
+    #[test]
+    fn a_message_expired_on_a_link_that_is_up_fails_the_publish() {
+        assert_eq!(
+            leg_outcome(Err(SendWireError::Expired)),
+            Err(wz_capi_port::FanoutError::Expired)
+        );
     }
 }

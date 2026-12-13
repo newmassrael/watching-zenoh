@@ -692,7 +692,10 @@ mod searches {
     use super::*;
     use crate::EngineHold;
     use std::sync::atomic::AtomicBool;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
+    // Read by the undeclaration from inside a callback alone, a test of local subscribers.
+    #[cfg(feature = "local-subscriber")]
+    use std::sync::OnceLock;
     use wz_host_sync::model::{scope, switch_point};
     use wz_host_sync::Parker;
 
@@ -904,6 +907,7 @@ mod searches {
     /// CONTROL is the declaration made before the close, which stands. Turned red by a close that
     /// takes declarations until it marks the session closed.
     #[test]
+    #[cfg(feature = "push")]
     fn a_declaration_made_once_the_close_has_begun_is_refused_closed() {
         every_schedule(|sim| {
             let (router, engine) = opened(sim);
@@ -957,6 +961,7 @@ mod searches {
     /// undeclaration that answers a closed session at once, or one that answers it retracted the
     /// row.
     #[test]
+    #[cfg(feature = "push")]
     fn an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed() {
         every_schedule(|sim| {
             let (router, engine) = opened(sim);
@@ -997,6 +1002,7 @@ mod searches {
     /// undeclaration that joins the row's calls (`undeclare_entity_as` not `DETACHED`), as a
     /// deadlock, or by a callback never let go of.
     #[test]
+    #[cfg(feature = "push")]
     fn a_detached_undeclaration_returns_while_the_rows_call_runs_and_the_call_lets_go() {
         every_schedule(|sim| {
             let (router, engine) = opened(sim);
@@ -1055,7 +1061,7 @@ mod searches {
     /// undeclaration from inside a callback that waits for another row's call
     /// (`if self.deliveries.delivers_here()` in `wait_for_let_go`), as a deadlock, or by a callback
     /// let go of while its call still runs.
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
     #[test]
     fn an_undeclaration_inside_a_callback_returns_at_once_and_the_running_call_lets_go() {
         use wz_session_core::publish_options::PublishOptions;

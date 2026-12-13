@@ -3477,8 +3477,8 @@ impl<
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's
     /// bookkeeping falls due ([`Self::service_due`]): its link's due as its timers last held it,
-    /// or now where it is to be read anew, and the application layer's
-    /// ([`wz_session_core::transport_timers::due_ms`]), and the runtime's next timer. A Router the
+    /// the application layer's wake with the transport's deadlines, or now where it is to be read
+    /// anew ([`wz_session_core::transport_timers::due_ms`]), and the runtime's next timer. A Router the
     /// transport is lent keeps the deadline of its chains with its owner, which sweeps it. `None`
     /// when nothing is armed. A session whose machine finished is due at once: the service that
     /// ends it is all it owes ([`Self::service_due`]), and a step that finished it by what it took

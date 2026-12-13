@@ -189,7 +189,7 @@ use crate::query_sink::BoxedQuerySink;
 // `ReplyError` is what `QueryResponder`'s keyed staging methods return, so it
 // carries their gate for the same reason `ReplyMeta` does.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-use crate::query_sink::{AnswerParts, ErrParts, ReplyError};
+use crate::query_sink::{AnswerParts, ErrParts, QueryAnswer, ReplyError};
 use crate::query_sink::{QueryRef, QuerySink, ReplyOut};
 #[cfg(all(feature = "codec-response", feature = "alloc"))]
 // R311y315 — `ResponseErrBuilder` is deliberately NOT imported here.
@@ -1506,7 +1506,7 @@ pub struct QueryResponder<'a> {
     ///
     /// Held inline (a `zid` is at most 16 bytes on the wire), so attaching an
     /// identity allocates nothing.
-    responder: Option<(heapless::Vec<u8, 16>, u32)>,
+    responder: HeldResponder,
     /// R311y834 — which replies THIS query accepts, read off its own selector
     /// parameters exactly as the requester side reads them
     /// ([`crate::reply_acceptance::ReplyKeyExpr::from_parameters`]).
@@ -1576,7 +1576,7 @@ fn literal_key(keyexpr: &str) -> LiteralKey<'_> {
     keyexpr
 }
 
-/// A reply a method of [`QueryResponder`] asks its one staging body for: the key it is staged
+/// A reply as the one staging body reads an answer ([`stage_answer`]): the key it is staged
 /// under (`None`: the query's own, which needs no admission), the QoS that overrides the query's,
 /// whether the responder's clock stamps it when it states no timestamp, and what it is.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
@@ -1585,6 +1585,241 @@ struct Asked<'r> {
     qos: Option<QosLevel>,
     stamped: bool,
     kind: PartsKind<'r>,
+}
+
+/// What a responder stages each answer of its query from, beside the answer itself
+/// ([`stage_answer`]): the query's request id, its key and what is true of it, the replies it
+/// accepts and its QoS, and what every reply of the responder carries.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+pub struct AnswerOf<'q> {
+    /// The request id each reply names.
+    pub rid: crate::wire_id::RequestId,
+    /// The query's key, which a reply that names no key of its own is staged under.
+    pub keyexpr: &'q str,
+    /// What is true of `keyexpr`, read once where the query's key is made.
+    pub keyexpr_facts: crate::keyexpr_match::KeyFacts,
+    /// Which replies the query accepts.
+    pub accept: ReplyKeyExpr,
+    /// The query's QoS, which a reply takes unless it overrides it.
+    pub qos: QosLevel,
+    /// The responder identity each reply carries, if any ([`HeldResponder::parts`]).
+    pub responder: Option<(&'q [u8], u32)>,
+    /// The timestamp stack each reply goes out with.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub ts_stack: Option<&'q crate::ts_stack::TsStack>,
+    /// The clock that stamps a reply that asks to be stamped and states no timestamp of its own.
+    pub reply_clock: Option<&'q dyn crate::reply_stage::ReplyClock>,
+}
+
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+impl<'q> AnswerOf<'q> {
+    /// The query of `rid` keyed `keyexpr`, of which `keyexpr_facts` are true, accepting
+    /// `accept` at `qos`: its replies carry no responder and no timestamp stack, and none is
+    /// stamped. A caller names what its replies carry beyond that over this, so a build that
+    /// carries more fields than the caller knows of leaves them as here.
+    pub const fn new(
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'q str,
+        keyexpr_facts: crate::keyexpr_match::KeyFacts,
+        accept: ReplyKeyExpr,
+        qos: QosLevel,
+    ) -> Self {
+        Self {
+            rid,
+            keyexpr,
+            keyexpr_facts,
+            accept,
+            qos,
+            responder: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+            reply_clock: None,
+        }
+    }
+}
+
+/// The responder identity a responder stamps on each reply it stages from now on
+/// ([`ReplyOut::with_responder`]): a zid of one to sixteen bytes, held inline (a `zid` is at most
+/// 16 bytes on the wire) so naming one allocates nothing, and an entity id; none until one is
+/// named.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[derive(Clone, Debug, Default)]
+pub struct HeldResponder(Option<(heapless::Vec<u8, 16>, u32)>);
+
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+impl HeldResponder {
+    /// Name `zid` and `eid` the responder from now on, in place of any named before.
+    ///
+    /// Panics on a `zid` whose length is outside `1..=16` (the zenoh-pico ZenohId wire
+    /// constraint at `core.h::_Z_ID_LENGTH = 16`).
+    pub fn set(&mut self, zid: &[u8], eid: u32) {
+        assert!(
+            (1..=16).contains(&zid.len()),
+            "a responder's zid is 1..=16 bytes (zenoh-pico ZenohId wire constraint)"
+        );
+        let mut inline = heapless::Vec::new();
+        // The length was asserted above: at most 16 bytes.
+        let _ = inline.extend_from_slice(zid);
+        self.0 = Some((inline, eid));
+    }
+
+    /// Name no responder from now on.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// The responder named, as the borrowed `(zid, eid)` a staged reply carries.
+    pub fn parts(&self) -> Option<(&[u8], u32)> {
+        self.0.as_ref().map(|(zid, eid)| (zid.as_slice(), *eid))
+    }
+}
+
+/// Whether a reply keyed `keyexpr` may be staged for the query `of` describes.
+///
+/// The rule and its source are the requester side's
+/// ([`crate::reply_acceptance`]), which is the whole reason this gate needed
+/// no new mechanism: `_anyke` is one token read by both ends, and the
+/// intersection is one SSOT.
+///
+/// The refusal goes back to the CALLER, as both references return it:
+/// zenoh's `Query::_reply_sample` `bail!`s (`zenoh/src/api/queryable.rs`
+/// @ `which does not intersect with query`) and pico's `_z_send_reply`
+/// returns `_Z_ERR_KEYEXPR_NOT_MATCH` (`vendor/zenoh-pico/src/net/primitives.c`
+/// @ `_Z_ERR_KEYEXPR_NOT_MATCH`). R311y834 kept a count on the responder
+/// instead, because the `ReplyOut` seam was `()`-returning; nothing read
+/// that count, and the handler that made the mistake could not.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+fn admit_reply(of: &AnswerOf<'_>, keyexpr: &str) -> Result<(), ReplyError> {
+    let query = of.keyexpr;
+    // A reply keyed exactly as its query is the usual one: it intersects when the query's own key
+    // does, which the facts already say.
+    let admitted = of.accept == ReplyKeyExpr::Any
+        || if keyexpr == query {
+            of.keyexpr_facts.intersects_itself(query)
+        } else {
+            crate::reply_acceptance::reply_keyexpr_intersects(query, keyexpr)
+        };
+    if admitted {
+        return Ok(());
+    }
+    Err(ReplyError::KeyExprNotMatch)
+}
+
+/// The stamp for a plain reply: the next one of `clock`, or `None` when there is none or it
+/// stamps nothing.
+#[cfg(all(
+    feature = "codec-request",
+    feature = "storage-profile",
+    feature = "pubsub-timestamp"
+))]
+fn auto_stamp(
+    clock: Option<&dyn crate::reply_stage::ReplyClock>,
+) -> Option<crate::reply_stage::ReplyStamp> {
+    clock.and_then(|clock| clock.next_stamp())
+}
+
+/// A build without `pubsub-timestamp` puts no timestamp on a reply's wire
+/// ([`crate::response_build`] drops it), so a stamp minted for one would be discarded: it mints
+/// none, and a build that cannot carry one pays nothing for the policy.
+#[cfg(all(
+    feature = "codec-request",
+    feature = "storage-profile",
+    not(feature = "pubsub-timestamp")
+))]
+fn auto_stamp(
+    clock: Option<&dyn crate::reply_stage::ReplyClock>,
+) -> Option<crate::reply_stage::ReplyStamp> {
+    let _ = clock;
+    None
+}
+
+/// Stage `answer` to the query `of` describes into `replies`: under the query's own key, or
+/// under one the query admits; stamped by the clock of `of` where it asks to be and states no
+/// timestamp of its own; at the QoS it overrides, or the query's. An Err answer goes under the
+/// query's own key, unstamped, at the query's QoS, and a build without Err replies stages none.
+/// The one body every responder stages an answer through, whichever writer `replies` is.
+///
+/// Inlined into the one staging function of each responder: `of` is made there of the
+/// responder's own fields, so it is read as those fields and never laid out, and the writer's
+/// `stage_reply` is called directly.
+///
+/// Fallible: a key the query does not admit is refused with [`ReplyError::KeyExprNotMatch`],
+/// and a reply `replies` refuses with what it refuses it by. Nothing is written for a refused
+/// answer.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[inline(always)]
+pub fn stage_answer<W: StagesReplies + ?Sized>(
+    of: &AnswerOf<'_>,
+    answer: QueryAnswer<'_>,
+    replies: &mut W,
+) -> Result<(), ReplyError> {
+    let asked = match answer {
+        QueryAnswer::Sample(parts) => Asked {
+            key: parts.key,
+            qos: parts.qos,
+            stamped: parts.auto_stamp,
+            kind: PartsKind::Reply {
+                body: parts.body,
+                encoding: parts.encoding,
+                timestamp: parts.timestamp,
+                attachment: parts.attachment,
+                source_info: parts.source_info,
+            },
+        },
+        #[cfg(feature = "query-reply-err")]
+        QueryAnswer::Err(parts) => Asked {
+            key: None,
+            qos: None,
+            stamped: false,
+            kind: PartsKind::Err {
+                encoding: parts.encoding,
+                payload: parts.payload,
+            },
+        },
+        // A build without Err replies stages none: there is no staged Err to hold one.
+        #[cfg(not(feature = "query-reply-err"))]
+        QueryAnswer::Err(_) => return Ok(()),
+    };
+    let keyexpr = match asked.key {
+        Some(keyexpr) => {
+            admit_reply(of, keyexpr)?;
+            keyexpr
+        }
+        None => of.keyexpr,
+    };
+    // Minted after the admission, so a refused reply takes no time of the clock.
+    let stamp = if asked.stamped {
+        auto_stamp(of.reply_clock)
+    } else {
+        None
+    };
+    let kind = match asked.kind {
+        PartsKind::Reply {
+            body,
+            encoding,
+            timestamp,
+            attachment,
+            source_info,
+        } => PartsKind::Reply {
+            body,
+            encoding,
+            timestamp: timestamp
+                .or_else(|| stamp.as_ref().map(crate::reply_stage::ReplyStamp::parts)),
+            attachment,
+            source_info,
+        },
+        #[cfg(feature = "query-reply-err")]
+        err @ PartsKind::Err { .. } => err,
+    };
+    replies.stage_reply(ReplyParts {
+        rid: of.rid,
+        keyexpr,
+        responder: of.responder,
+        qos: asked.qos.unwrap_or(of.qos),
+        #[cfg(feature = "pubsub-ts-stack")]
+        ts_stack: of.ts_stack,
+        kind,
+    })
 }
 
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
@@ -1623,7 +1858,7 @@ impl<'a> QueryResponder<'a> {
             keyexpr_facts: crate::keyexpr_match::KeyFacts::of(&keyexpr_literal),
             keyexpr_literal: alloc::borrow::Cow::Owned(keyexpr_literal),
             replies,
-            responder: None,
+            responder: HeldResponder::default(),
             accept,
             qos,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1681,7 +1916,7 @@ impl<'a> QueryResponder<'a> {
             keyexpr_facts,
             keyexpr_literal: literal_key(keyexpr),
             replies,
-            responder: None,
+            responder: HeldResponder::default(),
             accept,
             qos,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1690,82 +1925,23 @@ impl<'a> QueryResponder<'a> {
         }
     }
 
-    /// Whether a reply keyed `keyexpr` may be staged for this query.
-    ///
-    /// The rule and its source are the requester side's
-    /// ([`crate::reply_acceptance`]), which is the whole reason this gate needed
-    /// no new mechanism: `_anyke` is one token read by both ends, and the
-    /// intersection is one SSOT.
-    ///
-    /// The refusal goes back to the CALLER, as both references return it:
-    /// zenoh's `Query::_reply_sample` `bail!`s (`zenoh/src/api/queryable.rs`
-    /// @ `which does not intersect with query`) and pico's `_z_send_reply`
-    /// returns `_Z_ERR_KEYEXPR_NOT_MATCH` (`vendor/zenoh-pico/src/net/primitives.c`
-    /// @ `_Z_ERR_KEYEXPR_NOT_MATCH`). R311y834 kept a count on the responder
-    /// instead, because the `ReplyOut` seam was `()`-returning; nothing read
-    /// that count, and the handler that made the mistake could not.
-    fn admit(&self, keyexpr: &str) -> Result<(), ReplyError> {
-        let query = key_str(&self.keyexpr_literal);
-        // A reply keyed exactly as its query is the usual one: it intersects when the query's
-        // own key does, which the facts already say.
-        let admitted = self.accept == ReplyKeyExpr::Any
-            || if keyexpr == query {
-                self.keyexpr_facts.intersects_itself(query)
-            } else {
-                crate::reply_acceptance::reply_keyexpr_intersects(query, keyexpr)
-            };
-        if admitted {
-            return Ok(());
-        }
-        Err(ReplyError::KeyExprNotMatch)
-    }
-
-    /// Stage the reply `asked` describes: under the query's own key, or under one the query
-    /// admits; stamped by the responder's clock where it is asked to be and states no timestamp of
-    /// its own; at the QoS it overrides, or the query's. Every reply method of the responder is
-    /// this one body, each naming only what its reply carries.
+    /// Stage `answer` as every answer of this responder is staged ([`stage_answer`]), from the
+    /// query's facts this responder holds: the one body of its replies, which `send` and
+    /// `send_err` call.
     #[inline(never)]
-    fn stage(&mut self, asked: Asked<'_>) -> Result<(), ReplyError> {
-        let keyexpr = match asked.key {
-            Some(keyexpr) => {
-                self.admit(keyexpr)?;
-                keyexpr
-            }
-            None => key_str(&self.keyexpr_literal),
-        };
-        // Minted after the admission, so a refused reply takes no time of the clock.
-        let stamp = if asked.stamped {
-            self.auto_stamp()
-        } else {
-            None
-        };
-        let kind = match asked.kind {
-            PartsKind::Reply {
-                body,
-                encoding,
-                timestamp,
-                attachment,
-                source_info,
-            } => PartsKind::Reply {
-                body,
-                encoding,
-                timestamp: timestamp
-                    .or_else(|| stamp.as_ref().map(crate::reply_stage::ReplyStamp::parts)),
-                attachment,
-                source_info,
-            },
-            #[cfg(feature = "query-reply-err")]
-            err @ PartsKind::Err { .. } => err,
-        };
-        self.replies.stage_reply(ReplyParts {
+    fn stage(&mut self, answer: QueryAnswer<'_>) -> Result<(), ReplyError> {
+        let of = AnswerOf {
             rid: self.rid,
-            keyexpr,
-            responder: responder_parts(&self.responder),
-            qos: asked.qos.unwrap_or(self.qos),
+            keyexpr: key_str(&self.keyexpr_literal),
+            keyexpr_facts: self.keyexpr_facts,
+            accept: self.accept,
+            qos: self.qos,
+            responder: self.responder.parts(),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.ts_stack.as_ref(),
-            kind,
-        })
+            reply_clock: self.reply_clock,
+        };
+        stage_answer(&of, answer, &mut *self.replies)
     }
 
     /// Stage the answer `parts` describe ([`ReplyOut::send`]): under the query's own key, or under
@@ -1777,18 +1953,7 @@ impl<'a> QueryResponder<'a> {
     /// backing) with [`ReplyError::PayloadTooLarge`], counted, and a reply written where none may
     /// leave with what its writer refuses it by. Nothing is written for a refused answer.
     pub fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: parts.key,
-            qos: parts.qos,
-            stamped: parts.auto_stamp,
-            kind: PartsKind::Reply {
-                body: parts.body,
-                encoding: parts.encoding,
-                timestamp: parts.timestamp,
-                attachment: parts.attachment,
-                source_info: parts.source_info,
-            },
-        })
+        self.stage(parts.into())
     }
 
     /// Stage the Err answer `parts` describe ([`ReplyOut::send_err`]) under the query's own key.
@@ -1800,15 +1965,7 @@ impl<'a> QueryResponder<'a> {
     /// one would be a public way past the gate the trait's `send_err` keeps.
     #[cfg(feature = "query-reply-err")]
     pub fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: None,
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Err {
-                encoding: parts.encoding,
-                payload: parts.payload,
-            },
-        })
+        self.stage(parts.into())
     }
 
     /// R121j-3c — attach a responder identity that every subsequent
@@ -1832,15 +1989,7 @@ impl<'a> QueryResponder<'a> {
     /// Panics on `zid` length outside `1..=16` (the zenoh-pico
     /// ZenohId wire constraint at `core.h::_Z_ID_LENGTH = 16`).
     pub fn with_responder(&mut self, zid: &[u8], eid: u32) -> &mut Self {
-        assert!(
-            (1..=16).contains(&zid.len()),
-            "QueryResponder::with_responder requires zid length 1..=16 \
-             (zenoh-pico ZenohId wire constraint)"
-        );
-        let mut inline = heapless::Vec::new();
-        // The length was asserted above: at most 16 bytes.
-        let _ = inline.extend_from_slice(zid);
-        self.responder = Some((inline, eid));
+        self.responder.set(zid, eid);
         self
     }
 
@@ -1849,7 +1998,7 @@ impl<'a> QueryResponder<'a> {
     /// envelope-level responder ext until [`Self::with_responder`] is
     /// invoked again.
     pub fn clear_responder(&mut self) -> &mut Self {
-        self.responder = None;
+        self.responder.clear();
         self
     }
 
@@ -1876,22 +2025,6 @@ impl<'a> QueryResponder<'a> {
         self
     }
 
-    /// The stamp for a plain reply: the next one of the clock this responder was given, or `None`
-    /// when it was given none or the clock stamps nothing.
-    #[cfg(feature = "pubsub-timestamp")]
-    fn auto_stamp(&self) -> Option<crate::reply_stage::ReplyStamp> {
-        self.reply_clock.and_then(|clock| clock.next_stamp())
-    }
-
-    /// A build without `pubsub-timestamp` puts no timestamp on a reply's wire
-    /// ([`crate::response_build`] drops it), so a stamp minted for one would be discarded: it
-    /// mints none, and a build that cannot carry one pays nothing for the policy.
-    #[cfg(not(feature = "pubsub-timestamp"))]
-    fn auto_stamp(&self) -> Option<crate::reply_stage::ReplyStamp> {
-        let _ = self.reply_clock;
-        None
-    }
-
     /// Inbound Request id this Responder is replying to. Exposed for
     /// diagnostic surfaces; user closures normally don't need it
     /// (the registry pre-fills it into every push).
@@ -1912,14 +2045,8 @@ impl<'a> QueryResponder<'a> {
     /// [`Self::clear_responder`]. Exposed for diagnostic surfaces and
     /// tests; user closures typically only set and forget.
     pub fn responder(&self) -> Option<(&[u8], u32)> {
-        responder_parts(&self.responder)
+        self.responder.parts()
     }
-}
-
-/// The responder identity as the borrowed `(zid, eid)` a staged reply carries.
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-fn responder_parts(responder: &Option<(heapless::Vec<u8, 16>, u32)>) -> Option<(&[u8], u32)> {
-    responder.as_ref().map(|(zid, eid)| (zid.as_slice(), *eid))
 }
 
 /// R311gb-3b-cleanup — `QueryResponder` is the reply accumulator the
@@ -5079,7 +5206,7 @@ mod tests {
 
     /// A keyed reply the query does not admit is refused before the clock is asked: it stages
     /// nothing and takes no time of the clock, so the next plain reply takes its first stamp.
-    /// Turned red by a staging body (`QueryResponder::stage`) that mints the stamp before it
+    /// Turned red by a staging body (`stage_answer`) that mints the stamp before it
     /// admits the key.
     #[cfg(feature = "pubsub-timestamp")]
     #[test]
@@ -7174,7 +7301,7 @@ mod tests {
     /// Every keyed answer sent whole, through the one call a handler holds: a key past the query's
     /// is refused and stages nothing, whatever the answer carries, and the same answer under a key
     /// inside the query is staged. Turned red by a `QueryResponder::send` that drops the parts'
-    /// key (it would stage under the query's own) or stages before `QueryResponder::stage` admits it.
+    /// key (it would stage under the query's own) or stages before `stage_answer` admits it.
     #[test]
     fn a_reply_past_the_querys_key_is_refused() {
         for arm in 0..10 {
@@ -7976,7 +8103,7 @@ mod tests {
             keyexpr_literal: "a/b".into(),
             keyexpr_facts: crate::keyexpr_match::KeyFacts::of("a/b"),
             replies: &mut replies,
-            responder: None,
+            responder: HeldResponder::default(),
             accept: ReplyKeyExpr::MatchingQuery,
             qos: QosLevel::DEFAULT,
             #[cfg(feature = "pubsub-ts-stack")]

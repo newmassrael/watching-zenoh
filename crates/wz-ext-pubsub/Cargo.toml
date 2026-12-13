@@ -155,6 +155,8 @@ publisher-host = [
     "wz-capi-port/shared-sinks",
     "wz-capi-port/queryable",
     "wz-capi-port/liveliness",
+    # The beacon is a publish.
+    "wz-capi-port/push",
 ]
 # The gate of each link a hosted subscriber's live samples come over
 # (`AdvancedSubscriberOptions::link_history`): a link that comes up asks the history of its node
@@ -185,6 +187,8 @@ group-membership = [
     "wz-capi-port/shared-sinks",
     # The member's own queryable, which serves its record.
     "wz-capi-port/queryable",
+    # The group's events and its beacon are publishes.
+    "wz-capi-port/push",
     # The unknown member's get is bounded, and takes every answer.
     "wz-session-core/query-timeout",
     "wz-session-core/query-consolidation",
@@ -228,6 +232,8 @@ hashbrown = { version = "0.15", default-features = false, optional = true }
 foldhash = { version = "0.1", default-features = false, optional = true }
 
 [dev-dependencies]
+# The hosted subscriber's tests drive an engine of their own that publishes too.
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["push"] }
 # The responder a test drives the cache's answer through (`QueryResponder`, which stages replies
 # the way a queryable's does) is the request codec's. `rx-shared-bytes` is what makes a range of a
 # lent frame a second reference to it and not a copy, which the recovered-sample test measures.
