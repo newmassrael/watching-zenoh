@@ -110,7 +110,8 @@ impl RowsLent for LentRows<'_> {
 
 /// What a read waits for before it steps the session, with nothing of the session held.
 pub enum IdleWait {
-    /// Nothing: a link holds input already, or its own loop waits for it.
+    /// Nothing: a link holds input already, or the wait is bounded at nothing and no link or port
+    /// gives one to look at.
     None,
     /// The next input of any of these links, or the next connection on any of these ports, or
     /// room on a link that asks for it as well, or a wake of their stack's waited on beside them,
