@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Import OnceLock only where the local-subscriber model test reads it.
+'''
+changes = '''
+- test(capi-coop): Import OnceLock where a model test reads it.
+'''
+verification = '''
+- red first on origin/main with --features model; green 1/1 and with local-subscriber 1/1; clippy model -D warnings
+'''
+carry = '''
+- test code and cfg(test) only; no image change
+'''
