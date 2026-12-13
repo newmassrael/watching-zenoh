@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Say the source of a Windows build to the machine that has no repository, through one door.
+'''
+changes = '''
+- fix(release): Build a Windows package of a tree sent with no git.
+'''
+verification = '''
+- the packager's selftest with a directory of no repository, the runner's 31 cases, the program table's 285, the static gates but one main breaks; the real Windows run follows
+'''
+carry = '''
+- the 34 size rows of the Windows record are filled by the next run on pc3-win
+'''
