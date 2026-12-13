@@ -327,7 +327,8 @@ PACKED_RELOCS_LINK = "-Wl,-z,pack-relative-relocs"
 SORT_SECTIONS_LINK = "-Wl,--sort-section=alignment"
 DISCARD_UNWIND_SCRIPT = "wz-capi-pico/link/discard-unwind-tables.ld"
 #: The C compiler's like of the profile's `-C force-unwind-tables=no`: the file wz-cdylib-build
-#: reads for the build scripts that compile C into the library (`no_unwind_c_flags`).
+#: reads for the build scripts that compile C into the library (`no_unwind_c_flags`), and
+#: `no_unwind_cflags` here.
 NO_UNWIND_CFLAGS_FILE = CRATES / "wz-cdylib-build" / "no-unwind.cflags"
 
 
@@ -337,7 +338,24 @@ def flags_of(text: str) -> tuple[str, ...]:
     return tuple(line for line in lines if line and not line.startswith("#"))
 
 
-NO_UNWIND_CFLAGS = flags_of(NO_UNWIND_CFLAGS_FILE.read_text(encoding="utf-8"))
+def no_unwind_cflags(flags_file: pathlib.Path = NO_UNWIND_CFLAGS_FILE) -> tuple[str, ...]:
+    """The flags of `flags_file`; none in a tree older than it, whose wz-cdylib-build builds no C
+    without its unwind tables. Where a source of that crate names the file and it is not there, the
+    file is lost and not yet to come, which is refused.
+
+    It is read where the flags are asked and never as this module is imported: the reader of a
+    commit's lanes (`dll_lanes.py`) imports this module in the tree of whatever commit it reads, one
+    older than the file among them."""
+    try:
+        return flags_of(flags_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        named_by = [source.as_posix() for source in sorted(flags_file.parent.glob("src/**/*.rs"))
+                    if flags_file.name in source.read_text(encoding="utf-8")]
+    if named_by:
+        raise Refusal(f"{flags_file.as_posix()} is not there, and {named_by[0]} names it")
+    return ()
+
+
 #: What a linked library holds that says a configuration reached it.
 PACKED_RELOCS_SECTION = ".relr.dyn"
 UNWIND_SECTION = ".eh_frame"
@@ -622,7 +640,7 @@ def reference_form(target: str, without: Iterable[str] = ()) -> tuple[tuple[str,
     cflags: tuple[str, ...] = ()
     if DISCARD_UNWIND in items:
         link += [GNU_LD, f"-Wl,-T,{(CRATES / DISCARD_UNWIND_SCRIPT).as_posix()}"]
-        cflags = NO_UNWIND_CFLAGS
+        cflags = no_unwind_cflags()
     if PACKED_RELOCS in items:
         link.append(PACKED_RELOCS_LINK)
     if SORT_SECTIONS in items:
@@ -1007,11 +1025,22 @@ def selftest() -> int:
     expect("a flags file's flags are its lines, blanks and comments left out",
            flags_of("# a\n\n -x \n#-y\n-z\n") == ("-x", "-z"))
     expect("the C reference drops the unwind tables by the flags the library's C is built with",
-           NO_UNWIND_CFLAGS == ("-fno-asynchronous-unwind-tables", "-fno-unwind-tables"))
+           no_unwind_cflags() == ("-fno-asynchronous-unwind-tables", "-fno-unwind-tables"))
+    with tempfile.TemporaryDirectory() as tmp:
+        older = pathlib.Path(tmp) / "wz-cdylib-build"
+        (older / "src").mkdir(parents=True)
+        (older / "src" / "lib.rs").write_text("mod pico;\n", encoding="utf-8")
+        asked_of = older / NO_UNWIND_CFLAGS_FILE.name
+        expect("a tree older than the flags file has none of its flags", no_unwind_cflags(asked_of) == ())
+        (older / "src" / "unwind.rs").write_text(f'include_str!("../{asked_of.name}");\n', encoding="utf-8")
+        expect("a flags file its crate names and that is not there is refused, not read as no flags",
+               refused(lambda: no_unwind_cflags(asked_of), "src/unwind.rs names it"))
+        asked_of.write_text("-x\n", encoding="utf-8")
+        expect("a flags file that is there is read", no_unwind_cflags(asked_of) == ("-x",))
     expect("a C reference is built in the same form, each part left out where the library leaves it out",
            reference_form(linux)
            == ((GNU_LD, f"-Wl,-T,{(CRATES / DISCARD_UNWIND_SCRIPT).as_posix()}", PACKED_RELOCS_LINK,
-                SORT_SECTIONS_LINK), NO_UNWIND_CFLAGS)
+                SORT_SECTIONS_LINK), no_unwind_cflags())
            and reference_form(linux, [DISCARD_UNWIND]) == ((PACKED_RELOCS_LINK, SORT_SECTIONS_LINK), ())
            and PACKED_RELOCS_LINK not in reference_form(linux, [PACKED_RELOCS])[0]
            and SORT_SECTIONS_LINK not in reference_form(linux, [SORT_SECTIONS])[0]
