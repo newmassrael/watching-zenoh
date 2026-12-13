@@ -479,13 +479,26 @@ nothing when a figure that was already short of it grows. `scripts/lib/opcount_r
 ```sh
 bx --command pico-opcount                                  # prints its full log's path
 python3 scripts/lib/opcount_ratchet.py --judge <full log>  # 0 held, 1 a cell rose, 3 a cell could not be judged
-python3 scripts/lib/opcount_ratchet.py --write <full log>  # a lower reading becomes the row
+python3 scripts/lib/opcount_ratchet.py --write <full log>  # a first row, or with --raise a higher one
+```
+
+A row goes down with no person. A lane of main that reads a cell below its row keeps a receipt: the figure, the commit,
+the instrument and the row it was read below. `scripts/land.sh` carries the receipts of main's runs in the commit of a
+round, the landing's filing writes them as rows of `deploy/opcount-ratchet/lowered.json` (`[actions.opcount-file]` of
+`bx.toml`, `scripts/lib/opcount_lowered.py`), and from then on a figure is held to the lower one. Nothing else writes
+that file. A receipt of a run made by hand takes the same road:
+
+```sh
+python3 scripts/lib/opcount_ratchet.py --judge <full log> --receipt <file>
+python3 scripts/lib/opcount_lowered.py --pend --base origin/main <file>   # names the file to commit
 ```
 
 A cell above its row past the tolerance of section 3.1 is red. One inside it leaves the row where it was, so a drift
-of several landings is held against the figure it began at. A row goes up only by `--write --raise CELL --reason WHY
---owner ID`, the owner an open debt of the store's inventory or a step of `deploy/size_register.toml`, and `--check`
-refuses a change whose table holds a higher figure than the one it began from without that.
+of several landings is held against the figure it began at. A row goes up only by a person's
+commit, `--write --raise CELL --reason WHY --owner ID`, the owner an open debt of the store's inventory or a step of
+`deploy/size_register.toml`, and `--check` refuses a change whose table holds a higher figure than the one it began
+from without that. A raise is a new row, so it ends the lowered one, and a receipt read below the old row does not undo
+it.
 
 A figure holds only beside one of the same instrument (valgrind, its CPUID, the C library, the compilers, the probes,
 `pico-compare.sh` and the run's settings), and a run of this tree alone under another is not judged. The pair is:
@@ -503,8 +516,8 @@ read at the commit of the row before it (`reread`), so the higher number of anot
 hidden behind one is found.
 
 The three are Layers Irg, Irs and Ird of `scripts/run-ci.sh`. They gate no landing: the change run of
-`nightly.yml` (job `pico-opcount`) asks them at each commit of main whose key moved, and keeps the runs, from which a
-lower row is written.
+`nightly.yml` (job `pico-opcount`) asks them at each commit of main whose key moved, and keeps the runs and the
+receipts.
 
 ## 4. Reading a run
 
