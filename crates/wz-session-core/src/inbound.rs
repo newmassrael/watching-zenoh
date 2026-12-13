@@ -3938,6 +3938,33 @@ mod init_zid_tests {
             Ok(InboundFrame::Init { is_ack: false, .. })
         ));
     }
+
+    /// An Init whose role bits name none of the three is refused by a participant, as zenoh's
+    /// decoder refuses it before it reads the zid (`commons/zenoh-codec/src/transport/init.rs` @
+    /// `_ => return Err(DidntRead),`), and read by an observer with the bits it carries. CONTROL:
+    /// the same Init of each role is read by both. Turned red by a role the participant's read
+    /// does not judge, or one it judges after the zid.
+    #[test]
+    fn an_init_of_no_role_is_refused_by_a_participant_and_read_by_an_observer() {
+        for role in [0b00, 0b01, 0b10] {
+            let mut wire = init_syn(&[0xAA]);
+            wire[2] = (wire[2] & !0b11) | role;
+            assert!(parse_inbound(&wire).is_ok(), "CONTROL: role {role:#04b}");
+        }
+        for zid in [&[0xAA][..], &[0x00]] {
+            let mut wire = init_syn(zid);
+            wire[2] |= 0b11;
+            assert_eq!(
+                parse_inbound(&wire).err(),
+                Some(InboundParseError::UndefinedRole),
+                "{wire:02x?}"
+            );
+            match parse_inbound_observed(&wire) {
+                Ok((InboundFrame::Init { body, .. }, _)) => assert_eq!(body.whatami(), 0b11),
+                other => panic!("not an Init: {other:?}"),
+            }
+        }
+    }
 }
 
 /// The in-place reader of a control message is held to the decoder: on every wire, and on every
@@ -4040,6 +4067,11 @@ mod control_read_tests {
             wires.push(vec![T_MID_INIT | FLAG_T_Z, 0x09, 0x01, 0x00, 0x1F]);
             // Another version.
             wires.push(vec![T_MID_INIT, 0x08, 0x01, 0xAA]);
+            // Role bits that name no role: alone, before a zid that names no node, and behind a
+            // chain the rule refuses.
+            wires.push(vec![T_MID_INIT, 0x09, 0x03, 0xAA]);
+            wires.push(vec![T_MID_INIT, 0x09, 0x03, 0x00]);
+            wires.push(vec![T_MID_INIT | FLAG_T_Z, 0x09, 0x03, 0xAA, 0x1F]);
         }
         #[cfg(feature = "codec-open-body")]
         {
