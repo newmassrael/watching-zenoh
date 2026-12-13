@@ -4022,6 +4022,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// Moves after every row of the one table of entities or of the write filters declared or
     /// undeclared ([`Self::declared_epoch`]).
     declared_epoch: u64,
+    /// Moves after every write filter declared or undeclared ([`Self::filter_moves`]).
+    filter_moves: crate::declare::remote::FilterMoves,
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
     /// up ([`Self::set_key_gate`]).
     key_gate: KeyGate<'static>,
@@ -4951,6 +4953,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             declare_rules: own_key::DeclareRules::default(),
             subscriber_epoch: 0,
             declared_epoch: 0,
+            filter_moves: crate::declare::remote::FilterMoves::default(),
             key_gate: KeyGate::of_build(),
             published: Default::default(),
             plan_epoch: <P::PlanPresence as Presence>::empty(),
@@ -6574,6 +6577,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             refused.why
         })?;
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        self.filter_moves.moved();
         Ok(declared)
     }
 
@@ -6617,6 +6621,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.owe_retraction(DeclaredRow::of(handle), interest, quota);
         }
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        self.filter_moves.moved();
         Some(FilterUnwatched {
             interest_final,
             spent,
@@ -8599,7 +8604,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// is no filter's kind, and is read as meeting them, since what reads it is not a filter.
     pub fn write_filters_meet(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
         use crate::declare::remote::DeclKind;
-        self.kept_write_filter_rows().any(|(_, row)| {
+        let Some(table) = self.write_filters_table() else {
+            return false;
+        };
+        table.any_in(self.write_filters_lend(), |row| {
             let planes = match (kind, row.plane) {
                 (DeclKind::Subscriber, Plane::Subscribers)
                 | (DeclKind::Queryable, Plane::Queryables { .. }) => true,
@@ -8608,6 +8616,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             };
             planes && crate::keyexpr_match::keyexpr_intersects(text(&row.key), key)
         })
+    }
+
+    /// How many times the write filters were declared or undeclared: under one count a key's answer
+    /// of [`Self::write_filters_meet`] stands.
+    pub fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
+        self.filter_moves
     }
 
     /// Every write filter, in the table's order, each step one call: none where the tables keep
@@ -8777,7 +8791,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
 // zero is no budget): the ids are counts of ids handed out, a zero expression id is minted as 1,
 // the declarations' rules of zero are two `false`s, upstream's (`KeyexprRules`),
-// the request id and the epoch are counts, the gets' due time of zero is none; the key gate of zero
+// the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
 // is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);
 // the plane bounds, the subscribers' bounds and the gets' bounds of zero are none. Nothing drops a

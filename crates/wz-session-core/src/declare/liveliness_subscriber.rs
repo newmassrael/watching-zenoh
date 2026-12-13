@@ -2288,7 +2288,8 @@ impl<P: Storage> RemoteTokens<P> {
         let Some(id) = self.bound_as(keys, id, resolved) else {
             return false;
         };
-        if !self.0.bind(keys, TOKEN, id, resolved, false) {
+        let met = crate::declare::remote::Met::UNREAD;
+        if !self.0.bind(keys, TOKEN, id, resolved, false, met) {
             self.0.miss(TOKEN);
             return false;
         }

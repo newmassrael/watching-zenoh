@@ -2380,6 +2380,7 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
 #[test]
 fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
     let mut tables = of_build::<Calls>();
+    let mut filters = tables.filter_moves();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -2404,15 +2405,27 @@ fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
         .unwrap()
         .handle;
     moved(&tables, "a write filter declared", 1);
+    filters.moved();
+    assert_eq!(
+        tables.filter_moves(),
+        filters,
+        "and moves the filters' count"
+    );
     assert!(tables.undeclare_subscriber(subscriber.handle).is_some());
     moved(&tables, "a subscriber undeclared", 1);
     assert!(tables.undeclare_queryable(queryable.handle).is_some());
     moved(&tables, "a queryable undeclared", 1);
     assert!(tables.undeclare_write_filter_quietly(filter).is_some());
     moved(&tables, "a write filter undeclared", 1);
+    filters.moved();
     assert!(tables.undeclare_subscriber(subscriber.handle).is_none());
     assert!(tables.undeclare_write_filter_quietly(filter).is_none());
     moved(&tables, "a row already gone moves nothing", 0);
+    assert_eq!(
+        tables.filter_moves(),
+        filters,
+        "the filters' count moves with the filters alone"
+    );
 }
 
 /// A subscriber admitted and put is declared as one declared by value is; one admitted and dropped

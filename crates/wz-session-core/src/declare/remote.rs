@@ -1013,7 +1013,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// for a key the rows' key space has no room for, as zenoh-pico drops one its heap cannot
     /// hold, and for a keyexpr longer than a row's text, each counted with the rows' refusals:
     /// what the rows then miss, which the caller marks ([`Self::miss`]). Whether it was held. The
-    /// one bind of every kind's rows.
+    /// row keeps `met` beside its key. The one bind of every kind's rows.
     #[cfg(feature = "codec-declare")]
     #[inline(never)]
     pub(super) fn bind(
@@ -1023,6 +1023,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         id: u64,
         resolved: &str,
         complete: bool,
+        met: Met,
     ) -> bool {
         let quota = *self.quota.of(kind);
         let text = key_text_within::<P>(keys, resolved, *self.key_quota.of(kind));
@@ -1037,6 +1038,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                     PeerDeclaration {
                         keyexpr: text,
                         complete,
+                        met,
                     },
                     |count| quota.admits_in::<P>(count),
                 )
@@ -1588,7 +1590,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     ) -> bool {
         let Reads {
             local: local_matching,
-            meets,
+            watches,
         } = reads;
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
@@ -1610,11 +1612,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // A declaration of an id already held replaces it, as zenoh-pico's does. Past the room
         // or the quota it is refused and counted by the table, and announced to no observer, so
         // what they are told is what the table holds; the rows then miss it.
-        if !peer.bind(keys, kind, id, resolved, complete) {
+        let met = watches.meets(resolved);
+        if !peer.bind(keys, kind, id, resolved, complete, watches.kept(met)) {
             return self.missed(kind, peer, keys, local_matching);
         }
         peer.changed(kind);
-        let met = meets.call(resolved);
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
         #[cfg(feature = "alloc")]
@@ -1663,7 +1665,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     ) -> bool {
         let Reads {
             local: local_matching,
-            meets,
+            watches,
         } = reads;
         let _ = &local_matching;
         // An id the table does not hold changes nothing, so neither the observers nor the
@@ -1678,7 +1680,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             return false;
         };
         peer.changed(kind);
-        let met = meets.call(row.keyexpr.as_ref());
+        // As its declaration read it, where no filter was declared or undeclared since.
+        let met = watches.of_row(&row.met, row.keyexpr.as_ref());
         // Told gone when the entity's last declaration goes, under the id it was told by: while
         // one of the rows left still names it, it is not.
         #[cfg(feature = "alloc")]
@@ -1781,13 +1784,51 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
 }
 
 /// What the session reads of a peer's declarations, which a dispatch reads each row it moves
-/// against: its own half of every matching verdict (`local`), and whether a key meets one of its
-/// write filters (`meets`, what [`Told`] answers by).
+/// against: its own half of every matching verdict (`local`), and its write filters (`watches`, what
+/// [`Told`] answers by).
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 #[derive(Clone, Copy)]
 pub(crate) struct Reads<'r> {
     pub(crate) local: &'r dyn Fn(&Criterion) -> bool,
-    pub(crate) meets: KeyMeets<'r>,
+    pub(crate) watches: Watches<'r>,
+}
+
+/// The session's write filters as a dispatch reads the rows it moves against them: whether a key
+/// meets one, and how many moves of them that is read after. A row keeps the answer its
+/// declaration got ([`Met`]), so its undeclaration reads no key while the filters stand.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[derive(Clone, Copy)]
+pub struct Watches<'r> {
+    meets: KeyMeets<'r>,
+    at: FilterMoves,
+}
+
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+impl<'r> Watches<'r> {
+    /// The filters `meets` reads, after `at` moves of them.
+    pub fn new(meets: KeyMeets<'r>, at: FilterMoves) -> Self {
+        Self { meets, at }
+    }
+
+    /// Every key read as met: a caller that reads no answer of what moved.
+    pub(crate) fn every() -> Self {
+        Self::new(KeyMeets::new(&met_by_every_key), FilterMoves::UNCOUNTED)
+    }
+
+    /// Whether `key` meets a filter.
+    fn meets(&self, key: &str) -> bool {
+        self.meets.call(key)
+    }
+
+    /// What a row declared now keeps of `met`, its key's answer.
+    fn kept(&self, met: bool) -> Met {
+        Met::read(self.at, met)
+    }
+
+    /// Whether the key `key` of a row that kept `met` meets a filter.
+    fn of_row(&self, met: &Met, key: &str) -> bool {
+        met.under(self.at).unwrap_or_else(|| self.meets(key))
+    }
 }
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -1810,8 +1851,51 @@ impl<'r> Reads<'r> {
     pub(crate) fn every(local: &'r dyn Fn(&Criterion) -> bool) -> Self {
         Self {
             local,
-            meets: KeyMeets::new(&met_by_every_key),
+            watches: Watches::every(),
         }
+    }
+}
+
+/// How many times the session's write filters were declared or undeclared: what a row's answer
+/// against them is kept under ([`Met`]). The count stops at its ceiling, under which no answer is
+/// kept, so one count never stands for two sets of filters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilterMoves(u16);
+
+impl FilterMoves {
+    /// Filters whose moves are not counted, or no longer: every key is read against them.
+    pub const UNCOUNTED: Self = Self(u16::MAX >> 1);
+
+    /// One filter more or less.
+    pub fn moved(&mut self) {
+        if *self != Self::UNCOUNTED {
+            self.0 = self.0.saturating_add(1);
+        }
+    }
+}
+
+/// Whether the key of a peer's declaration met one of the session's write filters, as its
+/// declaration read it, with the moves of the filters it was read after ([`FilterMoves`]): the
+/// answer in the low bit and the count, from one, above it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Met(u16);
+
+impl Met {
+    /// No answer kept: the row's key was read against no filter, or after uncounted moves.
+    pub const UNREAD: Self = Self(0);
+
+    /// `met`, read after `at` moves.
+    pub fn read(at: FilterMoves, met: bool) -> Self {
+        if at == FilterMoves::UNCOUNTED {
+            return Self::UNREAD;
+        }
+        Self(at.0.saturating_add(1).wrapping_shl(1) | u16::from(met))
+    }
+
+    /// The answer kept, where it was read after `at` moves and is still the one.
+    pub fn under(self, at: FilterMoves) -> Option<bool> {
+        let met = self.0 & 1 != 0;
+        (self != Self::UNREAD && self == Self::read(at, met)).then_some(met)
     }
 }
 
@@ -1997,6 +2081,7 @@ mod tests {
         kind: DeclKind,
         body: &DeclareVariant<'_>,
         meets: &dyn Fn(&str) -> bool,
+        at: FilterMoves,
     ) -> Told {
         let mut theirs = HashMap::new();
         theirs.insert(7u64, "theirs/7".to_string());
@@ -2011,7 +2096,7 @@ mod tests {
             MappingSpaces::with_own(&theirs, &own),
             Reads {
                 local: &|_| false,
-                meets: KeyMeets::new(&meets),
+                watches: Watches::new(KeyMeets::new(&meets), at),
             },
         )
     }
@@ -2050,7 +2135,14 @@ mod tests {
         let mut peer = RemoteDeclPeer::<Profile>::default();
         let sub = DeclKind::Subscriber;
         let mut told = |kind, body: &DeclareVariant<'_>, meets: &dyn Fn(&str) -> bool| {
-            told_of(&mut table, &mut peer, kind, body, meets)
+            told_of(
+                &mut table,
+                &mut peer,
+                kind,
+                body,
+                meets,
+                FilterMoves::UNCOUNTED,
+            )
         };
         assert_eq!(told(sub, &declare(1), &unwatched), Told::Unmoved);
         assert_eq!(
@@ -2075,6 +2167,87 @@ mod tests {
             peer.declared_count(&keys, sub),
             0,
             "CONTROL: both rows went"
+        );
+    }
+
+    /// An undeclaration reads its key against the session's filters only where they moved since
+    /// its declaration: the row answers for them while they stand, whichever answer it kept, and is
+    /// read again after a filter more or less and under a count that stopped. The CONTROL is each
+    /// declaration, which always reads its key. Turned red by `Watches::of_row` answering what the
+    /// row kept under another count, or reading the key where the count stands.
+    #[test]
+    fn an_undeclaration_reads_its_key_again_only_where_the_filters_moved() {
+        use core::cell::Cell;
+        use wz_codecs::undecl_subscriber::UndeclSubscriberView;
+        let declare = DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+            id: 1,
+            keyexpr: WireexprView {
+                body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                    id: 7,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
+                }),
+            },
+            ..Default::default()
+        });
+        let undeclare = DeclareVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView {
+            id: 1,
+            ..Default::default()
+        });
+        let mut table = Table::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let reads = Cell::new(0);
+        let mut after = |body: &DeclareVariant<'_>, met: bool, at: FilterMoves| {
+            reads.set(0);
+            let meets = |_: &str| {
+                reads.set(reads.get() + 1);
+                met
+            };
+            let told = told_of(
+                &mut table,
+                &mut peer,
+                DeclKind::Subscriber,
+                body,
+                &meets,
+                at,
+            );
+            (told, reads.get())
+        };
+        let none = FilterMoves::default();
+        let mut one = none;
+        one.moved();
+        for (met, told) in [(true, Told::Met), (false, Told::Unmoved)] {
+            assert_eq!(after(&declare, met, none), (told, 1), "CONTROL");
+            assert_eq!(after(&undeclare, !met, none), (told, 0), "as declared");
+            assert_eq!(after(&declare, !met, none).1, 1, "CONTROL");
+            assert_eq!(after(&undeclare, met, one), (told, 1), "the filters moved");
+            let stopped = FilterMoves::UNCOUNTED;
+            assert_eq!(after(&declare, !met, stopped).1, 1, "CONTROL");
+            assert_eq!(after(&undeclare, met, stopped), (told, 1), "not counted");
+        }
+    }
+
+    /// The count of the filters' moves stops at its ceiling, where no answer is kept, and an
+    /// answer is kept under the count it was read after alone. Turned red by a count that goes
+    /// round, or by a `Met` read under another count.
+    #[test]
+    fn the_filters_moves_stop_where_no_answer_is_kept() {
+        let mut at = FilterMoves::default();
+        assert_eq!(Met::read(at, false).under(at), Some(false));
+        assert_eq!(Met::UNREAD.under(at), None, "no row of zero bytes answers");
+        for _ in 0..u16::MAX {
+            let before = at;
+            at.moved();
+            assert_eq!(Met::read(before, true).under(at), None);
+            if before == FilterMoves::UNCOUNTED {
+                assert_eq!(at, before, "stopped");
+                assert_eq!(Met::read(at, true), Met::UNREAD);
+            }
+        }
+        assert_eq!(
+            at,
+            FilterMoves::UNCOUNTED,
+            "CONTROL: the ceiling was reached"
         );
     }
 
@@ -2138,7 +2311,7 @@ mod tests {
             MappingSpaces::with_own(&theirs, own),
             Reads {
                 local: &|_| false,
-                meets: KeyMeets::new(&|_| false),
+                watches: Watches::new(KeyMeets::new(&|_| false), FilterMoves::UNCOUNTED),
             },
         )
     }

@@ -1495,6 +1495,9 @@ pub struct PeerDeclaration<P: Storage = Profile> {
     pub keyexpr: KeyText<P>,
     /// Whether the peer declared it `complete`.
     pub complete: bool,
+    /// Whether its key met one of the session's write filters, as its declaration read it; a token's
+    /// is read against none.
+    pub met: crate::declare::remote::Met,
 }
 
 /// The subscribers, the queryables or the tokens the peer declared: `id -> (keyexpr,

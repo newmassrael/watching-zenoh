@@ -892,6 +892,12 @@ pub trait ObserverTables: LocalSubscribers + Sized {
         let _ = (kind, key);
         true
     }
+
+    /// How many times the filters [`Self::watches_declared`] reads moved: an answer of it stands
+    /// under one count. Tables that do not count them are read at each declaration.
+    fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
+        crate::declare::remote::FilterMoves::UNCOUNTED
+    }
 }
 
 /// The table of the application's tables the session's own queryables are kept in and asked
@@ -1272,6 +1278,10 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
 
     fn watches_declared(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
         self.write_filters_meet(kind, key)
+    }
+
+    fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
+        SessionTables::filter_moves(self)
     }
 }
 
@@ -2425,9 +2435,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 declare,
                 peer_table,
                 &own,
-                crate::declare::remote::KeyMeets::new(&|key| {
-                    own_tables.watches_declared(DeclKind::Queryable, key)
-                }),
+                crate::declare::remote::Watches::new(
+                    crate::declare::remote::KeyMeets::new(&|key| {
+                        own_tables.watches_declared(DeclKind::Queryable, key)
+                    }),
+                    own_tables.filter_moves(),
+                ),
             )
         } else {
             told
@@ -2443,9 +2456,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 declare,
                 peer_table,
                 &own,
-                crate::declare::remote::KeyMeets::new(&|key| {
-                    own_tables.watches_declared(DeclKind::Subscriber, key)
-                }),
+                crate::declare::remote::Watches::new(
+                    crate::declare::remote::KeyMeets::new(&|key| {
+                        own_tables.watches_declared(DeclKind::Subscriber, key)
+                    }),
+                    own_tables.filter_moves(),
+                ),
             )
         } else {
             told
@@ -3453,8 +3469,9 @@ mod tests {
     /// moves it, as does its undeclaration; and so do a key's declaration, which no plane takes as
     /// its kind's, and the first record that tells the peer answers Interests, whatever its key.
     /// The CONTROL is the subscriber on a key the filter meets. Turned red by an entry that answers
-    /// a move whatever key it read, or tables that read every key as met
-    /// (`SessionTables::write_filters_meet`).
+    /// a move whatever key it read, tables that read every key as met
+    /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
+    /// (`SessionTables::filter_moves`).
     #[cfg(feature = "rx-control")]
     #[test]
     fn a_declares_own_entry_moves_the_filters_only_where_its_key_meets_one() {
@@ -3492,41 +3509,44 @@ mod tests {
                 ..Default::default()
             })
         };
-        let mut moves = |body, interest: Option<u64>| {
-            let declare = DeclareView {
-                body,
-                interest_id: interest.into(),
-                ..Default::default()
+        let mut moves =
+            |observer: &mut SlotObserverOf<LoggedTableSinks, crate::built_tables::Built>,
+             body,
+             interest: Option<u64>| {
+                let declare = DeclareView {
+                    body,
+                    interest_id: interest.into(),
+                    ..Default::default()
+                };
+                let record = crate::driver_loop::InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Declare(&declare),
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                );
+                observer.dispatch_declare_record(
+                    &mut HandleLog::default(),
+                    &mut peers,
+                    &mut requesters,
+                    record.lent_declare().expect("a Declare"),
+                    &NoOtherPeers,
+                    TakenAhead::default(),
+                )
             };
-            let record = crate::driver_loop::InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Declare(&declare),
-                true,
-                0,
-                crate::qos::Priority::DEFAULT,
-            );
-            observer.dispatch_declare_record(
-                &mut HandleLog::default(),
-                &mut peers,
-                &mut requesters,
-                record.lent_declare().expect("a Declare"),
-                &NoOtherPeers,
-                TakenAhead::default(),
-            )
-        };
         assert!(
-            !moves(subscriber(1, "other/b"), None),
+            !moves(&mut observer, subscriber(1, "other/b"), None),
             "a key no filter meets"
         );
         assert!(
-            moves(subscriber(2, "topic/*"), None),
+            moves(&mut observer, subscriber(2, "topic/*"), None),
             "CONTROL: a key the filter meets"
         );
         assert!(
-            !moves(undeclare(1), None),
+            !moves(&mut observer, undeclare(1), None),
             "the unmet one's undeclaration meets none either"
         );
         assert!(
-            moves(undeclare(2), None),
+            moves(&mut observer, undeclare(2), None),
             "the met one's undeclaration moves it"
         );
         let kexpr = DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
@@ -3534,14 +3554,25 @@ mod tests {
             keyexpr: key("other/k"),
             ..Default::default()
         });
-        assert!(moves(kexpr, None), "a key's declaration is no plane's kind");
         assert!(
-            moves(subscriber(3, "other/c"), Some(5)),
+            moves(&mut observer, kexpr, None),
+            "a key's declaration is no plane's kind"
+        );
+        assert!(
+            moves(&mut observer, subscriber(3, "other/c"), Some(5)),
             "the first record that tells the peer answers Interests"
         );
         assert!(
-            !moves(subscriber(4, "other/d"), Some(5)),
+            !moves(&mut observer, subscriber(4, "other/d"), Some(5)),
             "a peer already known to answer them"
+        );
+        observer
+            .tables
+            .declare_write_filter(Plane::Subscribers, "other/d", false)
+            .expect("a table of the build's bound has room");
+        assert!(
+            moves(&mut observer, undeclare(4), None),
+            "a filter declared since its declaration reads the key again"
         );
     }
 
