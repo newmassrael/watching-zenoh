@@ -7026,6 +7026,90 @@
       "carry_forward_bullets": [
         "the 34 blank size rows are filled from the first runs of both widths"
       ]
+    },
+    "Round 5635": {
+      "decision_summary": "Look a record's face up once, take the session for it once, and hand events and replies from one site each.",
+      "changes_bullets": [
+        "refactor(capi-coop): Hand events and replies by one site each.",
+        "refactor(capi-coop): Take the session for a record out of line.",
+        "fix(capi-coop): Read a face's lookups in a test build without push.",
+        "test(capi-coop): Count no take of a record handed under its step's.",
+        "refactor(capi-coop): Hand a record the step's hold, not a new take.",
+        "refactor(capi-coop): Look a record's face up once, end arrivals once."
+      ],
+      "verification_bullets": [
+        "the named set of wz-capi-coop, 49 tests; clippy and sixteen static gates on the same tree before the restack; size-verdict -32/-368/-384, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "instruction counts of both arms are read after the landing"
+      ]
+    },
+    "Round 5636": {
+      "decision_summary": "Make a close that tells its peers, and the rule of a Final, choices of the build for the pico library.",
+      "changes_bullets": [
+        "test(sets): Cut the census into the shards its new legs need.",
+        "build(config): Write what the two close and Final switches derive.",
+        "feat(capi-pico): Add the close-tells-peers and Final-rule switches."
+      ],
+      "verification_bullets": [
+        "three named tests in the form with the switch and without it; clippy of wz-capi-pico in two forms, wz-capi-coop and wz-capi-core; pdef +0, nostd and api no symbol and no text byte moved with +8 of rodata that a branch of scripts alone read there too"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5637": {
+      "decision_summary": "Choose a config reader's defaults when it is called, so a module that imports it does not take crates/ for its input, and read no whole script for a word in a string.",
+      "changes_bullets": [
+        "fix(lane-digest): Read a script whole only for words its code spells.",
+        "fix(wz-config): Name no manifest reader as a parameter's default."
+      ],
+      "verification_bullets": [
+        "lane_digest --check is red without it, 1025 of 3186 units moved by one line of a test, and passes with it; wz_config --check and --selftest, pyrefs 13, clippy of wz-plan, sixteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5638": {
+      "decision_summary": "Expect the rows a session with a program queue beside tcp lays, and read what each region reserves.",
+      "changes_bullets": [
+        "test(capi-pico): Read the pools and a dialler beside a listener.",
+        "test(coop): Lay a program's link queues in the plan of every row."
+      ],
+      "verification_bullets": [
+        "arena 1 of 1, region_pages 5 of 5, clippy of three forms, sixteen static gates; tests alone"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5639": {
+      "decision_summary": "Give a router node its link weights and its bound on an interest, and turn its interest broker on.",
+      "changes_bullets": [
+        "feat(coop): Give a router node its link weights and interest bound."
+      ],
+      "verification_bullets": [
+        "the tests of wz-capi-coop named router, south_bound, access_rules_host and session_roles on the merge; open_plan in its forms; capi-c config-surface in three; clippy of the zenoh package; size-verdict +8/0/-16 with no symbol moved, the build path of a receipt and not this change, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the ten router cells of the engine swap table are read again after the landing"
+      ]
     }
   },
   "inventory_entries": {

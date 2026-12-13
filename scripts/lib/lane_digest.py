@@ -222,7 +222,8 @@ name`) and those name, transitively.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
-`sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole.
+`sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole; a string or a
+comment that spells one is no code, so it does not (`_code_of`).
 
 Every unit runs through the planner (`scripts/lib/runci_plan.py --layer <id>`), and what it reads
 there, the hosted workflows and the dispatch script, a lane holds as its spec's `unit` and
@@ -318,6 +319,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 import weakref
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
@@ -2972,11 +2974,11 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
 _NO_VALUE = frozenset({"store_true", "store_false", "store_const", "append_const", "count", "help", "version"})
 #: The argparse calls that parse a command line: given no list, the script's own.
 _PARSES = frozenset({"parse_args", "parse_known_args", "parse_intermixed_args", "parse_known_intermixed_args"})
-#: What calls a function, or reads or sets a name, by a name no code spells: a script that holds
-#: one is read whole.
+#: What calls a function, or reads or sets a name, by a name no code spells: a script whose code
+#: holds one (`_code_of`) is read whole.
 _UNREAD_MODES = ("__dict__", "vars(", "globals()", "sys.modules", "eval(", "exec(")
-#: What sets an option of argparse by a way no call site shows: a script that holds one has no
-#: argparse option a call site decides.
+#: What sets an option of argparse by a way no call site shows: a script whose code holds one has
+#: no argparse option a call site decides.
 _UNREAD_OPTIONS = ("set_defaults", "fromfile_prefix_chars", "Namespace(", "setattr(")
 
 
@@ -2987,6 +2989,35 @@ def _spelled_re(words: tuple[str, ...]) -> re.Pattern[str]:
 
 _UNREAD_MODE = _spelled_re(_UNREAD_MODES)
 _UNREAD_OPTION = _spelled_re(_UNREAD_OPTIONS)
+#: The tokens that open and close an f-string where `tokenize` splits one (Python 3.12 and later);
+#: None before, where an f-string is one STRING token.
+_FSTRING_START = getattr(tokenize, "FSTRING_START", None)
+_FSTRING_END = getattr(tokenize, "FSTRING_END", None)
+
+
+def _code_of(text: str) -> str:
+    """`text` with each comment and each string but an f-string blanked, line ends as LF: what a
+    search for a word its code spells reads. A string the code hands on (to `python -c`, a
+    message) and a comment call nothing, and a call that runs a string's text in this process is
+    itself a word the search finds (`eval(`, `exec(`). An f-string is kept whole, strings and
+    comments in its fields too, since those fields are code. The text itself when `tokenize` refuses it."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    starts = [0, *(m.end() for m in re.finditer("\n", text))]
+    kept: list[str] = []
+    at = inside = 0
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == _FSTRING_START:
+                inside += 1
+            elif tok.type == _FSTRING_END:
+                inside -= 1
+            elif inside == 0 and (tok.type == tokenize.COMMENT or (
+                    tok.type == tokenize.STRING and "f" not in re.match(r"[A-Za-z]*", tok.string).group(0).lower())):
+                kept += [text[at:starts[tok.start[0] - 1] + tok.start[1]], " "]
+                at = starts[tok.end[0] - 1] + tok.end[1]
+    except (tokenize.TokenError, SyntaxError):
+        return text
+    return "".join([*kept, text[at:]])
 
 
 class PyOptions(NamedTuple):
@@ -3020,7 +3051,7 @@ def py_options(text: str) -> PyOptions | None:
     nothing to decide when it has neither. None, no run of it read apart, when code may call a
     function by a name no code spells (`_UNREAD_MODES`) or change its command line, or the text
     does not parse. Kept by the text (`TEXTS_STORE`)."""
-    if _UNREAD_MODE.search(text):
+    if _UNREAD_MODE.search(text) and _UNREAD_MODE.search(_code_of(text)):
         return None
     return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
                       lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued),
@@ -3146,7 +3177,8 @@ def _read_py_options(text: str) -> PyOptions | None:
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
-    decided = not _UNREAD_OPTION.search(text) and _argv_seams(module, line) is not None
+    decided = (not (_UNREAD_OPTION.search(text) and _UNREAD_OPTION.search(_code_of(text)))
+               and _argv_seams(module, line) is not None)
     tuples = _string_tuples(module)
     loops = _loop_strings(module, tuples)
     for node in parsed.nodes if decided else []:
@@ -10129,6 +10161,13 @@ def selftest() -> int:
         expect(case["case"], (got_options, got_reads) == (case["options"], case["reads"]), (got_options, got_reads))
     expect("the reach table holds a case of each answer",
            {c["options"] for c in reach["cases"]} == {True, False} and len(reach["cases"]) >= 10, len(reach["cases"]))
+    sample = 'a = "\u00fc"  # vars(x)\r\nb = f"{eval(\'y\')}"\nc = rb"globals()" "sys.modules"\nexec(z)\n'
+    code = _code_of(sample)
+    # Red if a plain string or a comment keeps a word of `_UNREAD_MODES`, if an f-string's field or
+    # the code itself loses one, or if a text the tokenizer refuses is not searched as written.
+    expect("a comment and a plain string are blanked, an f-string and the code are kept",
+           (_UNREAD_MODE.findall(code), "\r" in code, _code_of("x = '\neval(y)\n"))
+           == (["eval(", "exec("], False, "x = '\neval(y)\n"), code)
     rows = python_refs('import subprocess\n\n\ndef roles(home):\n    found = (("checkout", "/c"), ("cargo", home))\n'
                        '    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\n'
                        'if ["cargo", "build"] == argv():\n    pass\n')

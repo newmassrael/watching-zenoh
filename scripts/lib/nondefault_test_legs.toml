@@ -3831,6 +3831,18 @@
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 session-step" = ""
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 time-base" = ""
 
+# A session's close tells the peer of each of its links with a Close (`close-tells-peers`), read off
+# what the closing session's transport hands its program, between sessions of the simulated world
+# of `it` (`files::close_tells_peers::`); the default build's legs of `it` hold the close that
+# tells nothing.
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5" = "wz-capi-pico|hook|files::close_tells_peers::|"
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 app-transport" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 close-tells-peers" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 config-drive" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 object-pool" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 session-step" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 time-base" = ""
+
 # Two peers that each dial a third come to hold a link to each other, and stay apart under a
 # document that gives gossip nobody to dial (`files::coop_gossip_mesh::`, the `it` target).
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7" = "wz-capi-pico|hook|files::coop_gossip_mesh::|"
@@ -3896,6 +3908,19 @@
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 session-step" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 time-base" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 unstable-api" = ""
+
+# A peer that only dials ends what it tells its first transport with the end of its initial
+# declarations under zenoh's rule (`initial-final-every-peer-link`), the watch of the simulated
+# world of `it` told the sync (`files::decl_watch_doors::`); the legs above hold the rule of the
+# build without it, where no sync is told over the first transport.
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc" = "wz-capi-pico|hook|files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says|"
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc app-transport" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc config-drive" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc declarations-synced-event" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc initial-final-every-peer-link" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc object-pool" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc session-step" = ""
+"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc time-base" = ""
 
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
 # the simulated world of `it` (`files::encoding_absent_reads_as_default::`): the program's
