@@ -467,10 +467,36 @@ fn signal_of(_status: &ExitStatus) -> Option<i32> {
     None
 }
 
-/// The last lines of `text`, for a report.
+/// The last lines of `text`, for a report, or the first lines of a sanitizer's report where `text`
+/// holds one: what it found and the stack that reached it stand at its head, the shadow map at its
+/// tail.
 fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(12)..].join("\n    ")
+    let shown = match lines.iter().position(|line| line.contains("==ERROR: ")) {
+        Some(at) => &lines[at..lines.len().min(at + 40)],
+        None => &lines[lines.len().saturating_sub(12)..],
+    };
+    shown.join("\n    ")
+}
+
+/// A report's text is the end of what a child said, and the head of a sanitizer's report where it
+/// wrote one. Turned red by a report cut to its shadow map.
+#[test]
+fn a_childs_report_is_shown_from_where_it_says_what_it_found() {
+    let said: Vec<String> = (0..30).map(|line| format!("line {line}")).collect();
+    assert_eq!(
+        tail(&said.join("\n")).lines().next(),
+        Some("line 18"),
+        "CONTROL: the last lines of any other text"
+    );
+    let shadow: String = (0..60).map(|row| format!("\n  shadow row {row}")).collect();
+    let shown = tail(&format!(
+        "running 1 test\n==7==ERROR: AddressSanitizer: heap-use-after-free\n    \
+         #0 in the_function_that_read_it{shadow}"
+    ));
+    assert!(shown.starts_with("==7==ERROR: "), "{shown}");
+    assert!(shown.contains("the_function_that_read_it"), "{shown}");
+    assert!(!shown.contains("shadow row 59"), "{shown}");
 }
 
 /// How a process this test started ended, read from outside.
