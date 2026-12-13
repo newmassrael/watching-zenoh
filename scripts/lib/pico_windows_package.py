@@ -633,8 +633,9 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # when a send waits for another and not what it sends.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
-# so its rows read what the twin's do. Section 9.1 names each behaviour the release leaves out, and
-# why.
+# so its rows read what the twin's do. `window-joins` has none: a peer is sent the
+# same with it or without, and it is on for what a message costs. Section 9.1 names each behaviour
+# the release leaves out, and why.
 RELEASE_DOORS = (
     "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
     "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
@@ -663,7 +664,7 @@ RELEASE_BEHAVIOURS = (
     "listen-in-background", "multicast-send-hold", "outbound-key-canon", "push-runs", "query-replies-with-final",
     "reassembly-router", "rx-key-plans",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
-    "tx-fragment-credit", "tx-held-wait",
+    "tx-fragment-credit", "tx-held-wait", "window-joins",
 )
 # Every feature held apart over the twin, the doors first.
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
