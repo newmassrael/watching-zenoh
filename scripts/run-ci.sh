@@ -5303,6 +5303,10 @@ layer_c0_test_discipline() {
     # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
     # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
     _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
+    # The one reading of a library's profile, registered here or kept outside this tree: what names a
+    # build, what refuses one, and the file bx sends (its declaration in bx.toml). That one file is one
+    # build through each tool that takes it is held by wz-package.selftest.
+    _runci_leg profile_input.selftest -- python3 scripts/lib/profile_input.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # The texts a Windows package ships of its source (its headers, configuration documents, usage
     # notes, examples and the written part of its release notes), staged as the packager stages them
