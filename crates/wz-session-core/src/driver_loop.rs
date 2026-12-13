@@ -1628,7 +1628,8 @@ pub trait EventSink {
     /// Whether the host takes another record now. A host whose delivery has no room left for
     /// what one more record can hand it answers `false`, and the walk of a datagram the link
     /// keeps ([`Self::holds_datagram`]) stops before the next record, to go on from it on a later
-    /// step. Asked only after a record was handed, so it alone never keeps a step from moving on
+    /// step. Asked only of a record that follows one it was handed, and of one read alone once it
+    /// was handed, so it alone never keeps a step from moving on
     /// ([`Self::leaves_request`] may). Defaults to `true`.
     fn takes_another(&mut self) -> bool {
         true
@@ -1672,6 +1673,15 @@ pub trait EventSink {
     /// handed. Asked only by a walk, between two units. Defaults to `true`.
     fn reads_on(&self) -> bool {
         true
+    }
+
+    /// Whether the take that just handed this sink a unit's records hands it the next whole unit its
+    /// link holds as well (`face_read::FaceRx::take_held`), the session's clock not read between: a
+    /// sink that reads on ([`Self::reads_on`]) and that called nothing of the program with what it
+    /// was handed since it was last asked, so no more time passed than the receive itself spent.
+    /// Asked once a unit. Defaults to `false`: each unit is then a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
     }
 
     /// Walk the records of a payload lent where it lies (`walk`) into this sink, each handed
@@ -2222,7 +2232,9 @@ macro_rules! read_lent_records {
         $may_stop:ident, $lends:ident, $frame:ident, $member:ident, $aliases:ident,
         $counted:expr, $admit:expr, $reaches:expr, $alone:expr, $dispatched:ident,
         $on_event:ident
-    ) => {
+    ) => {{
+        // Whether a record of this walk was handed, so the host is asked whether it takes another.
+        let mut follows = false;
         crate::network_message::try_for_each_record_while(
             $rules,
             $payload,
@@ -2233,7 +2245,8 @@ macro_rules! read_lent_records {
                     return Ok(Handed::Next);
                 }
                 // Asked with the record read and nothing of it counted or handed, so one left is
-                // read again whole.
+                // read again whole. A host with no room for another record so ends the walk before
+                // one that follows, and a frame's last record asks it nothing.
                 #[cfg(feature = "codec-request")]
                 let request = matches!(
                     one,
@@ -2241,7 +2254,10 @@ macro_rules! read_lent_records {
                 );
                 #[cfg(not(feature = "codec-request"))]
                 let request = false;
-                if $may_stop && request && $on_event.leaves_request() {
+                if $may_stop
+                    && ((follows && !$on_event.takes_another())
+                        || (request && $on_event.leaves_request()))
+                {
                     $dispatched = true;
                     return Ok(Handed::Left);
                 }
@@ -2282,20 +2298,15 @@ macro_rules! read_lent_records {
                 if $reaches {
                     $on_event.hold();
                 }
-                // A host with no room for another record ends the walk before the next, as a
-                // record read alone does.
-                Ok(if !$alone && (!$may_stop || $on_event.takes_another()) {
-                    Handed::Next
-                } else {
-                    Handed::Last
-                })
+                follows = true;
+                Ok(if $alone { Handed::Last } else { Handed::Next })
             },
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             $counted,
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             $admit,
         )
-    };
+    }};
 }
 
 // What a walk owes once it read what it did: the records' end told, and an empty frame where none
@@ -2359,9 +2370,9 @@ macro_rules! end_lent_walk {
 /// ([`DriverLoopOutcome::EmptyFrame`]), as the unicast walk reports it.
 ///
 /// With `may_stop`, the walk ends before a record once `on_event` takes no other
-/// ([`EventSink::takes_another`]), asked after each record it was handed, as the unicast walk of
-/// a datagram its link keeps asks: answered with how far into `payload` it read and whether it
-/// stopped so, with records still unread, which a later walk reads from there.
+/// ([`EventSink::takes_another`]), asked of each record that follows one it was handed, as the
+/// unicast walk of a datagram its link keeps asks: answered with how far into `payload` it read
+/// and whether it stopped so, with records still unread, which a later walk reads from there.
 ///
 /// An error from a record ends the walk after the records before it were handed over.
 /// The walk takes no session and holds one record at a time, so it allocates nothing

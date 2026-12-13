@@ -799,6 +799,15 @@ impl<
         on_flow!(self, flow => flow.keep())
     }
 
+    // Each datagram is a receive of its own.
+    fn read_on(&self) {
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.read_on(),
+            LinkBody::Added(link) => link.read_on(),
+        }
+    }
+
     // A datagram carries a lean unit whole, as it carries any batch.
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {

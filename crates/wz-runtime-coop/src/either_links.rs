@@ -452,6 +452,10 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.keep())
     }
 
+    fn read_on(&self) {
+        on_side!(EitherPump, self, link => link.read_on())
+    }
+
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         on_side!(EitherPump, self, link => link.lean_framing())

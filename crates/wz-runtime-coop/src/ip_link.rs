@@ -583,6 +583,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.keep();
     }
 
+    fn read_on(&self) {
+        self.0.read_on();
+    }
+
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         self.0.lean_framing();

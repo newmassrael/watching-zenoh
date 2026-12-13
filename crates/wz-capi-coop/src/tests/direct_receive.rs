@@ -1779,6 +1779,92 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     });
 }
 
+/// A unit of the link that called nothing of the program is read on from (the peer's declarations,
+/// its keep-alives), so the next one its link holds whole comes in the same take, and one that
+/// handed something out is not: a sample, or the token a liveliness subscriber is told of. The
+/// CONTROL is that every declaration was read. Turned red by a sink that never reads on
+/// (`DirectSink::runs_on`), one that reads on from a unit it called the program for, its next
+/// handed at a clock read before the call, or a receive that does not ask its link to
+/// (`LinkSession::take_input`).
+#[test]
+#[cfg(feature = "push")]
+fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let heard = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let heard = heard.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        #[cfg(feature = "liveliness")]
+        engine
+            .declare_entity_on_wire(
+                "demo/t",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::liveliness_subscriber(false, {
+                    let heard = heard.clone();
+                    wz_capi_port::LivelinessSink::shared(move |_| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    })
+                }),
+            )
+            .expect("the session declares the liveliness subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        // The units read, and those of them read on from.
+        let read = || {
+            (
+                engine.takes.pump_reads.load(Ordering::SeqCst),
+                sim.read_ons(),
+            )
+        };
+        let (units, ons) = read();
+        for id in 1..=3 {
+            router.send(Command::DeclareSubscriber(id, "demo/out"));
+        }
+        sim.reads_until(&engine, "CONTROL: the three declarations", || {
+            read().0 - units >= 3
+        });
+        sim.rest(&engine);
+        let quiet = read();
+        assert_eq!(
+            quiet.1 - ons,
+            quiet.0 - units,
+            "each unit that called nothing was read on from"
+        );
+        router.send(Command::Push("demo/in", b"one"));
+        router.send(Command::Push("demo/in", b"two"));
+        #[cfg(feature = "liveliness")]
+        router.send(Command::DeclareToken(4, "demo/t"));
+        let told = if cfg!(feature = "liveliness") { 3 } else { 2 };
+        sim.reads_until(&engine, "what the program is told", || {
+            heard.load(Ordering::SeqCst) == told
+        });
+        sim.rest(&engine);
+        let loud = read();
+        assert_eq!(
+            (loud.0 - quiet.0) - (loud.1 - quiet.1),
+            told,
+            "a unit that called the program was read on from"
+        );
+    });
+}
+
 /// The records of one frame are read in one take of the link's input, each handed out as it is
 /// read: the read steps the link itself. Turned red by a read that stops the walk of a frame at
 /// each record and reads the rest of it again at a later take.

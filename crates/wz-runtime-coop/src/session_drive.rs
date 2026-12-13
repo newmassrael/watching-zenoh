@@ -336,6 +336,12 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// a link that does not keep ([`Self::keeps_input`]).
     fn keep(&self) {}
 
+    /// Lend the next whole unit this link holds already within the same [`Self::recv_with`]: called
+    /// from inside its `f`, for the unit that call was lent, once its owner is done with it. The
+    /// link reads nothing of its stack for it, and lends it to the same `f` before the receive
+    /// returns. Does nothing on a link whose receive lends one unit.
+    fn read_on(&self) {}
+
     /// The link's session established the lean transport (`transport-lowlatency`, zenoh's
     /// `TransportUnicastLowlatency`): every batch the link writes and reads from now on is framed
     /// as that transport frames it, on a stream behind a length of four bytes
@@ -801,6 +807,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).keep()
     }
 
+    fn read_on(&self) {
+        (**self).read_on()
+    }
+
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         (**self).lean_framing()
@@ -894,6 +904,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).keep()
     }
 
+    fn read_on(&self) {
+        (**self).read_on()
+    }
+
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         (**self).lean_framing()
@@ -985,6 +999,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn keep(&self) {
         (**self).keep()
+    }
+
+    fn read_on(&self) {
+        (**self).read_on()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -3654,7 +3672,9 @@ impl<
 
     /// Hand the session one unit of input through `turn`, when the link has one: the datagram the
     /// link lends, read where the link holds it and its records dispatched one at a time, each
-    /// outcome reported as it happens. Whether a unit was handed.
+    /// outcome reported as it happens. An established session's sink that runs on
+    /// ([`EventSink::runs_on`]) is handed the next unit the link holds as well, in the same lend.
+    /// Whether a unit was handed.
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
@@ -3668,6 +3688,8 @@ impl<
         let link = &self.link;
         let actions = &self.actions;
         let engine = &mut self.engine;
+        // A unit of a link in its handshake is the last of its walk (`FaceRx::established`).
+        let runs = actions.is_established();
         link.recv_with(&mut |unit| {
             // Whether another record is taken is the session's sink's to say; whether the
             // datagram stays where it lies is the link's, read once for the datagram.
@@ -3685,6 +3707,10 @@ impl<
             #[cfg(feature = "alloc")]
             if turn.resumes_datagram() {
                 link.keep();
+                return;
+            }
+            if runs && on_event.runs_on() {
+                link.read_on();
             }
         })
     }
@@ -4360,6 +4386,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn keep(&self) {
         self.0.keep()
+    }
+
+    fn read_on(&self) {
+        self.0.read_on()
     }
 
     #[cfg(feature = "transport-lowlatency")]

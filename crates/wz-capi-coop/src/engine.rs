@@ -17441,6 +17441,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn tell_decl_watches(&self) {}
 
+    /// Whether a declaration watch is owed an event ([`Self::tell_decl_watches`]), read with no
+    /// lock.
+    #[inline(always)]
+    fn owes_decl_watches(&self) -> bool {
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        {
+            self.decl_watches.owes()
+        }
+        #[cfg(not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )))]
+        false
+    }
+
     /// The gets their answer or their deadline ended under this hold of `session`, taken off its
     /// tables by every hold that may have ended one: after a step, and after each hold that ends a
     /// leg of a get. The hold's caller carries them past the lock and hands the ends out itself
@@ -17504,21 +17522,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Let go of `held`, then hand out the gets its hold ended ([`Self::end_gets`]).
+    /// Let go of `held`, then hand out the gets its hold ended ([`Self::end_gets`]): whether there
+    /// was any.
     // Out of line: a hold that ends with nothing else to do after it is let go of by this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn end_held(&self, mut held: LiveCore<'_, L, C, Abi>) {
+    fn end_held(&self, mut held: LiveCore<'_, L, C, Abi>) -> bool {
         let ended = self.ended_gets(&mut held.0);
         drop(held);
+        let called = ended.is_some();
         self.end_gets(ended);
+        called
     }
 
     /// See the build with gets: one without lets go of the hold alone.
     #[cfg(not(feature = "query"))]
     #[inline(always)]
-    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) {
+    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) -> bool {
         drop(held);
+        false
     }
 
     /// See the build with gets: one without hands none out.
