@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a library profile by name or by file through one resolver.
+'''
+changes = '''
+- feat(bench): Take a profile file as the package a bench measures.
+- feat(profile): Take a profile kept outside the tree in every packager.
+'''
+verification = '''
+- selftests of profile_input, ship_image, wz_package, pico_windows_package; static gates
+'''
+carry = '''
+- pico-compare and perf_matrix selftests are run beside the landing
+'''
