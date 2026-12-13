@@ -322,6 +322,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/promised_put_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/stats_registry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/traffic_rules.rs` | excluded: test | Test-only file by its name. |
