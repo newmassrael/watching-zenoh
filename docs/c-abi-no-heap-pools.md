@@ -530,13 +530,11 @@ not an estimate of it. The process pools (4.1, 4.12, 4.13) are a second sum of t
 reserved once, at the library's first call (decision Q1; a reservation door is an addition,
 never required).
 
-**The report is the reservation.** The branch `poc-q4-worst-memory` computes the same rows to
-report them (`zext_session_get_memory`, `MemoryBasis`, `session_tables`), with a flag
-`enforced` that is 0 on a growable build. One function serves both: `z_open` reserves its
-total, and `zext_session_get_memory` reports the rows it reserved, `enforced` 1 by construction. A
-test opens a session, fills every table to its limit and holds the arena's high-water mark to the
-reservation, and another holds the report's total to the reserved bytes. The branch is not merged
-by this note; unit U1 takes its rows.
+**The report is the reservation.** One layout serves both: `z_open` reserves its total, and
+`zext_session_get_memory` reports the rows of that layout, kept by the engine that reserved it
+(`crates/wz-capi-coop/src/held_memory.rs`), `enforced` 1 by construction. A test opens a session,
+fills every table to its limit and holds the arena's high-water mark to the reservation, and
+others hold the report's total to the bytes the open asked its memory and the host for.
 
 ## 6. The conversion units
 
@@ -556,7 +554,7 @@ suites (C1co, Layer Z) unchanged.
    container's algorithm run on `Heap`, `Static` and `Lent`; a `Lent` table refuses at its
    open-time length below its build ceiling.
 2. **U1. The arena and the reservation.** `wz-capi-coop` `engine.rs` (open computes and reserves),
-   the rows of `poc-q4-worst-memory` (`session_memory.rs` in both crates), `wz-capi-pico`
+   the rows a session reports (`held_memory.rs`), `wz-capi-pico`
    `session.rs`. Family: `z_open` (nothing beyond the reservation). Tests: the reservation
    equals the report; an open whose arena cannot be reserved answers the code and dials nothing.
 3. **U2. Link buffers from the arena, frames into lent slots.** `wz-runtime-coop` `udp_link.rs`,

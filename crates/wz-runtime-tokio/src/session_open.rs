@@ -31,9 +31,9 @@ use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 
 use wz_runtime_core::TimeSource;
-#[cfg(feature = "routing-namespace")]
-use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::limits::RuntimeLimits;
+#[cfg(feature = "routing-namespace")]
+use wz_session_core::namespace::Namespace;
 // R311y473 — the single dialable-locator scheme table `advertised_locator`
 // delegates to (and the adminspace per-link emitter shares).
 use wz_session_core::link::LinkKind;
@@ -5634,7 +5634,7 @@ pub async fn connect_and_open_session_with_shm(
 pub async fn connect_and_open_session_with_namespace(
     locator: AnyLocator,
     params: SessionInitParams,
-    namespace: OwnedNonWildKeyExpr,
+    namespace: Namespace,
     cfg: &DialConfig,
     clock: TokioTime,
     max_iters: Option<usize>,
@@ -6242,7 +6242,7 @@ pub async fn initiate_and_open_session_with_shm(
 pub async fn initiate_and_open_session_with_namespace(
     connected: DialedLink,
     params: SessionInitParams,
-    namespace: OwnedNonWildKeyExpr,
+    namespace: Namespace,
     clock: TokioTime,
     max_iters: Option<usize>,
     tick_interval_ms: u64,
@@ -6759,7 +6759,7 @@ pub async fn accept_and_open_session_with_compression(
 pub async fn accept_and_open_session_with_namespace(
     accepted: DialedLink,
     params: SessionInitParams,
-    namespace: OwnedNonWildKeyExpr,
+    namespace: Namespace,
     clock: TokioTime,
     max_iters: Option<usize>,
     tick_interval_ms: u64,

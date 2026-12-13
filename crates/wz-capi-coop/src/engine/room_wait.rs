@@ -226,6 +226,12 @@ impl GroupsSent {
         Self { outcome, took }
     }
 
+    /// What one group's row's send of the put reads as in the put's report of its sends.
+    #[cfg(wz_write_reports)]
+    pub(super) fn link_outcome(&self) -> super::link_report::LinkOutcome {
+        super::link_report::of_leg(self.took, &self.outcome)
+    }
+
     /// A further group's row's send `row`: its failure, where it failed, replaces the one before.
     /// Only a put that may reach more than one group adds rows.
     #[cfg(any(feature = "multicast-beside-unicast", wz_send_lock))]
@@ -239,14 +245,10 @@ impl GroupsSent {
     /// What the put answers its caller where its groups are all it reaches: a drop told on one
     /// group (`FanoutError::HeldConduit`), or one group's lost link (`FanoutError::LinkLost`),
     /// is answered as sent where another group took the put, as a put on faces is
-    /// (`SendWait::answer`). A build whose send lock sends the groups beside
-    /// the links reads them through the put's wait (`SendWait::beside`) and calls this only from
-    /// an admission's retry (`Session::retry_on_links`).
-    #[cfg(any(
-        not(wz_send_lock),
-        not(feature = "multicast-beside-unicast"),
-        all(feature = "admission-retry", feature = "listen")
-    ))]
+    /// (`SendWait::answer`). A put whose send lock sends the groups beside the links reads them
+    /// through its wait (`SendWait::beside`); one kept for the groups alone
+    /// (`Session::put_prepared_group`) and an admission's retry (`Session::retry_on_links`) call
+    /// this.
     pub(super) fn answer(self) -> Result<usize, FanoutError> {
         // As `SendWait::answer` reads it, by two equalities.
         let outcome = self.outcome;
@@ -941,12 +943,7 @@ mod tests {
     /// drop.
     #[cfg(all(
         feature = "group",
-        any(feature = "multicast-beside-unicast", wz_send_lock),
-        any(
-            not(wz_send_lock),
-            not(feature = "multicast-beside-unicast"),
-            all(feature = "admission-retry", feature = "listen")
-        )
+        any(feature = "multicast-beside-unicast", wz_send_lock)
     ))]
     #[test]
     fn a_drop_told_on_a_group_is_answered_sent_once_another_group_took_the_put() {
@@ -983,12 +980,7 @@ mod tests {
     /// another group did (`GroupsSent::answer`).
     #[cfg(all(
         feature = "group",
-        any(feature = "multicast-beside-unicast", wz_send_lock),
-        any(
-            not(wz_send_lock),
-            not(feature = "multicast-beside-unicast"),
-            all(feature = "admission-retry", feature = "listen")
-        )
+        any(feature = "multicast-beside-unicast", wz_send_lock)
     ))]
     #[test]
     fn a_lost_group_link_is_told_until_another_group_took_the_put() {

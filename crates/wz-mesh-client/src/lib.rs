@@ -34,6 +34,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sce_rust_mesh::inbox::{ClientError, Held, PresenceKind, PutError, ZenohClient};
+use wz_host_sync::ThreadRole;
 use zenoh::qos::CongestionControl;
 use zenoh::sample::SampleKind;
 use zenoh::session::{TransportEvent, TransportEventsListener};
@@ -145,8 +146,9 @@ impl WzClient {
             .wait()
             .map_err(|e| ClientError::new(format!("the session's links cannot be watched: {e}")))?;
         let watched = session.clone();
-        let thread = std::thread::Builder::new()
-            .name("wz-mesh-client".to_string())
+        static WATCH: ThreadRole = ThreadRole::new("zext-mesh");
+        let thread = WATCH
+            .builder()
             .spawn(move || watch_session(watched, events))
             .map_err(|e| ClientError::new(format!("the session thread did not start: {e}")))?;
         let client = WzClient {

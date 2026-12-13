@@ -430,12 +430,12 @@ resource-snapshot = [
     "wz-node-time/resource-snapshot",
     "wz-capi-coop?/resource-snapshot",
 ]
-# `session-memory`: the most memory a session holds, part by part, computed from the limits it
-# opened under (`zext_session_get_memory`, `zext_session_get_memory_row`). wz's own, which
+# `session-memory`: the most memory a session holds, part by part, read off the layout its open
+# reserved by (`zext_session_get_memory`, `zext_session_get_memory_row`). wz's own, which
 # zenoh-pico has not, so off as the reference build is, and part of the unstable surface. The
-# tables' rows are `wz-session-core`'s; the rows of the handle and of each link are this ABI's and
-# read what the engine is opened with, and nothing of it is linked into a build without it.
-session-memory = ["unstable-api"]
+# session's rows are the engine's (`wz-capi-coop/memory-rows`); those of the process's machines are
+# this ABI's, and nothing of either is linked into a build without it.
+session-memory = ["unstable-api", "wz-capi-coop?/memory-rows"]
 # `panic-report-formatted`: the report the library's panic handler on a host writes before it ends
 # the process (`wz-cdylib-runtime`, `panicked`) carries the panic's message formatted with its
 # arguments by `core::fmt`, for a debug build. Off, the report is the place the panic was raised
@@ -1047,6 +1047,15 @@ outbound-key-canon = [
 declaration-refusal-excludes = [
     "wz-capi-coop?/declaration-refusal-excludes",
 ]
+# `unheld-token-retraction`: a peer's retraction of a token the session does not hold is told to
+# the liveliness subscribers as a `Delete` under the key its extension carries, as zenoh's session
+# tells it. Off in the zenoh-pico preset, whose session drops such a retraction
+# (`vendor/zenoh-pico/src/session/liveliness.c` @
+# `z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,`). The
+# session core's feature of the same name, through the cooperative engine's.
+unheld-token-retraction = [
+    "wz-capi-coop?/unheld-token-retraction",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
@@ -1086,6 +1095,20 @@ multicast-send-hold = [
     "wz-capi-coop?/multicast-send-hold",
     "wz-session-core/carries-multicast-send-hold",
 ]
+# `group-tx-coalesce`: a message a session sends on a group may leave its frame open for the
+# messages after it, the frame sent at the next step of the session's waiting reader, as zenoh's
+# transmit task takes a batch. Off in a build that names nothing and in the zenoh-pico preset: each
+# message leaves in a datagram of its own unless the program opened a batch window, as zenoh-pico's
+# group send writes. A session's group coalesces only while its policy of the same name is on.
+group-tx-coalesce = [
+    "wz-capi-coop?/group-tx-coalesce",
+    "wz-session-core/carries-group-tx-coalesce",
+]
+# `group-rx-burst`: a group's joined socket read in bursts, one call of a host that can
+# (`recvmmsg` on Linux and Android) taking up to the `GROUP_RECEIVE_BURST` limit's datagrams.
+# Off in a build that names nothing and in the zenoh-pico preset: a group's socket is read a
+# datagram a call, as zenoh-pico's link reads it.
+group-rx-burst = ["wz-capi-coop?/group-rx-burst"]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
 # subscriber goes). On in a build that names nothing, which has had it with `advanced`, and off in
@@ -1105,7 +1128,9 @@ advanced-source-retention = [
 # wait passed, which the cooperative engine keeps (`wz-capi-coop/link-history-gate`). Off by
 # default, as zenoh-pico gates no link. The subscriber's gate watches the session's faces and reads
 # the node each sample came over, so it selects the connectivity plane and `link-peer`, and
-# `advanced`, whose entities it gates.
+# `advanced`, whose entities it gates. The history of a new link is asked of its node alone, which
+# the cooperative engine does with its `get-to-peer`, selected here: without it the engine refuses
+# the get, so no history comes and the publisher's gate stands closed for its whole wait.
 link-history-gate = [
     "advanced",
     "connectivity",
@@ -1113,6 +1138,7 @@ link-history-gate = [
     "wz-ext-pubsub/link-history-gate",
     "wz-capi-port/link-history-gate",
     "wz-capi-coop?/link-history-gate",
+    "wz-capi-coop?/get-to-peer",
 ]
 # `advanced-node-clock`: the node clock an advanced publisher stamps from, a hybrid logical clock
 # under the `clock-quality-stamping` policy, which zenoh-pico's publisher does not hold (it stamps
@@ -1276,8 +1302,9 @@ face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
 # `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
 # (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
 # place it is sent under: each group row's own with `face-send-places`, the session's send lock in
-# the multi-threaded library without it, where the session's transport is its groups. Off, each put
-# to the groups is decided by a take of the session before it is sent, and the library keeps none.
+# the multi-threaded library without it. A session with groups beside its links keeps one only while
+# no link is up. Off, each put to the groups is decided by a take of the session before it is sent,
+# and the library keeps none.
 # A build with no group has no put to keep, and the switch builds nothing there.
 prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
@@ -1495,6 +1522,20 @@ publication-targets = [
     "wz-capi-port/publish-targets",
     "wz-capi-coop?/publish-targets",
 ]
+# `publication-fallback`: the `fallback` and `link_report` members of the options of `zext_put`,
+# `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`: a write to one node that no
+# established link reaches sent to the one multicast group, of those the session joined, whose
+# members include the node, and what became of each of its sends, link by link, in the get's
+# report (`zext_link_report_t`), which shows the path a write took. Its members lie past the set's,
+# so it implies `publication-targets`, and its report implies `link-report`. A build without it
+# refuses either member with `ZEXT_ERR_UNSUPPORTED`, by the sized-struct rule, and holds no code of
+# it. The cooperative engine sends the fallback with its `publish-fallback`, selected here.
+publication-fallback = [
+    "publication-targets",
+    "link-report",
+    "wz-session-core/publish-fallback",
+    "wz-capi-coop?/publish-fallback",
+]
 # `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
 # publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`,
 # the encoding its puts go with read as `encoding-parts` reads one. The settings are the
@@ -1706,6 +1747,8 @@ pinning-lock = [
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
+    "group-tx-coalesce",
+    "group-rx-burst",
     "multicast-beside-unicast",
     "group-shared-port",
     "session-groups",
@@ -1746,6 +1789,7 @@ pinning-lock = [
     "transmit-hold",
     "open-declared",
     "declaration-refusal-excludes",
+    "unheld-token-retraction",
     "link-peer",
     "link-facts",
     "link-accessors",
@@ -1756,6 +1800,7 @@ pinning-lock = [
     "encoding-parts",
     "publication-options",
     "publication-targets",
+    "publication-fallback",
     "publisher-settings",
     "publisher-metadata",
     "key-set-closed",
@@ -2093,8 +2138,6 @@ libc = "0.2"
 # same Win32 functions: libc carries none of them. Already in this workspace's graph
 # (the async runtime reaches it), so this adds no new third-party crate; each feature
 # below is one namespace the file calls into, and nothing else is enabled.
-# `Storage_FileSystem` and `System_IO` open and read the PEM files a `tls/` config names
-# (`read_file`), as the C runtime's `fopen` that zenoh-pico's Mbed TLS reads them with.
 # `Security_Cryptography` is the process's random number generator `random_fill` draws from
 # (`ProcessPrng`). The process heap, standard error and the debugger's line are the runtime
 # crate's calls (`wz-cdylib-runtime`), which names their namespaces itself.
@@ -2104,8 +2147,6 @@ features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

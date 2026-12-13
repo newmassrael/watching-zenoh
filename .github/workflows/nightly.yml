@@ -976,14 +976,14 @@ jobs:
   # reuses its last pass.
   #
   # Its apt list: valgrind, which zenoh-pico's leak script runs its programs under; the cmake that
-  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is built from its pinned source by
-  # scripts/build-zenohd.sh with the channel its release declares, installed here as the interop
-  # job installs it; the run provides the router, Mbed TLS and kconfiglib itself.
+  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is the one the `interop`
+  # job of ci.yml built at the pin and cached; the run provides Mbed TLS and kconfiglib itself.
   #
-  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
-  # measurement. The Windows night's same run took 67 to 70 minutes with its control (Platform run
-  # 48121151063); the deadline the lane gives the scenarios (WZ_PICO_UPSTREAM_SECONDS, 6600 s) ends
-  # their last play inside the step's 130 minutes after the builds.
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the hosted runs are the
+  # measurement. One scenario at a time, the lane took 77 and 104 minutes (Nightly runs 48848967821
+  # and 49079052221), over 13 of them the router's build; it plays two parts of one build side by side,
+  # a form no hosted run has timed. The deadline the lane gives the scenarios
+  # (WZ_PICO_UPSTREAM_SECONDS, 6600 s) ends their last play inside the step's 130 minutes.
   pico-upstream-linux:
     name: zenoh-pico's programs on the release profile's Linux library (Layer Zpu)
     needs: plan
@@ -1025,12 +1025,25 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the interop job reads it. Named to that script too, since
+        # a router built from crates.io has no source tree to read it from.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
+          echo "ZENOHD_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+        # is found by both. It holds more than this job runs, and nothing here saves it, so a router
+        # built alone below never becomes the entry the interop lanes restore.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
 
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there.
@@ -1056,6 +1069,10 @@ jobs:
       - name: Layer Zpu — zenoh-pico's own programs on the library, zenoh-pico as the control
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-upstream-linux/Zpu') }}
         timeout-minutes: 130
+        # Read where no cache entry was restored: the router alone, without the plugins and the examples
+        # of a source build, which no scenario here starts.
+        env:
+          ZENOHD_FORCE_CRATES_IO: "1"
         run: bash scripts/run-ci.sh --layer Zpu
 
       - name: Keep the run-ci logs of a failed lane
@@ -1707,7 +1724,8 @@ jobs:
           # groups its programs fix need (scripts/lib/pico_upstream_programs.py).
           # `clang` and `libclang-dev` are bindgen's, which zenoh-pico-sys runs over
           # pico's headers. `pkg-config` is on every job (apt_package_census.py,
-          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it.
+          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it. `llvm` holds the
+          # symbolizer a sanitizer's report names its functions with (scripts/verify.sh).
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
@@ -1786,7 +1804,8 @@ jobs:
           # groups its programs fix need (scripts/lib/pico_upstream_programs.py).
           # `clang` and `libclang-dev` are bindgen's, which zenoh-pico-sys runs over
           # pico's headers. `pkg-config` is on every job (apt_package_census.py,
-          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it.
+          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it. `llvm` holds the
+          # symbolizer a sanitizer's report names its functions with (scripts/verify.sh).
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives

@@ -30,6 +30,8 @@ sce-rust-mesh = { path = "../../vendor/sce/backends/rust/mesh" }
 # names the engine that session runs on. `unstable`: the session's transport events, which tell
 # the client its link to the router closed.
 zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp", "unstable"] }
+# The roles its threads are named by (`ThreadRole`), the one place a thread of a library is named.
+wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
 
 [dev-dependencies]
 # The port picker every test of the workspace takes its loopback numbers from.

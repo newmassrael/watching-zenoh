@@ -6,6 +6,7 @@ read from the table of legs: the mode `forms` of `nondefault_legs.py`.
     nondefault_legs.py forms --range <base>..<tip>    what the commits since the merge base changed
     nondefault_legs.py forms <file>...                every line of the files, as HEAD holds them, and
                                                       no use elsewhere: what changed is not known
+    leg_forms.py --selftest                           the reading, over a fixture repository
 
 Each line that is no comment is one command; run them all. The order is by how many conditions a
 form is the first to answer, so a run cut short has read the most it could.
@@ -784,8 +785,9 @@ def selftest() -> None:
     report = asked({group: gone}, removed)
     assert taken(report)[0] == ("engine", ()) and ("engine", ("group", "team")) in taken(report), report.lines()
     assert report.names == {"read_to_bound"} and not report.open and not report.unread, report.lines()
-    assert ("bx -- cargo clippy --manifest-path w/Cargo.toml -p engine --features group,team --all-targets "
-            "-- -D warnings") in report.lines(), report.lines()
+    # Its words, since a command written out is read as one of this workspace's (prose_feature_gate).
+    assert ["bx", "--", "cargo", "clippy", "--manifest-path", "w/Cargo.toml", "-p", "engine", "--features", "group,team",
+            "--all-targets", "--", "-D", "warnings"] in [x.split() for x in report.lines()], report.lines()
     # With no leg of the two together the use is said, not passed over.
     few = row_table.legs_text(["engine|hook|group|group::|", "engine|hook|team|reader::|"])
     report = forms(MemoryTree({**FIXTURE, group: gone}), before, removed, few)
@@ -825,7 +827,9 @@ def selftest() -> None:
     whole = forms(before, None, {reader: Change(frozenset(), frozenset(range(1, 30)))}, legs)
     assert ("engine", ("group", "team")) in taken(whole), whole.lines()
     locked = Form("w", "", "engine", ("@env:ENGINE_LOCKS=off", "team"))
-    assert locked.command().startswith("bx -- env ENGINE_LOCKS=off cargo clippy ") and "--features team " in locked.command()
+    words = locked.command().split()
+    assert words[:6] == ["bx", "--", "env", "ENGINE_LOCKS=off", "cargo", "clippy"] \
+        and words[words.index("--features") + 1] == "team", words
     assert " --no-default-features --features lone " in Form("w", "", "engine", ("-default", "lone")).command()
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
         spaces = lane_graph.workspaces(before)
@@ -883,3 +887,13 @@ def selftest() -> None:
     assert truth(("all", (("id", "t"), ("id", "u"))), lambda n, v: atoms(n)) is None
     assert truth(("not", (("id", "u"),)), lambda n, v: atoms(n)) is None
 
+
+if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
+    if sys.argv[1:] != ["--selftest"]:
+        print("usage: leg_forms.py --selftest; `nondefault_legs.py forms` asks for a change's forms", file=sys.stderr)
+        sys.exit(2)
+    selftest()
+    print("leg-forms selftest: OK")

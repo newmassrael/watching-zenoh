@@ -6,6 +6,7 @@
 //! accept loop drains; and a long send runs on the runtime's blocking pool, or on a thread of its
 //! own outside a runtime.
 
+use wz_host_sync::ThreadRole;
 use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::tick::RouterClock;
 
@@ -88,10 +89,10 @@ impl RouterEngine for PlainLocks {
                 runtime.spawn_blocking(send);
                 Ok(())
             }
-            Err(_) => std::thread::Builder::new()
-                .name(String::from("wz-chain-send"))
-                .spawn(send)
-                .map(drop),
+            Err(_) => {
+                static CHAIN: ThreadRole = ThreadRole::new("zext-chain");
+                CHAIN.builder().spawn(send).map(drop)
+            }
         }
     }
 }

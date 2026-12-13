@@ -133,6 +133,15 @@ impl Rows {
         })
     }
 
+    /// The rows of every lent run, free and held alike.
+    pub(super) fn lent_len(&self) -> usize {
+        Self::runs(self.lent)
+            // SAFETY: a linked run's head, written by `Rows::lend`, its storage lent until its
+            // withdraw unlinks it.
+            .map(|run| unsafe { run.as_ref() }.len)
+            .sum()
+    }
+
     /// The rows of the heap the table has room for before it must grow.
     pub(super) fn heap_room(&self) -> usize {
         self.heap.capacity()

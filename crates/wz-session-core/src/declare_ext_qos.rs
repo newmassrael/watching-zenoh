@@ -253,7 +253,10 @@ fn read_qos_chain<S: ExtEntryStorage>(
 /// [`read_qos_chain`] over any chain a reader can ask, the owned one or one
 /// read where its message lies (a Request the in-place receive path lends):
 /// the one rule both read the `ext_qos` by.
+// Out of line: the reader of each message kind is this walk over its chain, and each inlined copy
+// was a body of its own.
 #[cfg(feature = "alloc")]
+#[inline(never)]
 pub(crate) fn read_qos_in<E: crate::ext_view::ExtEntryView>(exts: Option<&[E]>) -> QosLevel {
     exts.map_or(QosLevel::DEFAULT, read_qos_of)
 }

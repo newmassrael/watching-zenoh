@@ -171,6 +171,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::Notify;
 
+use wz_host_sync::ThreadRole;
 use wz_session_core::link::{LinkEvent, LostCause, RxBytes, RxFrame, RxStorage};
 
 use crate::link_rx_arena::{LinkRxArena, LinkRxFrame};
@@ -473,8 +474,9 @@ impl UringReactor {
         // is one the runtime cannot give back. Upstream reaches for its own
         // `ZRuntime::RX` pool for the same job, which is the same choice made
         // where a dedicated pool exists to make it in.
-        let handle = std::thread::Builder::new()
-            .name("wz-uring-rx".to_owned())
+        static WORKER: ThreadRole = ThreadRole::new("zext-uring");
+        let handle = WORKER
+            .builder()
             .spawn(move || run_worker(ring, worker_wake, rx, worker_asks))?;
         Ok(Self {
             cmds: tx,

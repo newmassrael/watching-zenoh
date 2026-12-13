@@ -107,7 +107,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_host_sync::{Condvar, Mutex};
+use wz_host_sync::{Condvar, Mutex, ThreadRole};
 
 use crate::abi::{z_loaned_bytes_t, z_owned_bytes_t, Handle};
 use crate::bytes::BytesState;
@@ -1841,18 +1841,17 @@ impl SessionShm {
             SessionProviderInit::Idle => {
                 *state = SessionProviderInit::Initializing;
                 let this = Arc::clone(self);
-                let spawned = std::thread::Builder::new()
-                    .name("wz-shm-provider-init".into())
-                    .spawn(move || {
-                        let built = MemoryLayout::try_from(pool_size)
-                            .ok()
-                            .and_then(Provider::pool);
-                        *this.state.lock() = match built {
-                            Some(provider) => SessionProviderInit::Ready(provider),
-                            None => SessionProviderInit::Failed,
-                        };
-                        this.ready.notify_all();
-                    });
+                static PROVIDER: ThreadRole = ThreadRole::new("zext-shmpool");
+                let spawned = PROVIDER.builder().spawn(move || {
+                    let built = MemoryLayout::try_from(pool_size)
+                        .ok()
+                        .and_then(Provider::pool);
+                    *this.state.lock() = match built {
+                        Some(provider) => SessionProviderInit::Ready(provider),
+                        None => SessionProviderInit::Failed,
+                    };
+                    this.ready.notify_all();
+                });
                 if spawned.is_err() {
                     // Upstream's `Error`: the build could not run. Back to
                     // `Idle`, so a later ask tries again rather than hanging.

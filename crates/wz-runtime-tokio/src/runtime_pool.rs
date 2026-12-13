@@ -144,11 +144,11 @@
 use core::fmt;
 use core::future::Future;
 use core::time::Duration;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use tokio::runtime::{Builder, Handle, Runtime as TokioRt, RuntimeFlavor};
 
+use wz_host_sync::ThreadRole;
 use wz_runtime_core::Runtime;
 
 use crate::runtime_impl::TokioJoinHandle;
@@ -235,6 +235,20 @@ impl WzRuntime {
             WzRuntime::Net => "net",
             WzRuntime::Control => "ctl",
         }
+    }
+
+    /// What the threads of this subsystem's runtime are named by: its spelling in the extension's
+    /// namespace, counted over every pool of the process.
+    fn thread_role(self) -> &'static ThreadRole {
+        static ROLES: [ThreadRole; 6] = [
+            ThreadRole::new("zext-app"),
+            ThreadRole::new("zext-acc"),
+            ThreadRole::new("zext-tx"),
+            ThreadRole::new("zext-rx"),
+            ThreadRole::new("zext-net"),
+            ThreadRole::new("zext-ctl"),
+        ];
+        &ROLES[self.index()]
     }
 
     /// Parse a subsystem out of its configuration spelling.
@@ -668,10 +682,6 @@ struct RuntimeSlot {
 pub struct RuntimePool {
     params: RuntimeParams,
     runtimes: [OnceLock<RuntimeSlot>; 6],
-    /// Per-subsystem thread numbering. Shared rather than owned because
-    /// tokio's `thread_name_fn` must be `'static`, so the counter cannot be
-    /// borrowed out of the pool.
-    thread_index: [Arc<AtomicUsize>; 6],
 }
 
 impl RuntimePool {
@@ -683,7 +693,6 @@ impl RuntimePool {
         Ok(Self {
             params,
             runtimes: [const { OnceLock::new() }; 6],
-            thread_index: core::array::from_fn(|_| Arc::new(AtomicUsize::new(0))),
         })
     }
 
@@ -771,17 +780,12 @@ impl RuntimePool {
 
     fn build(&self, rt: WzRuntime) -> Result<TokioRt, RuntimeConfigError> {
         let param = self.params.get(rt);
-        let counter = Arc::clone(&self.thread_index[rt.index()]);
-        let name = rt.as_str();
         Builder::new_multi_thread()
             .worker_threads(param.worker_threads)
             .max_blocking_threads(param.max_blocking_threads)
             .enable_io()
             .enable_time()
-            .thread_name_fn(move || {
-                let id = counter.fetch_add(1, Ordering::SeqCst);
-                format!("wz-{name}-{id}")
-            })
+            .thread_name_fn(move || rt.thread_role().next_name())
             .build()
             .map_err(|e| RuntimeConfigError::Build {
                 runtime: rt,
