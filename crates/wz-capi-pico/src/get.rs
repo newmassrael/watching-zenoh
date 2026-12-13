@@ -2669,7 +2669,7 @@ mod tests {
         laid_in_chunks(&mut one, 4, b"huge").expect("a chunk");
         let huge = ChainRun::of(
             ChunkSpan::over_bytes(&mut one, 8),
-            ChunkId::from_index(0),
+            ChunkId::FIRST,
             0,
             usize::MAX / 2,
         );
