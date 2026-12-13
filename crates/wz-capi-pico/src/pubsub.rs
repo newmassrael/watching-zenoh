@@ -3104,7 +3104,10 @@ pub(crate) struct SendFacts {
     pub(crate) levels: Option<LevelFacts>,
 }
 
-/// Where a session write's options struct holds the levels it states ([`SendFacts::levels`]).
+/// Where a session write's options struct holds the levels it states ([`SendFacts::levels`]),
+/// and so where its `*_default` door lays pico's levels ([`Self::defaults`]): the read and the
+/// default of a level name its field by one offset.
+#[derive(Clone, Copy)]
 pub(crate) struct LevelFacts {
     /// A `z_priority_t`.
     pub(crate) priority: usize,
@@ -3118,6 +3121,35 @@ pub(crate) struct LevelFacts {
     /// field and a write goes to remote subscribers alone.
     #[cfg(feature = "locality-options-sub")]
     pub(crate) destination: usize,
+}
+
+/// How many levels a write states in this build: the priority and the congestion control, and the
+/// reliability and the destination where their fields exist.
+const LEVEL_FIELDS: usize =
+    2 + cfg!(feature = "unstable-api") as usize + cfg!(feature = "locality-options-sub") as usize;
+
+impl LevelFacts {
+    /// pico's default of each level, laid at the field this row reads it from:
+    /// `Z_PRIORITY_DEFAULT`, the push side's `Z_CONGESTION_CONTROL_DROP` and, where the fields
+    /// exist, `Z_RELIABILITY_RELIABLE` and `Z_LOCALITY_ANY`
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `void z_put_options_default(z_put_options_t *options) {`).
+    /// Each value is of the type the row's `field_at!` held its field to.
+    pub(crate) const fn defaults(&self) -> [Preset; LEVEL_FIELDS] {
+        [
+            Preset::of::<crate::qos::z_priority_t>(self.priority, crate::qos::Z_PRIORITY_DEFAULT),
+            Preset::of::<crate::qos::z_congestion_control_t>(
+                self.congestion_control,
+                crate::qos::Z_CONGESTION_CONTROL_DROP,
+            ),
+            #[cfg(feature = "unstable-api")]
+            Preset::of::<z_reliability_t>(self.reliability, Z_RELIABILITY_RELIABLE),
+            #[cfg(feature = "locality-options-sub")]
+            Preset::of::<crate::locality::z_locality_t>(
+                self.destination,
+                crate::locality::Z_LOCALITY_ANY,
+            ),
+        ]
+    }
 }
 
 /// What a write or reply door's options moved in and state, taken once ([`Self::of`]) and held for
@@ -3586,6 +3618,48 @@ mod put_options_tests {
             let want = zeroed_with(|_: &mut z_publisher_delete_options_t| {});
             assert_eq!(options, want, "every publisher delete option null");
         }
+    }
+
+    /// A level's default lies where its read row reads it, whatever the struct: a struct holding
+    /// the levels in another order, after a byte of its own, takes pico's levels at the offsets
+    /// its row names and nothing elsewhere. Turned red by a default laid at a fixed place, a level
+    /// left out, or one laid at another level's field.
+    #[test]
+    fn a_levels_default_lies_where_its_row_reads_it() {
+        use crate::option_defaults::{defaulted, image, write_defaults, Defaults};
+        use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
+
+        #[repr(C)]
+        struct Shuffled {
+            own: u8,
+            #[cfg(feature = "locality-options-sub")]
+            destination: crate::locality::z_locality_t,
+            congestion: crate::qos::z_congestion_control_t,
+            #[cfg(feature = "unstable-api")]
+            reliability: super::z_reliability_t,
+            priority: crate::qos::z_priority_t,
+        }
+        const FACTS: super::LevelFacts = super::LevelFacts {
+            priority: core::mem::offset_of!(Shuffled, priority),
+            congestion_control: core::mem::offset_of!(Shuffled, congestion),
+            #[cfg(feature = "unstable-api")]
+            reliability: core::mem::offset_of!(Shuffled, reliability),
+            #[cfg(feature = "locality-options-sub")]
+            destination: core::mem::offset_of!(Shuffled, destination),
+        };
+        static ROW: Defaults = Defaults::of::<Shuffled>(image!(&FACTS.defaults()));
+
+        // SAFETY: the door hands the writer a buffer of the row's size and more.
+        let bytes = defaulted(&ROW, |at| unsafe { write_defaults(at, &ROW) });
+        // SAFETY: the bytes are a `Shuffled` the writer filled, every field written.
+        let read = unsafe { bytes.as_ptr().cast::<Shuffled>().read_unaligned() };
+        assert_eq!(read.own, 0, "a byte no level names is zero");
+        assert_eq!(read.priority, Z_PRIORITY_DEFAULT);
+        assert_eq!(read.congestion, Z_CONGESTION_CONTROL_DROP);
+        #[cfg(feature = "unstable-api")]
+        assert_eq!(read.reliability, super::Z_RELIABILITY_RELIABLE);
+        #[cfg(feature = "locality-options-sub")]
+        assert_eq!(read.destination, crate::locality::Z_LOCALITY_ANY);
     }
 
     /// What a write door's default writes is what its row reads back as pico's defaults state
@@ -4431,6 +4505,20 @@ pub struct z_put_options_t {
     pub source_info: *mut z_source_info_t,
 }
 
+/// Where `z_put_options_t` holds the levels a session's put states, read by [`PUT_SEND`] and
+/// defaulted by [`PUT_DEFAULTS`].
+const PUT_LEVELS: LevelFacts = LevelFacts {
+    priority: field_at!(z_put_options_t, priority: crate::qos::z_priority_t),
+    congestion_control: field_at!(
+        z_put_options_t,
+        congestion_control: crate::qos::z_congestion_control_t
+    ),
+    #[cfg(feature = "unstable-api")]
+    reliability: field_at!(z_put_options_t, reliability: z_reliability_t),
+    #[cfg(feature = "locality-options-sub")]
+    destination: field_at!(z_put_options_t, allowed_destination: crate::locality::z_locality_t),
+};
+
 /// What `z_put_options_t` sends beside a session's put ([`SendFacts`]).
 static PUT_SEND: SendFacts = SendFacts {
     encoding: Some(field_at!(z_put_options_t, encoding: *mut c_void)),
@@ -4441,17 +4529,7 @@ static PUT_SEND: SendFacts = SendFacts {
     #[cfg(not(feature = "unstable-api"))]
     source_info: None,
     is_express: Some(field_at!(z_put_options_t, is_express: bool)),
-    levels: Some(LevelFacts {
-        priority: field_at!(z_put_options_t, priority: crate::qos::z_priority_t),
-        congestion_control: field_at!(
-            z_put_options_t,
-            congestion_control: crate::qos::z_congestion_control_t
-        ),
-        #[cfg(feature = "unstable-api")]
-        reliability: field_at!(z_put_options_t, reliability: z_reliability_t),
-        #[cfg(feature = "locality-options-sub")]
-        destination: field_at!(z_put_options_t, allowed_destination: crate::locality::z_locality_t),
-    }),
+    levels: Some(PUT_LEVELS),
 };
 
 /// pico `z_delete_options_t` (`api/types.h:413-425`).
@@ -4472,6 +4550,20 @@ pub struct z_delete_options_t {
     pub source_info: *mut z_source_info_t,
 }
 
+/// Where `z_delete_options_t` holds the levels a session's delete states, read by
+/// [`DELETE_SEND`] and defaulted by [`DELETE_DEFAULTS`].
+const DELETE_LEVELS: LevelFacts = LevelFacts {
+    priority: field_at!(z_delete_options_t, priority: crate::qos::z_priority_t),
+    congestion_control: field_at!(
+        z_delete_options_t,
+        congestion_control: crate::qos::z_congestion_control_t
+    ),
+    #[cfg(feature = "unstable-api")]
+    reliability: field_at!(z_delete_options_t, reliability: z_reliability_t),
+    #[cfg(feature = "locality-options-sub")]
+    destination: field_at!(z_delete_options_t, allowed_destination: crate::locality::z_locality_t),
+};
+
 /// What `z_delete_options_t` sends beside a session's delete ([`SendFacts`]): a Del body has no
 /// encoding and no attachment.
 static DELETE_SEND: SendFacts = SendFacts {
@@ -4483,17 +4575,7 @@ static DELETE_SEND: SendFacts = SendFacts {
     #[cfg(not(feature = "unstable-api"))]
     source_info: None,
     is_express: Some(field_at!(z_delete_options_t, is_express: bool)),
-    levels: Some(LevelFacts {
-        priority: field_at!(z_delete_options_t, priority: crate::qos::z_priority_t),
-        congestion_control: field_at!(
-            z_delete_options_t,
-            congestion_control: crate::qos::z_congestion_control_t
-        ),
-        #[cfg(feature = "unstable-api")]
-        reliability: field_at!(z_delete_options_t, reliability: z_reliability_t),
-        #[cfg(feature = "locality-options-sub")]
-        destination: field_at!(z_delete_options_t, allowed_destination: crate::locality::z_locality_t),
-    }),
+    levels: Some(DELETE_LEVELS),
 };
 
 /// pico `z_publisher_delete_options_t` (`api/types.h:454-459`).
@@ -4545,14 +4627,14 @@ macro_rules! default_levels {
     };
 }
 
-/// The defaults [`z_put_options_default`] writes: pico's levels over a null encoding, stamps
-/// and attachment.
-static PUT_DEFAULTS: Defaults =
-    Defaults::of::<z_put_options_t>(image!(&default_levels!(z_put_options_t)));
+/// The defaults [`z_put_options_default`] writes: pico's levels, where [`PUT_SEND`] reads
+/// them, over a null encoding, stamps and attachment.
+static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&PUT_LEVELS.defaults()));
 
-/// The defaults [`z_delete_options_default`] writes: pico's levels over null stamps.
+/// The defaults [`z_delete_options_default`] writes: pico's levels, where [`DELETE_SEND`]
+/// reads them, over null stamps.
 static DELETE_DEFAULTS: Defaults =
-    Defaults::of::<z_delete_options_t>(image!(&default_levels!(z_delete_options_t)));
+    Defaults::of::<z_delete_options_t>(image!(&DELETE_LEVELS.defaults()));
 
 /// The defaults [`z_publisher_delete_options_default`] writes: null stamps.
 static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
