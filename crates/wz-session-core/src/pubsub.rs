@@ -2874,8 +2874,7 @@ pub(crate) fn past_matcher_depth(keyexpr: &str, facts: KeyFacts) -> bool {
 /// ([`AskedKey`]), from `heard` reaches the subscriber `row`: its locality admits the origin,
 /// its links admit the face a peer's message came in on, and its pattern intersects the key. The
 /// rule of every walk of the subscribers ([`scan_subscribers`]); a plan of the key holds the
-/// part the key decides ([`key_reaches`]) and a pin reads the rest off each row it names
-/// ([`row_hears`]).
+/// part the key decides and a pin reads the rest off each row it names ([`row_hears`]).
 pub(crate) fn row_reaches_asked(
     row: &RowRef<'_>,
     key: &mut AskedKey<'_>,
@@ -2889,7 +2888,7 @@ pub(crate) fn row_reaches_asked(
 
 /// The part of [`row_reaches_asked`] a row decides alone, whatever the key: its locality admits the
 /// origin, and its links admit the face a peer's message came in on. What a delivery plan, which
-/// holds only what the key decides ([`key_reaches`]), asks of each row it names.
+/// holds only what the key decides, asks of each row it names.
 pub(crate) fn row_hears(
     origin: crate::locality::Locality,
     links: RowLinks,
@@ -2899,29 +2898,6 @@ pub(crate) fn row_hears(
         HeardFrom::Peer(face) => origin.allows_remote() && links.hears(face),
         HeardFrom::Session => origin.allows_local(),
     }
-}
-
-/// Whether a message on `keyexpr`, read as `facts`, from `heard` reaches the subscriber `row`:
-/// its locality admits the origin, its links admit the face a peer's message came in on, and its
-/// pattern intersects the key. The rule of every walk of the subscribers ([`scan_subscribers`]
-/// and the walk that pins one row at a time).
-pub(crate) fn row_reaches(
-    row: &RowRef<'_>,
-    keyexpr: &str,
-    facts: KeyFacts,
-    heard: HeardFrom,
-) -> bool {
-    row_reaches_asked(row, &mut AskedKey::with_facts(keyexpr, facts), heard)
-}
-
-/// The part of [`row_reaches_asked`] the key decides: the row's pattern meets `keyexpr`, read as
-/// `facts`. What a delivery plan of the key holds for every row.
-pub(crate) fn key_reaches(row: &RowRef<'_>, keyexpr: &str, facts: KeyFacts) -> bool {
-    keyexpr_intersects_asked(
-        row.pattern,
-        row.facts,
-        &mut AskedKey::with_facts(keyexpr, facts),
-    )
 }
 
 /// The one matcher: every subscriber whose locality admits the origin and whose pattern

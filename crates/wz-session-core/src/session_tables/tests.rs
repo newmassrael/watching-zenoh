@@ -1077,6 +1077,42 @@ fn compiles() -> usize {
     crate::session_tables::plans::COMPILES.with(core::cell::Cell::get)
 }
 
+/// A key meets the pattern of a subscriber, of a queryable, of a liveliness subscriber and of the
+/// session's own token alike, and as the matcher answers the two texts: a pattern that is the key's
+/// text, one that covers it, one that parts from it, a key with an empty chunk and one deeper than
+/// the fixed backing's bound. Turned red by a kind left out of the rule, or by a pair whose facts
+/// answer otherwise than the walk of the texts (`pattern_meets`).
+#[test]
+fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
+    let deep = "a/".repeat(crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) + "b";
+    for pattern in ["a/b", "a/*", "**", "a//b"] {
+        let mut tables = of_build::<Calls>();
+        let form = KeyForm::default();
+        tables
+            .declare_subscriber(pattern, Locality::Any, form, 1)
+            .unwrap();
+        tables
+            .declare_queryable(pattern, Locality::Any, true, form, 2)
+            .unwrap();
+        tables
+            .declare_liveliness_subscriber(pattern, true, form, 3)
+            .unwrap();
+        tables.declare_token(pattern, form).unwrap();
+        for key in ["a/b", "a/c", "a/**", "a", "a//b", deep.as_str()] {
+            let facts = KeyFacts::of(key);
+            let met: Vec<bool> = tables
+                .entity_rows()
+                .map(|(_, row)| pattern_meets(row, key, facts))
+                .collect();
+            assert_eq!(
+                met,
+                std::vec![keyexpr_intersects(pattern, key); 4],
+                "{pattern:?} and {key:?}"
+            );
+        }
+    }
+}
+
 /// A message on a key a peer declared reaches the rows a walk reaches through the key's plan, and
 /// none is matched. Turned red by a planned message matched, or a plan that reaches a row of the
 /// session's own alone.
