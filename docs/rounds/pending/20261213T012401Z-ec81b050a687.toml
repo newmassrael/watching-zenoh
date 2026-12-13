@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Admit a test of several programs' sessions as that many programs, and take the permit as each dial test's first line.
+'''
+changes = '''
+- test(capi-pico): Take the permit as the first line of each dial test.
+- test(capi-pico): Admit a test of two programs' sessions as two programs.
+'''
+verification = '''
+- deterministic red on taskset -c 0 (D1-D3 -78, 2/2); after: 12 passed; TSan hosted form 237 passed twice; clippy
+'''
+carry = '''
+- coop_sends_overlap TSan silence assert under investigation
+'''
