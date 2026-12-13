@@ -2559,6 +2559,13 @@
 "wz-capi-coop:tests::walk_lookup:::b3954f36 lookup-walk" = ""
 "wz-capi-coop:tests::walk_lookup:::b3954f36 scout-datagram" = ""
 
+# A client that looks its node up past a group its open passes over (`tests::walk_lookup::`,
+# compiled with `group` beside the walk): the open goes on to its look.
+"wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0" = "wz-capi-coop|hook|tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open|"
+"wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0 group" = ""
+"wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0 lookup-walk" = ""
+"wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0 scout-datagram" = ""
+
 # A client that looks its node up past a port its open passes over (`tests::walk_lookup::`,
 # compiled with `listen` beside the walk): the open goes on to its look.
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7" = "wz-capi-coop|hook|tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open|"
