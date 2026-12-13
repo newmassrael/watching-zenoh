@@ -1008,10 +1008,6 @@
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 group" = ""
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 grow-with-peers" = ""
 
-# The table of the gated publishers beside the write filters' (`link-history-gate`).
-"wz-capi-coop:engine::history_gates:::140143c2" = "wz-capi-coop|hook|engine::history_gates::|"
-"wz-capi-coop:engine::history_gates:::140143c2 link-history-gate" = ""
-
 # The issue's notes with the links numbered (`link-sets`): a face noted by its link's slot.
 "wz-capi-coop:engine::link_report:::303df9f3" = "wz-capi-coop|hook|engine::link_report::|"
 "wz-capi-coop:engine::link_report:::303df9f3 link-report" = ""
@@ -6897,7 +6893,8 @@
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 link-admission" = ""
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 transport-multilink" = ""
 
-# The table of a gate for each link an entity owes a history (`link-history-gate`).
+# The table of a gate for each link an entity owes a history, and of a session's publishers gated
+# by theirs (`link-history-gate`).
 "wz-session-core:link_gate:::140143c2" = "wz-session-core|hook|link_gate::|"
 "wz-session-core:link_gate:::140143c2 link-history-gate" = ""
 
