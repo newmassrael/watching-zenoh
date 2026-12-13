@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Cut the library image's static RAM by laying its tables, records and stores by what a build holds.
+'''
+changes = '''
+- test(capi-c): Wait for a task's thread to end without a clock.
+- test(pico): Open listeners over the program's transport at once.
+- fix(pico): Keep a provided memory's link queues in its arena.
+- fix(coop): Reserve no queue of a program link the open has not got.
+- feat(session-core): Give a link its queues as it takes its row.
+- test(coop): Bound what a listener reserves for its links' queues.
+- build(config): Write the fixtures the dropped thread bound derives.
+- docs(logic-census): Follow the lines the thread record moved.
+- chore(census): Name wz-host-sync's alloc on the feature surface.
+- build(config): Drop the host's thread bound with the pool it sized.
+- refactor(capi-c): Keep a task's thread record in the task's own block.
+- refactor(capi-pico): Name the heap record of the library's host threads.
+'''
+verification = '''
+- named tests of core 91, host-sync 17 and model 52, tls 3, app-schema 6, app-frame 13, capi-c 5, capi-pico 91, coop arena and reach 101 of 102; eleven clippy forms; 16 static gates; size-verdict on the lane base -24/-168/-128 flash and -808/-6624/-6616 RAM
+'''
+carry = '''
+- tests::arena::a_plan_with_every_row_holds_exactly_arena_rows reads 28 rows against 29 in the app-transport, host-pages, listen form; the lane takes it next
+'''
