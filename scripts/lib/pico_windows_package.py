@@ -5728,8 +5728,12 @@ def source_selftest(expect) -> None:
                    other[:12] in says(lambda: ask(other, bare, env))
                    and "changed over" in says(lambda: ask(commit, bare, changed)))
 
-        for text in sorted((ROOT / "scripts" / "lib").glob("*.py")):
-            shutil.copyfile(text, bare / "scripts" / "lib" / text.name)
+        # This module and those it imports alone, which are what a run of it reads (`ARM_READS`).
+        import changed_gate_selftests
+        for rel in changed_gate_selftests.import_closure(
+                f"scripts/lib/{pathlib.Path(__file__).name}", changed_gate_selftests.read_tracked,
+                set(changed_gate_selftests.lib_modules_on_disk())):
+            shutil.copyfile(ROOT / rel, bare / rel)
         clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != SOURCE_ENV}
 
         def asked(*words: str, **more: str) -> tuple[int, str, str]:
