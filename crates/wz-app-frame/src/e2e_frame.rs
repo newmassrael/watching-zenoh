@@ -45,12 +45,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_app_schema::layout_table::Order;
+use wz_app_schema::refusal;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_crc::Digest;
-use crate::e2e_profile::{child, read_json, Cover, DocError, Field, Part, Pointer, Profile};
+use crate::e2e_profile::{
+    child, read_json, Cover, DocError, Field, Part, Pointer, Profile, Refused,
+};
 
 /// What the caller supplies for one field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +133,11 @@ impl Values {
     /// appears twice, so a repeat of one is refused here and not resolved
     /// silently.
     pub fn from_tree(root: &Json5Value, reserved: &[&str]) -> Result<Self, DocError> {
+        Self::read(root, reserved).map_err(DocError::from)
+    }
+
+    #[inline(never)]
+    fn read(root: &Json5Value, reserved: &[&str]) -> Result<Self, Refused> {
         let doc = Pointer::text("");
         let entries = doc.object(root)?;
         doc.check_distinct(entries)?;
@@ -1045,6 +1053,14 @@ pub fn expect(
     expected: &Values,
     opened: &OpenedFrame,
 ) -> Result<Expectation, DocError> {
+    compare(profile, expected, opened).map_err(DocError::from)
+}
+
+fn compare(
+    profile: &Profile,
+    expected: &Values,
+    opened: &OpenedFrame,
+) -> Result<Expectation, Refused> {
     let (crc_at, length_at) = (profile.crc().field, profile.length().field);
     let mut checked = 0;
     let mut differences = Vec::new();
@@ -1057,7 +1073,7 @@ pub fn expect(
             .enumerate()
             .find(|(_, f)| f.name == *name);
         let Some((index, field)) = found else {
-            return Err(path.refuse(sentence!["no field is called `", name, "`"]));
+            return Err(refusal![path, "no field is called `", name, "`"]);
         };
         if index == crc_at || index == length_at {
             let (role, judged_by) = if index == crc_at {
@@ -1065,7 +1081,8 @@ pub fn expect(
             } else {
                 ("length", "length_matches_frame")
             };
-            return Err(path.refuse(sentence![
+            return Err(refusal![
+                path,
                 "the ",
                 role,
                 " field `",
@@ -1073,7 +1090,7 @@ pub fn expect(
                 "` is judged by `",
                 judged_by,
                 "`: leave it out"
-            ]));
+            ]);
         }
         if expected
             .entries
@@ -1081,7 +1098,7 @@ pub fn expect(
             .take(i)
             .any(|(earlier, _)| earlier == name)
         {
-            return Err(path.refuse(sentence!["the field `", name, "` is stated twice"]));
+            return Err(refusal![path, "the field `", name, "` is stated twice"]);
         }
         let Some(report) = opened.fields.get(index) else {
             return Err(read_elsewhere(&path));
@@ -1090,15 +1107,16 @@ pub fn expect(
             Supplied::Whole(value) => {
                 if !field.parts.is_empty() {
                     let names: Vec<&str> = field.parts.iter().map(|p| p.name.as_str()).collect();
-                    return Err(path.refuse(sentence![
+                    return Err(refusal![
+                        path,
                         "the field `",
                         name,
                         "` is split into parts: state an object with some of ",
                         names.join(", ")
-                    ]));
+                    ]);
                 }
                 if let Some(why) = field_value_refused(field, *value) {
-                    return Err(path.refuse(why));
+                    return Err(path.refuse_for(why));
                 }
                 checked += 1;
                 if *value != report.value {
@@ -1112,11 +1130,12 @@ pub fn expect(
             }
             Supplied::Parts(given) => {
                 if field.parts.is_empty() {
-                    return Err(path.refuse(sentence![
+                    return Err(refusal![
+                        path,
                         "the field `",
                         name,
                         "` is not split: state a number"
-                    ]));
+                    ]);
                 }
                 for (j, (part_name, value)) in given.iter().enumerate() {
                     let at = path.key(part_name);
@@ -1124,27 +1143,24 @@ pub fn expect(
                     let Some((position, part)) =
                         stated.into_iter().find(|(_, p)| &p.name == part_name)
                     else {
-                        return Err(at.refuse(sentence![
+                        return Err(refusal![
+                            at,
                             "the field `",
                             name,
                             "` has no part called `",
                             part_name,
                             "`"
-                        ]));
+                        ]);
                     };
                     if given
                         .iter()
                         .take(j)
                         .any(|(earlier, _)| earlier == part_name)
                     {
-                        return Err(at.refuse(sentence![
-                            "the part `",
-                            part_name,
-                            "` is stated twice"
-                        ]));
+                        return Err(refusal![at, "the part `", part_name, "` is stated twice"]);
                     }
                     if let Some(why) = part_value_refused(field, part, *value) {
-                        return Err(at.refuse(why));
+                        return Err(at.refuse_for(why));
                     }
                     let Some(&found) = report.parts.get(position) else {
                         return Err(read_elsewhere(&at));
@@ -1171,7 +1187,7 @@ pub fn expect(
 /// Refused: the opened frame has no value where the profile has the one
 /// stated at `at`, so it was read under another profile.
 #[inline(never)]
-fn read_elsewhere(at: &Pointer<'_>) -> DocError {
+fn read_elsewhere(at: &Pointer<'_>) -> Refused {
     at.refuse("the opened frame was read under another profile: it has no such value")
 }
 

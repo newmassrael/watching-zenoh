@@ -2658,6 +2658,9 @@ impl Digester {
         if runci_plan::product_of(lane).is_some() {
             return self.unit_narrow(ctx, lane, part, whole);
         }
+        if runci_plan::VERIFY_PARTED.contains(&lane) {
+            return self.verify_narrow(ctx, lane, part, whole);
+        }
         let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole)?;
         let by_member = runci_plan::CRATE_PARTED.contains(&lane);
         let kept = if by_member {
@@ -2683,6 +2686,109 @@ impl Digester {
                 .filter(|(p, _)| files.contains(*p))
                 .map(|(p, v)| (p.clone(), v.clone()))
                 .collect(),
+            files,
+            why: whole.why.clone(),
+            via: whole.via.clone(),
+        })
+    }
+
+    /// `_verify_narrow`: the analysis of a part of a lane of [`runci_plan::VERIFY_PARTED`]:
+    /// `<unit>.<crate>`, a run of one crate's tests, or a leg that builds the C library and runs
+    /// programs against it, whose name holds no [`runci_plan::FEATURE_PART_SEP`]. Of the files of
+    /// local packages it keeps what a test build of its crate reads ([`Digester::leg_reach`]), or of
+    /// each package the lane's entry declares for a leg, whichever of them the whole lane lists, and
+    /// every file cargo reads a package graph from: a unit's features are resolved when the lane
+    /// runs, so no source a feature gates is left out. The rest of the key is the whole lane's. An
+    /// error for a part whose crate is no one member of `crates/`, or a leg of a lane that declares
+    /// no package.
+    fn verify_narrow(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        part: &str,
+        whole: &Analysis,
+    ) -> Result<Analysis, Error> {
+        let b = &ctx.base;
+        let tree = &b.tree;
+        let found: BTreeSet<(String, String)> = match part.split_once(runci_plan::FEATURE_PART_SEP)
+        {
+            Some((unit, krate)) => {
+                let found = if unit.is_empty() || krate.is_empty() {
+                    Vec::new()
+                } else {
+                    lane_graph::product_package(&b.spaces, krate)
+                };
+                if found.len() != 1 {
+                    return Err(digest_error(format!(
+                            "lane {lane} at {}: part {part} is no <unit>.<crate> of one member of crates/",
+                            short(commit_of(tree))
+                        )));
+                }
+                found.into_iter().collect()
+            }
+            None => {
+                let found: BTreeSet<(String, String)> = ctx
+                    .decls
+                    .get(lane)
+                    .into_iter()
+                    .flat_map(|e| &e.packages)
+                    .flat_map(|spec| lane_graph::resolve(&b.spaces, spec))
+                    .collect();
+                if found.is_empty() {
+                    return Err(digest_error(format!(
+                            "lane {lane} at {}: part {part} reads the packages the lane's entry declares, and it declares none",
+                            short(commit_of(tree))
+                        )));
+                }
+                found
+            }
+        };
+        let mut reaches = Vec::new();
+        for (root, key) in &found {
+            reaches.push(self.leg_reach(b, root, key, lane_graph::every_feature())?.0);
+        }
+        let owned = local_dirs(b);
+        let mut files: BTreeSet<String> = whole
+            .files
+            .iter()
+            .filter(|p| lane_graph::graph_file(p) || !locally(&owned, p))
+            .cloned()
+            .collect();
+        let mut views = whole.views.clone();
+        views.retain(|p, _| files.contains(p));
+        let mut links = whole.links.clone();
+        let commits = tree.gitlinks();
+        for reach in &reaches {
+            files.extend(reach.files.iter().cloned());
+            for p in &reach.links {
+                if let Some(commit) = commits.get(p) {
+                    links.insert(p.clone(), commit.clone());
+                }
+            }
+        }
+        for p in &files {
+            if views.contains_key(p) {
+                continue;
+            }
+            // A file one build reads whole is listed whole, whatever another one's view of it.
+            let mut held = reaches
+                .iter()
+                .filter(|r| r.files.contains(p))
+                .map(|r| r.views.get(p));
+            if let Some(Some(first)) = held.next() {
+                if held.all(|view| view.is_some()) {
+                    views.insert(p.clone(), first.clone());
+                }
+            }
+        }
+        let lock: BTreeSet<&String> = reaches.iter().flat_map(|r| &r.lock).collect();
+        Ok(Analysis {
+            runci: whole.runci.clone(),
+            scripts: whole.scripts.clone(),
+            links,
+            lock: lock.into_iter().cloned().collect(),
+            opaque: whole.opaque.clone(),
+            views,
             files,
             why: whole.why.clone(),
             via: whole.via.clone(),
