@@ -8509,6 +8509,39 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5721": {
+      "decision_summary": "Build the base of a size verdict with its lints as warnings where the head's compiler builds it, so a newer compiler does not refuse it.",
+      "changes_bullets": [
+        "fix(size): Build the head first when the toolchain moved.",
+        "docs(size): Say what serialize-quota is of the DLL rows' growth.",
+        "fix(size): Build a moved toolchain's base with its lints as warnings."
+      ],
+      "verification_bullets": [
+        "four images of one commit built both ways are the same line by line, the shipped one among them; size_verdict selftest; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5722": {
+      "decision_summary": "Hold every function a shipped header's comment names to one that exists, and mend the two that did not.",
+      "changes_bullets": [
+        "feat(abi-register): Hold the names headers tell to what exists.",
+        "docs(capi-c): Name the group join a program can call."
+      ],
+      "verification_bullets": [
+        "abi_register check and selftest 320, 27 cases of them new; 2 findings before and none after; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "uppercase constants in comments are not read"
+      ]
     }
   },
   "inventory_entries": {
