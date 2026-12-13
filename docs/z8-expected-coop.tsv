@@ -3,11 +3,11 @@
 # Columns: name <TAB> status <TAB> min_passed <TAB> lane <TAB> reason, as in docs/z8-expected.tsv, whose files these are, each in the same lane.
 # Measured 2026-12-13 on pc2. `empty` is a file that builds and runs no test, every one of its tests being ignored upstream.
 # A file that does better than its row is a line to raise in the commit that made it better.
-acl	fail	5	yes	five of ten: a query and a liveliness query the router refuses at its ingress are not ended for whoever asked within the bound, and the allow rules of the publisher, the queryable and the network interface cases hand nothing on
-adminspace	fail	4	yes	four of six: one answer of the router's own space differs from upstream's, and a subscriber of the session's transports is told of none
+acl	fail	5	yes	five of ten in the first reading, the other five one defect: what a node's peer declared was the router's to know, and the session's own rules judged each message first, by a key they could not resolve, and ended no query they dropped; mended since in the engine, so a row to raise at the next reading
+adminspace	fail	4	yes	four of six in the first reading: the node's own space did not list the session's publishers and queriers, and `?rel=1;prio=1-7` on an endpoint was refused, so no transport came up to tell of; mended since, so a row to raise at the next reading
 atexit	pass	4	yes	all of it; 4 tests are ignored upstream
 attachments	pass	2	yes	all of it
-authentication	fail	2	yes	two of seven: the cases that allow a peer by its user name or its certificate hand nothing on, and `transport/unicast/lowlatency` is refused at the open
+authentication	fail	2	yes	two of seven in the first reading: four fell to the defect of `acl` (the session's rules judged what a user name or a certificate admits), and the engine was built without the lean transport `transport/unicast/lowlatency` asks for; mended since, so a row to raise at the next reading
 bytes	pass	1	yes	all of it
 callback_drop_on_undeclare	pass	14	yes	all of it
 cancellation	pass	4	yes	all of it
@@ -19,7 +19,7 @@ handler	pass	2	yes	all of it
 interceptors	pass	7	yes	all of it
 interest_undeclare	pass	1	yes	all of it
 keyexpr	pass	16	yes	all of it
-liveliness	fail	27	yes	27 of 46: the other 19 listen on `tcp/localhost:0`, and the listen reader takes an address and no name; 4 tests are ignored upstream
+liveliness	fail	27	yes	27 of 46 in the first reading: the other 19 listen on `tcp/localhost:0`, and the listen reader took an address and no name; it takes a name since, so a row to raise at the next reading; 4 tests are ignored upstream
 low_pass	pass	4	yes	all of it
 matching	pass	24	yes	all of it
 namespace	pass	12	yes	all of it
@@ -27,10 +27,10 @@ open_time	empty	0	yes	its 6 tests are ignored upstream, so the file builds and r
 qos	pass	2	yes	all of it
 qos_overwrite	pass	10	yes	all of it
 queryable	pass	3	yes	all of it
-regions	unmeasured	0	yes	the first reading judged none of its 126 tests: the first did not end in the file's bound, which every test shares; a reading of the code expects its scenarios 1 to 7 (105 tests) to fail: each counts the registrations inside a span of the routing demultiplexer (`demux{zid}`), and nothing on this engine opens those spans, where the tokio engine's build turns on the router core's
+regions	unmeasured	0	yes	the first reading judged none of its 126 tests: the first did not end in the file's bound, which every test shares; the engine did not announce `region_name`, so the peers of a south kept apart by name never met, which it does since; a reading of the code expects scenarios 1 to 7 (105 tests) to fail: each counts the registrations inside a span of the routing demultiplexer (`demux{zid}`), and nothing on this engine opens those spans, where the tokio engine's build turns on the router core's
 routing	pass	8	yes	all of it; 2 tests are ignored upstream
 scouting	pass	3	yes	all of it
-session	fail	8	yes	eight of nine: the pair over a UDP group on port 0 (`udp/224.0.0.1:0`) does not hear each other in the bound
+session	fail	8	yes	eight of nine in the first reading: a group's datagram was read into a buffer of 2048 bytes where its members send up to 8192, so the 100000 bytes of the pair over `udp/224.0.0.1:0` never came whole; mended since, so a row to raise at the next reading
 shm	pass	10	yes	all of it
 source_info	pass	4	yes	all of it
 tcp_buffers	pass	4	yes	all of it
