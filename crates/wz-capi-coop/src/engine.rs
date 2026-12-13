@@ -3278,6 +3278,10 @@ pub(crate) struct Takes {
     /// the record's arm is handed: every kind but a Push, handed it apart (`direct`).
     #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) group_records_let_go: core::sync::atomic::AtomicUsize,
+    /// The takes of the session's lock a group's step made past its first, each after it let go of
+    /// the one before for a record, an event or a wait in the group's receive (`direct`).
+    #[cfg(all(feature = "group", feature = "threads"))]
+    pub(crate) group_retakes: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
     /// face, or once for both where the read holds the slot across its wait.
     pub(crate) read_slot_takes: core::sync::atomic::AtomicUsize,
