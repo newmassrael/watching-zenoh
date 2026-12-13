@@ -70,10 +70,6 @@ pub(super) const MAX_DECLARED_KEYEXPRS: usize =
 pub(super) const HELD_SESSIONS: usize = limit(option_env!("WZ_LIMIT_HELD_SESSIONS"), 4);
 pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_THREADS"), 8);
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
-// A zenoh preset's build (`limits-zenoh`, the zenoh-c ABI's `os-host`) takes its
-// `zenoh_preset` value: upstream has no such bound.
-pub(super) const HOST_THREADS: usize =
-    limit(option_env!("WZ_LIMIT_HOST_THREADS"), zenoh_or(1024, 64));
 pub(super) const HELD_SAMPLES: usize = limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), 18);
 pub(super) const HELD_REPLIES: usize = limit(option_env!("WZ_LIMIT_HELD_REPLIES"), 18);
 pub(super) const HELD_QUERIES: usize = limit(option_env!("WZ_LIMIT_HELD_QUERIES"), 18);
@@ -127,6 +123,9 @@ pub(super) const MAX_MULTICAST_REPLIES: usize =
 pub(super) const MAX_TASKS: usize = limit(option_env!("WZ_LIMIT_MAX_TASKS"), 16);
 pub(super) const MAX_TIMERS: usize = limit(option_env!("WZ_LIMIT_MAX_TIMERS"), 16);
 pub(super) const MAX_TICKERS: usize = limit(option_env!("WZ_LIMIT_MAX_TICKERS"), 16);
+pub(super) const MAX_GATED_PUBLISHERS: usize =
+    limit(option_env!("WZ_LIMIT_MAX_GATED_PUBLISHERS"), 4);
+pub(super) const MAX_GATED_LINKS: usize = limit(option_env!("WZ_LIMIT_MAX_GATED_LINKS"), 8);
 pub(super) const GROUP_READS_PER_MOVE: usize =
     limit(option_env!("WZ_LIMIT_GROUP_READS_PER_MOVE"), 16);
 pub(super) const ADVANCED_CACHE_BYTES: usize =

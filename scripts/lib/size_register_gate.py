@@ -1320,11 +1320,18 @@ def selftest() -> int:
            and sorted(filing.get("outputs") or []) == sorted([LANDED.as_posix(), f"{PENDING.as_posix()}/*.toml"])
            and filing.get("when") == [f"{PENDING.as_posix()}/*.toml"], filing)
     expect("the view reads the landed rows", LANDED.as_posix() in inputs, inputs)
+
+    def files_of(top: pathlib.Path) -> dict[str, bytes]:
+        # The bytes of each file under `top` by its path there, bytecode left out: tested on the
+        # path below `top`, so a directory above it named like one left out leaves nothing out.
+        return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*")
+                if p.is_file() and "__pycache__" not in p.relative_to(top).parts}
+
     with tempfile.TemporaryDirectory() as tmp:
         copy = pathlib.Path(tmp)
         for pattern in filing.get("inputs") or []:
             for path in ROOT.glob(pattern):
-                if path.is_file() and "__pycache__" not in path.parts:
+                if path.is_file() and "__pycache__" not in path.relative_to(ROOT).parts:
                     target = copy / path.relative_to(ROOT)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(path.read_bytes())
@@ -1336,20 +1343,17 @@ def selftest() -> int:
         (copy / LANDED).unlink(missing_ok=True)
         (copy / PENDING).mkdir(parents=True, exist_ok=True)
         (copy / PENDING / "s1.toml").write_text(f'step = "S1"\nchange = "{"I" + "1" * 40}"\n', encoding="utf-8")
-        held = {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*")
-                if p.is_file() and "__pycache__" not in p.parts}
+        held = files_of(copy)
         env = {k: v for k, v in os.environ.items() if k != "BX_ACTION"}
         by_hand = subprocess.run([sys.executable, *shlex.split(FILE_LANDED_RUN)[1:]], cwd=copy, env=env,
                                  capture_output=True, text=True)
-        now = {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*")
-               if p.is_file() and "__pycache__" not in p.parts}
+        now = files_of(copy)
         # Red if the filing can be run by hand: a step would land when a command says so.
         expect("the filing refuses to run outside the landing's derive and writes nothing",
                by_hand.returncode == 2 and now == held, by_hand.stdout + by_hand.stderr)
         done = subprocess.run([sys.executable, *shlex.split(FILE_LANDED_RUN)[1:]], cwd=copy,
                               env={**env, "BX_ACTION": FILE_ACTION}, capture_output=True, text=True)
-        now = {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*")
-               if p.is_file() and "__pycache__" not in p.parts}
+        now = files_of(copy)
         changed = sorted(p for p in set(held) | set(now) if held.get(p) != now.get(p))
         expect("the filing runs on its declared inputs alone", done.returncode == 0, done.stdout + done.stderr)
         expect("the filing writes the landed rows and deletes the record, and nothing else",

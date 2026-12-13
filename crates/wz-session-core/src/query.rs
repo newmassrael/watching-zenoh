@@ -7133,7 +7133,7 @@ mod tests {
                 QueryEnvelope {
                     rid: 7,
                     target: opts.effective_target(),
-                    qos: QosLevel::DEFAULT,
+                    qos: opts.effective_qos(),
                     reply_keys: ReplyKeyDialect::Zenoh,
                 },
                 "demo/a",

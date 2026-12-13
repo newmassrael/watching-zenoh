@@ -46,9 +46,10 @@ fn every_entity() -> AdvancedPublisherOptions {
     }
 }
 
-/// Declare `plan` beside the plain publisher of entity id 7.
+/// Declare `plan` beside the plain publisher of entity id 7, which writes through filter 7.
 fn declare(script: &Arc<Script>, plan: PublisherPlan) -> Declared {
-    PublisherEntities::declare(&engine(script), plan, 7, refused).expect("the engine hosts them")
+    PublisherEntities::declare(&engine(script), plan, 7, Some(7), refused)
+        .expect("the engine hosts them")
 }
 
 /// The cache's queryable on `adv`, as the script records it: kept for history, incomplete.
@@ -122,7 +123,7 @@ fn a_refused_token_names_the_entity_and_retracts_the_queryable() {
     script.tokens_refused.store(true, Ordering::SeqCst);
     let plan = plan(every_entity());
     let adv = plan.adv_keyexpr(7);
-    let Err(error) = PublisherEntities::declare(&engine(&script), plan, 7, refused) else {
+    let Err(error) = PublisherEntities::declare(&engine(&script), plan, 7, Some(7), refused) else {
         panic!("a refused token refuses the publisher");
     };
     assert!(
@@ -215,4 +216,91 @@ fn an_engine_that_runs_no_job_hosts_the_publisher_without_a_beacon() {
         script.events()[2..],
         ["retract token".to_owned(), format!("retract {adv}")]
     );
+}
+
+/// The gate of each link that comes up after the declaration (`link-history-gate`): refused
+/// without a cache before anything is declared, refused by an engine that keeps no such gate with
+/// what stood retracted, and not stated for a plain publisher that writes to no link.
+#[cfg(feature = "link-history-gate")]
+mod link_gates {
+    use core::num::NonZeroU32;
+
+    use wz_capi_port::{Refusal, StatementNotHonoured};
+
+    use super::*;
+
+    /// The longest a new link waits for the cache.
+    fn wait() -> NonZeroU32 {
+        NonZeroU32::new(500).expect("not zero")
+    }
+
+    /// A gate asked of a publisher with no cache is refused by the plan, so no host declares
+    /// anything for it. Turned red by the cache check of `PublisherPlan::check` missing.
+    #[test]
+    fn a_link_gate_without_a_cache_is_refused_before_anything_is_declared() {
+        let options = AdvancedPublisherOptions {
+            cache: None,
+            ..every_entity()
+        }
+        .with_link_history(wait());
+        let Err(error) = PublisherPlan::check("demo/data", options, ZID.into(), true) else {
+            panic!("a gate with no cache is refused");
+        };
+        assert!(
+            matches!(error, AdvancedPublisherError::LinkGateWithoutCache),
+            "{error:?}"
+        );
+        // CONTROL: the same options with the cache are admitted.
+        let admitted = PublisherPlan::check(
+            "demo/data",
+            every_entity().with_link_history(wait()),
+            ZID.into(),
+            true,
+        );
+        assert!(admitted.is_ok(), "a gate beside a cache is admitted");
+    }
+
+    /// The scripted engine keeps no gate, as the port's provided answer says: the publisher is
+    /// refused by that statement, and the cache's queryable that stood is retracted before the
+    /// token is declared. Turned red by a host that does not state the gate
+    /// (`gate_write_filter_links` not called) or drops its refusal.
+    #[test]
+    fn a_link_gate_the_engine_keeps_none_of_refuses_the_publisher_and_retracts_the_queryable() {
+        let script = Script::new(1);
+        let plan = plan(every_entity().with_link_history(wait()));
+        let adv = plan.adv_keyexpr(7);
+        let Err(error) = PublisherEntities::declare(&engine(&script), plan, 7, Some(7), refused)
+        else {
+            panic!("an engine that keeps no gate refuses the publisher");
+        };
+        assert!(
+            matches!(
+                error,
+                AdvancedPublisherError::LinkGate(Refusal::NotHonoured(
+                    StatementNotHonoured::LinkHistory
+                ))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            script.events(),
+            [queryable_on(&adv), format!("retract {adv}")]
+        );
+    }
+
+    /// A plain publisher that writes to no link has no link to gate: its entities are declared
+    /// and no gate is stated, which the scripted engine would refuse. Turned red by a gate stated
+    /// without the publisher's filter.
+    #[test]
+    fn a_publisher_that_writes_to_no_link_states_no_gate() {
+        let script = Script::new(1);
+        let plan = plan(every_entity().with_link_history(wait()));
+        let adv = plan.adv_keyexpr(7);
+        let declared = PublisherEntities::declare(&engine(&script), plan, 7, None, refused);
+        assert!(declared.is_ok(), "nothing is gated, so nothing is refused");
+        assert_eq!(
+            script.events()[..2],
+            [queryable_on(&adv), format!("declare token {adv}")]
+        );
+    }
 }

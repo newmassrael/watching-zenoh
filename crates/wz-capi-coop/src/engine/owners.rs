@@ -303,14 +303,14 @@ impl Owners {
 }
 
 /// A face an owner holds, as it keeps it: its row, its link's own entry of a wait, which the
-/// owner's set holds it by, whether the set waits on its room as well, and whether its first turn
-/// is still owed.
+/// owner's set holds it by, whether the set waits on its room as well, and whether a turn is owed
+/// it whatever the next wait finds: its first, and a group's after one that read to its bound.
 #[derive(Clone, Copy)]
 pub(crate) struct Owned {
     pub(crate) at: usize,
     pub(crate) on: WaitOn,
     pub(crate) room: bool,
-    pub(crate) fresh: bool,
+    pub(crate) owed: bool,
 }
 
 /// The faces of one session's run an owner holds, each row once at most.
@@ -1365,7 +1365,7 @@ impl OwnerPool {
                         at: face.at,
                         on: face.on,
                         room: false,
-                        fresh: true,
+                        owed: true,
                     });
                 }
             }
@@ -2730,7 +2730,7 @@ mod tests {
         assert!(owners.release_run(2, RUN), "its own run's sweep takes it");
         assert_eq!(owners.owner_of(2), None);
         owners.give(MAX_FACE_SETS, 0, RUN);
-        owners.give(3, MOST_OWNERS, RUN);
+        owners.give(3, super::MARKED, RUN);
         assert_eq!(owners.owner_of(3), None, "no owner past the bound");
         assert!(
             !owners.release(MAX_FACE_SETS, 0, RUN),
