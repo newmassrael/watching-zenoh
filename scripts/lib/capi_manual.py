@@ -105,7 +105,7 @@ REFERENCE_SCHEMA = Path("deploy/capi-reference.schema.json")
 REFERENCE_VERSIONS = Path("deploy/capi-reference-versions.json")
 EXPORT_SCHEMA = "wz-capi-reference/1"
 CATALOG_SCHEMA = Path("deploy/message-catalog.schema.json")
-WORKSPACE_MANIFEST = Path("crates/Cargo.toml")
+WORKSPACE_MANIFEST = Path("Cargo.toml")
 ERRORS_HEADER = "zext/errors.h"
 INCLUDE = Path("crates/wz-capi-core/include")
 EXT_HEADER = "zext.h"
@@ -1810,7 +1810,7 @@ def skeleton(manual: Manual, page: str) -> str:
 
 
 def workspace_version(root: Path) -> str | None:
-    """The version of the workspace's crates ([workspace.package] of crates/Cargo.toml), or None."""
+    """The version of the workspace's crates ([workspace.package] of Cargo.toml), or None."""
     path = root / WORKSPACE_MANIFEST
     if not path.is_file():
         return None

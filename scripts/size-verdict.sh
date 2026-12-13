@@ -102,8 +102,18 @@ versions="" candidates=""
 base_rewritten=0
 restore_base() {
     if [ "$base_rewritten" -eq 1 ]; then
-        git -C "$BASE_WT" checkout -q -- rust-toolchain.toml crates/Cargo.toml
+        git -C "$BASE_WT" checkout -q -- rust-toolchain.toml "$(workspace_manifest HEAD "$BASE_WT")"
         base_rewritten=0
+    fi
+}
+
+# workspace_manifest <rev> <tree>: the path of the workspace manifest at <rev>. It is the root's;
+# a revision from before the workspace was rooted there keeps it under crates/.
+workspace_manifest() {
+    if git -C "$2" cat-file -e "$1:Cargo.toml" 2>/dev/null; then
+        echo Cargo.toml
+    else
+        echo crates/Cargo.toml
     fi
 }
 ship_values=""
@@ -291,8 +301,10 @@ build_side() {
     if [ "$side" = base ] && [ "$toolchain_moved" -eq 1 ] && [ "$toolchain" = head ]; then
         base_rewritten=1 lints=warned
         git show "$head:rust-toolchain.toml" >"$BASE_WT/rust-toolchain.toml"
-        git show "$rev:crates/Cargo.toml" | python3 "$ROOT/scripts/lib/size_verdict.py" warned \
-            >"$BASE_WT/crates/Cargo.toml" || die "could not write the manifest of $rev with its lints as warnings"
+        local manifest
+        manifest="$(workspace_manifest "$rev" "$ROOT")"
+        git show "$rev:$manifest" | python3 "$ROOT/scripts/lib/size_verdict.py" warned \
+            >"$BASE_WT/$manifest" || die "could not write the manifest of $rev with its lints as warnings"
     fi
     build_receipt "$BASE_WT" "$c" "$host" "$why" "$lints" || rc=$?
     restore_base

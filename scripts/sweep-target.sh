@@ -4,7 +4,7 @@
 #
 # R311y733 (N25) — REAP THE BUILD ARTEFACTS THIS TREE NO LONGER USES.
 #
-# THE MEASUREMENT THAT MADE THIS EXIST. `crates/target` reached 24 GB (it is a
+# THE MEASUREMENT THAT MADE THIS EXIST. `target` reached 24 GB (it is a
 # symlink into ~/.buildcache here, which is its own trap -- see `size_kb`), and
 # one full gate run takes it to 48 GB.
 #
@@ -65,14 +65,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARGET="$ROOT/crates/target"
+TARGET="$ROOT/target"
 # cargo-sweep takes the PROJECT path (the directory holding Cargo.toml), not
 # the target path, and names the stamp itself. PROBED twice, because both
 # halves were wrong in silence: a guessed filename made `stamp` report success
-# while `reap` answered "no stamp", and passing `target/` made cargo-sweep fail
-# with "manifest path crates/target/Cargo.toml does not exist" -- which
-# `pipefail` turned into an exit 1 with no output at all.
-PROJECT="$ROOT/crates"
+# while `reap` answered "no stamp", and passing the target directory made
+# cargo-sweep fail with "manifest path crates/target/Cargo.toml does not exist"
+# (when the workspace's manifest was `crates/`'s) -- which `pipefail` turned
+# into an exit 1 with no output at all.
+PROJECT="$ROOT"
 STAMP="$PROJECT/sweep.timestamp"
 
 # A second, cruder net BEHIND the precondition, not in place of it: even after a
@@ -107,7 +108,7 @@ need_sweep() {
     fi
 }
 
-# `-L` because `crates/target` is a SYMLINK here (to ~/.buildcache/...), and
+# `-L` because `target` is a SYMLINK here (to ~/.buildcache/...), and
 # without it `du` measures the link itself and answers 0. That is not a cosmetic
 # bug: the refusal below divides by this number, so a zero made the guard pass
 # every time -- a safety check that fails OPEN, found by the report printing

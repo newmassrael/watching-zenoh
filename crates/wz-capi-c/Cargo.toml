@@ -1113,18 +1113,18 @@ wz-auth = { path = "../wz-auth" }
 # R2300 (open-debt item 631) — for `config_verdict_zenohd_interop`, which has to
 # hand a real zenohd a config FILE: zenoh dispatches its parser on the file
 # extension, so the document cannot go over a pipe. Dev-only, and already in
-# `crates/Cargo.lock` via wz-integration-tests, which stages its configs the
+# `Cargo.lock` via wz-integration-tests, which stages its configs the
 # same way for the same reason.
 tempfile = "3"
 # The `*_zenohd_interop` tests find the zenohd oracle where the artifact root rule
 # (`scripts/lib/artifact-root.sh`) puts it, through the rule's one Rust reading.
-# Dev-only, std-only, and already in `crates/Cargo.lock`.
+# Dev-only, std-only, and already in `Cargo.lock`.
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 # `scouting_ttl` reads the IP TTL of a Scout off a receiver joined to the group, which is
 # `IP_RECVTTL` and `recvmsg`: no std spelling, and the test is Linux only. The serial test
 # opens a pseudo-terminal (`posix_openpt`) on Linux and macOS alike. The optional `libc` above
-# is for the SHM arm; this is the dev-only half and is already in `crates/Cargo.lock`.
+# is for the SHM arm; this is the dev-only half and is already in `Cargo.lock`.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 libc = "0.2"
 

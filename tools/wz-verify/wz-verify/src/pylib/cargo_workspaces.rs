@@ -26,7 +26,8 @@ use super::cargo_activation;
 
 /// name -> manifest, relative to the root. The one place the list is written.
 pub const MANIFESTS: [(&str, &str); 2] = [
-    ("crates", "crates/Cargo.toml"),
+    // The wz stack: its packages are under `crates/`, its manifest is the root's.
+    ("crates", "Cargo.toml"),
     ("xtask", "xtask/Cargo.toml"),
 ];
 

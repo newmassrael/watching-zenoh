@@ -1385,7 +1385,7 @@ fi
 
 # The build keys of this shard, each built once in this process's target slot, then their legs.
 python3 "$here/nondefault_legs.py" run "${legs_plan[@]}" --repo "$repo" \
-    --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}" \
+    --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
     --slots "$WZ_ARTIFACTS/target/nondefault-legs" || rc=1
 
 # An omission must never read as coverage. Whatever this invocation did NOT run

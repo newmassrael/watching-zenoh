@@ -11,9 +11,9 @@
 //! path. Measured on this tree before the fix:
 //!
 //! ```text
-//! $ cc probe.c /home/…/crates/target/release/libwz_capi_dissect.so -o probe
+//! $ cc probe.c /home/…/target/release/libwz_capi_dissect.so -o probe
 //! $ readelf -d probe | grep NEEDED
-//!   (NEEDED)  Shared library: [/home/…/crates/target/release/libwz_capi_dissect.so]
+//!   (NEEDED)  Shared library: [/home/…/target/release/libwz_capi_dissect.so]
 //! ```
 //!
 //! That consumer cannot ship what it built. An absolute `DT_NEEDED` is not a

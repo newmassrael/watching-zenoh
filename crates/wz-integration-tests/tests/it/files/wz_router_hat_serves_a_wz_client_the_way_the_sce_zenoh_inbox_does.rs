@@ -109,7 +109,7 @@ const WITHIN: Duration = Duration::from_secs(30);
 fn demo_binary() -> PathBuf {
     let demo = std::env::var_os("WZ_AP_DEMO_BIN")
         .map(PathBuf::from)
-        .unwrap_or_else(|| artifact("crates/target/debug/wz-ap-demo"));
+        .unwrap_or_else(|| artifact("target/debug/wz-ap-demo"));
     assert!(
         demo.is_file(),
         "{} not found; build it as the header of this file says, or name it in WZ_AP_DEMO_BIN",

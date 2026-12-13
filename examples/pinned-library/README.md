@@ -96,11 +96,11 @@ wz's channel.
 ## The lock
 
 The library is wz's only when its graph is, so `Cargo.lock` holds the versions wz's own
-`crates/Cargo.lock` holds. A pinning repository starts its lock from wz's, and starts it again the
+`Cargo.lock` holds. A pinning repository starts its lock from wz's, and starts it again the
 same way whenever it moves its pin:
 
 ```sh
-cp "$wz/crates/Cargo.lock" Cargo.lock
+cp "$wz/Cargo.lock" Cargo.lock
 cargo metadata --format-version 1 > /dev/null
 ```
 

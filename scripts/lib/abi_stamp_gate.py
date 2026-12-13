@@ -372,15 +372,15 @@ def selftest() -> int:
     expect("a pico library of a profile that unwinds stood in for its own",
            any("capi-nostd" in f for f in profile_findings("capi-pico", {"debug": p, "release": p})))
     expect("the profile reader misread a path of a build that names its target",
-           profile_of(pathlib.Path("crates/target/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so"))
+           profile_of(pathlib.Path("target/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so"))
            == "capi-nostd")
     expect("the profile reader misread a target path",
-           profile_of(pathlib.Path("crates/target/release/libwz_capi_c.so")) == "release")
+           profile_of(pathlib.Path("target/release/libwz_capi_c.so")) == "release")
     # Under WZ_ARTIFACT_ROOT the artifact is the mirrored path below the root,
     # a root whose own name may carry a `target` component.
     expect("the profile reader misread a target path under an artifact root",
-           profile_of(pathlib.Path("/srv/target/wz/crates/target/debug/libwz_capi_c.so")) == "debug")
-    for bad in ["libwz_capi_c.so", "crates/target/libwz_capi_c.so", "/tmp/x/lib.so",
+           profile_of(pathlib.Path("/srv/target/wz/target/debug/libwz_capi_c.so")) == "debug")
+    for bad in ["libwz_capi_c.so", "target/libwz_capi_c.so", "/tmp/x/lib.so",
                 "/tmp/x/y/lib.so"]:
         try:
             profile_of(pathlib.Path(bad))

@@ -3,13 +3,24 @@
 #
 # watching-zenoh — Rust runtime workspace (Phase 2 walking skeleton).
 #
-# Houses the host-side Rust crates that consume sce-codegen output and
-# expose the wire-codec / link-runtime / intrinsics surface to AP
+# Houses the host-side Rust crates (`crates/`) that consume sce-codegen output
+# and expose the wire-codec / link-runtime / intrinsics surface to AP
 # (Linux+tokio) and MCU (Cortex-M + lwIP via FFI) deploy targets. This
 # workspace is intentionally separate from `vendor/sce/Cargo.toml` so
 # the watching-zenoh build does not perturb SCE's own self-test
 # workspace; path dependencies into `vendor/sce/*` cross the workspace
 # boundary explicitly.
+#
+# WHY THE ROOT IS THE REPOSITORY'S, NOT `crates/`. cargo keys a package's
+# `-C metadata` (and so its crate id, the v0 symbol disambiguators and every
+# hash-ordered layout of the code) by its path RELATIVE to the workspace root
+# when the package lies under that root, and by its ABSOLUTE path otherwise.
+# The packages this workspace takes from `vendor/sce` and `third-party` lay
+# outside `crates/`, so one commit built in two checkouts gave two crate ids
+# and two layouts of the same constants: the nostd image's `.rodata` read
+# 6,660 or 6,668 bytes by where it was built (the bytes placed differently,
+# none added). Under this root every one of them is keyed by its path in the
+# tree, wherever the tree is.
 #
 # Initial member set (R40 walking skeleton):
 #   - wz-codecs : hosts sce-codegen Rust output for codec-kind SCXMLs
@@ -29,335 +40,341 @@
 
 [workspace]
 resolver = "2"
+# A path dependency under the root is made a member unless excluded. `vendor/sce`
+# is its own workspace, whose packages inherit their fields from it, and the
+# `third-party` copies are patches of crates.io packages, not this tree's code:
+# neither is a member, and excluding them changes nothing of the keying above,
+# which reads where a package lies, not whether it is a member.
+exclude = ["vendor", "third-party"]
 members = [
-    "wz",
+    "crates/wz",
     # R311y657 (§1.2a) — the TLS 1.3 record layer, on the far side of the seam
     # `wz-capture` draws. `ring` for the primitives, rustls as a DEV-only
     # oracle. Kept out of `wz-capture` because that crate's zero-third-party
     # rule is load-bearing for the MCU profiles that build it.
-    "wz-tls-record",
+    "crates/wz-tls-record",
     # R311y664 (§1.2a) — the analyzer's command line, and the COMPOSITION ROOT
     # where `wz-capture` and `wz-tls-record` meet in a shipped artifact.
     # Measured before it was written: `Dissection::from_pcapng` had two callers
     # in the whole workspace, a test and the C ABI, so every finding this track
     # added was reachable only by writing Rust.
-    "wz-analyze",
-    "wz-replay",
+    "crates/wz-analyze",
+    "crates/wz-replay",
     # §5.27 api-compat-pico — zenoh-pico-compatible C ABI (cdylib+rlib)
     # wrapping the wz AP tokio Session. Reverse of the *-sys crates
     # (which BIND to C); this crate EXPORTS a C ABI. AP/std-only.
-    "wz-capi-pico",
+    "crates/wz-capi-pico",
     # The pico C library: the artifact of wz-capi-pico without `std` that a C program links.
-    "wz-capi-pico-lib",
+    "crates/wz-capi-pico-lib",
     # The C runtime that library links on the MSVC targets in Visual Studio's place, so it links
     # with the toolchain's own linker and imports no C runtime DLL.
-    "wz-msvc-runtime",
+    "crates/wz-msvc-runtime",
     # What a host's C library without `std` defines in its last crate (the global allocator, the
     # panic handler, the personality routine), for the pico library and for the library of its
     # additional doors alike.
-    "wz-cdylib-runtime",
+    "crates/wz-cdylib-runtime",
     # The doors of wz-capi-pico's additional features as a library of their own, built from the
     # same sources over the core library's C ABI: the second form of the pico library
     # (docs/capi-pico-additional-library.md).
-    "wz-capi-pico-ext",
+    "crates/wz-capi-pico-ext",
     # R311y498 (§5.27 api-compat-c) — the zenoh-c-compatible C ABI, the sibling of
     # wz-capi-pico over the SAME session model. It ships NO header: zenoh-c's is
     # cbindgen output, so it IS the ABI, and the claim under test is that a program
     # built against UPSTREAM's header links this cdylib.
-    "wz-capi-c",
+    "crates/wz-capi-c",
     # R311y498 (§5.27) — the ABI-NEUTRAL session model both C ABI crates sit on:
     # the face registry, the declaration SSOT replayed per face, and the drive
     # thread. Extracted from wz-capi-pico when the zenoh-c ABI arrived, because the
     # alternative was duplicating the race-free close and the drop-outside-the-lock
     # discipline — the two things a second copy would get wrong invisibly.
-    "wz-capi-core",
+    "crates/wz-capi-core",
     # The port between a C ABI and the engine that runs its sessions: the vocabulary both name,
     # independent of any engine, so the pico C ABI over the cooperative engine names the same
     # types the tokio engine (`wz-capi-core`) does (docs/capi-pico-on-coop-engine.md).
-    "wz-capi-port",
+    "crates/wz-capi-port",
     # The cooperative engine behind the port: one session-core session the program steps, as
     # zenoh-pico's single-threaded arm does, with no runtime thread of its own.
-    "wz-capi-coop",
+    "crates/wz-capi-coop",
     # The session's control plane, written once over values: built against the session core alone, so
     # it names no link stack, clock source or ABI (docs/design/control-plane-one-body.md).
-    "wz-session-control",
+    "crates/wz-session-control",
     # The cooperative engine's read made by tasks of a tokio runtime (driver form C,
     # docs/design/tokio-engine-exit.md 2.5): a session's turns waited on with the reactor's
     # readiness, for a program that runs tokio and wants no read thread of the library's.
-    "wz-driver-tokio",
+    "crates/wz-driver-tokio",
     # Inventory atom `api-compat-rust` (open-debt item 910, the zenoh family's Rust API): the
     # zenoh crate's public Rust API at the pin, its library named `zenoh` and versioned as the
     # pinned zenoh, so a Rust user replaces zenoh by changing one dependency line.
-    "wz-zenoh",
+    "crates/wz-zenoh",
     # Inventory atom `api-compat-rust`: the crates under `zenoh` that its public API names and the
     # ecosystem imports, each under UPSTREAM'S package name (a `[patch.crates-io]` swaps by it).
     # `scripts/lib/rust_api_surface.py` lists them (`MEMBERS`) and holds each to upstream's surface.
-    "wz-zenoh-result",
-    "wz-zenoh-runtime",
-    "wz-zenoh-core",
-    "wz-zenoh-task",
-    "wz-zenoh-sync",
-    "wz-zenoh-keyexpr",
-    "wz-zenoh-macros",
-    "wz-zenoh-collections",
-    "wz-zenoh-buffers",
-    "wz-zenoh-protocol",
-    "wz-zenoh-codec",
-    "wz-zenoh-shm",
+    "crates/wz-zenoh-result",
+    "crates/wz-zenoh-runtime",
+    "crates/wz-zenoh-core",
+    "crates/wz-zenoh-task",
+    "crates/wz-zenoh-sync",
+    "crates/wz-zenoh-keyexpr",
+    "crates/wz-zenoh-macros",
+    "crates/wz-zenoh-collections",
+    "crates/wz-zenoh-buffers",
+    "crates/wz-zenoh-protocol",
+    "crates/wz-zenoh-codec",
+    "crates/wz-zenoh-shm",
     # The shared memory of the process as a session engine on a host sends and reads it, over
     # `wz-zenoh-shm`, shared by the tokio engine and the cooperative one.
-    "wz-shm-host",
-    "wz-zenoh-util",
-    "wz-zenoh-config",
+    "crates/wz-shm-host",
+    "crates/wz-zenoh-util",
+    "crates/wz-zenoh-config",
     # The ecosystem crate `zenoh-ext` over `zenoh`, its advanced entities hosted on the session's
     # engine by `wz-ext-pubsub` (docs/design/zenoh-ext-on-the-session-engine.md).
-    "wz-zenoh-ext",
+    "crates/wz-zenoh-ext",
     # R311y578 (G1) — pcap ingest + link/IP/TCP decapsulation + TCP flow
     # reassembly, feeding `wz_session_core::passive`. Knows nothing about
     # zenoh; the seam is a byte stream plus a direction, so a live tap can
     # replace the file reader without touching the decode side.
-    "wz-capture",
+    "crates/wz-capture",
     # The application frame (the header an application writes in front of its
     # payload, described by a profile): the CRC engine, the judge and the
     # profiles. Below `wz-capture`, which re-exports it, and built on the core,
     # so a session runtime or a C ABI can use it without the capture crate.
-    "wz-app-frame",
+    "crates/wz-app-frame",
     # The readers of an application's payload schema (the `.proto` tokenizer, parser and linker),
     # run once when a schema is handed over, below `wz-app-frame`, which re-exports them; their own
     # crate so the release profiles build them for size and the per-sample code for speed.
-    "wz-app-schema",
+    "crates/wz-app-schema",
     # Round 1998 (item 470) — Linux packet I/O: the `AF_PACKET` socket, the
     # raweth link over it, and the capture tap. Split out of `wz-runtime-tokio`,
     # which never drove either and whose MANDATORY `tokio` is what kept the tap
     # unreachable from a passive reader. Neither the async runtime's nor the
     # `no_std` dissector's — the third place both refuse.
-    "wz-packet-socket",
+    "crates/wz-packet-socket",
     # What a hosted OS tells a node about its network, and (as it lands) the multicast sockets
     # built from it: the one reading both the tokio runtime and the cooperative host use, so the
     # policy under a multicast socket is written once.
-    "wz-host-net",
+    "crates/wz-host-net",
     # A hosted OS's files read whole, secrets by the owner-only rule, new files made whole: what
     # an identity's maker and reader stand on, with no runtime under it.
-    "wz-host-file",
+    "crates/wz-host-file",
     # Where a datagram was sent, as the host tells it with each one, and which of a group link's
     # datagrams it keeps by that: the one reading both engines' group links read through.
-    "wz-dgram-dest",
+    "crates/wz-dgram-dest",
     # The two ways a TLS config key hands over PEM material (a file path, a base64 token), resolved
     # into the PEM bytes both the tokio engine's rustls configs and the cooperative engine's Mbed
     # TLS channel take, so the refusal of an empty file is written once.
-    "wz-tls-pem",
+    "crates/wz-tls-pem",
     # A lifecycle command sealed by its commander's key (decision D17), so a node behind a router
     # proves who commanded it: the COSE_Sign1 codec and its replay window, without an allocator.
-    "wz-command-seal",
+    "crates/wz-command-seal",
     # The rules of the advanced publisher and subscriber that no runtime owns: the `@adv` key
     # grammar, the `_time` selector and (as they move) the cache, sequencing and recovery rules,
     # which the tokio runtime and the cooperative engine both host.
-    "wz-ext-pubsub",
+    "crates/wz-ext-pubsub",
     # The node's time (§5.18): the wall clock in NTP64, the node HLC with its per-role switch, and
     # the stamper that borrows it, which every engine that stamps shares.
-    "wz-node-time",
+    "crates/wz-node-time",
     # The reader of a node's configuration document and the defaults it plans from, which every
     # engine opens from and the plan door and the offline tool read with no engine at all.
-    "wz-open-plan",
+    "crates/wz-open-plan",
     # What a node or a driver sends over time (docs/target-build-contract.md 5c): arrivals, payloads,
     # the pacing of a recorded sequence and payload mutation, which the replay tool and the traffic
     # driver both play.
-    "wz-workload",
-    "wz-capi-dissect",
+    "crates/wz-workload",
+    "crates/wz-capi-dissect",
     # Round 2441 (open-debt item 693) — the C ABI over `wz-replay`'s PLAN half.
     # Its own crate rather than a door in `wz-capi-dissect` for the reason that
     # crate is not a door in `wz-capi-c`: a consumer must be able to tell which
     # half of the library it is linking. That one READS captures; this one
     # answers questions about traffic that has not happened yet.
-    "wz-capi-replay",
-    "wz-codecs",
-    "wz-codecs-test-support",
+    "crates/wz-capi-replay",
+    "crates/wz-codecs",
+    "crates/wz-codecs-test-support",
     # R311y886 (open-debt item 357) — the RFC 1071 arithmetic the workspace's
     # hand-laid packet fixtures need. A sibling crate on the R71 path-dep
     # pattern: three copies of the sum, and three more builders that wrote a
     # ZERO where a checksum goes, which over IPv4 is present-and-wrong. Only
     # the arithmetic is shared; the layouts stay per-crate, because a layout is
     # a claim about the wire and a one's complement sum is not.
-    "wz-packet-fixtures",
+    "crates/wz-packet-fixtures",
     # R311y492 (§5.22 plugin-dynamic-loading) — the host<->plugin C ABI contract,
     # linked INDEPENDENTLY by the loader and by every plugin cdylib. Its own crate
     # rather than a wz-session-core module precisely so a third-party plugin author
     # can depend on the ABI without a session implementation behind it. no_std,
     # zero deps, all repr(C).
-    "wz-plugin-abi",
+    "crates/wz-plugin-abi",
     # R311y492 — a REAL loadable plugin, cdylib-only so nothing can link it
     # directly and skip the dlopen boundary the proof is about. Depends on
     # wz-plugin-abi and nothing else, which is itself the demonstration that the
     # ABI crate suffices to author a plugin.
-    "wz-plugin-example",
+    "crates/wz-plugin-example",
     # R311y497 (§5.24 storage-mgr-dynamic-volume-loading) — the host<->volume C
     # ABI contract, the storage-side twin of wz-plugin-abi. Its own crate for the
     # same reason, and NOT merged into wz-plugin-abi: a plugin is started and
     # stopped while a volume creates stores that are put to and enumerated, so one
     # crate would make every plugin author link a storage vtable they never fill
     # and would tie the two ABI version numbers together.
-    "wz-volume-abi",
+    "crates/wz-volume-abi",
     # R311y497 — a REAL loadable volume, cdylib-only so nothing can link it
     # directly and skip the dlopen boundary. DURABLE (one file per key) because
     # the host keeps a read mirror over every backend, so only survival across a
     # PROCESS restart distinguishes the loaded `.so` from the host answering
     # itself.
-    "wz-volume-example",
-    "wz-codegen-build",
+    "crates/wz-volume-example",
+    "crates/wz-codegen-build",
     # R2103 (open-debt item 521) — the SONAME every cdylib in this workspace
     # was shipping without. A build-script helper on the `wz-codegen-build`
     # pattern above, and for the same stated reason: the one judgement it makes
     # (which target platforms take `-Wl,-soname`) would otherwise be duplicated
     # across FIVE build scripts and corrected in fewer than five.
-    "wz-cdylib-build",
+    "crates/wz-cdylib-build",
     # The ABI stamp every shipped artifact carries as an ELF note (family, revision, layout arm),
     # so a tool describing an artifact for a device it cannot run on reads the number from the
     # bytes. One macro for the three families, on the `wz-cdylib-build` precedent above.
-    "wz-abi-stamp",
+    "crates/wz-abi-stamp",
     # The conformance digest a C ABI library is built with (a build states what it is, from the
     # configuration it was built with): its build script reads the build's features, limits and
     # policies and the library hands the digest out, so a tester checks the build it talks to
     # against the statement it was given.
-    "wz-conformance-build",
+    "crates/wz-conformance-build",
     # The front half of the zenoh conformance test suite (ISO/IEC 9646): the
     # conformance requirements, the PICS and PIXIT proformas and wz's PICS answers, read from
     # `conformance/suite/` and held to their formats. It links nothing of the engine.
-    "wz-conformance-suite",
-    "wz-runtime-core",
+    "crates/wz-conformance-suite",
+    "crates/wz-runtime-core",
     # The keyexpr wildcard matcher, beneath the session core and reading no build configuration,
     # so the upstream key expression crate a procedural macro compiles for the host needs no
     # session core.
-    "wz-keyexpr-match",
-    "wz-session-core",
+    "crates/wz-keyexpr-match",
+    "crates/wz-session-core",
     # The server layer above the core, one crate per concern, each built on the core and never
     # named by it (`scripts/lib/layer_direction_gate.py`): the auth methods, the storage plane and
     # the admin space.
-    "wz-auth",
-    "wz-storage",
-    "wz-admin",
-    "wz-session-core-test-support",
-    "wz-statechart-bridge",
+    "crates/wz-auth",
+    "crates/wz-storage",
+    "crates/wz-admin",
+    "crates/wz-session-core-test-support",
+    "crates/wz-statechart-bridge",
     # The watching-zenoh client of SCE Mesh's Zenoh binding: a wz session behind the `ZenohClient`
     # trait of `sce-rust-mesh`. In this repository and not in SCE's because wz uses SCE as a
     # submodule, so the dependency can only run this way.
-    "wz-mesh-client",
-    "wz-switchboard-schema",
-    "wz-switchboard-codegen",
-    "wz-switchboard-example",
-    "wz-ap-demo-app",
-    "zenoh-pico-sys",
-    "wz-integration-tests",
+    "crates/wz-mesh-client",
+    "crates/wz-switchboard-schema",
+    "crates/wz-switchboard-codegen",
+    "crates/wz-switchboard-example",
+    "crates/wz-ap-demo-app",
+    "crates/zenoh-pico-sys",
+    "crates/wz-integration-tests",
     # R3018 -- the router interop a macOS or Windows host owes: the subset of the
     # corpus above that needs none of the corpus crate's dev-dependencies (the pico
     # C library, the pico C ABI crate, the POSIX shm feature), so a host can build
     # it. It uses the corpus crate as a library, so the harness has one copy.
-    "wz-host-interop-tests",
+    "crates/wz-host-interop-tests",
     # R311qw — the linkstate-peer routing topology graph, lifted out of
     # wz-runtime-tokio so the runtime-agnostic kernel mirrors the
     # kernel(wz-session-core)/forwarder(wz-runtime-tokio) split (its first pair,
     # RouteTable and RoutingForwarder, was retired in R2912).
     # It builds without `std`, for the gossip plane of a cooperative engine.
-    "wz-routing-graph",
+    "crates/wz-routing-graph",
     # R311tt — the §5.16 access-control ACL policy KERNEL (pure decision engine,
     # zenoh interceptor/authorization.rs mirror). Lifted out of wz-runtime-tokio
     # for the same reason as wz-routing-graph: a runtime-agnostic policy kernel,
     # AP-only, depending on wz-routing-graph (Zid) + wz-session-core (the
     # keyexpr-inclusion matcher). The interceptor seam + enforcer adapter that
     # touch NetworkMessage stay in wz-runtime-tokio.
-    "wz-access-control",
+    "crates/wz-access-control",
     # §5.26 REST -> zenoh HTTP/1.1 bridge (rest-http-bridge). AP-only,
     # hand-rolled HTTP (zero external HTTP dep); depends on wz-runtime-tokio
     # (Session) + wz-session-core (keyexpr canon + encoding). No MCU build
     # pulls it.
-    "wz-rest",
+    "crates/wz-rest",
     # A storage hosted on a session of the Rust API, over wz-storage's `StorageHost` seam. At the
     # layer of wz-rest, above both: wz-storage cannot name the API (zenoh -> wz-capi-coop -> wz-admin
     # -> wz-storage would close a cycle) and the API carries nothing wz-only (C10).
-    "wz-storage-host",
+    "crates/wz-storage-host",
     # The durable storage volume over a directory tree, upstream's filesystem backend's format. It
     # names no engine, so a storage host on either engine registers it.
-    "wz-storage-filesystem",
+    "crates/wz-storage-filesystem",
     # The volume a backend's name or a declared volume resolves to, the same on either engine's
     # host of the storage manager.
-    "wz-storage-volumes",
-    "wz-runtime-tokio",
-    "wz-runtime-tokio-test-support",
+    "crates/wz-storage-volumes",
+    "crates/wz-runtime-tokio",
+    "crates/wz-runtime-tokio-test-support",
     # The port pickers and TLS certificates of the tests, naming no engine, so a test build of
     # the cooperative engine reaches them without the tokio test-support crate.
-    "wz-host-test-support",
+    "crates/wz-host-test-support",
     # R311mo (Level B) — isolated multicast-only test crate for the tokio
     # Session API. Like the wz-mcu-* crates it CANNOT join the `--workspace`
     # unification (the workspace pulls transport-unicast in from siblings,
     # gating out the multicast-only Session it tests), so C1/C2 `--exclude`
     # it and a dedicated isolated lane (C1s) runs it via `-p`.
-    "wz-runtime-tokio-multicast-tests",
-    "wz-ap-demo",
+    "crates/wz-runtime-tokio-multicast-tests",
+    "crates/wz-ap-demo",
     # The binary Layer F measures the codec catalog on (docs/design/footprint-probe.md).
-    "wz-footprint-probe",
-    "wz-e2e-harness",
-    "wz-e2e-pubsub",
-    "wz-e2e-queryable",
-    "wz-e2e-zget",
-    "wz-e2e-liveliness",
-    "wz-e2e-liveliness-token",
-    "wz-e2e-declare-observer",
-    "wz-e2e-silent-peer",
+    "crates/wz-footprint-probe",
+    "crates/wz-e2e-harness",
+    "crates/wz-e2e-pubsub",
+    "crates/wz-e2e-queryable",
+    "crates/wz-e2e-zget",
+    "crates/wz-e2e-liveliness",
+    "crates/wz-e2e-liveliness-token",
+    "crates/wz-e2e-declare-observer",
+    "crates/wz-e2e-silent-peer",
     # R2745 — the family's first DIALING member (open-debt item 665): an
     # ordered GET/PUT script over ONE session, which is what separates a host
     # that re-resolves live state per REQUEST from one that does so per
     # CONNECTION. Every other member here is an acceptor.
-    "wz-e2e-admin-probe",
-    "wz-runtime-coop",
-    "lwip-sys",
-    "freertos-sys",
-    "wz-runtime-freertos",
-    "zephyr-sys",
-    "wz-runtime-zephyr",
+    "crates/wz-e2e-admin-probe",
+    "crates/wz-runtime-coop",
+    "crates/lwip-sys",
+    "crates/freertos-sys",
+    "crates/wz-runtime-freertos",
+    "crates/zephyr-sys",
+    "crates/wz-runtime-zephyr",
     # The host cooperative single-thread profile with no allocator: the Zephyr profile's shape
     # over a POSIX libc (a clock, entropy, the date, a UDP socket), for the shared MCU session
     # code run as a Linux process.
-    "wz-runtime-posix",
+    "crates/wz-runtime-posix",
     # A host's lock, condition variable and threads over its own calls (pthreads, Win32), for a host
     # library built without `std`: what the cooperative runtime's critical section and the engine
     # port's `os` are made of there, in place of `std::sync` and of a `critical-section`
     # implementation a C library would export.
-    "wz-host-sync",
+    "crates/wz-host-sync",
     # Why a link went, and the one reading of a host's error numbers into the kinds a session tells
     # a program, which both engines read a socket's failure through.
-    "wz-link-cause",
+    "crates/wz-link-cause",
     # The router's tables, sans-I/O, lifted out of the tokio engine so either engine can hold the
     # router role over them (docs/design/tokio-engine-exit.md, step T1 (b)).
-    "wz-router-core",
+    "crates/wz-router-core",
     # The global heap as the runtime services' allocator: the one out-of-line body the session
     # core, the cooperative runtime and the engine take and give back their heap blocks through.
-    "wz-heap",
+    "crates/wz-heap",
     # The platform every engine and C ABI stands on: the one lock their shared state is held under,
     # the mutex, condition variable and threads of the host or the MCU kernel, and the TLS
     # material an open carries. Below the session core, which takes its process-wide lock from it.
-    "wz-platform",
+    "crates/wz-platform",
     # The fixed-memory profile's secure channel (decision D9): TLS 1.3 with mutual
     # authentication over the pinned Mbed TLS, as a stream over the cooperative runtime's
     # stream port.
-    "wz-tls-mbedtls",
+    "crates/wz-tls-mbedtls",
     # The host's secure channel over rustls's unbuffered API, the same stream port's channel as
     # wz-tls-mbedtls: the `tls/` link of a host library on the cooperative engine.
-    "wz-tls-rustls",
+    "crates/wz-tls-rustls",
     # The host's QUIC connections over quinn-proto, the streams the cooperative runtime's `quic/`
     # links run over.
-    "wz-link-quic",
+    "crates/wz-link-quic",
     # A QUIC connection of fixed memory and the TLS 1.3 handshake it carries, over the primitives of
     # the image's crypto library: the protocol under the `quic/` link of an image with no allocator
     # (docs/design/slot-quic.md).
-    "wz-quic",
-    "wz-link-lwip",
+    "crates/wz-quic",
+    "crates/wz-link-lwip",
     # The MCU session shell that is written once for every network stack (no_std
     # lib; the application layer, the admin node, the connection manager and the
     # dialer, generic over the `SessionLinks` seam). It depends on no link crate,
     # so unlike wz-session-lwip it needs no lwIP port to build and test, but it
     # forces wz-session-core/no_std the same way, so the workspace `cargo test`
     # lanes (C1/C2) `--exclude` it and an isolated host lane (C1m) runs it.
-    "wz-session-mcu",
-    "wz-session-lwip",
+    "crates/wz-session-mcu",
+    "crates/wz-session-lwip",
     # Stage 5 — the MCU acceptor session e2e scenario SSOT (no_std lib;
     # run_acceptor_e2e<C> shared verbatim by the host integration test
     # and the deploy/mcu-session-acceptor QEMU bin). Like wz-session-lwip
@@ -365,7 +382,7 @@ members = [
     # lanes (C1/C2) `--exclude` it and a dedicated isolated host lane
     # (C1n) exercises its handshake e2e. Mirrors the wz-ap-demo-app
     # lib-owns-the-scenario / bin-stays-thin split on the MCU profile.
-    "wz-mcu-session-acceptor",
+    "crates/wz-mcu-session-acceptor",
     # R311mi — the MCU multicast transport e2e scenario SSOT (no_std lib;
     # run_multicast_e2e<C> shared verbatim by the host integration test
     # (C1r) and the deploy/mcu-multicast-e2e footprint bin). Like
@@ -375,18 +392,18 @@ members = [
     # exercises its multicast round trip. Unlike the acceptor there is no
     # QEMU boot (multicast self-loopback is a host-only lwIP affordance —
     # the bin is build + footprint-size only).
-    "wz-mcu-multicast-e2e",
+    "crates/wz-mcu-multicast-e2e",
     # R311y21 — the Cortex-M SysTick monotonic clock SSOT (no_std lib;
     # SystickClock<CYCLES_PER_US> shared by all three deploy/mcu-* bins).
     # Unlike the wz-mcu-* e2e crates it has NO wz dep (the ClockSource
     # impl stays in each bin), so it does NOT force wz-session-core/no_std
     # onto the workspace and needs no C1/C2 --exclude — it builds + host-
     # tests (the monotonic-floor regression) in the default workspace lanes.
-    "wz-mcu-clock",
+    "crates/wz-mcu-clock",
     # R2776 — the stack budget check the microbit deploy bins share (no_std
     # lib, open-debt item 805). Dependency-free for the same reason as the
     # clock above, so its painting and reading host-test in the default lanes.
-    "wz-mcu-stack",
+    "crates/wz-mcu-stack",
     # An Ethernet MAC chip's driver, one crate per chip (no_std lib): the SMSC
     # LAN9118 on Arm's MPS2 boards, which QEMU's mps2-* machines emulate. It
     # depends on the dependency-free trait tier (the `EthernetMac` seam) and on
@@ -394,35 +411,35 @@ members = [
     # transcription of the model's own) in the default workspace lanes, and a
     # firmware that drives it does not also build lwIP's C sources for the chip's
     # sake.
-    "wz-eth-mac-lan9118",
+    "crates/wz-eth-mac-lan9118",
     # The Ethernet MAC of Infineon's CYT4BF (T2G) family: a Cadence GEM behind a
     # wrapper, polled, one descriptor ring each way. Same shape as the LAN9118
     # beside it (trait tier only, host-tested), and BUILT rather than HARDWARE:
     # no emulator carries the block, so its tests run against a model written from
     # the documents the driver was.
-    "wz-eth-mac-cyt4bf",
+    "crates/wz-eth-mac-cyt4bf",
     # The OPEN Alliance 10BASE-T1x (TC6) MAC-PHY serial interface: the protocol
     # every such chip shares, over the SPI seam, as an `EthernetMac`. Trait tier
     # only, host-tested against a model of the chip; the chip-specific crate that
     # sits on it is `wz-eth-lan865x`, below.
-    "wz-oa-tc6",
+    "crates/wz-oa-tc6",
     # The Microchip LAN8650/LAN8651 on top of that interface: identity, the vendor
     # configuration sequence the application note prescribes after every reset,
     # PLCA, the MAC address and filters, and the service that notices a reset. The
     # chip-specific half the protocol crate leaves open; trait tier plus
     # `wz-oa-tc6` only, host-tested against a register-level model of the chip.
-    "wz-eth-lan865x",
+    "crates/wz-eth-lan865x",
     # The rules of an SPI master built on an Infineon SCB block (rate arithmetic,
     # the shape of an exchange) and the `SpiTransfer` adapter that enforces them,
     # with the registers left to the board. The other half of what a TC6 chip
     # needs besides the protocol above; trait tier only, host-tested.
-    "wz-spi-scb",
+    "crates/wz-spi-scb",
     # Stage 5 (R311it) — the no_std SSOT for synthetic session handshake
     # wire bytes (craft_initsyn/opensyn/initack/frame). De-duplicates the
     # copies that were in the three wz-runtime-tokio session-FSM test files
     # + a fourth in wz-mcu-session-acceptor. Pure alloc, no codec deps, so it
     # composes in the std workspace test AND on the no_std MCU cross target.
-    "wz-session-wire-fixtures",
+    "crates/wz-session-wire-fixtures",
     # lwip-sys — R311az-1 (Phase W §5.C link tier dependency). FFI
     # bindings to vendored lwIP 2.2.1 (vendor/lwip submodule pin
     # STABLE-2_2_1_RELEASE / 77dcd25a). Host build via cc::Build
@@ -467,7 +484,7 @@ rust-version = "1.95"
 license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 authors = ["newmassrael <newmassrael@gmail.com>"]
 repository = "https://github.com/newmassrael/watching-zenoh"
-readme = "../README.md"
+readme = "README.md"
 
 # Production lint policy: any warning fails the build. Per-crate opt-in
 # via `[lints] workspace = true`. Generated-code crates may add local
@@ -582,6 +599,6 @@ opt-level = "s"
 # upstream on every other target. tokio was patched here until 1.54.1, whose QNX peer credentials
 # come from `getpeereid`, which `libc` declares on both network stacks.
 [patch.crates-io]
-quinn-udp = { path = "../third-party/quinn-udp" }
-ring = { path = "../third-party/ring" }
-socket2 = { path = "../third-party/socket2" }
+quinn-udp = { path = "third-party/quinn-udp" }
+ring = { path = "third-party/ring" }
+socket2 = { path = "third-party/socket2" }
