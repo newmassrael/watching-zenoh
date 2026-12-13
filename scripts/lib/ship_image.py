@@ -46,12 +46,14 @@ What `dll_check` judges (names, imports) is Layer C1pd's and is not read here.
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib
 import re
 import subprocess
 import sys
 import tempfile
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 #: The release's width: one DLL is judged, and the other width compiles the same bodies.
@@ -105,8 +107,9 @@ def demangled(names: list[str]) -> list[str]:
     return got if len(got) == len(names) else names
 
 
-def symbol_lines(link_map: Path | None, code: int) -> list[str]:
-    """The `SYM` lines of a DLL whose `.text` is `code` bytes, from the map at `link_map`."""
+def symbol_lines(link_map: Path | None, code: int, readable: Callable[[list[str]], list[str]]) -> list[str]:
+    """The `SYM` lines of a DLL whose `.text` is `code` bytes, from the map at `link_map`, its names as
+    `readable` gives them (`demangled`)."""
     try:
         text = link_map.read_text(encoding="utf-8", errors="replace") if link_map else ""
     except OSError:
@@ -114,8 +117,15 @@ def symbol_lines(link_map: Path | None, code: int) -> list[str]:
     sections, pieces = map_symbols(text)
     if not pieces or sections.get(".text") != code:
         return [f"SYM {code} t (the code whole: no map of this link)"]
-    names = demangled([name for _, _, name in pieces])
+    names = readable([name for _, _, name in pieces])
     return [f"SYM {size} {kind} {name}" for (size, kind, _), name in zip(pieces, names)]
+
+
+def names_read(source: str, function: str) -> set[str]:
+    """The names the body of the module-level `function` of the Python text `source` reads."""
+    return {name.id for body in ast.parse(source).body
+            if isinstance(body, ast.FunctionDef) and body.name == function
+            for name in ast.walk(body) if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Load)}
 
 
 def link(package: types.ModuleType, library: types.ModuleType, profile: str, only: list[str] | None,
@@ -177,7 +187,7 @@ def build(profile: str, only: list[str] | None) -> int:
         return 1
     for name, size, flags in sections:
         print(f"PSEC {name} {size} {flags:08x}")
-    for line in symbol_lines(link_map, sum(size for name, size, _ in sections if name == ".text")):
+    for line in symbol_lines(link_map, sum(size for name, size, _ in sections if name == ".text"), demangled):
         print(line)
     for capability in capabilities:
         print(f"CAP {capability}")
@@ -235,11 +245,13 @@ def selftest() -> int:
         scratch = Path(tmp) / "new"
         link_map = Path(tmp) / "x.map"
         link_map.write_text(_MAP)
-        expect("the map of this link names the code", len(symbol_lines(link_map, 0x140)) == 3)
+        got = symbol_lines(link_map, 0x140, lambda names: [n.lower() for n in names])
+        expect("the map of this link names the code, each name as it is made readable",
+               got == ["SYM 256 t _rnvcs9z_3foo3bar", "SYM 64 t (.text.cold)", "SYM 32 r table"], got)
         for path, code in ((link_map, 0x150), (Path(tmp) / "absent", 0x140), (None, 0x140)):
             expect("no map, or another link's, names nothing and keeps the bytes",
-                   symbol_lines(path, code) == [f"SYM {code} t (the code whole: no map of this link)"],
-                   symbol_lines(path, code))
+                   symbol_lines(path, code, list) == [f"SYM {code} t (the code whole: no map of this link)"],
+                   symbol_lines(path, code, list))
 
         whole = packager(["os-host", "peer", "query"])
         expect("the whole profile is linked", link(whole, whole.library, "p", None, scratch)
@@ -263,12 +275,12 @@ def selftest() -> int:
             except Unbuilt:
                 pass
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import pico_windows_package
-
-    calls = pico_windows_package.dll_check.__code__.co_names
-    expect("this tree's dll_check calls by name what a link is taken by",
-           all(name in calls for name in TAKEN), calls)
+    expect("the names a function reads are its own, not another's nor the ones it only sets",
+           names_read("def other():\n    linked_findings()\n\ndef dll_check():\n    found = library_features(1)\n",
+                      "dll_check") == {"library_features"})
+    # Read as text: the packager's own code makes links, and no link is this selftest's subject.
+    read = names_read(Path(__file__).with_name("pico_windows_package.py").read_text(encoding="utf-8"), "dll_check")
+    expect("this tree's dll_check calls by name what a link is taken by", read.issuperset(TAKEN), sorted(read))
 
     for failure in failures:
         print(f"ship_image selftest: FAIL {failure}")
