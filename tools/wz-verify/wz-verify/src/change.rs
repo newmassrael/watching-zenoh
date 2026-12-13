@@ -492,6 +492,31 @@ mod tests {
         assert_eq!(judged(&fx, &next, &[&gone]).code, 0);
     }
 
+    /// Main is one bare citation over, and the item moves the gate's own file and no citation.
+    #[test]
+    fn change_leaves_a_count_main_is_off_by_to_main() {
+        const GATE: &str = "tools/wz-verify/wz-verify/src/gates/upstream_citation_anchor_gate.rs";
+        let own = include_str!("gates/upstream_citation_anchor_gate.rs");
+        let budget = crate::gates::upstream_citation_anchor_gate::Budgets::tree().bare;
+        let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/") + "\n";
+        let (fx, _) = repository();
+        let before_the_gate = fx.commit(&[("docs/up.md", Some(&cited.repeat(budget + 1)))], &[]);
+        let main = fx.commit(&[(GATE, Some(own))], &[]);
+        let item = fx.commit(&[(GATE, Some(&format!("{own}// More.\n")))], &[]);
+        // Red when the excess of main is laid on an item that moves the gate and no budget, or on
+        // one whose main has no such file yet.
+        for parent in [&main, &before_the_gate] {
+            let report = judged(&fx, &item, &[parent]);
+            assert_eq!(report.code, 0, "{}", report.stderr);
+        }
+        // Red when that excess hides the citation the same item adds.
+        let more = fx.commit(&[("docs/up.md", Some(&cited.repeat(budget + 2)))], &[]);
+        let report = judged(&fx, &more, &[&main]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        let told = format!("{} bare citation(s), budget {budget}: ", budget + 2);
+        assert!(report.stderr.contains(&told), "{}", report.stderr);
+    }
+
     #[test]
     fn change_refuses_a_function_deleted_with_its_calls_left() {
         let (fx, _) = repository();
