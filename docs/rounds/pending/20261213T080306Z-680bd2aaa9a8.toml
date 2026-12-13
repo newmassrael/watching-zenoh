@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Ask a query that names no QoS at the request default of upstream, Block, so its Final is never dropped on a full link.
+'''
+changes = '''
+- fix(mcu): ask a slot get with no QoS stated at the request default.
+- test(coop): a get is asked at the request QoS unless it states Drop.
+- test(runtime-tokio): hold default-query frames to the request QoS.
+- refactor(capi): read the get default QoS from the preset contract.
+- fix(query): ask a query with no QoS stated at the request default.
+- test(router): end a query a silent hosted queryable is given.
+- test(router): end a hosted query once in every order of a join.
+'''
+verification = '''
+- session-core query 69 and query_options 19, ext-pubsub 1, capi-c 1, capi-pico 1, capi-coop get 48, router-core forward 402, runtime-tokio query 123, session-mcu 34; nine clippy runs; sixteen static gates; size-verdict 0/0/-16, RAM 0
+'''
+carry = '''
+- Layer E6f and the MCU image matrix are run after the landing
+'''
