@@ -5026,6 +5026,40 @@ mod tests {
         assert_eq!(perform(&mut table, effects).close, [handle]);
     }
 
+    /// A link is let go between the program answering its send closed or failed and the table
+    /// hearing that answer: the program told the end before the release and is asked to close the
+    /// link all the same, once. The CONTROL is the answer heard first, which owes no close. Turned
+    /// red by an answer heard after the release that takes the close back, and by a close owed for
+    /// an end heard before it.
+    #[test]
+    fn an_answer_that_ends_a_link_already_let_go_leaves_its_close_due() {
+        for answer in [ProgramSend::Closed, ProgramSend::Failed] {
+            for heard_first in [false, true] {
+                let mut table = AppLinkTable::new();
+                let handle = open_stream(&mut table);
+                let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+                    panic!("an open link takes a send");
+                };
+                let mut closes = Vec::new();
+                if heard_first {
+                    let (_, effects) = table.send_answered(ticket, 2, answer);
+                    closes.extend(perform(&mut table, effects).close);
+                    let effects = table.release(handle);
+                    closes.extend(perform(&mut table, effects).close);
+                    assert!(closes.is_empty(), "CONTROL: {answer:?} was heard first");
+                } else {
+                    let effects = table.release(handle);
+                    closes.extend(perform(&mut table, effects).close);
+                    let (_, effects) = table.send_answered(ticket, 2, answer);
+                    closes.extend(perform(&mut table, effects).close);
+                    assert_eq!(closes, [handle], "{answer:?} was heard after the release");
+                    let _ = table.close_done(handle);
+                }
+                assert_eq!(table.state(handle), None, "forgotten");
+            }
+        }
+    }
+
     /// A link the session lets go owes the program no drained: a refusal for full read down
     /// before the release is not told after the link's close. Turned red by a release that leaves
     /// the drained due (AppTransport_without_release_owes_no_drained.cfg).

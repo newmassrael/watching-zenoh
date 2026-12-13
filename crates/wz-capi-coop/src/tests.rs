@@ -409,7 +409,7 @@ enum Command {
     QueryBatch(wz_session_core::wire_id::RequestId, u8, &'static str),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "push", feature = "queryable"))]
     QueryBetweenPushes(
         &'static str,
         wz_session_core::wire_id::RequestId,
@@ -1917,7 +1917,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(feature = "queryable")]
+            #[cfg(all(feature = "push", feature = "queryable"))]
             Command::QueryBetweenPushes(pushed, rid, asked) => {
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_push_literal(pushed, b"before", true);
