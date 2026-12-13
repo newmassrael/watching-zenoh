@@ -11,40 +11,49 @@ belong to and keeps every file and directory of those units.
 
 ## A unit is its hash
 
-Every per-unit name cargo writes in a profile directory ends in the unit's
-16-hex hash: `deps/libfoo-<h>.rlib`, `deps/libfoo-<h>.rmeta`, `deps/foo-<h>.d`,
-`build/<pkg>-<h>/` and `.fingerprint/<pkg>-<h>/`. Measured on a cargo target
-of this machine: the fingerprint directory of a library carries the same hash
-as its rlib, and a build script's compile and run units each have a build
-directory and a fingerprint directory of one hash. So the keep-set is a set of
-hashes, read from the declared paths, and a file or directory is kept when its
-hash is in it.
+Every name cargo gives one unit's files in a profile directory carries the
+unit's 16-hex hash, and every path cargo's messages name carries it too. Where
+in the path it stands is cargo's layout, which has changed once already:
+
+* cargo 1.97: `deps/libfoo-<h>.rlib`, `deps/foo-<h>.d`, `build/<pkg>-<h>/`,
+  `.fingerprint/<pkg>-<h>/`, a unit spread over three directories;
+* cargo 1.100: `build/<pkg>/<h>/{out,fingerprint,run}`, a unit one directory.
+
+So no directory name is read here. A unit's ENTRY is the outermost path below
+the profile whose last component carries a hash (`unit_entries`), the keep-set
+is a set of hashes read from the declared paths, and an entry is kept when its
+hash is in it. What the running cargo does is not taken from this paragraph
+either: `--check` builds a package with it and asks its own messages.
 
 Three places a declared path does not show its unit's hash directly, each
 answered rather than assumed:
 
 * An UPLIFTED output (`<profile>/foo`, `<profile>/libfoo.rlib`) is what cargo
-  declares for a root unit, and it is a hard link of `deps/foo-<h>`. Matching
-  the declared files' inodes against `deps/` recovers `<h>`. Where the link
-  was a copy instead (a file system without hard links), the unit is not
-  recovered, is reaped, and is rebuilt: the cost of that miss is a build.
+  declares for a root unit, and it is a hard link of a file of the unit's.
+  Matching the declared files' inodes against the entries' recovers `<h>`.
+  Where the link was a copy instead (a file system without hard links), or a
+  later build of other features put its own program under the same name, the
+  unit is not recovered, is reaped, and is rebuilt: the cost of that miss is a
+  build.
 * A build script's RUN is declared only by its `out_dir`, which
   `artifact_filenames.py` reads from the `build-script-executed` message.
-* A name with no hash (`deps/libfoo.so` of a cdylib) is never reaped: this
-  cannot say which unit owns it.
+* A name with no hash (`deps/libfoo.so` of a cdylib in the older layout) is
+  never reaped: this cannot say which unit owns it.
 
 ## What is reaped
 
 In every profile directory under the target (`debug`, `release`,
-`<triple>/<profile>`, recognised by holding both `deps/` and `.fingerprint/`):
-the files of `deps/`, the directories of `build/` and the directories of
-`.fingerprint/` whose hash is not kept. Every lookup is a set lookup, so the
-cost is linear in the files plus the declared paths, not their product.
+`<triple>/<profile>`, recognised by the lock files cargo holds it by), the
+entries whose hash is not kept. Every lookup is a set lookup, so the cost is
+linear in the files plus the declared paths, not their product.
 
 ## Refusals
 
 * a log that names nothing under the target: an exact reap from it would
   condemn the whole tree;
+* declared paths under the target that name no unit at all, and a target in which
+  no profile directory or no unit entry is found: the layout is one this cannot
+  read, and a reap that removed nothing would say the tree was in order;
 * a reap larger than the share of the tree the caller allows: an artefact log
   that covers only part of a gate condemns everything the rest of it built.
 
@@ -53,10 +62,8 @@ cost is linear in the files plus the declared paths, not their product.
 A runner of many feature sets (`nondefault-tests-gate.sh`) links a test
 executable per test target and feature set, each the whole dependency tree, so
 it gives back what it linked once it has run it. It evicts a UNIT, never a
-file: `deps/<name>-<h>`, every `deps/<name>-<h>.<ext>` beside it and
-`.fingerprint/<pkg>-<h>/`, the hash being the unit id cargo writes in both
-names (`Metadata::unit_id`, which `pkg_dir` and `c_extra_filename` both
-return in cargo's `build_runner/compilation_files.rs`). And it evicts only
+file: every entry of the hash the executable's path carries, the hash being the
+unit id cargo writes in each (`Metadata::unit_id`). And it evicts only
 the test units its own build compiled: `run-tests` appends that build's
 messages to a file and `evict` reads the executables of the test units it did
 not find current (`artifact_filenames.built_executables`). A unit another
@@ -76,6 +83,12 @@ executing it. `run-tests` holds the run lock shared from its build to its
 last test and a removal holds it exclusive, which is what keeps an eviction
 off a binary a runner is about to execute. A cargo outside `run-tests` that
 runs a test of the same unit is not covered; it is the residue.
+
+A removal first MOVES each entry out of cargo's sight, into `.wz-reaped` of the
+same directory, and deletes it there. A unit that is one directory holds its
+fingerprint beside its outputs, and a deletion cut short inside it could leave
+the fingerprint of outputs that are gone; a move is whole or not made. What a
+run cut short left there goes with the next removal.
 """
 
 from __future__ import annotations
@@ -96,17 +109,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402
 
-#: A per-unit name: `<stem>-<16 hex>` with an optional extension.
-HASH_RE = re.compile(r"-([0-9a-f]{16})(?:\.|$)")
-#: The directories of a profile whose entries are named per unit.
-UNIT_DIRS = ("deps", "build", ".fingerprint", "examples")
+#: A per-unit name: `<16 hex>`, alone or after a stem, with an optional extension.
+HASH_RE = re.compile(r"(?:^|-)([0-9a-f]{16})(?:\.|$)")
+#: How deep below a profile a unit's entry lies at most (`build/<pkg>/<h>`).
+ENTRY_DEPTH = 3
 #: The lock files cargo takes in a profile directory, in the order `Layout::new` takes them
 #: (cargo's `core/compiler/layout.rs`, the cargo of the pinned 1.97.0): the build directory's,
 #: exclusive; the one an older cargo takes exclusive and this one shared; the artifact
-#: directory's, exclusive. Holding the three exclusive excludes every cargo building there.
+#: directory's, exclusive. Holding the three exclusive excludes every cargo building there. A
+#: directory cargo built in holds one of them, whatever its layout.
 CARGO_LOCKS = (".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock")
 #: Held shared by `run-tests` from its build to its last test, exclusive by a removal.
 RUN_LOCK = ".wz-test-run-lock"
+#: Where a removal moves what it deletes, in the same profile directory.
+REAPED_DIR = ".wz-reaped"
 #: The exit status of an eviction that found a lock held and removed nothing.
 EX_TEMPFAIL = 75
 
@@ -129,19 +145,18 @@ def _rel_parts(targets: tuple[Path, ...], path: str) -> tuple[str, ...] | None:
 
 
 def declared_hash(rel: tuple[str, ...]) -> str | None:
-    """The unit hash a path below the target shows, read from the entry that
-    sits directly in a per-unit directory."""
-    for i in range(1, len(rel)):
-        if rel[i - 1] in UNIT_DIRS:
-            h = unit_hash(rel[i])
-            if h:
-                return h
-    return None
+    """The unit hash a path shows, `rel` its components: the outermost one that
+    carries any, as `unit_entries` finds the entry."""
+    return next((h for h in map(unit_hash, rel) if h), None)
+
+
+def is_profile(d: Path) -> bool:
+    """Whether cargo holds `d` as a profile directory: it has one of its locks there."""
+    return any((d / name).is_file() for name in CARGO_LOCKS)
 
 
 def profile_dirs(target: Path) -> list[Path]:
-    """Every directory up to two levels below `target` that holds both
-    `deps/` and `.fingerprint/`: what cargo makes a profile directory of."""
+    """Every profile directory up to two levels below `target`."""
     found: list[Path] = []
     level = [target]
     for _ in range(2):
@@ -155,12 +170,32 @@ def profile_dirs(target: Path) -> list[Path]:
                 if not e.is_dir(follow_symlinks=False):
                     continue
                 p = Path(e.path)
-                if (p / "deps").is_dir() and (p / ".fingerprint").is_dir():
+                if is_profile(p):
                     found.append(p)
                 else:
                     nxt.append(p)
         level = nxt
     return sorted(found)
+
+
+def unit_entries(profile: Path) -> Iterator[tuple[str, Path]]:
+    """The files and directories of `profile` that belong to one unit each, with its
+    hash: the outermost whose name carries one, at most `ENTRY_DEPTH` deep."""
+    level = [profile]
+    for _ in range(ENTRY_DEPTH):
+        nxt: list[Path] = []
+        for d in level:
+            try:
+                entries = list(os.scandir(d))
+            except OSError:
+                continue
+            for e in entries:
+                h = unit_hash(e.name)
+                if h:
+                    yield h, Path(e.path)
+                elif e.is_dir(follow_symlinks=False) and e.name != REAPED_DIR:
+                    nxt.append(Path(e.path))
+        level = nxt
 
 
 def _size(path: Path) -> int:
@@ -229,16 +264,6 @@ def run_hold(profile: Path) -> Iterator[None]:
         os.close(fd)
 
 
-def _remove(p: Path) -> None:
-    if p.is_dir() and not p.is_symlink():
-        shutil.rmtree(p, ignore_errors=True)
-    else:
-        try:
-            p.unlink()
-        except FileNotFoundError:
-            pass
-
-
 def remove_units(
     profile: Path,
     select: Callable[[], list[Path]],
@@ -246,22 +271,34 @@ def remove_units(
     out=sys.stdout,
 ) -> tuple[list[Path], int]:
     """Remove from `profile` the unit entries `select` names, read under `exclusive`
-    so the directory cannot change between the choice and the removal. A unit's
-    fingerprint goes before its outputs: a removal cut short leaves outputs that
-    cargo builds again, never a fingerprint whose unit is gone. Returns the
-    entries and their KiB."""
+    so the directory cannot change between the choice and the removal. Each is
+    moved to `REAPED_DIR` whole before anything of it is deleted, and where a
+    unit's fingerprint is an entry of its own (`.fingerprint/`) it goes first: a
+    removal cut short leaves outputs that cargo builds again, never a fingerprint
+    whose unit is gone. Returns the entries and their KiB."""
+    if not is_profile(profile):
+        raise Refusal(f"{profile} is no cargo profile directory (none of {', '.join(CARGO_LOCKS)})")
     with exclusive(profile, wait, out):
         doomed = sorted(select(), key=lambda p: (p.parent.name != ".fingerprint", str(p)))
         kb = sum(_size(p) for p in doomed) // 1024
-        for p in doomed:
-            _remove(p)
+        trash = profile / REAPED_DIR
+        shutil.rmtree(trash, ignore_errors=True)
+        if doomed:
+            trash.mkdir()
+        for n, p in enumerate(doomed):
+            os.rename(p, trash / str(n))
+            # The directory of a package whose last unit went; one that holds another stays.
+            if p.parent.parent not in (profile, profile.parent):
+                with contextlib.suppress(OSError):
+                    p.parent.rmdir()
+        shutil.rmtree(trash, ignore_errors=True)
     return doomed, kb
 
 
 def keep_hashes(target: Path, declared: set[str]) -> set[str]:
     """The hashes of the units the declared paths belong to."""
     keep: set[str] = set()
-    inodes: set[tuple[int, int]] = set()
+    uplifted: set[tuple[int, int]] = set()
     under = 0
     targets = (target, target.resolve())
     for path in declared:
@@ -272,84 +309,88 @@ def keep_hashes(target: Path, declared: set[str]) -> set[str]:
         h = declared_hash(rel)
         if h:
             keep.add(h)
+            continue
         try:
             st = os.stat(path)
         except OSError:
             continue
-        inodes.add((st.st_dev, st.st_ino))
+        uplifted.add((st.st_dev, st.st_ino))
     if not under:
         raise Refusal(
             f"the artefact log names nothing under {target}, so an exact reap would "
             "delete every unit there. Collect with WZ_ARTIFACT_LOG during a FULL gate."
         )
-
-    for prof in profile_dirs(target):
-        for e in os.scandir(prof / "deps"):
-            if e.is_file(follow_symlinks=False):
-                st = e.stat(follow_symlinks=False)
-                if (st.st_dev, st.st_ino) in inodes:
-                    h = unit_hash(e.name)
-                    if h:
-                        keep.add(h)
+    if uplifted:
+        for prof in profile_dirs(target):
+            for h, entry in unit_entries(prof):
+                if h not in keep and not uplifted.isdisjoint(_inodes(entry)):
+                    keep.add(h)
+    if not keep:
+        raise Refusal(
+            f"none of the {under} path(s) the artefact log names under {target} shows a unit: "
+            "no component carries cargo's 16-hex hash, and none is a link of a file that does"
+        )
     return keep
+
+
+def _inodes(entry: Path) -> Iterator[tuple[int, int]]:
+    """The inodes of the files of a unit's entry."""
+    if entry.is_dir() and not entry.is_symlink():
+        paths = (os.path.join(base, f) for base, _dirs, files in os.walk(entry) for f in files)
+    else:
+        paths = iter((str(entry),))
+    for path in paths:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        yield st.st_dev, st.st_ino
 
 
 def doomed_in(prof: Path, keep: set[str]) -> list[Path]:
     """The unit entries of the profile directory `prof` whose hash is not kept."""
-    doomed: list[Path] = []
-    for sub, want_dir in (("deps", False), ("build", True), (".fingerprint", True)):
-        d = prof / sub
-        if not d.is_dir():
-            continue
-        for e in os.scandir(d):
-            if e.is_dir(follow_symlinks=False) != want_dir:
-                continue
-            h = unit_hash(e.name)
-            if h is not None and h not in keep:
-                doomed.append(Path(e.path))
-    return doomed
+    return [entry for h, entry in unit_entries(prof) if h not in keep]
 
 
 def plan(target: Path, declared: set[str]) -> list[Path]:
-    """The files and directories of `target` that belong to no declared unit."""
+    """The unit entries of `target` that belong to no declared unit. Refuses a target in
+    which it finds no unit at all: cargo declared some, so the layout is not one it reads."""
     keep = keep_hashes(target, declared)
-    return sorted(p for prof in profile_dirs(target) for p in doomed_in(prof, keep))
+    profiles = profile_dirs(target)
+    entries = [(h, entry) for prof in profiles for h, entry in unit_entries(prof)]
+    if not entries:
+        raise Refusal(
+            f"no unit is found in the {len(profiles)} profile director(ies) of {target}, "
+            "which the artefact log declares units of"
+        )
+    return sorted(entry for h, entry in entries if h not in keep)
 
 
 def evict_plan(profile: Path, executables: Iterable[str]) -> list[Path]:
-    """The entries of the units whose executables are named: `deps/<name>-<h>`,
-    every `deps/<name>-<h>.<ext>` beside it and `.fingerprint/<pkg>-<h>/`. An
-    executable already gone still names its fingerprint, which goes too. Refuses,
-    before choosing anything, a name that is no unit executable of `profile`."""
-    if not ((profile / "deps").is_dir() and (profile / ".fingerprint").is_dir()):
-        raise Refusal(f"{profile} is no cargo profile directory (no deps/ and .fingerprint/)")
-    real = profile.resolve()
-    names: dict[str, str] = {}
+    """The entries of the units whose executables are named, each by the hash its path
+    carries. An executable already gone still names its unit, what is left of which goes.
+    Refuses, before choosing anything, a name that is no unit's of `profile`, and a
+    unit whose executable is there and which no entry of `profile` is."""
+    roots = (profile, profile.resolve())
+    named: dict[str, str] = {}
     for exe in sorted(executables):
-        p = Path(exe)
-        h = unit_hash(p.name)
-        if (
-            h is None
-            or not p.name.endswith(f"-{h}")
-            or p.parent.name != "deps"
-            or p.parent.parent.resolve() != real
-        ):
+        rel = _rel_parts(roots, exe) or _rel_parts(roots, str(Path(exe).resolve()))
+        h = declared_hash(rel) if rel else None
+        if h is None:
             raise Refusal(
-                f"{exe} is no `deps/<name>-<16 hex>` executable of {profile}: the run lock "
-                "held while it ran was not the lock of the directory it was built in"
+                f"{exe} is no unit's executable of {profile} (no component below it carries "
+                "cargo's 16-hex hash): the run lock held while it ran was not the lock of "
+                "the directory it was built in"
             )
-        names[h] = p.name
-    if not names:
-        return []
-    doomed: list[Path] = []
-    for e in os.scandir(profile / ".fingerprint"):
-        if e.is_dir(follow_symlinks=False) and e.name.rsplit("-", 1)[-1] in names:
-            doomed.append(Path(e.path))
-    stems = set(names.values())
-    for e in os.scandir(profile / "deps"):
-        if not e.is_dir(follow_symlinks=False) and e.name.split(".", 1)[0] in stems:
-            doomed.append(Path(e.path))
-    return doomed
+        named[h] = exe
+    found: dict[str, list[Path]] = {}
+    for h, entry in unit_entries(profile):
+        if h in named:
+            found.setdefault(h, []).append(entry)
+    for h, exe in named.items():
+        if h not in found and os.path.lexists(exe):
+            raise Refusal(f"{exe} lies in no unit entry of {profile} within {ENTRY_DEPTH} levels")
+    return [entry for entries in found.values() for entry in entries]
 
 
 def _human(kb: int) -> str:
@@ -398,6 +439,7 @@ def reap(
     if not apply:
         print("  (dry run; pass --apply to remove)", file=out)
         return 0
+    # Read before the first entry goes: an uplifted output names its unit by a link to it.
     keep = keep_hashes(target, declared)
     removed, removed_kb = 0, 0
     for prof in profile_dirs(target):
@@ -470,6 +512,181 @@ def run_tests(profile: Path, messages: Path, cargo_args: list[str]) -> int:
         return 127
 
 
+def selftest_unit_directories(expect: Callable[[bool, str], None]) -> None:
+    """The reap and the eviction over a profile whose units are one directory each
+    (`build/<pkg>/<h>/`): a library (`a`), a library of another build (`b`), a test the
+    run compiled (`c`), one it found current (`d`) and the program, named by its uplifted
+    link (`e`)."""
+    a, b, c, d, e = (ch * 16 for ch in "abcde")
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "t"
+        prof = target / "debug"
+
+        def put(path: Path) -> Path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x" * 4096)
+            return path
+
+        def unit(pkg: str, h: str, output: str) -> Path:
+            put(prof / "build" / pkg / h / "fingerprint" / "key")
+            return put(prof / "build" / pkg / h / "out" / output)
+
+        put(prof / ".cargo-build-lock")
+        lib = unit("pkg", a, f"libpkg-{a}.rlib")
+        unit("other", b, f"libother-{b}.rlib")
+        ran = unit("pkg", c, f"it-{c}")
+        current = unit("pkg", d, f"it-{d}")
+        program = unit("pkg", e, "demo")
+        os.link(program, prof / "demo")
+        every = {h: prof / "build" / pkg / h
+                 for pkg, h in (("pkg", a), ("other", b), ("pkg", c), ("pkg", d), ("pkg", e))}
+        expect(dict(unit_entries(prof)) == every, f"unit entries {dict(unit_entries(prof))}")
+
+        declared = {str(p) for p in (lib, ran, current, prof / "demo")}
+        expect(plan(target, declared) == [every[b]],
+               f"plan of unit directories {plan(target, declared)}")
+        for paths, what in (
+            ({str(prof / "nothing")}, "declared paths that show no unit"),
+            ({str(Path(tmp) / "t" / "debug" / f"x-{a}")}, "a target with no unit"),
+        ):
+            if what == "a target with no unit":
+                shutil.move(prof / "build", Path(tmp) / "aside")
+            try:
+                plan(target, paths)
+                expect(False, f"{what} were planned")
+            except Refusal:
+                pass
+        shutil.move(Path(tmp) / "aside", prof / "build")
+
+        def built(exe: Path, fresh: bool) -> str:
+            return json.dumps({"reason": "compiler-artifact", "executable": str(exe),
+                               "filenames": [], "profile": {"test": True}, "fresh": fresh})
+
+        log = Path(tmp) / "leg.json"
+        log.write_text(built(ran, False) + "\n" + built(current, True) + "\n")
+        with open(os.devnull, "w", encoding="utf-8") as sink:
+            # What a removal cut short left, which no walk takes for a unit.
+            put(prof / REAPED_DIR / c / "out" / "left")
+            expect(evict(prof, [log], wait=False, out=sink) == 0, "an eviction failed")
+            expect(not (prof / REAPED_DIR).exists(), "an eviction left what it moved")
+            expect({h for h, _ in unit_entries(prof)} == {a, b, d, e},
+                   "the unit directory of the run's test is not the one evicted")
+            names = Path(tmp) / "artifact.log"
+            names.write_text("".join(f"{p}\n" for p in sorted(declared)))
+            expect(reap(target, names, 10**6, 60, True, out=sink) == 0, "a reap failed")
+            bare = Path(tmp) / "t" / "bare"
+            put(bare / "build" / "pkg" / c / "out" / f"it-{c}")
+            log.write_text(built(bare / "build" / "pkg" / c / "out" / f"it-{c}", False) + "\n")
+            expect(evict(bare, [log], wait=False, out=sink) == 1,
+                   "a directory cargo holds no lock in was not refused")
+            expect(not any((bare / n).exists() for n in (RUN_LOCK, *CARGO_LOCKS)),
+                   "a refused eviction made a lock")
+        expect({h for h, _ in unit_entries(prof)} == {a, d, e}, "a reap took a declared unit")
+        expect(not (prof / "build" / "other").exists(), "a package's empty directory was left")
+        expect((prof / "demo").exists(), "an uplifted program went")
+
+
+#: The package `check` builds: a library, a program, a build script and an integration test.
+PROBE = {
+    "Cargo.toml": '[package]\nname = "reap-probe"\nversion = "0.0.0"\nedition = "2021"\n'
+                  '[features]\nmore = []\n[workspace]\n',
+    "build.rs": 'fn main() { println!("cargo::rerun-if-changed=build.rs"); }\n',
+    "src/lib.rs": 'pub fn one() -> u8 { 1 }\n#[test]\nfn is_one() { assert_eq!(one(), 1); }\n',
+    "src/main.rs": 'fn main() { println!("{}", reap_probe::one()); }\n',
+    "tests/it.rs": '#[test]\nfn one() { assert_eq!(reap_probe::one(), 1); }\n',
+}
+
+
+def check() -> int:
+    """Build `PROBE` with the cargo of this tree, under two feature sets, and hold what this
+    module does to that cargo's own words: what one build declared covers every file it
+    wrote, what its build script printed is found, a reap that keeps the second build leaves
+    it current and takes the first, and an eviction takes the tests a build compiled and
+    nothing else."""
+    import shape_runner  # the other reader of a layout cargo's messages do not name
+
+    root = Path(__file__).resolve().parents[2]
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR",
+                        "CARGO_BUILD_TARGET", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")}
+    wrong: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        package, target = Path(tmp) / "package", Path(tmp) / "target"
+        for name, text in PROBE.items():
+            (package / name).parent.mkdir(parents=True, exist_ok=True)
+            (package / name).write_text(text)
+
+        def build(*features: str) -> Path:
+            """One build of the tests: the file of its messages."""
+            log = Path(tmp) / f"messages-{len(list(Path(tmp).iterdir()))}.json"
+            with log.open("w", encoding="utf-8") as out:
+                subprocess.run(
+                    ["cargo", "test", "--no-run", "--offline", "--message-format=json", "--quiet",
+                     "--manifest-path", str(package / "Cargo.toml"), "--target-dir", str(target),
+                     *features],
+                    cwd=root, env=env, stdout=out, check=True)
+            return log
+
+        def read(log: Path) -> list[dict]:
+            with log.open(encoding="utf-8") as fh:
+                return [m for m in artifact_filenames.messages_of(fh)
+                        if m.get("reason") == "compiler-artifact"]
+
+        def declared(log: Path) -> set[str]:
+            with log.open(encoding="utf-8") as fh:
+                return artifact_filenames.collect(fh)[0]
+
+        def read_text(path: str) -> str | None:
+            try:
+                return Path(path).read_text(encoding="utf-8")
+            except OSError:
+                return None
+
+        def made(log: Path) -> set[tuple[str, bool]]:
+            """What a build compiled itself: each target's name, and whether for a test."""
+            return {(m["target"]["name"], bool(m["profile"]["test"]))
+                    for m in read(log) if not m["fresh"]}
+
+        tests = {("reap_probe", True), ("reap-probe", True), ("it", True)}
+        try:
+            first = build()
+            profiles = profile_dirs(target)
+            if len(profiles) != 1:
+                raise Refusal(f"cargo made one profile directory and {profiles} are found")
+            prof = profiles[0]
+            # A unit may be a directory with no file in it, which no message declares.
+            if left := [p for p in plan(target, declared(first)) if any(_inodes(p))]:
+                wrong.append(f"a reap of the one build there is would remove {left}")
+            said = shape_runner.reads_of(first.read_text(encoding="utf-8"), read_text)
+            if str(package / "build.rs") not in said.paths:
+                wrong.append(f"what the build script printed is not read: {said.unread}")
+            keep = declared(build("--features", "more"))
+            units = {h for h, _ in unit_entries(prof)}
+            names = Path(tmp) / "artifact.log"
+            names.write_text("".join(f"{p}\n" for p in sorted(keep)))
+            if reap(target, names, 10**9, 100, True, out=sys.stderr) != 0:
+                wrong.append("the reap of the first build was refused")
+            if again := made(build("--features", "more")):
+                wrong.append(f"the reap of the first build took of the second's: {sorted(again)}")
+            rebuilt = build()
+            if not tests < made(rebuilt):
+                wrong.append(f"the reap left of the first build all but {sorted(made(rebuilt))}")
+            if {h for h, _ in unit_entries(prof)} != units:
+                wrong.append("the first build's units did not come back as they were")
+            if evict(prof, [rebuilt], wait=True, out=sys.stderr) != 0:
+                wrong.append("the eviction of the first build's tests was refused")
+            if (after := made(build())) != tests:
+                wrong.append(f"the eviction took {sorted(after)}, want {sorted(tests)}")
+            shown = sorted(str(entry.relative_to(prof)) for _, entry in unit_entries(prof))[0]
+        except (Refusal, subprocess.CalledProcessError, FileNotFoundError) as why:
+            wrong.append(str(why))
+    for what in wrong:
+        print(f"artifact-reap: FAIL — {what}")
+    if not wrong:
+        print(f"artifact-reap: ok, {len(units)} unit(s) of this cargo's layout, as {shown}")
+    return 1 if wrong else 0
+
+
 def selftest() -> int:
     failures = 0
 
@@ -494,6 +711,8 @@ def selftest() -> int:
         def build_tree() -> None:
             if target.exists():
                 shutil.rmtree(target)
+            for prof in (dbg, cross):
+                touch(prof / ".cargo-lock", 0)
             touch(dbg / "deps" / f"libkeep-{a}.rlib")
             touch(dbg / "deps" / f"libkeep-{a}.rmeta")
             touch(dbg / "deps" / f"libgone-{b}.rlib", 64 * 1024)
@@ -619,6 +838,7 @@ def selftest() -> int:
             path.write_bytes(b"x")
             return path
 
+        put(prof / ".cargo-lock")
         units = {p: "it_p", q: "it_q", r: "other", s: "it_s"}
         for h, name in units.items():
             if h != s:
@@ -724,6 +944,7 @@ def selftest() -> int:
             "a bin unit the build compiled for its tests was evicted",
         )
 
+    selftest_unit_directories(expect)
     if failures:
         return 1
     print("artifact-reap selftest: ok")
@@ -733,6 +954,8 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
+    if argv == ["--check"]:
+        return check()
     if argv[:1] == ["evict"]:
         ev = argparse.ArgumentParser(
             prog="artifact_reap.py evict",
