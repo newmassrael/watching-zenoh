@@ -2461,8 +2461,10 @@ mod stalled_link {
 
     /// A get sent while no face is owed a declaration walks no face for what it is owed, before it
     /// or after it. CONTROL: the peer reads the query, and one sent while its link owes the peer a
-    /// declaration it had no room for walks the faces. Turned red by a send that walks the faces
-    /// where none is owed anything (`Session::tell_faces_owed`).
+    /// declaration it had no room for walks the faces, but where the request is written after the
+    /// take, each face written what it alone is owed before it. Turned red by a send that walks the
+    /// faces where none is owed anything (`Session::tell_faces_owed`), and there by a get decided
+    /// under the faces' send lock (`Session::ask_legs`).
     #[cfg(all(feature = "query", not(wz_plans), not(wz_told_at_once)))]
     #[test]
     fn a_get_sent_while_no_face_is_owed_walks_no_face() {
@@ -2492,9 +2494,48 @@ mod stalled_link {
             subscribe(&asker, "demo/stall/s").expect("the subscriber is declared");
             let before = walks();
             let _ = ask(&asker, "demo/q", &remote_get(), None);
+            #[cfg(not(wz_send_lock))]
             assert!(
                 walks() > before,
                 "CONTROL: a declaration is owed (seed {seed:#x})"
+            );
+            #[cfg(wz_send_lock)]
+            assert_eq!(
+                walks(),
+                before,
+                "the request's face is written what it is owed, no other looked at (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A get takes no slot of the session's plans, where its request is written after the take that
+    /// decided it under each face's own place: no slot another operation holds holds it up, and it
+    /// copies no entry. CONTROL: the peer reads the query, and a declaration takes a slot. Turned red
+    /// by a get decided through a plan (`Session::ask_legs`).
+    #[cfg(all(wz_request_after_take, wz_plans))]
+    #[test]
+    fn a_get_takes_no_slot_of_the_plans() {
+        use super::super::get::{ask, remote_get};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xc6);
+            let begun = || asker.takes.plans_begun.load(SeqCst);
+            let before = begun();
+            assert_eq!(ask(&asker, "demo/q", &remote_get(), None).0, Ok(1));
+            assert_eq!(begun(), before, "the get takes a slot (seed {seed:#x})");
+            subscribe(&asker, "demo/s").expect("the subscriber is declared");
+            assert!(
+                begun() > before,
+                "CONTROL: a declaration takes a slot (seed {seed:#x})"
+            );
+            sim.rest(&asker);
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                1,
+                "CONTROL: the query is read"
             );
         });
     }

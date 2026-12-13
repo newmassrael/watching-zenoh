@@ -13624,6 +13624,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_plans)]
     #[inline(never)]
     fn begin_plan(&self) -> Option<Planning<'_, L, C, Abi>> {
+        #[cfg(test)]
+        self.takes.plans_begun.fetch_add(1, Ordering::Relaxed);
         let slot = self.plans.take(OnFull::Block(None), || 0)?;
         let held = PlanHeld(self.live()?);
         Some(Planning {
@@ -13983,7 +13985,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_plans)]
     #[cold]
     #[inline(never)]
-    fn leg_refused(&self, face: &DirectFace<L, C, Abi>, at: usize) {
+    pub(super) fn leg_refused(&self, face: &DirectFace<L, C, Abi>, at: usize) {
         if !cfg!(feature = "declaration-refusal-excludes") {
             return;
         }
