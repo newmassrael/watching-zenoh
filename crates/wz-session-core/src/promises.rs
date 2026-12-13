@@ -282,6 +282,8 @@ impl<const WORDS: usize> Verdicts<WORDS> {
 
     /// Keep what the gate of the face at `at` answered when it was first asked: a later answer
     /// does not replace it.
+    // Out of line: a pass notes an answer at each place it asks a gate, so the image holds it once.
+    #[inline(never)]
     pub fn note(&mut self, at: usize, admitted: bool) {
         if !self.answered.contains(at) {
             self.answered.insert(at);
