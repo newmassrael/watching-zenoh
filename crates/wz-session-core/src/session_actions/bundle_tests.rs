@@ -12882,10 +12882,9 @@ mod stray_init {
 /// `"Transport: {}. Message handling not implemented: {:?}",`): one read whole on an established
 /// session is read past, and one that does not decode, or that reaches the establishment, ends the
 /// link for a framing error.
+// Asked for no handshake codec: a build that reads none reads these messages by the same rule.
 #[cfg(all(
     wz_frame_admission,
-    feature = "codec-init-body",
-    feature = "codec-open-body",
     feature = "codec-push",
     feature = "rx-push",
     not(feature = "tx-lend-only")
@@ -13092,6 +13091,7 @@ mod no_unicast_use {
     /// InitSyn an accepting one does. CONTROL: the same Init of each role takes the session to
     /// its next step. Turned red by a role the read does not judge, which the session would keep
     /// of its peer as no role at all.
+    #[cfg(all(feature = "codec-init-body", feature = "codec-open-body"))]
     #[test]
     fn an_init_of_no_role_ends_the_attempt() {
         use wz_codecs::wire_const::{FLAG_T_INIT_A, T_MID_INIT};

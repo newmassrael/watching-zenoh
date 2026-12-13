@@ -2475,22 +2475,10 @@ pub(crate) fn read_control(
     bytes: &[u8],
 ) -> Result<(ControlRead<'_>, usize), InboundParseError> {
     use crate::ext_admit::ExtAdmission;
-    #[cfg(any(
-        feature = "codec-init-body",
-        feature = "codec-open-body",
-        feature = "codec-close",
-        feature = "codec-keep-alive"
-    ))]
     use crate::ext_admit::{ChainAdmission, ExtCarrier::Transport};
     let header = *bytes.first().ok_or(InboundParseError::Empty)?;
     let mut cursor = SceCursor::new(bytes);
     // The one hook the read of whichever message the header names shows its chain to.
-    #[cfg(any(
-        feature = "codec-init-body",
-        feature = "codec-open-body",
-        feature = "codec-close",
-        feature = "codec-keep-alive"
-    ))]
     let mut hook = ChainAdmission::new(rules, Transport(header & 0x1F));
     // An Init whose zid is no zid, refused once its chain's own refusal has been asked.
     #[cfg(feature = "codec-init-body")]
@@ -2605,43 +2593,13 @@ pub(crate) fn read_control(
         #[cfg(feature = "codec-join")]
         wire_const::T_MID_JOIN => {
             // Shown to the one hook the header named, which a JOIN's chain is judged by.
-            #[cfg(any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            ))]
-            let hook = Some(&mut hook);
-            #[cfg(not(any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            )))]
-            let hook = None;
-            role = pass_join(&mut cursor, hook)?;
+            role = pass_join(&mut cursor, Some(&mut hook))?;
             (ControlFacts::Unhandled, None)
         }
         // A transport OAM likewise: its encoding and its chain are judged as the decoder judges
         // them, and nothing of it is kept.
         wire_const::T_MID_OAM => {
-            #[cfg(any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            ))]
             pass_oam(&mut cursor, &mut hook)?;
-            #[cfg(not(any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            )))]
-            pass_oam(
-                &mut cursor,
-                &mut crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_OAM),
-            )?;
             (ControlFacts::Unhandled, None)
         }
         _ => {
@@ -2671,13 +2629,14 @@ pub(crate) fn read_control(
         not(all(feature = "codec-init-body", feature = "handshake-regions"))
     ))]
     let (admission, answers) = hook.finish()?;
+    // A build that reads no handshake message holds nothing of a chain past its verdict.
     #[cfg(not(any(
         feature = "codec-init-body",
         feature = "codec-open-body",
         feature = "codec-close",
         feature = "codec-keep-alive"
     )))]
-    let admission = ExtAdmission::Unjudged;
+    let admission = hook.verdict();
     #[cfg(feature = "codec-init-body")]
     if let Some(refused) = unnamed {
         return Err(InboundParseError::InvalidZid(refused));
