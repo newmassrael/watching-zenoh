@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Print, from the legs' table, the forms a change has to be compiled in.
+'''
+changes = '''
+- feat(legs): Print the forms a change has to be compiled in.
+'''
+verification = '''
+- nondefault_legs --selftest and --check; forms over 215ece3b02, the landing that broke a form, names one with group and the owned rows; fourteen static gates
+'''
+carry = '''
+- none
+'''
