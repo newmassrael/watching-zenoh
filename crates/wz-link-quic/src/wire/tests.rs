@@ -9,6 +9,7 @@ use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
+use quinn_proto::TransportConfig;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
     SanType,
@@ -228,6 +229,15 @@ fn meet(
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
     let carriage = carriage.into();
     let listening = listener.listen(LOOPBACK, carriage).expect("a listener");
+    meet_at(dialler, listening, carriage)
+}
+
+/// [`meet`] at a listener made already.
+fn meet_at(
+    dialler: &QuicHost<Udp>,
+    listening: QuicListener<Udp>,
+    carriage: QuicCarriage,
+) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
     let mut dial = dialler
         .dial(listening.local(), carriage, DialPeer::NONE)
         .expect("a dial");
@@ -538,6 +548,114 @@ fn read_out(end: &QuicConnection<Udp>, got: &mut Vec<u8>) {
         }
         got.extend_from_slice(&buf[..read]);
     }
+}
+
+/// The two ends of a connection `dialler` makes to `listening`, the dialer's holding `sent`, which
+/// the accepted end wrote and the dialer's reads have not taken.
+fn holding(
+    dialler: &QuicHost<Udp>,
+    listening: QuicListener<Udp>,
+    carriage: QuicCarriage,
+    sent: &[u8],
+) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
+    let (dial, accepted, listening) = meet_at(dialler, listening, carriage);
+    let opening = frame(b"opens the stream");
+    write_all(&dial, &opening, Priority::Control);
+    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    write_all(&accepted, sent, Priority::Control);
+    until(|| {
+        dial.with(|_| ());
+        (dial.step_due_ms() == Some(0)).then_some(())
+    });
+    (dial, accepted, listening)
+}
+
+/// A datagram no peer takes ends the connection it was sent on: its reads give what the peer sent
+/// before and then the failure, and the owner is woken for them, as no wait on the socket finds it.
+/// The peer agreed on the companion and takes no datagram. CONTROL: the connection itself stands.
+/// Turned red by a failed send that leaves the reads waiting on a connection this end writes
+/// nothing more to (`Conn::give_up` not reached from `Conn::send_apart`), or wakes no one.
+#[test]
+fn a_datagram_the_peer_never_takes_ends_the_connection_behind_what_it_sent() {
+    let pki = Pki::new();
+    let mut dialler = pki.host();
+    let wakes = Arc::new(Wakes::default());
+    dialler.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
+    let carriage = QuicCarriage::from(QuicStreams {
+        multistream: QuicStreamChoice::Auto,
+        mixed_rel: QuicStreamChoice::Enabled,
+    });
+    let listener = tls(Some(pki.server), Some(pki.roots));
+    let mut config = ServerConfig::clone(
+        &crate::server_config(listener.server().expect("a server"), carriage).expect("a config"),
+    );
+    let mut takes_none = TransportConfig::default();
+    takes_none.datagram_receive_buffer_size(None);
+    config.transport_config(Arc::new(takes_none));
+    let socket = Udp::bind(&(), LOOPBACK).expect("a socket");
+    let listening = QuicListener::new(socket, Arc::new(config), false, None);
+    let sent = frame(b"sent before");
+    let (dial, _accepted, _listening) = holding(&dialler, listening, carriage, &sent);
+    let woken = wakes.0.load(Ordering::SeqCst);
+    assert_eq!(dial.send_apart(b"never taken"), Err(QuicError::Failed));
+    assert!(wakes.0.load(Ordering::SeqCst) > woken, "the owner is woken");
+    assert_eq!(
+        dial.peek(|conn| conn.conn.is_closed()),
+        Some(false),
+        "CONTROL: the connection stands"
+    );
+    let mut got = Vec::new();
+    read_out(&dial, &mut got);
+    assert_eq!(got, sent);
+    assert_eq!(dial.try_read(&mut [0u8; 8]), Err(QuicError::Failed));
+}
+
+/// A stream its peer stopped reading ends the connection at the next write on it: its reads give
+/// what the peer sent before and then the end. CONTROL: the connection itself stands. Turned red
+/// by a stopped stream that fails the write alone (`Conn::give_up` not reached from `Conn::write`).
+#[test]
+fn a_stream_the_peer_stopped_ends_the_connection_behind_what_it_sent() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let carriage = QuicCarriage::from(QuicStreams::DEFAULT);
+    let listening = host.listen(LOOPBACK, carriage).expect("a listener");
+    let sent = frame(b"sent before");
+    let (dial, accepted, _listening) = holding(&host, listening, carriage, &sent);
+    accepted.with(|conn| {
+        let stream = conn.bi.expect("the dialer's stream");
+        conn.conn
+            .recv_stream(stream)
+            .stop(VarInt::from_u32(0))
+            .expect("a stream read until now");
+    });
+    let failed = until(|| dial.write_lane(b"more", Priority::Control).err());
+    assert_eq!(failed, QuicError::Closed);
+    assert_eq!(
+        dial.peek(|conn| conn.conn.is_closed()),
+        Some(false),
+        "CONTROL: the connection stands"
+    );
+    let mut got = Vec::new();
+    read_out(&dial, &mut got);
+    assert_eq!(got, sent);
+    assert_eq!(dial.try_read(&mut [0u8; 8]), Ok(Some(0)));
+}
+
+/// A write on a stream this end finished is refused and the connection stands, so what the stream
+/// holds is still delivered (`Conn::delivered`). Turned red by every refused write ending the
+/// connection.
+#[test]
+fn a_write_after_the_shutdown_is_refused_and_the_connection_stands() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let (dial, _accepted, _listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    write_all(&dial, &frame(b"the last"), Priority::Control);
+    dial.shutdown();
+    assert_eq!(
+        dial.write_lane(b"late", Priority::Control),
+        Err(QuicError::Closed)
+    );
+    assert!(!ended(&dial));
 }
 
 /// Whether `end`'s connection ended: closed by its peer, or forgotten by its endpoint.

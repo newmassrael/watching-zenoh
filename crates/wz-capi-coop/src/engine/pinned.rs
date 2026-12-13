@@ -460,7 +460,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(LiveCore {
             core: core::mem::ManuallyDrop::new(self.lock()),
             #[cfg(wz_send_lock)]
-            send: None,
+            send: core::mem::ManuallyDrop::new(None),
         })
     }
 }

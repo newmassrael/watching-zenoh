@@ -107,7 +107,6 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use wz_session_core::sentence;
 
 use wz_session_core::json5::Json5Value;
 
@@ -116,9 +115,10 @@ use crate::e2e_profile::{
     field_called, optional, read_crc_object, read_field_head, read_json, read_name, Covered,
     CrcFields, DocError, Pointer, MAX_FIELDS,
 };
-use crate::json_doc::Entries;
+use crate::json_doc::{Entries, Refused};
 pub use crate::layout_table::Order;
 use crate::message_layout::{read_equals, read_order};
+use crate::refusal;
 
 /// The largest whole message a segment profile may admit, in bytes.
 ///
@@ -309,6 +309,13 @@ impl SegmentProfile {
     /// reads the document of its text: a profile that stands inside a larger document is read
     /// where it stands, with no text written and read again.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
+        Self::read(root).map_err(DocError::from)
+    }
+
+    // Out of line, so the reader stays one body of this crate, which runs once and is built for
+    // size, and is not made again inside a door that is built for speed.
+    #[inline(never)]
+    fn read(root: &Json5Value) -> Result<Self, Refused> {
         let doc = Pointer::text("");
         let entries = doc.object(root)?;
         doc.check_keys(entries, "name, segments")?;
@@ -338,7 +345,7 @@ impl SegmentProfile {
         if let Some(crc) = &crc {
             taken.push((crc.field, "crc"));
         }
-        let mut role = |key: &'static str| -> Result<usize, DocError> {
+        let mut role = |key: &'static str| -> Result<usize, Refused> {
             let role_at = path.key(key);
             let name = role_at.read_string(path.required(body, key)?)?;
             let index = field_called(&fields.as_slice(), name, &role_at)?;
@@ -375,12 +382,13 @@ impl SegmentProfile {
         let max_at = path.key("total_max");
         let total_max = max_at.read_uint(path.required(body, "total_max")?)?;
         if total_max == 0 || total_max > MAX_TOTAL_BYTES {
-            return Err(max_at.refuse(sentence![
+            return Err(refusal![
+                max_at,
                 "`total_max` is 1 to ",
                 MAX_TOTAL_BYTES,
                 " bytes, this one is ",
                 total_max
-            ]));
+            ]);
         }
 
         let (offset_unit, segment_bytes) = read_unit(body, &path)?;
@@ -478,21 +486,17 @@ impl SegmentProfile {
 /// The offset's unit and, for one in segments, the segment's bytes: required
 /// with `"segments"` and refused with `"bytes"`, so a value never stands
 /// unread.
-fn read_unit(body: &Entries, path: &Pointer<'_>) -> Result<(OffsetUnit, Option<u64>), DocError> {
+fn read_unit(body: &Entries, path: &Pointer<'_>) -> Result<(OffsetUnit, Option<u64>), Refused> {
     let unit_at = path.key("offset_unit");
     let unit = match optional(body, "offset_unit") {
         None => OffsetUnit::Bytes,
-        Some(value) => match unit_at.read_string(value)? {
-            "bytes" => OffsetUnit::Bytes,
-            "segments" => OffsetUnit::Segments,
-            other => {
-                return Err(unit_at.refuse(sentence![
-                    "`",
-                    other,
-                    "` is not an offset unit: write \"bytes\" or \"segments\""
-                ]))
+        Some(value) => {
+            let not = "an offset unit: write \"bytes\" or \"segments\"";
+            match unit_at.choose(value, "bytes, segments", not)? {
+                0 => OffsetUnit::Bytes,
+                _ => OffsetUnit::Segments,
             }
-        },
+        }
     };
     let bytes_at = path.key("segment_bytes");
     let bytes = match (unit, optional(body, "segment_bytes")) {
@@ -512,12 +516,13 @@ fn read_unit(body: &Entries, path: &Pointer<'_>) -> Result<(OffsetUnit, Option<u
         (OffsetUnit::Segments, Some(value)) => {
             let bytes = bytes_at.read_uint(value)?;
             if bytes == 0 || bytes > MAX_TOTAL_BYTES {
-                return Err(bytes_at.refuse(sentence![
+                return Err(refusal![
+                    bytes_at,
                     "`segment_bytes` is 1 to ",
                     MAX_TOTAL_BYTES,
                     " bytes, this one is ",
                     bytes
-                ]));
+                ]);
             }
             Some(bytes)
         }
@@ -534,39 +539,42 @@ fn claim(
     index: usize,
     role: &'static str,
     path: &Pointer<'_>,
-) -> Result<(), DocError> {
+) -> Result<(), Refused> {
     let name = &fields[index].name;
     if let Some((_, earlier)) = taken.iter().find(|(i, _)| *i == index) {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "the field `",
             name,
             "` is already the ",
             earlier,
             " field: a field has one role"
-        ]));
+        ]);
     }
     if fields[index].equals.is_some() {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "the field `",
             name,
             "` holds a fixed value (`equals`), so it cannot be the ",
             role,
             " field"
-        ]));
+        ]);
     }
     taken.push((index, role));
     Ok(())
 }
 
-fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, DocError> {
+fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Refused> {
     let items = path.array(value)?;
     if items.is_empty() || items.len() > MAX_FIELDS {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "a segment profile has 1 to ",
             MAX_FIELDS,
             " fields, this one has ",
             items.len()
-        ]));
+        ]);
     }
     let mut fields: Vec<Field> = Vec::with_capacity(items.len());
     let mut offset = 0usize;
@@ -600,13 +608,14 @@ impl CrcFields for &[Field] {
         self[index].bytes
     }
 
-    fn may_hold_crc(&self, index: usize, path: &Pointer<'_>) -> Result<(), DocError> {
+    fn may_hold_crc(&self, index: usize, path: &Pointer<'_>) -> Result<(), Refused> {
         if self[index].equals.is_some() {
-            return Err(path.refuse(sentence![
+            return Err(refusal![
+                path,
                 "the crc field `",
                 self[index].name,
                 "` holds a fixed value (`equals`): it holds the result"
-            ]));
+            ]);
         }
         Ok(())
     }
@@ -616,7 +625,7 @@ impl CrcFields for &[Field] {
     }
 }
 
-fn read_crc(value: &Json5Value, path: &Pointer<'_>, fields: &[Field]) -> Result<CrcSpec, DocError> {
+fn read_crc(value: &Json5Value, path: &Pointer<'_>, fields: &[Field]) -> Result<CrcSpec, Refused> {
     let crc = read_crc_object(value, path, &fields)?;
     let mut cover = Vec::with_capacity(crc.cover.len());
     for (i, entry) in crc.cover.into_iter().enumerate() {
