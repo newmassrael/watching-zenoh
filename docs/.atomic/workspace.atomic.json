@@ -6774,6 +6774,97 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5621": {
+      "decision_summary": "Read the stand-in build's carriers as Cargo does, and build zenoh with them in the lane that claims it.",
+      "changes_bullets": [
+        "test(wz-config): Read a graded case's features as the gate builds it.",
+        "fix(wz-config): Read the stand-in build's carriers as Cargo does."
+      ],
+      "verification_bullets": [
+        "wz_config --check and --selftest 950/950; sixteen static gates, facade_forward and prose_feature"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the leg stand-in-build.coop of Layer C1cn is first run after the landing, with its part's time read against its budget"
+      ]
+    },
+    "Round 5622": {
+      "decision_summary": "Let the operation bench turn a capability on, and build its wz arm again where its level or its switches move.",
+      "changes_bullets": [
+        "fix(bench): Build the wz arm again where its level or switches move.",
+        "feat(bench): Build the shipped wz arm with capabilities turned on."
+      ],
+      "verification_bullets": [
+        "pico-compare selftest and perf_matrix selftest pass; eight static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5623": {
+      "decision_summary": "Judge the upstream suite on the coop engine beside the tokio one, against one expectation file.",
+      "changes_bullets": [
+        "fix(wz-verify): Write the Z8 gate script's digest its port holds.",
+        "build(ci): Run the Z8 tests on the cooperative engine, Layer Z8c.",
+        "feat(wz-verify): Read the Z8 table of each engine.",
+        "feat(z8): Measure upstream's tests on either engine."
+      ],
+      "verification_bullets": [
+        "retired_script_gate passes; wz-verify engine_cases_hold and the Z8 gate's tests 8 ran; runci_plan, unwired_lane_lint and lanes_gate --check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the first reading of Layer Z8c on the coop engine is taken after the landing"
+      ]
+    },
+    "Round 5624": {
+      "decision_summary": "Cut the library image's static RAM by laying its tables, records and stores by what a build holds.",
+      "changes_bullets": [
+        "test(capi-c): Wait for a task's thread to end without a clock.",
+        "test(pico): Open listeners over the program's transport at once.",
+        "fix(pico): Keep a provided memory's link queues in its arena.",
+        "fix(coop): Reserve no queue of a program link the open has not got.",
+        "feat(session-core): Give a link its queues as it takes its row.",
+        "test(coop): Bound what a listener reserves for its links' queues.",
+        "build(config): Write the fixtures the dropped thread bound derives.",
+        "docs(logic-census): Follow the lines the thread record moved.",
+        "chore(census): Name wz-host-sync's alloc on the feature surface.",
+        "build(config): Drop the host's thread bound with the pool it sized.",
+        "refactor(capi-c): Keep a task's thread record in the task's own block.",
+        "refactor(capi-pico): Name the heap record of the library's host threads."
+      ],
+      "verification_bullets": [
+        "named tests of core 91, host-sync 17 and model 52, tls 3, app-schema 6, app-frame 13, capi-c 5, capi-pico 91, coop arena and reach 101 of 102; eleven clippy forms; 16 static gates; size-verdict on the lane base -24/-168/-128 flash and -808/-6624/-6616 RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tests::arena::a_plan_with_every_row_holds_exactly_arena_rows reads 28 rows against 29 in the app-transport, host-pages, listen form; the lane takes it next"
+      ]
+    },
+    "Round 5625": {
+      "decision_summary": "Read an array of the layers' script once, not at every line that expands it, so the plan job ends under its limit.",
+      "changes_bullets": [
+        "fix(lane-digest): Read an array of a shell text once, not a line."
+      ],
+      "verification_bullets": [
+        "lane_digest --selftest passes; the analysis of 94 lanes hashes alike and took 79.3 s of CPU against 197.7 s; sixteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the plan job's wall time on the hosted runner is read from the first run after the landing"
+      ]
     }
   },
   "inventory_entries": {
