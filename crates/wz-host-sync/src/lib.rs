@@ -955,11 +955,7 @@ pub unsafe fn spawn_on<F: FnOnce() + Send + 'static>(
 /// reader of the process's threads tell it by what it is for. The number is taken here, in the
 /// order the role's threads are spawned, and the name is written on the thread: nothing is
 /// allocated, and the body's record holds no more than the role and the number.
-#[cfg(all(
-    any(unix, windows),
-    any(feature = "alloc", feature = "std-thread", test),
-    feature = "thread-names"
-))]
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
 pub fn spawn_as<F: FnOnce() + Send + 'static>(
     role: &'static ThreadRole,
     body: F,
@@ -1009,7 +1005,7 @@ pub struct ThreadRole {
     /// Where the digits go in `name`.
     digits_at: u8,
     /// How many of the role's threads were spawned, past 255 from 0 again.
-    spawned: AtomicU8,
+    spawned: core::sync::atomic::AtomicU8,
 }
 
 /// What a kind of thread the library starts is for: nothing a thread is told in a build without
@@ -1045,7 +1041,7 @@ impl ThreadRole {
         Self {
             name,
             digits_at: (kept + 1) as u8,
-            spawned: AtomicU8::new(0),
+            spawned: core::sync::atomic::AtomicU8::new(0),
         }
     }
 
