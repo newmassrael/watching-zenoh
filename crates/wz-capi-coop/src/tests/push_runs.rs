@@ -12,6 +12,7 @@
 //! | a Push that says more than the last, or another key's between | the same |
 //! | a row gone while a run is on it | `a_subscriber_undeclared_during_a_run_is_called_no_more` |
 //! | the session closed | `a_session_closed_hands_no_push_of_a_run` |
+//! | a let-go owed to the run's callback | `a_let_go_deferred_during_a_run_runs_before_the_next_push` |
 //! | the link | `listen_host::a_new_links_pushes_are_read_by_its_own_declarations` |
 //! | the key gate | `SessionTables::set_key_gate`'s own, which tells every reader of the rows |
 //!
@@ -366,5 +367,150 @@ fn a_session_closed_hands_no_push_of_a_run() {
         let _ = SessionDrive::read(&*engine, false);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert!(repeats(&engine) >= 1, "CONTROL: a run was handed");
+    });
+}
+
+/// The repeats of one frame on one key are handed in one delivery of the reading thread's, which is
+/// entered once and left once for them all; another frame's, read in a turn of their own, in
+/// another. Turned red by a run that enters a delivery for each Push.
+#[test]
+fn the_repeats_of_a_frame_are_handed_in_one_delivery() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let count = || heard.lock().unwrap().len();
+        let deliveries = || engine.takes.repeat_deliveries.load(Ordering::SeqCst);
+        router.send(Command::Push("demo/x", b"v"));
+        sim.reads_until(&engine, "the first", || count() == 1);
+        for frames in 1..=2 {
+            router.send(Command::PushBatch("demo/x", 16));
+            sim.reads_until(&engine, "a frame of them", || count() == 1 + 16 * frames);
+            assert_eq!(repeats(&engine), 16 * frames, "CONTROL: each is a repeat");
+            assert_eq!(deliveries(), frames);
+        }
+    });
+}
+
+/// A let-go a callback of a run defers runs once that callback has returned, before the Push after
+/// it is handed, and the Pushes after it are handed on: it does not wait for the frame's end.
+/// Turned red by a run that hands the next Push without asking what is owed
+/// (`Deliveries::owes`).
+#[test]
+fn a_let_go_deferred_during_a_run_runs_before_the_next_push() {
+    /// What the callback and the let-go note, in order: a call by its number, the let-go by 0.
+    type Noted = Mutex<Vec<usize>>;
+    unsafe fn let_go(at: *mut core::ffi::c_void) {
+        // SAFETY: the notes of the test, which outlive the session that runs this.
+        unsafe { &*at.cast::<Noted>() }.lock().unwrap().push(0);
+    }
+    each_seed(|seed| {
+        let noted = Arc::new(Noted::default());
+        let at = Arc::as_ptr(&noted).cast_mut().cast::<core::ffi::c_void>();
+        // SAFETY: `let_go` only notes, from any thread, and `noted` outlives the node's run, as
+        // the session is let go of before it.
+        let node = Arc::new(unsafe { wz_capi_port::DeferredLetGo::new(let_go, at) });
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let session = crate::EngineHold::downgrade(&engine);
+        let (calls, owed) = (noted.clone(), node.clone());
+        engine
+            .declare_entity_on_wire(
+                "demo/x",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let call = {
+                            let mut calls = calls.lock().unwrap();
+                            let call = calls.len() + 1;
+                            calls.push(call);
+                            call
+                        };
+                        if call == 4 {
+                            let engine = session.upgrade().expect("the session is open");
+                            // SAFETY: the node stands until it runs, deferred this once.
+                            unsafe {
+                                wz_capi_port::SessionApi::defer_let_go(
+                                    &*engine,
+                                    core::ptr::NonNull::from(&*owed),
+                                )
+                            };
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        router.send(Command::PushBatch("demo/x", 8));
+        sim.reads_until(&engine, "the frame's Pushes", || {
+            noted.lock().unwrap().len() >= 9
+        });
+        // The let-go's note is the fifth, so each call after it numbers itself one past its turn.
+        assert_eq!(*noted.lock().unwrap(), [1, 2, 3, 4, 0, 6, 7, 8, 9]);
+        assert_eq!(
+            repeats(&engine),
+            7,
+            "CONTROL: all but the first are repeats"
+        );
+        drop(engine);
+    });
+}
+
+/// Each repeat of a run names the receive buffer its payload lies in, as a Push read does, so a
+/// subscriber that keeps it takes a share rather than copy it; one with no payload names none.
+/// Turned red by a run that hands its repeats with no buffer, or with one for a payload of none.
+#[cfg(wz_links_lent)]
+#[test]
+fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heads = Arc::new(Mutex::new(Vec::<Option<usize>>::new()));
+        let into = heads.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/x",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let head = sample
+                            .payload_cell
+                            .map(|cell| cell.head().as_ptr() as usize);
+                        into.lock().unwrap().push(head);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let mut all = 0;
+        let mut send = |command: Command, more: usize| {
+            router.send(command);
+            all += more;
+            sim.reads_until(&engine, "the samples", || {
+                heads.lock().unwrap().len() >= all
+            });
+        };
+        send(Command::Push("demo/x", b"v"), 1);
+        send(Command::PushBatch("demo/x", 8), 8);
+        send(Command::Push("demo/x", b""), 1);
+        assert_eq!(
+            repeats(&engine),
+            9,
+            "CONTROL: all but the first are repeats"
+        );
+        let heads = heads.lock().unwrap();
+        assert!(heads[0].is_some(), "CONTROL: a Push read names its buffer");
+        assert!(heads[1].is_some());
+        assert!(
+            heads[1..9].iter().all(|head| *head == heads[1]),
+            "one frame's"
+        );
+        assert_eq!(heads[9], None, "no payload lies in none");
     });
 }

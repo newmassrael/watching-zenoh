@@ -48,7 +48,7 @@ type Features = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
 fn workspace_features(corpus: &Corpus) -> Result<Features, String> {
     let run = corpus
-        .cargo_metadata("crates", &["--no-deps", "--format-version", "1"])
+        .cargo_metadata("", &["--no-deps", "--format-version", "1"])
         .map_err(|e| e.to_string())?;
     if run.code != Some(0) {
         let status = run

@@ -22,7 +22,8 @@ use wz_corpus::{py, Corpus};
 
 use crate::text::py_str_list;
 
-pub const CRATES_DIR: &str = "crates";
+/// The workspace's directory, the root, where cargo reads its graph.
+pub const WORKSPACE_DIR: &str = "";
 pub const RUN_CI: &str = "scripts/run-ci.sh";
 
 /// Only the wz packages carry atoms; third-party features are noise.
@@ -51,7 +52,7 @@ pub fn closure(
         args.extend(["--features", joined.as_str()]);
     }
     let run = corpus
-        .cargo_tree(CRATES_DIR, &args)
+        .cargo_tree(WORKSPACE_DIR, &args)
         .map_err(|e| e.to_string())?;
     if run.code != Some(0) {
         return Err(format!(

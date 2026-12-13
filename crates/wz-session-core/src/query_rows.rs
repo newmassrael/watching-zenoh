@@ -394,7 +394,10 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
 
     /// Whether a Request that arrives now takes a row.
     pub fn has_room(&self) -> bool {
-        self.holds.free_slots() > 0 && self.quota.admits(self.holds.len().saturating_add(1))
+        self.holds.free_slots() > 0
+            && self
+                .quota
+                .admits_in::<P>(self.holds.len().saturating_add(1))
     }
 
     /// The queries of link `generation` that come by place `at` of the engine, as a dispatch that
@@ -475,7 +478,9 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         }
         // Where the policy's tables hold no values (the region policy's, whose tables keep no
         // stage of a peer's) no row is taken, as where every row is.
-        let taken = self.quota.admits(self.holds.len().saturating_add(1))
+        let taken = self
+            .quota
+            .admits_in::<P>(self.holds.len().saturating_add(1))
             && self.put_row(FinalHold {
                 generation: generation_key(generation),
                 rid,
@@ -740,12 +745,6 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// The rows whose Final is owed.
     fn owed(&self) -> impl Iterator<Item = &FinalHold> {
         self.holds.iter().filter(|h| h.stage == Stage::Owed)
-    }
-
-    /// The QoS the Final of a query of `qos` carries, in the dialect the table owes its Finals in
-    /// ([`Self::write_finals_in`]): what a Final no row holds is sent with.
-    pub fn final_qos(&self, qos: QosLevel) -> QosLevel {
-        self.dialect.final_qos(qos)
     }
 
     /// Whether a Final is owed to any place ([`Self::owed_at`]).

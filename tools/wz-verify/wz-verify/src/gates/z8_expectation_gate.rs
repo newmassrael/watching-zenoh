@@ -278,8 +278,15 @@ pub fn grade(
             continue;
         };
         if status == "unmeasured" {
+            // A row holds only what a reading that ended can say: a file cut at its bound judged no
+            // more than the tests it reached, and the table has no status for it.
+            let setting = if STATUSES.contains(&got_status.as_str()) {
+                format!("set its row to `{got_status} {passed}`")
+            } else {
+                "no reading to set its row from".to_string()
+            };
             notes.push(format!(
-                "{name}: measured {got_status} ({passed} tests pass); set its row to `{got_status} {passed}`"
+                "{name}: measured {got_status} ({passed} tests pass); {setting}"
             ));
             continue;
         }
@@ -739,6 +746,14 @@ fn selftest_tests() -> Result<(), String> {
             != ["zenoh-ext.lib: measured no-compile (0 tests pass); set its row to `no-compile 0`"]
     {
         return fail("the unmeasured row is a note");
+    }
+    // A reading that was cut sets no row: the table refuses the status it would be told to write.
+    let (failures, notes) = grade(&table, &with(&[("zenoh-ext.lib", "timeout", 0)]));
+    if !failures.is_empty()
+        || notes
+            != ["zenoh-ext.lib: measured timeout (0 tests pass); no reading to set its row from"]
+    {
+        return fail("a reading that was cut sets no row");
     }
     let (failures, _) = grade(
         &table,
@@ -1337,14 +1352,20 @@ mod tests {
 
     #[test]
     fn z8_expectation_gate_grades_a_file_below_and_above_its_row() {
-        let table = parse_expected("k\tpass\t15\tyes\tx\nn\tunmeasured\t0\tyes\tx\n").unwrap();
-        let report =
-            parse_report("k\tpass\tran=16 passed=16\nn\tfail\tran=2 passed=1\nz\tpass\t\n");
+        let table = parse_expected(
+            "c\tunmeasured\t0\tyes\tx\nk\tpass\t15\tyes\tx\nn\tunmeasured\t0\tyes\tx\n",
+        )
+        .unwrap();
+        let report = parse_report(concat!(
+            "c\ttimeout\tran=2 passed=1\nk\tpass\tran=16 passed=16\n",
+            "n\tfail\tran=2 passed=1\nz\tpass\t\n",
+        ));
         let (failures, notes) = grade(&table, &report);
         assert!(failures.is_empty());
         assert_eq!(
             notes,
             [
+                "c: measured timeout (1 tests pass); no reading to set its row from",
                 "k: 16 tests pass, the row holds 15; raise it",
                 "n: measured fail (1 tests pass); set its row to `fail 1`",
                 "z: measured, and the table does not grade it",

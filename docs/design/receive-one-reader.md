@@ -852,7 +852,32 @@ transport 3,720 against 0) are, after the steps above, three structures zenoh-pi
 | D1-L1, in (`ecd184278a`) | the liveliness history handed through the one hand-out: a `Walk` arm for a token the history owes, pinned and called as a live token is | `hand_history`'s and `tell_history`'s own loop | a subscriber declared with history is handed the known tokens and then a live one through the one hand-out, in that order (red when the history is handed by a loop of its own: the hand-out's count of pinned calls stays short of the tokens handed) | 300 to 1,500 (`hand_history` read 2,248 B at c3a, 8.3 G4; an upper bound) |
 | D1-L2 | one non-generic walk of a face's batch: the walk hands a record view to the dispatch's match, and the sink is a value the walk is handed, not a type parameter of it | the walk's copies per sink | the record tests of `tests/direct_receive.rs` restated over the one walk; the capability-cost gate holds one body of the walk by name | 2,000 to 5,000 (G6 with G5's arms, 8.3; an upper bound read again before code) |
 
-Left: D1-L2 alone. It follows S1-4, which changes the waits its pass calls. The
+**D1-L2 is closed with no code (2026-12-13).** Its estimate was of copies of the walk, one for each
+sink. The symbols of the images main built at `6e81be7263` (`scripts/size-verdict.sh`'s receipts,
+`pico-api-coop-nostd` and `pico-client-coop-nostd`) hold each body of the walk once, for the one
+sink they name, `DirectSink`:
+
+| body | api | client |
+|---|---:|---:|
+| `UnicastRx::dispatch_datagram` | 1,483 | 1,774 |
+| `drive::fragment_in_face`, and its closure | 1,407 + 460 | 1,709 + 381 |
+| `drive::read_control_in_place` | 2,509 | 1,523 |
+| `network_message::walk_records`, which names no sink | 500 | 460 |
+| `LinkRx::take_held`, `LinkRx::serve` | 568, 598 | 575, 602 |
+| `DirectSink::record` (the client's `on_record`), `event`, `walk_lent` | 2,717, 543, 283 | 242, 142, 258 |
+
+A type parameter with one type costs no byte, so the sink as a value removes nothing and adds a call
+through a pointer for each record. The group's receive walks its members' datagrams beside the
+link's; the two heads are one body (`d4r-group-receive.md`), and both walks through one `dyn`
+reader were built and taken back in that lane (`191e04dc2f`, `9e1a18174b`).
+
+What the read-turn cell holds instead are single bodies larger than zenoh-pico's whole read:
+`Session::look` 9,083 B, `SessionState::look` 7,329, `session_turn` 6,161 and `pump` 4,693 in the
+api image, 1,258, 1,979, none of its own and 319 in the client's. That is the step `left-read` of
+`docs/size/steps/step-choice.md` 3.
+
+Left of D1: nothing. The order the two steps had: S1-4 first, which changed the waits D1-L2's pass
+calls. The
 read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P7
 (`docs/design/sessions-remainder.md` 4b): D1-L2 does not write them, and is read again on the tree
 rem-P7 leaves.

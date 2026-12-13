@@ -12,7 +12,7 @@
 # whose Ethernet is Zephyr's own driver, without the MAC (`--no-default-features`).
 #
 # Standalone workspace (the empty `[workspace]` table) so cargo does not pull it into
-# crates/Cargo.toml's member build, where a thumb target is not the host.
+# the root Cargo.toml's member build, where a thumb target is not the host.
 
 [workspace]
 

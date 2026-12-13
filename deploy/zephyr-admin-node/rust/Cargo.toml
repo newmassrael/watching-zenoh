@@ -14,7 +14,7 @@
 # chooses; the node (`wz-session-mcu`) is the same crate in both.
 #
 # Standalone workspace (the empty `[workspace]` table) so cargo does not pull it
-# into crates/Cargo.toml's member build, where a thumb target is not the host.
+# into the root Cargo.toml's member build, where a thumb target is not the host.
 
 [workspace]
 

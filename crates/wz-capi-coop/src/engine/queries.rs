@@ -178,7 +178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((rid, qos)) = arriving.refused else {
             return;
         };
-        let qos = self.plane.with_holds(|holds| holds.final_qos(qos));
+        let qos = self.wire_dialect.final_qos(qos);
         let to = wz_session_core::query_plane::UnsentFinal::of(
             records.generation(),
             rid,
@@ -217,16 +217,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut room = QueryRoom::default();
         let mut hand = held.0.hand();
         let mut arriving = Arriving::of(&self.plane, records);
-        let pinned = hand.pin_owned_query(records.face(), request, &mut room, &mut arriving);
-        let Some(query) = pinned else {
+        let mut pinned = hand.pin_owned_query(records.face(), request, &mut room, &mut arriving);
+        let Some(query) = &mut pinned else {
             self.answer_refused(records, &arriving);
             return;
         };
         // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
-        // call: `request` is the caller's, `room` stays in this frame, and the face's peer and
-        // its buffer are neither written nor let go of while it runs (see the module's docs).
-        let mut query = unsafe { super::past_the_lock(query, request) };
-        self.hand_query(held, records, &mut query);
+        // call: `request` is the caller's, `room` and `pinned` stay in this frame, untouched, and
+        // the face's peer and its buffer are neither written nor let go of while it runs (see the
+        // module's docs).
+        let query = unsafe { super::past_the_lock(query, request) };
+        self.hand_query(held, records, query);
     }
 
     /// Hand `query`, which `from` says where it came from, to the queryable `call` was begun for
@@ -236,6 +237,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// replies, which another thread's turn kept the walk from raising ([`Self::hand_query`]): it is
     /// let go of here, so no later call nor another query's reply waits behind it. The caller ends
     /// the call.
+    // Out of line: what the callback's replies are built from lies in this frame through the call,
+    // and the hand-out every sample, token and query shares (`Self::call_pinned`) keeps no room
+    // for it under a subscriber's callback.
+    #[inline(never)]
     pub(super) fn run_peer_queryable(
         &self,
         call: &super::query::QueryableCall<Abi>,
@@ -265,9 +270,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// came from, whose replies wait where this held them: one walk for the engine, which a
     /// link's face and a group's share. Each queryable is shown the node at the far end of that
     /// face's link, read with the query.
-    // Out of line: a lent query and an owned one's projection reach the queryables through this
-    // one body.
-    #[inline(never)]
+    // Left to the compiler: one body where a lent query and an owned one's projection both reach
+    // the queryables through it, and no frame of its own in a build that keeps no projection.
     pub(super) fn hand_query(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,

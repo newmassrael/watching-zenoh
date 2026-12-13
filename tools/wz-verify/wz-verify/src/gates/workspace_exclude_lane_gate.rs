@@ -14,7 +14,8 @@
 //! `cargo test` cannot fail on a crate it was told to skip. The population is every `--exclude
 //! <pkg>` in the body of `layer_c1_cargo_test`, read as bash splits the script
 //! (`wz_corpus::shell::parse_shell`: a brace in a heredoc or a string ends no function, and a
-//! comment is no code), and zero is a failure. Each excluded package must be a workspace member (`crates/Cargo.toml`'s `members`) and
+//! comment is no code), and zero is a failure. Each excluded package must be a workspace member (the directory of an entry of the root
+//! `Cargo.toml`'s `members`, whose name is its package's) and
 //! must be named by a `cargo test -p` invocation elsewhere in `scripts/run-ci.sh` (its other functions
 //! and the code outside them), so the exclusion cannot satisfy itself. Feature-only-reachable tests are
 //! the non-default test census's, not this gate's.
@@ -41,13 +42,13 @@ use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &["crates/Cargo.toml", "scripts/run-ci.sh"],
+    paths: &["Cargo.toml", "scripts/run-ci.sh"],
     env: &[],
     outside: &[],
 };
 
 const RUN_CI: &str = "scripts/run-ci.sh";
-const MANIFEST: &str = "crates/Cargo.toml";
+const MANIFEST: &str = "Cargo.toml";
 const C1_FN: &str = "layer_c1_cargo_test";
 
 static EXCLUDE_RE: LazyLock<Re> =
@@ -63,7 +64,8 @@ pub struct WorkspaceExcludeLane;
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &WorkspaceExcludeLane;
 
-/// The `members` list of the workspace manifest, comment-stripped; the error is the script's
+/// The members of the workspace manifest, comment-stripped, each by the last component of its
+/// directory (`crates/wz-x` is `wz-x`), which is its package's name; the error is the script's
 /// `SystemExit` message.
 fn workspace_members(manifest: Option<&str>) -> Result<Vec<String>, String> {
     let Some(text) = manifest else {
@@ -78,7 +80,11 @@ fn workspace_members(manifest: Option<&str>) -> Result<Vec<String>, String> {
         ));
     };
     let body = COMMENT.sub_str(m.g(1), "");
-    Ok(QUOTED.findall(&body))
+    Ok(QUOTED
+        .findall(&body)
+        .into_iter()
+        .map(|dir| py::basename(dir.trim_end_matches('/')).to_string())
+        .collect())
 }
 
 /// The two files the gate reads, as the script reads them (`None`: not a file).
@@ -216,7 +222,7 @@ fn check_over(inputs: Result<Inputs, String>) -> Report {
 
 const COVERED: &str = "layer_c1_cargo_test() {\n    (cd crates && cargo test --workspace \\\n        --exclude a \\\n        --exclude b --quiet)\n}\nlayer_x() {\n    cargo test -p a --quiet || return 1\n    cargo test -p b --quiet || return 1\n}\n";
 
-const MEMBERS_ABC: &str = "\"a\"\n    \"b\"\n    \"c\"\n";
+const MEMBERS_ABC: &str = "\"crates/a\"\n    \"crates/b\"\n    \"crates/c/\"\n";
 
 /// One selftest fixture: what `drive` returns (2 for a `SystemExit`), its stdout going to
 /// `report` as the script's does.
@@ -491,8 +497,6 @@ mod tests {
             run_ci: Some(super::COVERED.to_string()),
             manifest: Some("[workspace]\n".to_string()),
         }));
-        assert!(report
-            .stderr
-            .contains("no `members = [...]` in crates/Cargo.toml"));
+        assert!(report.stderr.contains("no `members = [...]` in Cargo.toml"));
     }
 }

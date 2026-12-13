@@ -29,15 +29,16 @@ decided, and what it stands on moves an epoch the hit reads.
 | step | what | saves | put after |
 |---|---|---|---|
 | P1 | a payload no deleter releases holds no block: its own words say its bytes stand, so none is taken or given back, and its clone reads on where they lie | 350 | 1,950 |
-| P2 | a prepared put whose faces each hold a frame open in the caller's window is appended to it: head, payload length, payload, under the conduit's lock, before a room, a deadline or a frame is thought of; in the form whose faces each keep a place to send under (`face-send-places`) | 890 | 1,060 |
-| P3 | the prepared put is asked for first, before the put's way, answer and passes are laid out; in the form whose faces each keep a place to send under | 150 | 910 |
+| P2 | a prepared put whose faces each hold a frame open in the caller's window is appended to it: head, payload length, payload, under the conduit's lock, before a room, a deadline or a frame is thought of; in each form whose faces are sent after the take, each face's own place (`face-send-places`) or the session's send lock of the zenoh-pico preset, by one step on each face (`Session::joined_window`) | 890 | 1,060 |
+| P3 | the prepared put is asked for first, before the put's way, answer and passes are laid out; in the form of each face's own place, and under the send lock where the build names `window-joins` | 150 | 910 |
 | P5 | outside a window: the frame's header and the head written into the slot in one walk (`push_whole` with the head), no encoder called through a pointer | 450 of an unbatched put's 2,780 | |
 
 P2 is safe because an open frame is the general path's own answer to every question it skips: the
 link was up, the limits settled, the room there. What can move since, the send gate, a congestion
 close, declarations owed to the face, a blocking sender waiting for the face's room, deferred
 sends and a Control frame left open, is read (one load each). A frame that cannot take the message
-whole leaves it to the general path.
+whole leaves it to the general path. Under the send lock a face still owed declarations is not
+joined at all: the general path writes them first.
 
 ## Receive
 
@@ -48,8 +49,16 @@ whole leaves it to the general path.
 
 The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
 records asks its host what it knows of the bytes it stands at before it reads a record
-(`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; the walk of
-every other host is the one beside it, which asks nothing. Built where the build names `push-runs`
+(`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; a walk its
+host may not hand itself is read through by the same loop, which then asks nothing, so the host's
+records have one reader. The Pushes of one publisher that follow each other in a frame are handed in
+one delivery of the thread's (`Session::hand_stretch`): the Push they repeat, the row, the sample
+and the receive buffer are found once for them all. Before each of them the run asks what another
+thread or the callback may have changed: the session's end, the rows' moves, the room the link owes
+answers in, and the let-goes owed, which wait for a delivery's end and so end this one. A Push a run
+keeps is pinned and called by the one body every Push's hand goes through
+(`Session::pin_and_call`).
+Built where the build names `push-runs`
 and a read task beside the program's calls reads a host's faces with the session's lock let go of,
 each with a send place of its own or all under the session's send lock, with no second link to join
 and no read team.
@@ -113,11 +122,15 @@ carries them, and the profiles that measure time turn them on.
 ## Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
-images (`size_verdict`) says. P1 is the common code's and is weighed there; P2 and P3 are the
-form's whose faces each keep a place to send under. The receive's plans are every form's but the
-static policy's, in a build that carries them: their code is beside the matcher's walk, which
-every message that names no plan still takes, and their memory is the plans' table above. The
-images held against zenoh-pico are built without them and pay neither.
+images (`size_verdict`) says. P1 is the common code's and is weighed there. P2 and R1 and R2 are
+each a capability of their own, off in the zenoh-pico preset and on in the host's performance
+profiles (`host-peer-all`): P2 is `window-joins` (`wz_window_joins`), R1 and R2 are `push-runs`
+(`wz_push_runs`), so an image that names neither links none of their bodies, whatever form its
+sends take. P3 is the form's whose faces each keep a place to send under, and the send lock's
+with `window-joins`: its early answer is a second way out of the put's body. The receive's plans
+are every form's but the static policy's, in a build that carries them: their code is beside the
+matcher's walk, which every message that names no plan still takes, and their memory is the
+plans' table above. The images held against zenoh-pico are built without them and pay neither.
 
 ## What is left
 
@@ -126,6 +139,8 @@ images held against zenoh-pico are built without them and pay neither.
   designed for the static policy, one that does not keep a second key buffer.
 - The per-link keeping of repeated Pushes (`engine/repeats.rs`) still stands beside the plans;
   it goes as "What goes" says, in a change of its own.
+- The entry and exit of a message stay in line; every other site's find, handle and let-go goes to
+  one body each, and an operation finds its row once (`docs/design/d6-one-lock.md` 14.3).
 - The plans are read in place, one copy, under the session's hold; the two copies for readers
   apart from the control plane are not built yet.
 

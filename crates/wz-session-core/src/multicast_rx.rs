@@ -45,6 +45,7 @@ use crate::group_hold::Held;
 use crate::join_decode::{named_body, read_join};
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
+use crate::member_row::MemberRow;
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{ingest_multicast_fragment_in_place, LapseWalk, MemberChains};
 use crate::multicast_dispatch::{JoinOutcome, MulticastDispatcher, TableGrowth, TableRef};
@@ -197,13 +198,7 @@ impl MessageRead {
 /// network message handed up, attributed to its sender (see
 /// [`MulticastStatsRecorder`]); the datagram's bytes are the caller's to count,
 /// since it is the caller that read them. `&()` records nothing.
-pub fn dispatch_multicast_inbound<
-    F,
-    R,
-    Grow: TableGrowth,
-    const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
->(
+pub fn dispatch_multicast_inbound<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     bytes: &[u8],
@@ -223,7 +218,7 @@ where
         #[cfg(feature = "alloc")]
         None,
         on_event,
-        &mut |_: usize| {},
+        &mut |_: usize, _: &mut W::Chains| {},
         stats,
     )
 }
@@ -235,7 +230,7 @@ pub fn dispatch_multicast_inbound_held<
     R,
     Grow: TableGrowth,
     const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
@@ -256,7 +251,7 @@ where
         #[cfg(feature = "alloc")]
         None,
         on_event,
-        &mut |_: usize| {},
+        &mut |_: usize, _: &mut W::Chains| {},
         stats,
     )
 }
@@ -280,7 +275,7 @@ pub fn dispatch_multicast_inbound_in<
     R,
     Grow: TableGrowth,
     const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
@@ -304,7 +299,7 @@ where
         },
         Some(unit),
         on_event,
-        &mut |_: usize| {},
+        &mut |_: usize, _: &mut W::Chains| {},
         stats,
     )
 }
@@ -316,14 +311,7 @@ where
 ///
 /// `on_evict` is handed the pool-slot index of a member the walk drops, before
 /// the slot recycles; see [`dispatch_multicast_message`].
-fn walk_multicast_inbound<
-    F,
-    R,
-    E,
-    Grow: TableGrowth,
-    const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
->(
+fn walk_multicast_inbound<F, R, E, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -334,7 +322,7 @@ fn walk_multicast_inbound<
 ) -> MulticastRxNext
 where
     F: EventSink + ?Sized,
-    E: FnMut(usize),
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -390,14 +378,7 @@ fn unwrap_batch(params: &MulticastParams, datagram: &[u8]) -> Option<alloc::vec:
 /// [`RxBytes`] that `bytes` was taken from; each message of the batch is handed
 /// to [`dispatch_multicast_message`] with the range of it that starts at that
 /// message.
-fn walk_multicast_batch<
-    F,
-    R,
-    E,
-    Grow: TableGrowth,
-    const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
->(
+fn walk_multicast_batch<F, R, E, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -408,7 +389,7 @@ fn walk_multicast_batch<
 ) -> MulticastRxNext
 where
     F: EventSink + ?Sized,
-    E: FnMut(usize),
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -476,7 +457,7 @@ fn dispatch_multicast_message<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
@@ -488,7 +469,7 @@ fn dispatch_multicast_message<
 ) -> MessageRead
 where
     F: EventSink + ?Sized,
-    E: FnMut(usize),
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -542,7 +523,7 @@ fn group_control<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
@@ -553,7 +534,7 @@ fn group_control<
 ) -> MessageRead
 where
     F: EventSink + ?Sized,
-    E: FnMut(usize),
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -804,7 +785,7 @@ fn let_go_of_member<
     Grow: TableGrowth,
     F,
     E,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     src: SocketAddr,
@@ -813,7 +794,7 @@ fn let_go_of_member<
     on_event: &mut Held<'_, F>,
 ) where
     F: EventSink + ?Sized,
-    E: FnMut(usize),
+    E: FnMut(usize, &mut W::Chains),
 {
     let mut dropped = None;
     dispatcher
@@ -835,7 +816,7 @@ fn dispatch_multicast_frame_in_place<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     datagram: GroupDatagram<&[u8]>,
@@ -846,7 +827,7 @@ fn dispatch_multicast_frame_in_place<
 ) -> FrameRead
 where
     F: EventSink + ?Sized,
-    E: FnMut(usize),
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let rules = dispatcher.get(on_event.hold()).chain_rules();
@@ -898,7 +879,7 @@ fn member_frame_in_place<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     datagram: GroupDatagram<&[u8]>,
@@ -913,7 +894,7 @@ fn member_frame_in_place<
 ) -> FrameRead
 where
     F: EventSink + ?Sized,
-    E: FnMut(usize),
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -983,13 +964,7 @@ where
 /// scope, its declarations, aliases and namespace) and the host's admission gate, as the group's
 /// receive lends a frame it admitted. Answers what the walk answers
 /// ([`EventSink::walk_lent`]).
-pub(crate) fn lend_member_records<
-    F,
-    R,
-    Grow: TableGrowth,
-    const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
->(
+pub(crate) fn lend_member_records<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     src: SocketAddr,
     records: &[u8],
@@ -1090,7 +1065,7 @@ pub fn dispatch_multicast_inbound_reassembling<
     S,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
@@ -1132,7 +1107,7 @@ pub fn dispatch_multicast_inbound_reassembling_in<
     S,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
@@ -1179,7 +1154,7 @@ fn walk_multicast_inbound_reassembling<
     S,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1238,7 +1213,7 @@ fn walk_multicast_batch_reassembling<
     S,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1277,7 +1252,7 @@ fn walk_multicast_batch_reassembling<
             #[cfg(feature = "alloc")]
             msg_unit.as_ref(),
             Held::of(on_event),
-            &mut |idx: usize| reasm.let_go(idx),
+            &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
             stats,
         );
         match read.next {
@@ -1322,11 +1297,11 @@ fn walk_multicast_batch_reassembling<
 fn reassembling_tail<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     R,
     Grow: TableGrowth,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
@@ -1390,9 +1365,9 @@ fn reassembling_tail<
 #[cfg(feature = "reassembly")]
 fn clear_member_channel<
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     held: crate::group_hold::Hold<'_>,
@@ -1401,8 +1376,11 @@ fn clear_member_channel<
     priority: crate::qos::Priority,
     reliable: bool,
 ) {
-    if let Some(idx) = dispatcher.get(held).peer_index_by_src(src) {
-        reasm.clear_channel(idx, priority, reliable);
+    let table = dispatcher.exclusive(held);
+    if let Some(idx) = table.peer_index_by_src(src) {
+        if let Some(chains) = table.member_chains_mut(idx) {
+            reasm.clear_channel(idx, chains, priority, reliable);
+        }
     }
 }
 
@@ -1414,10 +1392,10 @@ fn clear_member_channel<
 fn member_closed<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     Grow: TableGrowth,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
@@ -1426,13 +1404,13 @@ fn member_closed<
 ) where
     F: EventSink + ?Sized,
 {
-    if let Some(idx) = dispatcher.get(on_event.hold()).peer_index_by_src(src) {
-        reasm.let_go(idx);
-    }
     let mut closed = None;
-    dispatcher
-        .exclusive(on_event.hold())
-        .close_by_src_with(src, |lost| closed = Some(lost));
+    dispatcher.exclusive(on_event.hold()).drop_by_src_evicting(
+        src,
+        MulticastPeerLostReason::Closed,
+        |idx, chains| reasm.let_go(idx, chains),
+        |lost| closed = Some(lost),
+    );
     if let Some(lost) = closed {
         on_event.event(IterationEvent::MulticastPeerLost(lost));
     }
@@ -1447,11 +1425,11 @@ fn member_closed<
 fn stage_member_fragment<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     R,
     Grow: TableGrowth,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
@@ -1500,7 +1478,7 @@ fn stage_member_fragment<
             dispatcher,
             src,
             MulticastPeerLostReason::ReliableGap,
-            &mut |idx: usize| reasm.let_go(idx),
+            &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
             &mut on_event,
         );
     }
@@ -1568,7 +1546,7 @@ pub fn dispatch_multicast_inbound_kept<
     F,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1593,11 +1571,11 @@ where
 #[cfg(feature = "reassembly")]
 pub(crate) fn walk_group_kept<
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     F,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
@@ -1654,14 +1632,7 @@ where
 /// whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused whole ends the
 /// walk: a member has no session to tell.
 #[cfg(feature = "reassembly")]
-fn walk_kept<
-    const MAX_PEERS: usize,
-    M: MemberChains,
-    F,
-    R,
-    Grow,
-    W: crate::runtime_cell::WordCell,
->(
+fn walk_kept<const MAX_PEERS: usize, M: MemberChains<W::Chains>, F, R, Grow, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
     params: &MulticastParams,
@@ -1702,7 +1673,7 @@ where
                             lets_go,
                         },
                         held,
-                        &mut |idx: usize| reasm.let_go(idx),
+                        &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
                         stats,
                     );
                     if let Some(stopped) = read.stopped_at {
@@ -1747,7 +1718,7 @@ where
                         params,
                         message,
                         &mut held,
-                        &mut |idx: usize| reasm.let_go(idx),
+                        &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
                         stats,
                     );
                     match read.next {
@@ -1788,7 +1759,7 @@ pub fn sweep_multicast_reassembling<
     const CAP: usize,
     S,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
@@ -1819,7 +1790,7 @@ pub fn sweep_multicast_kept<
     const CAP: usize,
     S,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1841,9 +1812,9 @@ where
 pub(crate) fn sweep_group_kept<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     chains: &mut M,
@@ -1861,10 +1832,10 @@ where
 fn sweep_reassembling<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     Grow: TableGrowth,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
@@ -1887,7 +1858,9 @@ where
     while let Some(departed) =
         dispatcher
             .exclusive(on_event.hold())
-            .sweep_one(now_ms, &mut walk, &mut |at| reasm.let_go(at))
+            .sweep_one(now_ms, &mut walk, &mut |at, chains| {
+                reasm.let_go(at, chains)
+            })
     {
         if let Some(lost) = departed {
             on_event.event(IterationEvent::MulticastPeerLost(lost));
@@ -1964,6 +1937,46 @@ mod batch_walk_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         d
+    }
+
+    /// The buffers of one member of the group ([`OwnTable`]), heap ones.
+    #[cfg(feature = "reassembly")]
+    type OwnBufs = crate::face_rejoin::RejoinPair<crate::chain_staging::HeapChain<4096>>;
+
+    /// A group's table whose rows hold their members' buffers.
+    #[cfg(feature = "reassembly")]
+    type OwnTable = MulticastDispatcher<
+        4,
+        crate::table_growth::FixedTable,
+        crate::member_row::RowWithChains<core::cell::Cell<u64>, OwnBufs>,
+    >;
+
+    /// What the members of an [`OwnTable`] claim their buffers of: four at most.
+    #[cfg(feature = "reassembly")]
+    type OwnChains =
+        crate::face_rejoin::MemberRejoin<4, 4096, crate::chain_staging::HeapStaging<4, 4096>>;
+
+    /// A running group whose rows hold their members' buffers, and what those are claimed of.
+    #[cfg(feature = "reassembly")]
+    fn running_own() -> (OwnTable, OwnChains) {
+        let mut d = OwnTable::new(MulticastConfig::new(5_000));
+        assert!(d.create().open());
+        assert!(!d.notify_link_ready().release());
+        let staging = crate::chain_staging::BuildsOwnStorage::new();
+        (d, OwnChains::new(staging))
+    }
+
+    /// Whether row `row` of `d` holds a buffer of its reliable channel.
+    #[cfg(feature = "reassembly")]
+    fn holds_reliable(d: &mut OwnTable, row: usize) -> bool {
+        d.member_chains_mut(row)
+            .is_some_and(|bufs| bufs.holds(true))
+    }
+
+    /// How many buffers the members of `chains`'s group may still claim.
+    #[cfg(feature = "reassembly")]
+    fn claims_left(chains: &OwnChains) -> usize {
+        crate::chain_staging::ChainStaging::available(chains.staging())
     }
 
     /// R311y633 (§17.6) — a multicast datagram carrying a JOIN AND a data
@@ -2857,7 +2870,8 @@ mod batch_walk_tests {
         /// The member as the table holds it: its role, and whether a quiet 2 s loses it.
         fn stands(mut d: MulticastDispatcher<4>) -> (WhatAmI, bool) {
             let member = d.members().next().expect("the member stands");
-            let lost = d.sweep(2_010) != 0;
+            d.sweep(2);
+            let lost = d.walk_to(2_010, |_| {}, |_| {}) != 0;
             (member.whatami, lost)
         }
         let as_admitted = (WhatAmI::Peer, false);
@@ -3298,16 +3312,11 @@ mod batch_walk_tests {
     /// datagram the transport keeps, and is handed once, whole, at its last fragment; the buffer
     /// goes back then. A jump of the member's reliable channel lets the member go and gives back
     /// the buffer of its partial message. Turned red by a kept walk that stages a member's
-    /// fragment anywhere but its own row (`MemberChains::rejoin`), or that lets a member go and
+    /// fragment anywhere but its own row (`MemberChains::stage`), or that lets a member go and
     /// keeps its buffers (`MemberChains::let_go`).
     #[test]
     #[cfg(all(feature = "reassembly", feature = "codec-push"))]
     fn a_members_fragments_rejoin_in_its_own_buffers_on_the_kept_walk() {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
-        type Rows = MemberRejoin<4, 4, 4096, HeapStaging<4, 4096>>;
-
         /// One fragment of the member's reliable channel at `sn`, with no markers.
         fn fragment(sn: u8, more: bool, payload: &[u8]) -> Vec<u8> {
             let more = if more {
@@ -3332,8 +3341,8 @@ mod batch_walk_tests {
         }
 
         fn feed(
-            d: &mut MulticastDispatcher<4>,
-            rows: &mut Rows,
+            d: &mut OwnTable,
+            rows: &mut OwnChains,
             local: &MulticastParams,
             unit: &[u8],
             now_ms: u64,
@@ -3378,8 +3387,7 @@ mod batch_walk_tests {
         let (head, tail) = push.split_at(push.len() / 2);
 
         let mut local = params(&[0x11; 4]);
-        let mut d = running::<4>();
-        let mut rows = Rows::new(HeapStaging::new());
+        let (mut d, mut rows) = running_own();
         feed(&mut d, &mut rows, &local, &silent_join, 0);
         let row = d
             .peer_index_by_src(PEER)
@@ -3389,7 +3397,7 @@ mod batch_walk_tests {
             Walked::default()
         );
         assert!(
-            rows.holds(row, true),
+            holds_reliable(&mut d, row),
             "the first fragment claims the row's buffer"
         );
         assert_eq!(
@@ -3401,7 +3409,7 @@ mod batch_walk_tests {
             "handed once, whole"
         );
         assert!(
-            !rows.holds(row, true),
+            !holds_reliable(&mut d, row),
             "the buffer goes back with the message"
         );
 
@@ -3412,7 +3420,7 @@ mod batch_walk_tests {
         {
             feed(&mut d, &mut rows, &local, &fragment(2, true, head), 3);
             assert!(
-                rows.holds(row, true),
+                holds_reliable(&mut d, row),
                 "CONTROL: a partial message holds the buffer"
             );
             assert_eq!(
@@ -3420,20 +3428,16 @@ mod batch_walk_tests {
                 1,
                 "the jump lets the member go"
             );
-            assert!(!rows.holds(row, true), "and its buffer with it");
+            assert!(!holds_reliable(&mut d, row), "and its buffer with it");
+            assert_eq!(claims_left(&rows), 4, "which the next member may claim");
         }
     }
     /// The frames a member's datagram `unit` lends on the walk of a datagram the transport keeps,
     /// counted by the report of each (an empty frame reports one).
     #[cfg(feature = "reassembly")]
     fn kept_frames(
-        d: &mut MulticastDispatcher<4>,
-        rows: &mut crate::face_rejoin::MemberRejoin<
-            4,
-            4,
-            4096,
-            crate::chain_staging::HeapStaging<4, 4096>,
-        >,
+        d: &mut OwnTable,
+        rows: &mut OwnChains,
         local: &MulticastParams,
         unit: &[u8],
     ) -> usize {
@@ -3465,7 +3469,7 @@ mod batch_walk_tests {
 
     /// The frames a member's datagram `unit` lends on the walk of a whole datagram.
     #[cfg(feature = "reassembly")]
-    fn whole_frames(d: &mut MulticastDispatcher<4>, local: &MulticastParams, unit: &[u8]) -> usize {
+    fn whole_frames(d: &mut OwnTable, local: &MulticastParams, unit: &[u8]) -> usize {
         let mut polls = 0usize;
         dispatch_multicast_inbound(
             d,
@@ -3492,9 +3496,6 @@ mod batch_walk_tests {
     #[test]
     #[cfg(feature = "reassembly")]
     fn a_members_frame_whose_own_chain_must_be_refused_is_lent_nothing() {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
         /// An empty reliable `Frame` at `sn` whose own chain is `chain`.
         fn frame_with(sn: u8, chain: &[u8]) -> Vec<u8> {
             let mut unit = alloc::vec![
@@ -3513,8 +3514,7 @@ mod batch_walk_tests {
         const UNKNOWN_MANDATORY: &[u8] = &[0x1F];
 
         let local = params(&[0x11; 4]);
-        let mut d = running::<4>();
-        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
+        let (mut d, mut rows) = running_own();
         assert_eq!(
             kept_frames(&mut d, &mut rows, &local, &peer_join(&[0x22; 4])),
             0
@@ -3558,12 +3558,8 @@ mod batch_walk_tests {
     #[test]
     #[cfg(feature = "reassembly")]
     fn a_members_two_frames_in_one_datagram_are_both_lent() {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
         let local = params(&[0x11; 4]);
-        let mut d = running::<4>();
-        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
+        let (mut d, mut rows) = running_own();
         kept_frames(&mut d, &mut rows, &local, &peer_join(&[0x22; 4]));
         let mut two = frame_at(0, true);
         two.extend_from_slice(&frame_at(1, true));
@@ -3586,20 +3582,17 @@ mod batch_walk_tests {
     /// that lets its lock go for each: a session of the namespace `myns`, or of none.
     #[cfg(all(feature = "reassembly", feature = "codec-push", feature = "rx-push"))]
     fn locked_walk(kept: bool, namespaced: bool) -> crate::group_hold::Locked {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
         let local = params(&[0x11; 4]);
-        let mut d = running::<4>();
+        let (mut d, mut rows) = running_own();
         #[cfg(feature = "routing-namespace")]
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         #[cfg(not(feature = "routing-namespace"))]
         let _ = namespaced;
-        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
         kept_frames(&mut d, &mut rows, &local, &peer_join(&[0x22; 4]));
         let mut unit = Vec::new();
         for (sn, keys) in [(0, &["myns/a", "myns/b"][..]), (1, &["myns/c"][..])] {
@@ -3698,9 +3691,6 @@ mod batch_walk_tests {
     #[test]
     #[cfg(feature = "reassembly")]
     fn a_members_stale_frame_and_its_close_end_its_partial_message_on_the_kept_walk() {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
         /// A fragment of the member's reliable channel at `sn` that more follow, with no markers.
         fn first_fragment(sn: u8) -> Vec<u8> {
             alloc::vec![
@@ -3715,8 +3705,8 @@ mod batch_walk_tests {
 
         /// The departures the kept walk of `unit` told.
         fn lost(
-            d: &mut MulticastDispatcher<4>,
-            rows: &mut MemberRejoin<4, 4, 4096, HeapStaging<4, 4096>>,
+            d: &mut OwnTable,
+            rows: &mut OwnChains,
             local: &MulticastParams,
             unit: &[u8],
         ) -> usize {
@@ -3753,8 +3743,7 @@ mod batch_walk_tests {
             &MulticastTxConduits::new(sn::mask_from_res(member.seq_num_res)),
         ));
         let local = params(&[0x11; 4]);
-        let mut d = running::<4>();
-        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
+        let (mut d, mut rows) = running_own();
         assert_eq!(lost(&mut d, &mut rows, &local, &silent_join), 0);
         let row = d
             .peer_index_by_src(PEER)
@@ -3762,30 +3751,31 @@ mod batch_walk_tests {
 
         lost(&mut d, &mut rows, &local, &first_fragment(0));
         assert!(
-            rows.holds(row, true),
+            holds_reliable(&mut d, row),
             "the first fragment claims the buffer"
         );
         lost(&mut d, &mut rows, &local, &frame_at(0, false));
         assert!(
-            rows.holds(row, true),
+            holds_reliable(&mut d, row),
             "CONTROL: a frame of the other channel leaves the partial message"
         );
         lost(&mut d, &mut rows, &local, &frame_at(0, true));
         assert!(
-            !rows.holds(row, true),
+            !holds_reliable(&mut d, row),
             "a stale frame gives back its channel's partial message"
         );
         assert!(d.peer_index_by_src(PEER).is_some(), "and keeps the member");
 
         lost(&mut d, &mut rows, &local, &first_fragment(1));
-        assert!(rows.holds(row, true), "a new partial message");
+        assert!(holds_reliable(&mut d, row), "a new partial message");
         assert_eq!(
             lost(&mut d, &mut rows, &local, &[wire_const::T_MID_CLOSE, 0x00]),
             1,
             "the Close lets the member go, told once"
         );
         assert!(d.peer_index_by_src(PEER).is_none(), "the member is gone");
-        assert!(!rows.holds(row, true), "and its buffer with it");
+        assert!(!holds_reliable(&mut d, row), "and its buffer with it");
+        assert_eq!(claims_left(&rows), 4, "which the next member may claim");
     }
 }
 

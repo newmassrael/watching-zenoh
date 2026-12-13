@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # The static gates of watching-zenoh that read the Rust corpus, in Rust. A standalone
-# `[workspace]` like xtask/, so the crates/ workspace never builds it and it never builds
+# `[workspace]` like xtask/, so wz's root workspace never builds it and it never builds
 # crates/: it reads the tree as text and as syntax, and links nothing of wz.
 #
 # wz-corpus is the one reader of the corpus (enumeration through git, one lex and one parse of

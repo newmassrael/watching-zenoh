@@ -130,7 +130,7 @@ import oracle_store  # noqa: E402
 import upstream_release_distance as urd  # noqa: E402
 from artifact_root import artifact  # noqa: E402
 
-WORKSPACE_MANIFEST = ROOT / "crates" / "Cargo.toml"
+WORKSPACE_MANIFEST = ROOT / "Cargo.toml"
 
 # The upstream this census grades, keyed the way the shared pin deriver keys it.
 # R2540 — reading the pin through `urd` rather than re-spelling a fourth copy

@@ -157,6 +157,7 @@ capabilities! {
     152 "group-tx-coalesce"
     153 "commit-rows"
     154 "push-runs"
+    155 "window-joins"
 }
 
 retired_capabilities! {

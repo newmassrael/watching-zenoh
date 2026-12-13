@@ -204,6 +204,11 @@ enum Hosted {
     /// A liveliness subscriber of the session, by the interest it asked the router under.
     #[cfg(feature = "liveliness")]
     Liveliness(u64),
+    /// A publisher or a querier of the session (`queryables`), which the router holds the interest
+    /// of under its row's word (`Session::ask_in_router`).
+    Interest {
+        queryables: bool,
+    },
 }
 
 /// What an entity of the session is hosted as by the router (`Session::host_in_router`).
@@ -1100,6 +1105,76 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for (row, id, keyexpr, origin, kind) in rows {
             self.host_in_router(row, id, &keyexpr, origin, kind);
         }
+        let filters: Vec<WriteFilterHandle> = match self.live() {
+            Some(held) => tables(&held.0.app)
+                .kept_write_filters()
+                .into_iter()
+                .flat_map(|filters| filters.iter().map(|(filter, _)| filter).collect::<Vec<_>>())
+                .collect(),
+            None => return,
+        };
+        for filter in filters {
+            self.ask_in_router(filter);
+        }
+    }
+
+    /// Have the router hold the interest of the session's publisher or querier whose write filter
+    /// is `filter`: its admin space lists the entity by it, and a peer node asks the routers it
+    /// is linked to for what matches the entity's key (`FaceRouter::declare_local_interest`), since
+    /// the session tells its faces nothing once it has a router. On the key of the aggregate that
+    /// includes the publisher's, as upstream declares the aggregate in its stead
+    /// (`zenoh/src/api/session.rs` @ `.aggregated_publishers`). Nothing while no router is made,
+    /// for an entity that writes to the session alone, for the filter of a matching listener or of
+    /// an aggregate, which is no entity, and for one the router holds already.
+    pub(super) fn ask_in_router(&self, filter: WriteFilterHandle) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        let (key, queryables) = {
+            let Some(held) = self.live() else {
+                return;
+            };
+            let tables = tables(&held.0.app);
+            let Some(row) = tables
+                .kept_write_filter(filter)
+                .filter(|row| row.is_entitys() && row.counts_peers())
+            else {
+                return;
+            };
+            let key = row.key();
+            let queryables = row.plane().interest_kind()
+                == wz_session_core::session_tables::InterestKind::Queryables;
+            #[cfg(feature = "open-plan")]
+            let key = (!queryables)
+                .then(|| held.0.engine.aggregation.publisher_aggregate(key))
+                .flatten()
+                .unwrap_or(key);
+            (key.to_owned(), queryables)
+        };
+        let word = DeclaredRow::of(filter).to_bits();
+        role.local.host(word, || {
+            role.router.declare_local_interest(word, &key, queryables);
+            Hosted::Interest { queryables }
+        });
+    }
+
+    /// Have the router hold the interest of write filter `filter`'s entity as the filter's row
+    /// says now: once its destination may have changed, which says whether the router holds one
+    /// (`Self::ask_in_router`). An interest held already that is still owed keeps its place.
+    pub(super) fn ask_in_router_anew(&self, filter: WriteFilterHandle) {
+        if self.router.get().is_none() {
+            return;
+        }
+        let reaches_peers = self.live().is_some_and(|held| {
+            tables(&held.0.app)
+                .kept_write_filter(filter)
+                .is_some_and(|row| row.counts_peers())
+        });
+        if reaches_peers {
+            self.ask_in_router(filter);
+        } else {
+            self.unhost_in_router(DeclaredRow::of(filter));
+        }
     }
 
     /// Have the router host the session's subscriber `row`, declared under `id`, on `keyexpr`,
@@ -1205,6 +1280,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match id {
             Hosted::Subscriber(id) => {
                 role.router.unhost_subscriber(id);
+            }
+            Hosted::Interest { queryables } => {
+                role.router
+                    .undeclare_local_interest(row.to_bits(), queryables);
             }
             #[cfg(feature = "queryable")]
             Hosted::Queryable(id) => {
@@ -1955,6 +2034,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.router.get().map(|role| {
             role.local
                 .hosted_where(|hosted| matches!(hosted, Hosted::Subscriber(_)))
+        })
+    }
+
+    /// How many of the session's publishers and queriers the router holds the interest of
+    /// (`Self::ask_in_router`), the queriers where `queryables`; `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_held_interests(&self, queryables: bool) -> Option<usize> {
+        self.router.get().map(|role| {
+            role.local
+                .hosted_where(|hosted| *hosted == Hosted::Interest { queryables })
         })
     }
 

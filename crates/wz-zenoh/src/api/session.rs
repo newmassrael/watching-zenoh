@@ -2567,11 +2567,13 @@ impl Engine {
         self.coop().cancel_gets_of(owner)
     }
 
-    fn declare_querier(&self, _querier: QuerierDeclaration<'_>) -> ZResult<Id> {
-        self.coop().declare_querier()
+    fn declare_querier(&self, querier: QuerierDeclaration<'_>) -> ZResult<Id> {
+        self.coop().declare_querier(querier)
     }
 
-    fn undeclare_querier(&self, _id: Id) {}
+    fn undeclare_querier(&self, id: Id) {
+        self.coop().undeclare_querier(id)
+    }
 
     fn declare_matching_listener(
         &self,

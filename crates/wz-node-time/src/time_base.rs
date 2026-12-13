@@ -64,7 +64,9 @@ use core::task::{Context, Poll, Waker};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use wz_host_sync::{Condvar, Mutex, MutexGuard, RwLock};
+#[cfg(feature = "threads")]
+use wz_host_sync::Condvar;
+use wz_host_sync::{Mutex, MutexGuard, RwLock};
 
 // A time base over the calls a C program hands a door of either C ABI.
 mod program_calls;
@@ -213,6 +215,10 @@ impl Drop for WakeBatch {
 /// the drop returns only once no other thread holds or wakes a clone of that waker. The thread that
 /// drops a watch from inside one of its own wakes is not waited for, which would be forever: the
 /// clone it holds is the one it is waking, and its batch lets go of it before the word returns.
+///
+/// A build without `threads` calls the time base from one thread at a time, so no other thread
+/// can hold a batch, and the section is nothing.
+#[cfg(feature = "threads")]
 struct WakeSection {
     state: Mutex<Waking>,
     left: Condvar,
@@ -220,12 +226,14 @@ struct WakeSection {
 
 /// Who is in a [`WakeSection`]: the thread (0 for none, which no thread's number is), how deep, and
 /// how many threads wait to enter.
+#[cfg(feature = "threads")]
 struct Waking {
     thread: usize,
     depth: usize,
     waiting: usize,
 }
 
+#[cfg(feature = "threads")]
 impl WakeSection {
     const fn new() -> Self {
         Self {
@@ -262,10 +270,12 @@ impl WakeSection {
 }
 
 /// A thread's level in a [`WakeSection`], left when this is dropped.
+#[cfg(feature = "threads")]
 struct InWake<'a> {
     section: &'a WakeSection,
 }
 
+#[cfg(feature = "threads")]
 impl Drop for InWake<'_> {
     fn drop(&mut self) {
         let mut state = locked(&self.section.state);
@@ -278,6 +288,28 @@ impl Drop for InWake<'_> {
             }
         }
     }
+}
+
+/// The section of a build without `threads` ([`WakeSection`]): one thread calls the time base at
+/// a time, so there is no other to wait for.
+#[cfg(not(feature = "threads"))]
+struct WakeSection;
+
+/// A level in the section of a build without `threads`, which holds nothing.
+#[cfg(not(feature = "threads"))]
+struct InWake;
+
+#[cfg(not(feature = "threads"))]
+impl WakeSection {
+    const fn new() -> Self {
+        Self
+    }
+
+    fn enter(&self) -> InWake {
+        InWake
+    }
+
+    fn pass(&self) {}
 }
 
 impl Sleepers {
@@ -581,12 +613,14 @@ impl TimeBase {
     fn wake(&self, now: u64) {
         let mut after = None;
         loop {
-            // After the section's guard, so a batch a panicking waker leaves goes inside it.
-            let waking = self.waking.enter();
-            let mut batch = WakeBatch::new();
-            let more = locked(&self.sleepers).take_due(now, &mut after, &mut batch);
-            batch.wake_all();
-            drop(waking);
+            let more = {
+                let _waking = self.waking.enter();
+                // After the section's guard, so a batch a panicking waker leaves goes inside it.
+                let mut batch = WakeBatch::new();
+                let more = locked(&self.sleepers).take_due(now, &mut after, &mut batch);
+                batch.wake_all();
+                more
+            };
             if !more {
                 return;
             }
@@ -1453,12 +1487,14 @@ mod tests {
 
     /// A waker that tells the test it is being woken, waits there until the test lets it go, and
     /// then logs that its wake ended.
+    #[cfg(feature = "threads")]
     struct Parks {
         entered: StdMutex<std::sync::mpsc::Sender<()>>,
         go: StdMutex<std::sync::mpsc::Receiver<()>>,
         log: Arc<StdMutex<Vec<&'static str>>>,
     }
 
+    #[cfg(feature = "threads")]
     impl Wake for Parks {
         fn wake(self: Arc<Self>) {
             self.wake_by_ref();
@@ -1477,6 +1513,7 @@ mod tests {
     /// has returned or waits in the wake section. Turned red by a drop that only takes the waker out
     /// of the table (`TimeBase::unwatch` without its `pass`), or a batch taken before the section is
     /// entered.
+    #[cfg(feature = "threads")]
     #[test]
     fn an_unwatch_returns_after_another_threads_wake_of_its_waker_ended() {
         let (_now, hold) = time_at(0);

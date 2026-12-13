@@ -1212,11 +1212,23 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
         value: V,
         bound: usize,
     ) -> Result<Option<V>, CapacityFull<V>> {
+        self.bind_up_to(id, value, bound.min(N))
+    }
+
+    /// [`Self::bind_within`] with `bound` in place of the table's own `N`, which sizes no row of
+    /// it: a table the pool reserved more rows for than `N` takes them.
+    #[inline]
+    pub fn bind_up_to(
+        &mut self,
+        id: u64,
+        value: V,
+        bound: usize,
+    ) -> Result<Option<V>, CapacityFull<V>> {
         // SAFETY: the space is the table's (`PooledRows::lend`'s contract), the shape a keyed
         // kind's, and a new row is written at once, before anything else reaches the table.
         let found = unsafe {
             self.raw
-                .bind_place(self.space, <Keyed<V> as RowKind>::SHAPE, bound.min(N), id)
+                .bind_place(self.space, <Keyed<V> as RowKind>::SHAPE, bound, id)
         };
         // SAFETY: what the bind's walk handed back over this table, borrowed mutably.
         unsafe { bound_in(found, id, value) }

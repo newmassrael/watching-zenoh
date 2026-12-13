@@ -719,6 +719,7 @@ dependencies = [
  "sce-forge-runtime",
  "wz-capi-port",
  "wz-host-sync",
+ "wz-node-time",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-coop",
@@ -740,6 +741,7 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
+ "wz-node-time",
  "wz-platform",
  "wz-runtime-zephyr",
  "wz-session-core",
@@ -814,6 +816,14 @@ dependencies = [
  "lwip-sys",
  "sce-forge-runtime",
  "wz-runtime-core",
+]
+
+[[package]]
+name = "wz-node-time"
+version = "0.1.0"
+dependencies = [
+ "wz-codecs",
+ "wz-session-core",
 ]
 
 [[package]]

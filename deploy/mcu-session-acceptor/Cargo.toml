@@ -37,7 +37,7 @@
 
 [workspace]
 # Empty workspace table — declares this crate as its own workspace root so
-# cargo does not search upward into `crates/Cargo.toml`'s member list.
+# cargo does not search upward into the root `Cargo.toml`'s member list.
 
 [package]
 name = "mcu-session-acceptor"

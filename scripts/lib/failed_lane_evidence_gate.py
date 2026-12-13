@@ -22,7 +22,7 @@ to the next:
 
 ## What is judged (`--check`)
 
-  * the composite action uploads `crates/target/run-ci-logs` with a stated `retention-days`;
+  * the composite action uploads `target/run-ci-logs` with a stated `retention-days`;
   * each job of the two workflows with a step that runs `scripts/run-ci.sh` has a step that uses
     the action, under an `if:` naming `failure()`, AFTER every step that runs a lane, with a name
     carrying `${{ github.job }}` and `${{ strategy.job-index }}`; the population is derived from
@@ -46,7 +46,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/nightly.yml")
 ACTION = ".github/actions/keep-run-ci-logs/action.yml"
 ACTION_USES = "./.github/actions/keep-run-ci-logs"
-LOG_PATH = "crates/target/run-ci-logs"
+LOG_PATH = "target/run-ci-logs"
 RUN_CI = "scripts/run-ci.sh"
 HARNESS = "crates/wz-integration-tests/src/lib.rs"
 ENV_NAME = "RUNCI_FAILED_DIR"

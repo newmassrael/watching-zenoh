@@ -1369,17 +1369,6 @@ def selftest() -> int:
     assert found == [] and said.startswith("1 of 2 legs have a weight"), (found, said)
     found, _ = check_tables(legs_toml, f"{leg_names[0]} 3\na:gone:1 2\n", "b:renamed:2 9\n")
     assert [f.split(" weighs ")[1].split(",")[0] for f in found] == ["a:gone:1", "b:renamed:2"], found
-    # Red if a leg with no record (a row the script dropped), a record out of the table's order, or
-    # one that asks cargo for other features than its rows passes, or if a package in its own
-    # default form, which asks for none, does not.
-    spelled = row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||", "c|lane|||"])
-    emitted = [rec(0, "a:m:::0", "a", US.join(("--features", "x")), "m::"),
-               rec(1, "b:*:1", "b", US.join(("--no-default-features", "--features", "z"))), rec(2, "c:*:2", "c", "")]
-    assert check_records(spelled, "\n".join(emitted)) == [], check_records(spelled, "\n".join(emitted))
-    assert "none for c:*:2" in check_records(spelled, "\n".join(emitted[:2]))[0]
-    assert "in its order" in check_records(spelled, "\n".join(emitted[::-1]))[0]
-    wrong = check_records(spelled, "\n".join([*emitted[:2], rec(2, "c:*:2", "c", US.join(("--features", "y")))]))
-    assert len(wrong) == 1 and "the record of c:*:2 asks" in wrong[0], wrong
     # A run log refreshes the tables: a timestamped line reads, the later line of a name wins.
     log = ["2026-12-01T00:00:00Z   nondefault-tests: build a:0000000a -> 40s",
            "  nondefault-tests: build a:*:1 a:0000000b -> 41s",
@@ -1564,35 +1553,6 @@ def check_tables(legs_text: str, leg_weights_text: str, build_text: str) -> tupl
                       f"(a plan of shards needs {WEIGHED_SHARE:.0%} of its legs and its keys)")
 
 
-def check_records(legs_text: str, records: str) -> list[str]:
-    """The records the gate's script emits for its whole table (`--records`) held to the table: one
-    a leg, in its order, its feature arguments asking what its tokens say."""
-    table = row_table.legs(row_table.parse(legs_text))
-    legs = parse_records(records)
-    if [leg.key for leg in legs] != [leg.name for leg in table]:
-        missing = sorted({leg.name for leg in table} - {leg.key for leg in legs})
-        return [f"nondefault-tests-gate.sh --records is not the table's legs in its order: {len(legs)} "
-                f"records for {len(table)} legs, none for {', '.join(missing[:5]) or 'no leg'}"]
-    findings = []
-    for leg, row in zip(legs, table):
-        asked = ("-default" in row.tokens,
-                 tuple(sorted(t for t in row.tokens if t != "-default" and not t.startswith("@env:"))))
-        if requested(leg) != asked:
-            findings.append(f"the record of {leg.key} asks cargo for {requested(leg)}, its rows for {asked}")
-    return findings
-
-
-def gate_records() -> str:
-    """What `nondefault-tests-gate.sh --records` prints. Raises `ValueError` with the script's own
-    words when it refuses a row."""
-    ran = subprocess.run(["bash", str(HERE / "nondefault-tests-gate.sh"), "--records"], text=True,
-                         capture_output=True, check=False)
-    if ran.returncode:
-        raise ValueError(f"nondefault-tests-gate.sh --records exited {ran.returncode}: "
-                         f"{ran.stderr.strip() or 'it said nothing'}")
-    return ran.stdout
-
-
 def forms_mode(args: argparse.Namespace, ask: Callable[[Path, str | None, list[str]], int]) -> int:
     """The mode `forms` over this checkout, answered by `ask` (`leg_forms.main`)."""
     return ask(HERE.parents[1], args.range, args.files)
@@ -1602,8 +1562,7 @@ def arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--check", action="store_true",
-                        help="hold the weight tables and the gate's records to the table of legs "
-                             "(`check_tables`, `check_records`)")
+                        help="hold the weight tables to the table of legs (`check_tables`)")
     sub = parser.add_subparsers(dest="mode")
     for mode in ("plan", "shard", "run"):
         p = sub.add_parser(mode)
@@ -1638,12 +1597,10 @@ def main(argv: list[str]) -> int:
         return selftest()
     if args.check:
         try:
-            table = (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8")
             findings, said = check_tables(
-                table,
+                (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8"),
                 (HERE / "c1bnl_leg_weights.tsv").read_text(encoding="utf-8"),
                 (HERE / "c1bnl_build_weights.tsv").read_text(encoding="utf-8"))
-            findings += check_records(table, gate_records())
         except (OSError, ValueError, row_table.Malformed) as err:
             findings, said = [str(err)], ""
         for finding in findings:

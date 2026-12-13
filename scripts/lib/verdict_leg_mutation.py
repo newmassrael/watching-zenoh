@@ -183,7 +183,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #
 # R2268 (open-debt item 609) — the backup is a DIRECTORY, not a name. There
 # used to be a `BACKUP` constant spelling one file,
-# `crates/target/verdict-mutation/report.rs.pristine`, and a pre-flight that
+# `target/verdict-mutation/report.rs.pristine`, and a pre-flight that
 # tested it. Nothing has written that name since the sweep grew past one file:
 # the only code that creates a backup writes `<path with / as __>.pristine`, so
 # that guard had NO PATH TO BEING TRUE and the one below it did all the work.
@@ -192,7 +192,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCE = Path("crates/wz-capture/src/report.rs")
 # A product, like the build directory below: under WZ_ARTIFACT_ROOT when it is
 # set (scripts/lib/artifact-root.sh), so both are absolute paths.
-BACKUP_DIR = artifact("crates/target/verdict-mutation")
+BACKUP_DIR = artifact("target/verdict-mutation")
 BACKUP_SUFFIX = ".pristine"
 
 # The test that killed each mutant when it was last asked, by cargo's own rerun words
@@ -231,7 +231,7 @@ def backup_name(rel: str) -> str:
 
 # A build directory of this sweep's own, so twenty-three recompiles do not
 # evict the tree's ordinary one.
-TARGET_DIR = artifact("crates/target/verdict-mutation/target")
+TARGET_DIR = artifact("target/verdict-mutation/target")
 
 
 # R2268 (open-debt item 609) — WHAT A LEFTOVER BACKUP MEANS, decided rather
