@@ -134,18 +134,16 @@ pub enum Refusal {
     GroupCapBeyondTable,
 }
 
-/// How a handshake ended that this end did not close ([`Refusal::HandshakeEnded`]). Its number is
-/// its row in a table a program's answers are read from.
+/// How a handshake ended that this end did not close ([`Refusal::HandshakeEnded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum HandshakeLoss {
     /// Its link ended before the far end answered, on a cause its session was told.
-    LinkLost = 0,
+    LinkLost,
     /// The far end closed the link with its Close: a node that refuses the link.
-    ClosedByPeer = 1,
+    ClosedByPeer,
     /// It was given up at its deadline, nothing having ended it: the far end held the link and
     /// did not answer.
-    Unanswered = 2,
+    Unanswered,
 }
 
 impl Refusal {

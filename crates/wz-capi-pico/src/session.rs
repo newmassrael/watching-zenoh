@@ -5677,9 +5677,8 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     }
 }
 
-/// What pico's open answers for a handshake that ended with no Close of this end's, by how
-/// (`HandshakeLoss`, whose number is its row). The link lost before the far end answered is
-/// pico's read of the answer that finds the link gone
+/// What pico's open answers for a handshake that ended with no Close of this end's, by how. The
+/// link lost before the far end answered is pico's read of the answer that finds the link gone
 /// (`vendor/zenoh-pico/src/transport/common/rx.c:59` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
 /// The far end's Close where its answer should come is the Close pico's open reads where it waits
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c:117` @
@@ -5687,11 +5686,14 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// by the open's deadline is pico's read that runs out of its time
 /// (`vendor/zenoh-pico/src/transport/common/rx.c:96` @
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
-const HANDSHAKE_CODES: [ZResult; 3] = [
-    crate::result::Z_ERR_TRANSPORT_RX_FAILED,
-    crate::result::Z_ERR_MESSAGE_UNEXPECTED,
-    crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
-];
+const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
+    use wz_session_core::transport_refusal::HandshakeLoss;
+    match how {
+        HandshakeLoss::LinkLost => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
+        HandshakeLoss::ClosedByPeer => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
+        HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+    }
+}
 
 /// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
 /// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
@@ -5717,13 +5719,9 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::Link(LinkOpenError::GroupPortShared) => {
             crate::result::ZEXT_ERR_GROUP_DESTINATION_UNKNOWN
         }
-        // A handshake this end did not close, by how it ended (`HANDSHAKE_CODES`). A dial nothing
-        // answered in time stays a failed open, as pico's open answers a link it could not open.
-        // Every loss has its row; the failed open stands for a row none has.
-        Refusal::HandshakeEnded(how) => HANDSHAKE_CODES
-            .get(how as usize)
-            .copied()
-            .unwrap_or(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED),
+        // A handshake this end did not close, by how it ended. A dial nothing answered in time
+        // stays a failed open, as pico's open answers a link it could not open.
+        Refusal::HandshakeEnded(how) => handshake_code(how),
         // A lookup that found no node in its window, as pico's open that scouted nobody
         // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
