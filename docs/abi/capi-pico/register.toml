@@ -1283,6 +1283,14 @@ that hears every link). A struct_size that ends before link_rule states no rule,
 as before; a library built without the capability refuses a rule stated.
 '''
 
+[[revision]]
+revision = 79
+major = 1
+records = ["rx-key-plans"]
+summary = '''
+The receive key plans (rx-key-plans, off by default): a Push that names a key its peer declared reaches the subscribers the plan in the alias's row names, compiled again only after a subscriber came or went, which reaches the same subscribers in the same order as a build without it.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2502,3 +2510,8 @@ since = 77
 id = 143
 name = "entity-link-rules"
 since = 78
+
+[[capability]]
+id = 144
+name = "rx-key-plans"
+since = 79

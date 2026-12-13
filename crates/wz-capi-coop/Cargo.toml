@@ -1155,6 +1155,11 @@ query = [
 # engine before its open (`Session::hold_key_set`), or over no key, on the session's tables, each
 # face's replies and its own queryables' replies. Without it every gate is the build's.
 key-set-closed = ["wz-session-core/key-set-closed"]
+# The receive key plans (`wz-session-core`'s `rx-key-plans`): a Push that names a key its peer
+# declared reaches the rows the plan in the alias's row names, and the engine forgets every face's
+# plans as the tables' count of moves turns (`Dispatch::lend_push`). Without it each Push walks
+# the subscribers' rows, as zenoh-pico's matches each subscription.
+rx-key-plans = ["wz-session-core/rx-key-plans"]
 # What a link states apart from the session's (`OpenInput::link_settings`): the width each link and
 # each group offers and the origin it starts at, by the endpoint it is dialled to, taken on or joined
 # on (`docs/design/zext-link-settings.md`). Without it every link opens as the session's.
@@ -1567,9 +1572,11 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # build alone (the latter in the C library's form), and state each statement of a publish the
 # engine refuses or honours (`publish-statements`, `tests::link_sets`), which a library without
 # them never sees. They read the paths a link's units were read by (`rx-path-counts`), which no
-# library counts.
+# library counts. They set the count of moves the delivery plans are read under (`test-doors`), to
+# reach its turn without that many moves.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
+    "test-doors",
     "policy-selection",
     "rx-path-counts",
     "publish-statements",

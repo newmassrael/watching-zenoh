@@ -313,6 +313,11 @@ enum Command {
     /// keys by alias does.
     #[cfg(any(feature = "push", all(feature = "listen", feature = "interest-answer")))]
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
+    /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
+    /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
+    /// compiled where they are.
+    #[cfg(feature = "rx-key-plans")]
+    PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// In one batch window, so that one frame carries all three: push `.1` naming id `.0` of the
     /// router's space with no suffix, undeclare the id, and push `.1` on it again, which the
     /// receiver can no longer resolve.
@@ -1678,6 +1683,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .send_network_message(aliased(second), true, false);
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(feature = "rx-key-plans")]
+            Command::PushAlias(id, value) => {
+                let push = wz_session_core::push_build::build_push_aliased(id, None, value)
+                    .expect("a Push naming an id");
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Push(Box::new(push)),
+                    true,
+                    false,
+                );
+            }
             #[cfg(feature = "push")]
             Command::PushAliasThenUndeclare(id, value) => {
                 let aliased = || {
@@ -1908,7 +1923,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 feature = "liveliness"
             ))]
             Command::HoldCache(sns) => {
-                use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, CachedSample};
+                use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
                 use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
                 // The ring holds every sample it is given: the default depth is one, and a cache
                 // of one answers a range with its last sample alone.
@@ -1917,17 +1932,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     ..CacheConfig::default()
                 });
                 for &sn in sns {
-                    store.cache_sample(CachedSample::new(
-                        "demo/data",
-                        vec![sn],
-                        Some(SourceInfo::new(
+                    store.retain(
+                        SampleBody::of("demo/data", &[sn], SampleKind::Put),
+                        Some(&SourceInfo::new(
                             &ADVANCED_PUBLISHER_ZID,
                             ADVANCED_PUBLISHER_EID,
                             u32::from(sn),
                         )),
-                        TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
-                        SampleKind::Put,
-                    ));
+                        &TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
+                    );
                 }
                 let cache = store.query_handler(|| 0);
                 let asked = self.seen.clone();

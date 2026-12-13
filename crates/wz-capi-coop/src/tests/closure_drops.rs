@@ -692,7 +692,10 @@ mod searches {
     use super::*;
     use crate::EngineHold;
     use std::sync::atomic::AtomicBool;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
+    // Read by the undeclaration from inside a callback alone, a test of local subscribers.
+    #[cfg(feature = "local-subscriber")]
+    use std::sync::OnceLock;
     use wz_host_sync::model::{scope, switch_point};
     use wz_host_sync::Parker;
 

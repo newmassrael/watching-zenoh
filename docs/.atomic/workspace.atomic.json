@@ -6161,6 +6161,98 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5587": {
+      "decision_summary": "Keep receive key plans behind rx-key-plans, off by default, so the images carry no plan where none is kept.",
+      "changes_bullets": [
+        "build(config): Regenerate vectors and fixtures with rx-key-plans.",
+        "refactor: Read a row's origin and alias rows the way main now keeps them.",
+        "refactor(session-core): Hold no plan lookup or count where none is kept.",
+        "refactor(session-core): Carry no plan where the build keeps none.",
+        "test(session-core): Hold the no-match tests to a build with key plans.",
+        "build(capi-pico): Register rx-key-plans, off, on in the perf profiles.",
+        "feat(session-core): Keep receive key plans behind rx-key-plans.",
+        "refactor(session-core): Compile a plan and forget plans in one body.",
+        "test(session-core): Show a face forgets the plan of each alias it holds.",
+        "fix(session-core): Forget every face's plans as the count of moves turns.",
+        "test(session-core): Count both compiles of a message at the last count.",
+        "refactor(session-core): Keep a key's delivery plan in its alias's row."
+      ],
+      "verification_bullets": [
+        "named tests in six forms 30/30; clippy in five forms; static gates; size-verdict -16/-496/-192 against origin/main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Ir gain read in the host-peer-all profiles next"
+      ]
+    },
+    "Round 5588": {
+      "decision_summary": "Judge a listener's turns of its faces by reads in a sim, not by wall-clock silences, and compile the library form's lib tests.",
+      "changes_bullets": [
+        "fix(capi-coop): Gate test-only engine hooks on std like their tests.",
+        "test(capi-pico): Print the overlap run's put waits, not judge them.",
+        "fix(capi-coop): Take the scout window's test types from core and alloc.",
+        "test(capi-pico): Print the overlap run's silences rather than judge them.",
+        "test(capi-coop): Judge a listener's turns of its faces in reads."
+      ],
+      "verification_bullets": [
+        "sim read-turn test red on a probe that drops room_end; stress test TSan and native 1 core; library form scout_datagram 3 passed, 227 lib tests compile; clippy four forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "test code and cfg(test) only; no image change"
+      ]
+    },
+    "Round 5589": {
+      "decision_summary": "Import OnceLock only where the local-subscriber model test reads it.",
+      "changes_bullets": [
+        "test(capi-coop): Import OnceLock where a model test reads it."
+      ],
+      "verification_bullets": [
+        "red first on origin/main with --features model; green 1/1 and with local-subscriber 1/1; clippy model -D warnings"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "test code and cfg(test) only; no image change"
+      ]
+    },
+    "Round 5590": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(session-core): Lay a lent reply out once as its record.",
+        "refactor(session-core): Find a held reply's key once."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-528/-640; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5591": {
+      "decision_summary": "Keep each heap cache sample as one boxed record with the chunk cache's header, so both caches answer from the same fields.",
+      "changes_bullets": [
+        "docs(u456): Mark the heap cache's one record form done.",
+        "refactor(ext-pubsub): Keep each heap cache sample as one boxed record."
+      ],
+      "verification_bullets": [
+        "new test: heap and chunk caches give the same answers to four queries; ext-pubsub 10 in two forms, tokio 12, coop 3; clippy four forms; size-verdict 0/-16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz-capi-c publication cache keeps its own CachedSample; out of scope"
+      ]
     }
   },
   "inventory_entries": {

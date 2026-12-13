@@ -931,6 +931,141 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
     });
 }
 
+/// What each read of a listener with three client faces hands out, in the order it hands it: the
+/// client of each run of puts, a run a step of the client's face. The listener shares
+/// `pool` receive buffers among its faces where the build lends its links their buffers
+/// (`LINKS_SHARE_POOLS`). Each client writes [`TURN_PUTS`] puts before the listener reads, more
+/// than one step of its face takes, so every face holds input until its last put is read; the
+/// listener is read on the test's thread. Each client's puts are checked handed once, in order.
+fn reads_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
+    const CLIENTS: u8 = 3;
+    const PAYLOAD: usize = 96;
+    let sim = Sim::new(seed);
+    let (listener, endpoint) = world_reader(&sim, |config| {
+        config.max_faces = usize::from(CLIENTS);
+        config.limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(pool));
+    });
+    let heard = hearing(&listener, "demo/f/**");
+    let clients: Vec<HandedSession> = (0..CLIENTS)
+        .map(|at| {
+            arrived(&sim, &listener, usize::from(at) + 1, || {
+                world_client(&sim, &endpoint, 3 + at, 0xc1 + at)
+            })
+        })
+        .collect();
+    for seq in 0..TURN_PUTS {
+        for (at, client) in (0u8..).zip(&clients) {
+            let mut payload = vec![b'.'; PAYLOAD];
+            payload[0] = at;
+            payload[1] = seq;
+            put(client, "demo/f/x", &payload);
+        }
+    }
+    let all = usize::from(TURN_PUTS) * usize::from(CLIENTS);
+    let mut reads = Vec::new();
+    while heard.lock().unwrap().len() < all {
+        assert!(
+            reads.len() < all,
+            "every put within as many reads as puts (pool {pool}, seed {seed:#x}): {reads:?}"
+        );
+        let before = heard.lock().unwrap().len();
+        let _ = SessionDrive::read(&*listener, false);
+        let mut runs: Vec<u8> = Vec::new();
+        for payload in &heard.lock().unwrap()[before..] {
+            if runs.last() != Some(&payload[0]) {
+                runs.push(payload[0]);
+            }
+        }
+        reads.push(runs);
+    }
+    let heard = heard.lock().unwrap();
+    for at in 0..CLIENTS {
+        let seqs: Vec<u8> = heard
+            .iter()
+            .filter(|payload| payload[0] == at)
+            .map(|payload| payload[1])
+            .collect();
+        assert_eq!(
+            seqs,
+            (0..TURN_PUTS).collect::<Vec<u8>>(),
+            "client {at}'s puts each handed once, in order (pool {pool}, seed {seed:#x})"
+        );
+    }
+    reads
+}
+
+/// The puts each client of [`reads_of_three_faces`] writes.
+const TURN_PUTS: u8 = 48;
+
+/// The reads, of those [`reads_of_three_faces`] recorded, in which client `at` still had puts
+/// waiting when the read began and was handed none.
+fn passed_over(reads: &[Vec<u8>], at: u8) -> Vec<usize> {
+    let last = reads
+        .iter()
+        .rposition(|runs| runs.contains(&at))
+        .unwrap_or_default();
+    (0..last)
+        .filter(|&read| !reads[read].contains(&at))
+        .collect()
+}
+
+/// A listener's read steps each face whose link holds input in its turn, whatever the others hold:
+/// with a receive buffer for each face, every read steps every face that holds input, once, so no
+/// client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
+/// finds the pool empty in one read is stepped in the next, since a face that holds a buffer reads
+/// no further than the end of the batch it holds part of and gives the buffer back once the batch
+/// is handed (`StreamFlow::room_end`). What each link holds is known here, so the turns are judged
+/// in reads, not in time. The CONTROL is each face stepped in more than one read, each backlog
+/// more than a step takes, and, where the links share the pool, a face passed over for want of a
+/// buffer. Turned red by a read that steps one face twice or passes over a face that holds input
+/// (`Session::turn_rows`), or a pooled buffer read past the end of its batch, which its face
+/// would hold across reads while another face waits. Run under each seed of `SEEDS`.
+#[test]
+fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
+    each_seed(|seed| {
+        let own = reads_of_three_faces(seed, 3);
+        for at in 0..3 {
+            assert!(
+                own.iter().filter(|runs| runs.contains(&at)).count() > 1,
+                "CONTROL: client {at}'s puts take more than one read: {own:?} (seed {seed:#x})"
+            );
+            assert_eq!(
+                passed_over(&own, at),
+                Vec::<usize>::new(),
+                "a read passed client {at} over with a buffer for each face: {own:?} \
+                 (seed {seed:#x})"
+            );
+        }
+        for (read, runs) in own.iter().enumerate() {
+            let mut stepped = runs.clone();
+            stepped.sort_unstable();
+            stepped.dedup();
+            assert_eq!(
+                stepped.len(),
+                runs.len(),
+                "read {read} stepped a face twice: {own:?} (seed {seed:#x})"
+            );
+        }
+        let pooled = reads_of_three_faces(seed, 2);
+        let mut contended = false;
+        for at in 0..3 {
+            let over = passed_over(&pooled, at);
+            contended |= !over.is_empty();
+            assert!(
+                over.windows(2).all(|two| two[1] != two[0] + 1),
+                "client {at} passed over in two reads in a row with a pool of two: {pooled:?} \
+                 (seed {seed:#x})"
+            );
+        }
+        assert_eq!(
+            contended,
+            crate::arena::LINKS_SHARE_POOLS,
+            "CONTROL: a face waits for the pool where the links share one: {pooled:?} \
+             (seed {seed:#x})"
+        );
+    });
+}
+
 /// A listener's read reads the face that holds its client's link, turned whole or stepped with no
 /// look, and passes over the dial role's face, which dials nothing and holds no link: a look at it
 /// would move nothing, and the session's own bookkeeping is its own entry's (`Session::end_pass`),

@@ -2376,7 +2376,9 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
     /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
     /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
-    /// the session held (`KeptNaming::lend`).
+    /// the session held (`KeptNaming::lend`). `plan` is written what the delivery plan of the Push's
+    /// key named, where the Push names a key its peer declared by its id alone
+    /// (`SessionTables::read_plan`).
     #[cfg(feature = "push")]
     pub(super) fn lend_push<'r, 'a: 'r>(
         &mut self,
@@ -2384,8 +2386,18 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
         room: &'r mut PeerRoom,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        plan: &mut Option<wz_session_core::session_tables::Planned>,
         #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
+        // Once in `u32::MAX` moves of the rows: every face's plans are forgotten as the tables'
+        // count starts again, before any plan is read under it.
+        if self.state.app.tables.plans_turn_due() {
+            let faces = &self.state.faces;
+            self.state
+                .app
+                .tables
+                .turn_plans(|| faces.each(&mut |_, face| face.peer.forget_plans()));
+        }
         match face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2397,9 +2409,9 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
                 let tables = &self.state.app.tables;
                 #[cfg(wz_pushes_apart)]
                 if let Some(kept) = kept {
-                    return side.lend_in_place_kept(tables, record, room, key, kept);
+                    return side.lend_in_place_kept(tables, record, room, key, plan, kept);
                 }
-                side.lend_in_place_apart(tables, record, room, key)
+                side.lend_in_place_apart(tables, record, room, key, plan)
             }
             None => Ok(None),
         }
@@ -2549,7 +2561,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
         room: &'s mut wz_session_core::reply::ReplyRoom,
-    ) -> wz_session_core::reply::LentResponse<'s, 'f> {
+    ) -> wz_session_core::reply::LentResponse<'s> {
         let Some(response) = record.response_read() else {
             return Ok(None);
         };
