@@ -1062,7 +1062,7 @@ fn delivered_planned(tables: &mut Tables, key: &str, plan: Option<&KeyPlan>) -> 
 /// The link of the face the peer's messages of these tests come in on: none named.
 const PEER_LINK: crate::link_restriction::FaceLink = crate::link_restriction::FaceLink::UNNAMED;
 
-#[cfg(not(feature = "key-set-closed"))]
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 /// How many times the subscribers were matched against a key on this thread.
 fn scans() -> usize {
     crate::pubsub::MATCH_SCANS.with(|count| count.get())
@@ -1080,7 +1080,7 @@ fn compiles() -> usize {
 /// A message on a key a peer declared reaches the rows a walk reaches through the key's plan, and
 /// none is matched. Turned red by a planned message matched, or a plan that reaches a row of the
 /// session's own alone.
-#[cfg(not(feature = "key-set-closed"))]
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
 fn a_planned_key_reaches_its_rows_with_no_message_matched() {
     let mut tables = of_build::<Calls>();
@@ -1131,7 +1131,7 @@ fn a_subscriber_declared_after_a_key_was_planned_hears_the_next_message() {
 }
 
 /// A key planned to reach no row reaches the row declared on it after, with no message matched.
-#[cfg(not(feature = "key-set-closed"))]
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
 fn a_key_planned_to_reach_no_one_reaches_the_subscriber_declared_on_it() {
     let mut tables = of_build::<Calls>();
