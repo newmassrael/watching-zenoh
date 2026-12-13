@@ -6762,6 +6762,15 @@ mod router_links;
 // The router role: the engine's router over two faces routes a put one reads to the other.
 #[cfg(feature = "router")]
 mod router_role;
+// A node's group as a face of its router, over the program's transport, each session stepped by
+// its read task.
+#[cfg(all(
+    feature = "router",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+mod router_group;
 // A peer found by the engine's own scout over the host's loopback multicast.
 #[cfg(feature = "scout-answer")]
 mod scout_answer;

@@ -947,17 +947,18 @@ mod tests {
     }
 
     /// A node that states the `govern-multicast` policy on and joins a group is refused by the
-    /// policy's name: its router holds no group face, so nothing would judge the group it was
-    /// told to govern. The CONTROLS are the same node with the policy off, refused by the group
-    /// alone, and a peer stating it on, which opens. Turned red by `uncarried_on_node` checking the
-    /// group before the policy, or not at all.
+    /// policy's name: its router routes what the group brings with no rule of the session's
+    /// judging it, so nothing would judge the group it was told to govern. The CONTROLS are the
+    /// same node with the policy off, which opens with its group, and a peer stating it on, which
+    /// opens. Turned red by `uncarried_on_node` refusing the group whatever the policy, or not
+    /// refusing the policy.
     #[cfg(all(
         feature = "router",
         feature = "listen",
         feature = "access-acl-multicast"
     ))]
     #[test]
-    fn a_node_that_governs_its_groups_is_refused_until_its_router_holds_them() {
+    fn a_node_that_governs_its_groups_is_refused_by_the_policy() {
         let made = |mode: &str, governs: &str| {
             let document = format!(
                 r#"{{ mode: "{mode}", listen: {{ endpoints: ["udp/224.0.0.224:7446#iface=lo"] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }}, zext: {{ policies: {{ "govern-multicast": "{governs}" }} }} }}"#
@@ -971,14 +972,42 @@ mod tests {
             made("router", "on").err(),
             Some(PlanNotOpened::NotOnNode("the govern-multicast policy"))
         );
-        assert_eq!(
-            made("router", "off").err(),
-            Some(PlanNotOpened::NotOnNode("a multicast group")),
-            "CONTROL: a node with the policy off is refused by its group"
-        );
+        let node = made("router", "off").expect("CONTROL: a node with the policy off opens");
+        assert!(node.config.node.is_some(), "CONTROL: a router is a node");
+        assert_eq!(node.config.groups.len(), 1, "CONTROL: with its group");
         let peer = made("peer", "on").expect("CONTROL: a peer governs its own group");
         assert!(peer.policy.govern_multicast());
         assert_eq!(peer.config.groups.len(), 1);
+    }
+
+    /// A node joins one group, which its router holds as a face, and is refused a second by name:
+    /// the router reads the routers among one group's members as the other gateways of its groups
+    /// (`FaceRouter::set_mcast_group_members`). The CONTROL is the node of one group, which opens
+    /// as a node with its group. Turned red by `uncarried_on_node` refusing every group, or none.
+    #[cfg(all(
+        feature = "router",
+        feature = "group",
+        feature = "multicast-beside-unicast"
+    ))]
+    #[test]
+    fn a_node_joins_one_group_and_is_refused_a_second_by_name() {
+        let made = |groups: &str| {
+            let document = format!(
+                r#"{{ mode: "router", listen: {{ endpoints: [{groups}] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
+            );
+            PlannedOpen::of(
+                plan(&document, Some("router"), &[]).expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        let one =
+            made(r#""udp/224.0.0.224:7446#iface=lo""#).expect("CONTROL: a node of one group opens");
+        assert!(one.config.node.is_some(), "CONTROL: a router is a node");
+        assert_eq!(one.config.groups.len(), 1, "CONTROL: with its group");
+        assert_eq!(
+            made(r#""udp/224.0.0.224:7446#iface=lo", "udp/224.0.0.225:7447#iface=lo""#).err(),
+            Some(PlanNotOpened::NotOnNode("more than one multicast group"))
+        );
     }
 
     /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one
