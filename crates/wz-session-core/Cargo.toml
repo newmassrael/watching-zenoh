@@ -1281,6 +1281,13 @@ resource-snapshot = []
 # the mark, which a build without it does not store.
 pool-monitor = []
 
+# commit-rows — a block a memory reserved whole commits the rows past each table's guaranteed count
+# (`OPEN_COMMITTED_ROWS`) as the table first adds a slot there (`late_commit`): a slot map of the
+# region policy keeps how far its rows are committed and asks where it adds a slot, a description
+# says which columns are such a map's rows (`bounded::commit_laid_out`), and a pool of chunks may be
+# held to the chunks committed. Off, nothing of it is built and a growth asks nothing.
+commit-rows = []
+
 # declarations-synced-event — the observer holds the sinks that are told, once, that the peer's
 # initial declarations are final. Heap closures, so it needs the heap; the host session raises the
 # event where it dispatches the peer's declarations.
