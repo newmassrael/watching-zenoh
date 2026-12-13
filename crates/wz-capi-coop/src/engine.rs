@@ -3151,6 +3151,9 @@ pub(crate) struct Takes {
     pub(crate) prepared: core::sync::atomic::AtomicUsize,
     /// The keys the session's tables named for a plain put through a write filter.
     pub(crate) namings: core::sync::atomic::AtomicUsize,
+    /// The reads of a put's way in its write filter's word, with nothing of the session taken
+    /// (`Session::way_of`).
+    pub(crate) ways: core::sync::atomic::AtomicUsize,
     /// The takes of input by the pump of the one link the read steps itself that read a unit
     /// (`direct`).
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,

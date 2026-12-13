@@ -1068,6 +1068,48 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
     });
 }
 
+/// How many puts read their write filter's word for their way (`Session::way_of`).
+#[cfg(wz_prepared_puts)]
+fn ways(engine: &IpEngine) -> usize {
+    engine.takes.ways.load(Ordering::SeqCst)
+}
+
+/// A publisher's bare put is asked for as prepared before its way is read, in each form that
+/// sends a prepared put: the plan a take found standing says what its filter's word would, so a
+/// prepared put reads no word. CONTROL: the put that plans and the one that prepares read it
+/// once each, and every put reaches the router. Turned red by a form that reads a put's way
+/// before it asks for the prepared put (`Session::put_on_links`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_prepared_put_reads_no_way_before_it_is_sent() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let (ready, read) = (prepared(&engine), ways(&engine));
+        for _ in 0..5 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(
+            prepared(&engine) - ready,
+            3,
+            "each put after the one that plans and the one that prepares"
+        );
+        assert_eq!(
+            ways(&engine) - read,
+            2,
+            "CONTROL: the two puts no plan prepared read the word, the prepared ones none"
+        );
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 5
+        });
+    });
+}
+
 /// How many puts were appended to the frame a link held open in the program's batch window.
 #[cfg(wz_prepared_puts)]
 fn joined(engine: &IpEngine) -> usize {

@@ -1060,6 +1060,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a put no filter names, a filter with no word, and a closed session, whose put a take
     /// answers.
     pub(in crate::engine) fn way_of(&self, put: &PutOn<'_>) -> Option<PutWay> {
+        #[cfg(test)]
+        self.takes.ways.fetch_add(1, Ordering::Relaxed);
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
