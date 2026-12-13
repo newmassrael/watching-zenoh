@@ -1922,7 +1922,7 @@ pub struct SessionRows {
     key_bytes: usize,
     /// The bytes of the Requests the session's reader keeps while links owe answers, none for a
     /// session of datagram links alone, which keeps none.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     kept_bytes: usize,
     /// The bytes of the chunks the session's advanced publishers' caches keep their samples in
     /// (`ADVANCED_CACHE_BYTES` held to whole chunks) and its advanced subscribers hold samples
@@ -1958,7 +1958,7 @@ impl SessionRows {
         },
         held_queries: 0,
         key_bytes: 0,
-        #[cfg(feature = "queryable")]
+        #[cfg(wz_owes_answers)]
         kept_bytes: 0,
         #[cfg(feature = "advanced")]
         cache_bytes: 0,
@@ -1987,7 +1987,7 @@ impl SessionRows {
     /// The bytes of the place the Requests read while their links owe answers are kept in
     /// (`KEPT_REQUEST_BYTES`), none for a session of datagram links alone, whose read stops at the
     /// first answer it owes instead (docs/design/reader-stops-for-room.md, section 5).
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub fn kept_bytes(&self) -> usize {
         self.kept_bytes
     }
@@ -2600,7 +2600,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
         // The Requests the session keeps while a link owes answers: a stream's alone, whose peer
         // makes room only by reading what this session reads on for.
-        #[cfg(feature = "queryable")]
+        #[cfg(wz_owes_answers)]
         if shape.streams {
             self.session.kept_bytes = crate::engine::KEPT_REQUEST_BYTES;
             // Where the tables take their memory on use the place is taken at the open apart from
@@ -4645,7 +4645,7 @@ unsafe impl Sync for HandlePlace {}
 impl HandlePlace {
     /// A place of `bytes`, lent by `lend` for the session's life: `None` for none, and for a
     /// refusal, which the lender answers once, after every table.
-    #[cfg(all(feature = "queryable", not(wz_on_use)))]
+    #[cfg(all(wz_owes_answers, not(wz_on_use)))]
     pub(crate) fn lent_from(lend: &mut Placer<'_>, bytes: usize) -> Option<Self> {
         if bytes == 0 {
             return None;
@@ -4668,13 +4668,13 @@ impl HandlePlace {
 /// record, the kept Requests): an allocation of its own of the plan's bytes, zeroed and aligned to
 /// [`ARENA_ALIGN`] as the arena's place is, taken at the open and given back when the session's
 /// state is let go.
-#[cfg(all(wz_on_use, any(feature = "lookup-walk", feature = "queryable")))]
+#[cfg(all(wz_on_use, any(feature = "lookup-walk", wz_owes_answers)))]
 #[derive(Debug)]
 pub(crate) struct OwnHandle {
     place: HandlePlace,
 }
 
-#[cfg(all(wz_on_use, any(feature = "lookup-walk", feature = "queryable")))]
+#[cfg(all(wz_on_use, any(feature = "lookup-walk", wz_owes_answers)))]
 impl OwnHandle {
     /// A place of `bytes`, `None` for no bytes; refused when the allocator has no room for it.
     pub(crate) fn taken(bytes: usize) -> Result<Option<Self>, ArenaRefused> {
@@ -4698,13 +4698,13 @@ impl OwnHandle {
     }
 
     /// Where the place starts, as [`HandlePlace::as_ptr`].
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(crate) fn as_ptr(&self) -> NonNull<u8> {
         self.place.base
     }
 }
 
-#[cfg(all(wz_on_use, any(feature = "lookup-walk", feature = "queryable")))]
+#[cfg(all(wz_on_use, any(feature = "lookup-walk", wz_owes_answers)))]
 impl Drop for OwnHandle {
     fn drop(&mut self) {
         let HandlePlace { base, bytes } = self.place;
@@ -4717,16 +4717,16 @@ impl Drop for OwnHandle {
 
 /// A place the engine keeps for its own use for the session's life: one of the arena's, claimed
 /// and never given back.
-#[cfg(all(feature = "queryable", not(wz_on_use)))]
+#[cfg(all(wz_owes_answers, not(wz_on_use)))]
 pub(crate) type KeptPlace = HandlePlace;
 /// A place the engine keeps for its own use for the session's life: an allocation of its own,
 /// given back as it is let go of.
-#[cfg(all(feature = "queryable", wz_on_use))]
+#[cfg(all(wz_owes_answers, wz_on_use))]
 pub(crate) type KeptPlace = OwnHandle;
 
 /// A place of `bytes` a test keeps Requests in, standing to the process's end where it is no
 /// allocation of the place's own.
-#[cfg(all(test, feature = "queryable"))]
+#[cfg(all(test, wz_owes_answers))]
 pub(crate) fn kept_place(bytes: usize) -> KeptPlace {
     #[cfg(wz_on_use)]
     return OwnHandle::taken(bytes)

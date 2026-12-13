@@ -333,10 +333,11 @@ pub(crate) enum UnderCoreLock {}
 // read is the program's one thread. The session's runtime is reached under the lock the same way (the runtime's `single-context`, which a host build
 // selects): it and its local set are the engine's state's.
 unsafe impl ConfinedOwner for UnderCoreLock {
-    // Where one thread runs the dial role's one link, nothing runs beside a send: the link waits
-    // for its room in place, within the message's deadline, as zenoh-pico's send waits in its
-    // socket's write (`Session::on_dial_unheld`).
-    const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_one_link);
+    // Where one thread runs the dial role's one link, nothing runs beside a send, and where every
+    // send ends in its call (`wz_in_place`) none holds what the read needs: the link waits for its
+    // room in place, within the message's deadline, as zenoh-pico's send waits in its socket's
+    // write (`Session::on_dial_unheld`).
+    const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
     type PlaceLock = OneHolderPlace;
@@ -376,6 +377,9 @@ unsafe impl ConfinedOwner for UnderFaceLocks {
     // lock: the place's lock is the host's.
     type PlaceLock = wz_host_sync::HostLock;
     type Holders = wz_runtime_coop::sync::HeldByThreads;
+    // A send waits for its link's room in place where every send ends in its call: the read steps
+    // the link by its read slot, which no send holds.
+    const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
 }
 
 /// The lock kind the form chooses ([`LockForm::SessionLock`]), made here once for the engine.

@@ -1419,7 +1419,7 @@ struct OwedSend<'d, 't> {
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         #[cfg(not(any(wz_plans, wz_told_at_once)))]
-        let waits = self.waits;
+        let waits = self.waits || cfg!(wz_in_place);
         // A change sent as it is made asks once and waits for room itself (`at_once::send`).
         #[cfg(any(wz_plans, wz_told_at_once))]
         let waits = false;

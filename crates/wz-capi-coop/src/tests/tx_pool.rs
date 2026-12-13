@@ -20,6 +20,7 @@
 use crate::EngineHold;
 use core::ffi::c_int;
 use std::net::SocketAddr;
+#[cfg(any(not(feature = "threads"), wz_send_waits))]
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,7 +36,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", wz_send_waits))]
 use wz_session_core::tx_deadline::PushDeadline;
 use wz_session_core::WhatAmI;
 
@@ -176,6 +177,7 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
         wait_before_close_us: 30_000_000,
         ..client_config().tx_queue
     };
+    #[cfg(wz_send_waits)]
     let drop_wait_ms = PushDeadline::drop_wait_us(&tx_queue, usize::MAX).div_ceil(1_000);
     let publisher = stepped_probing(CoopConfig {
         whatami: WhatAmI::Peer,
@@ -213,6 +215,7 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
     eventually("the slow peer's face", || publisher.faces_up() == 2);
     SessionDrive::stop_read_task(&*slow).expect("the slow peer's read task stops");
 
+    #[cfg(wz_send_waits)]
     let takes = &publisher.takes;
     let payload = vec![0x5a; PAYLOAD];
     // How many rounds filled the stream, how many had the slow peer read, and how many tries the
@@ -270,10 +273,12 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
         // so a droppable publish finds the good face's ring free, and is sent there, and on the
         // slow face waits for room within its own deadline and is dropped once it is spent.
         let dropped = format!("dropped-{attempt}").into_bytes();
+        #[cfg(wz_send_waits)]
         let (begun, ended) = (
             takes.slot_waits_begun.load(Ordering::Relaxed),
             takes.slot_waits_ended.load(Ordering::Relaxed),
         );
+        #[cfg(wz_send_waits)]
         let made = takes.slot_waits_made.load(Ordering::Acquire);
         let _ = publisher.publish_on_wire_all(
             "demo/pool/dropped",
@@ -281,22 +286,25 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
             &dropped,
             &publish(CongestionControl::Drop),
         );
-        let waits = takes.slot_waits_begun.load(Ordering::Relaxed) - begun;
-        assert!(
-            waits <= 1,
-            "a droppable publish waits once at most, not {waits} times"
-        );
-        assert_eq!(
-            takes.slot_waits_ended.load(Ordering::Relaxed) - ended,
-            waits,
-            "a droppable publish returns with its wait ended"
-        );
-        if takes.slot_waits_made.load(Ordering::Acquire) > made {
-            let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
+        #[cfg(wz_send_waits)]
+        {
+            let waits = takes.slot_waits_begun.load(Ordering::Relaxed) - begun;
             assert!(
-                u64::try_from(bound).is_ok_and(|bound| bound <= drop_wait_ms),
-                "a droppable publish waits within its wait_before_drop, not {bound} ms"
+                waits <= 1,
+                "a droppable publish waits once at most, not {waits} times"
             );
+            assert_eq!(
+                takes.slot_waits_ended.load(Ordering::Relaxed) - ended,
+                waits,
+                "a droppable publish returns with its wait ended"
+            );
+            if takes.slot_waits_made.load(Ordering::Acquire) > made {
+                let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
+                assert!(
+                    u64::try_from(bound).is_ok_and(|bound| bound <= drop_wait_ms),
+                    "a droppable publish waits within its wait_before_drop, not {bound} ms"
+                );
+            }
         }
         drops.push(dropped);
         if publisher.links_owing() == 0 {
@@ -309,7 +317,9 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
 
         // A blocking publish is sent on the good face too, and waits for the slow link's room.
         let kept = format!("kept-{attempt}").into_bytes();
+        #[cfg(wz_send_waits)]
         let begun = takes.slot_waits_begun.load(Ordering::Relaxed);
+        #[cfg(wz_send_waits)]
         let made = takes.slot_waits_made.load(Ordering::Acquire);
         let blocking = {
             let publisher = EngineHold::clone(&publisher);
@@ -323,45 +333,61 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
                 )
             })
         };
-        eventually("the blocking publish to wait for a slot, or to end", || {
-            takes.slot_waits_made.load(Ordering::Acquire) > made || blocking.is_finished()
-        });
-        assert!(
-            takes.slot_waits_made.load(Ordering::Acquire) > made,
-            "the blocking publish waits for the slow link's room"
-        );
-        assert_eq!(
-            takes.slot_waits_begun.load(Ordering::Relaxed),
-            begun + 1,
-            "one publish began to wait"
-        );
-        // It waits on the slow link's room for what is left of its `wait_before_close`: only the
-        // room, or input, ends it before then, and not a clock it looks at. Where droppable sends
-        // of other threads would take the room it waits for, it looks at the links itself each
-        // tick, since a stack takes bytes long before it reports the room.
-        assert!(
-            takes.slot_wait_on.load(Ordering::Relaxed) >= 1,
-            "the blocking publish waits on the slow link"
-        );
-        let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
-        #[cfg(not(wz_behind_waiters))]
-        assert!(
-            bound > 1_000,
-            "the blocking publish waits for the rest of its wait_before_close, not {bound} ms"
-        );
-        #[cfg(wz_behind_waiters)]
-        assert_eq!(
-            u64::try_from(bound).ok(),
-            Some(crate::engine::ROOM_LOOK_MS),
-            "the blocking publish looks at its links each tick"
+        #[cfg(wz_send_waits)]
+        {
+            eventually("the blocking publish to wait for a slot, or to end", || {
+                takes.slot_waits_made.load(Ordering::Acquire) > made || blocking.is_finished()
+            });
+            assert!(
+                takes.slot_waits_made.load(Ordering::Acquire) > made,
+                "the blocking publish waits for the slow link's room"
+            );
+            assert_eq!(
+                takes.slot_waits_begun.load(Ordering::Relaxed),
+                begun + 1,
+                "one publish began to wait"
+            );
+            // It waits on the slow link's room for what is left of its `wait_before_close`: only the
+            // room, or input, ends it before then, and not a clock it looks at. Where droppable sends
+            // of other threads would take the room it waits for, it looks at the links itself each
+            // tick, since a stack takes bytes long before it reports the room.
+            assert!(
+                takes.slot_wait_on.load(Ordering::Relaxed) >= 1,
+                "the blocking publish waits on the slow link"
+            );
+            let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
+            #[cfg(not(wz_behind_waiters))]
+            assert!(
+                bound > 1_000,
+                "the blocking publish waits for the rest of its wait_before_close, not {bound} ms"
+            );
+            #[cfg(wz_behind_waiters)]
+            assert_eq!(
+                u64::try_from(bound).ok(),
+                Some(crate::engine::ROOM_LOOK_MS),
+                "the blocking publish looks at its links each tick"
+            );
+        }
+        // Where the send waits in its call, the good face was sent the publish before the slow
+        // one is asked for room, so its hearing it is the witness that the wait began.
+        #[cfg(not(wz_send_waits))]
+        eventually(
+            "the good peer to hear the blocking publish, or it to end",
+            || holds(&heard, &kept) || blocking.is_finished(),
         );
 
         // The session answers while the publish waits.
         let up = publisher.faces_up();
-        let waiting = takes.slot_waits_begun.load(Ordering::Relaxed)
-            - takes.slot_waits_ended.load(Ordering::Relaxed);
+        #[cfg(wz_send_waits)]
         assert_eq!(
-            waiting, 1,
+            takes.slot_waits_begun.load(Ordering::Relaxed)
+                - takes.slot_waits_ended.load(Ordering::Relaxed),
+            1,
+            "the blocking publish still waits once the session answered"
+        );
+        #[cfg(not(wz_send_waits))]
+        assert!(
+            !blocking.is_finished(),
             "the blocking publish still waits once the session answered"
         );
         assert_eq!(up, 2, "the session answers while a publish waits");
