@@ -1907,8 +1907,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::route_own_put`): no face's leg is built here.
         #[cfg(feature = "router")]
         let faces_awake = faces_awake && self.router().is_none();
+        // Nor does a node's put reach its groups' rows once its router holds the groups
+        // (`Self::route_groups`): the router sends them the put as it sends the faces theirs.
+        #[cfg(all(feature = "group", feature = "router"))]
+        let joins_groups = self.joins_groups && !self.routes_groups();
+        #[cfg(all(feature = "group", not(feature = "router")))]
+        let joins_groups = self.joins_groups;
         #[cfg(feature = "group")]
-        let reaches_rows = faces_awake || self.joins_groups;
+        let reaches_rows = faces_awake || joins_groups;
         #[cfg(not(feature = "group"))]
         let reaches_rows = faces_awake;
         if !reaches_rows {

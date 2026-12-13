@@ -192,6 +192,13 @@ impl GroupPeer {
     pub(super) fn egress(&self) -> Option<&InterceptorChain> {
         self.egress.as_ref()
     }
+
+    /// The link the group runs over as the rules read it: what the session's router judges the
+    /// group by once it holds it (`Session::route_groups`).
+    #[cfg(feature = "router")]
+    pub(super) fn link_subject(&self) -> &LinkSubject {
+        &self.subject
+    }
 }
 
 #[cfg(feature = "access-acl-multicast")]

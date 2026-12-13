@@ -546,6 +546,11 @@ use {
 #[cfg(feature = "connectivity")]
 type FacePlane = wz_session_core::face_plane::FacePlane<CoopLocks>;
 
+/// What an operation on a query's answer reads, under the session's lock, of the place it writes
+/// to (`Session::write_at_query_place`).
+#[cfg(feature = "queryable")]
+type QueryPlace<'p, L, C, Abi> = dyn FnMut(&EngineState<L, C, Abi>) -> Option<usize> + 'p;
+
 #[cfg(feature = "connectivity")]
 mod told;
 #[cfg(feature = "connectivity")]
@@ -2195,6 +2200,25 @@ fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
     }
     if !config.groups.is_empty() && (config.endpoints.count > 0 || config.listen.count > 0) {
         return Err(refused(0, Refusal::GroupBesideLinks));
+    }
+    Ok(())
+}
+
+/// Whether a node's groups `config` states are ones its router holds: one group, as the tokio
+/// engine's router node holds one (`Session::route_groups`), so a node's second group is refused
+/// by its row before anything is reserved, bound, joined or dialled. A session that is no node
+/// joins its groups beside one another.
+#[cfg(all(
+    feature = "router",
+    feature = "group",
+    feature = "multicast-beside-unicast"
+))]
+fn admit_node_groups(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
+    if config.node.is_some() && config.groups.len() > 1 {
+        return Err(OpenError::Group(EndpointRefusal::new(
+            EndpointAt::Group(1),
+            Refusal::SecondGroup,
+        )));
     }
     Ok(())
 }
@@ -13987,6 +14011,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
+        #[cfg(all(
+            feature = "router",
+            feature = "group",
+            feature = "multicast-beside-unicast"
+        ))]
+        admit_node_groups(&config)?;
         #[cfg(feature = "key-wire-forms")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "key-wire-forms"))]
@@ -19671,25 +19701,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
             },
         };
-        let sent = self.planned_with(Some(&reply), |core, legs| -> Result<(), ReplyError> {
-            fits(core)?;
-            // A query that came in on a group is answered through the group's row's send place.
-            #[cfg(feature = "group")]
-            if let Some(group) = group_at(&core.faces, &core.engine.groups, at) {
-                if !group.answers_as(generation) {
-                    self.plane.note_stale();
-                    return Ok(());
-                }
-                legs.own_group(group);
-                return Ok(());
+        let refused = core::cell::Cell::new(None);
+        let stale = self.write_at_query_place(generation, &reply, &mut |core| match fits(core) {
+            Ok(()) => Some(at),
+            Err(refusal) => {
+                refused.set(Some(refusal));
+                None
             }
-            let Some(link) = core.answer_wire(at, generation) else {
-                self.plane.note_stale();
-                return Ok(());
-            };
-            let _ = legs.own(at, &link, &mut None);
-            Ok(())
         });
+        if stale == Some(true) {
+            self.plane.note_stale();
+        }
         if held.get() {
             raised.set(true);
         }
@@ -19697,7 +19719,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if unsent.get() {
             return Err(ReplyError::NoRoom);
         }
-        sent.unwrap_or(Ok(()))
+        refused.take().map_or(Ok(()), Err)
+    }
+
+    /// The legs of one operation on the answer to a query, written to the place the query came
+    /// by: `place` reads, under the session's lock, the place the operation writes to, or `None`
+    /// where it writes nothing. A query that came in on a group is written through the group's
+    /// row's send place (`Legs::own_group`), one on a link through its face's. A reply
+    /// ([`Self::send_reply`]) and a turn's end ([`Self::answer`]) both write through this one
+    /// body, so the session's plan is taken in one place for both. `Some(true)` where the place
+    /// holds another session than the query came on, which is sent nothing, its Final left for the
+    /// walk that drops it and counts it (`Self::send_owed_at`); `None` once the session is
+    /// closed.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn write_at_query_place(
+        &self,
+        generation: u64,
+        own: &dyn SendTo<C, SinkOf<L>>,
+        place: &mut QueryPlace<'_, L, C, Abi>,
+    ) -> Option<bool> {
+        self.planned_with(Some(own), |core, legs| {
+            let Some(at) = place(core) else {
+                return false;
+            };
+            #[cfg(feature = "group")]
+            if let Some(group) = group_at(&core.faces, &core.engine.groups, at) {
+                if !group.answers_as(generation) {
+                    return true;
+                }
+                legs.own_group(group);
+                return false;
+            }
+            let Some(link) = core.answer_wire(at, generation) else {
+                return true;
+            };
+            let _ = legs.own(at, &link, &mut None);
+            false
+        })
     }
 
     /// One turn of the answer to the query `rid` on the link of `generation` has ended, its
@@ -19729,23 +19788,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Let go of the hold under the session's lock, the place the query came by read before,
         // as the last hold takes the row with it; or, with `keep`, leaves it owing its Final until
-        // the link took it (`FinalHolds::keeping_finals`).
+        // the link took it, by the table's one body for a turn's end (`FinalHolds::let_go`). A turn
+        // of a kept query holds nothing of the table and lets go of nothing there.
+        let kept = match release {
+            query::Release::Hold => Some(false),
+            query::Release::Kept => Some(true),
+            query::Release::Turn => None,
+        };
         let due = |keep: bool| {
             self.plane.with_holds(|holds| {
                 let at = holds.place_of(generation, rid);
-                let due = if keep {
-                    holds.keeping_finals(|holds| match release {
-                        query::Release::Hold => holds.release(generation, rid),
-                        query::Release::Kept => holds.release_kept(generation, rid),
-                        query::Release::Turn => None,
-                    })
-                } else {
-                    match release {
-                        query::Release::Hold => holds.release(generation, rid),
-                        query::Release::Kept => holds.release_kept(generation, rid),
-                        query::Release::Turn => None,
-                    }
-                };
+                let due = kept.and_then(|kept| holds.let_go(generation, rid, kept, keep));
                 (at, due)
             })
         };
@@ -19809,27 +19862,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 push.answer(&mut |sink| sink.release_replies(replies));
             },
         };
-        let answered = self.planned_with(Some(&end), |core, legs| {
+        let answered = self.write_at_query_place(generation, &end, &mut |_| {
             let (at, due) = due(true);
             // A query with no row was answered already: its turn holds no reply of the link.
-            let Some(at) = at else {
-                return;
-            };
+            let at = at?;
             owed_at.set(due.map(|_| at));
-            // A query that came in on a group is ended through the group's row's send place; one
-            // whose place holds another session since sends nothing, its Final left for the walk
-            // that drops it and counts it (`Self::send_owed_at`).
-            #[cfg(feature = "group")]
-            if let Some(group) = group_at(&core.faces, &core.engine.groups, at) {
-                if group.answers_as(generation) {
-                    legs.own_group(group);
-                }
-                return;
-            }
-            let Some(link) = core.answer_wire(at, generation) else {
-                return;
-            };
-            let _ = legs.own(at, &link, &mut None);
+            Some(at)
         });
         // A Final still in its row, as its link had no room for it or no leg was written for it, is
         // noted for the walk of what the links are owed.
