@@ -2429,6 +2429,21 @@
 "wz-capi-coop:tests::plain_put:::55c6bd9c threads" = ""
 "wz-capi-coop:tests::plain_put:::55c6bd9c window-joins" = ""
 
+# A put of a batch window that states a report (`link-report` with `window-joins`), in the
+# send-lock form: the put the window's open frame takes settles its entry as its send would.
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504" = "wz-capi-coop|hook|tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent|"
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 -default" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 key-matching-listener" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 link-report" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 link-sets" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 listen" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 push" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 query" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 queryable" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 std" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 window-joins" = ""
+
 # The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
 # default): its group legs sent after the take, each noting its group in the write's report.
 "wz-capi-coop:tests::publish_fallback:::88fb8192" = "wz-capi-coop|hook|tests::publish_fallback::|"

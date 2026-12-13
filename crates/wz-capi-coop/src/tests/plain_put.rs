@@ -1174,6 +1174,70 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it()
     });
 }
 
+/// The puts of a batch window that state a report each settle it as sent: the first, which opens
+/// the frame, by its send, and the one after it, which the open frame takes with nothing asked of
+/// the link, as it is joined. CONTROL: the second put is joined to the first's frame. Turned red
+/// by a joined put that settles nothing (`LegAfterTake::joins_window`, `Session::legs_unheld`),
+/// whose entry stays as its take noted it, dropped.
+#[cfg(all(wz_write_reports, wz_window_joins, feature = "link-sets"))]
+#[test]
+fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
+    use std::sync::Mutex;
+    use wz_session_core::link_report::{LinkOutcome, LinkReport};
+
+    /// The outcomes of a put's sends, in the order the engine noted them.
+    #[derive(Debug, Default)]
+    struct Outcomes(Mutex<Vec<LinkOutcome>>);
+
+    impl LinkReport for Outcomes {
+        fn note(
+            &self,
+            _slot: Option<wz_session_core::link_restriction::LinkSlot>,
+            _node: Option<&wz_session_core::session_zid::SessionZid>,
+            outcome: LinkOutcome,
+        ) -> Option<usize> {
+            let mut noted = self.0.lock().unwrap();
+            noted.push(outcome);
+            Some(noted.len() - 1)
+        }
+
+        fn settle(&self, entry: usize, outcome: LinkOutcome) {
+            self.0.lock().unwrap()[entry] = outcome;
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
+        for (put, joins) in [("the first", 0), ("the second", 1)] {
+            let report = Outcomes::default();
+            assert_eq!(
+                engine.publish_filtered(
+                    filter,
+                    b"v",
+                    wz_capi_port::FilteredWrite::Options(
+                        &PublishOptions::put().with_link_report(&report),
+                    ),
+                ),
+                FilteredPut::Sent(Ok(0))
+            );
+            assert_eq!(joined(&engine), joins, "CONTROL: {put} put of the window");
+            assert_eq!(
+                report.0.lock().unwrap().as_slice(),
+                [LinkOutcome::Sent],
+                "{put} put's report"
+            );
+        }
+        assert_eq!(engine.batch_all(BatchStep::Stop), 1);
+        sim.reads_until(&engine, "the router to receive both puts", || {
+            router.seen(|s| s.pushes) == 2
+        });
+    });
+}
+
 /// How often a put looked its write filter's row up since the open.
 fn filter_rows(engine: &IpEngine) -> usize {
     engine.filter_rows()
