@@ -1,3 +1,0 @@
-summary = "The receive key plans (rx-key-plans, off by default): a Push that names a key its peer declared reaches the subscribers the plan in the alias's row names, compiled again only after a subscriber came or went, which reaches the same subscribers in the same order as a build without it."
-change = "addition"
-adds = ["rx-key-plans"]
