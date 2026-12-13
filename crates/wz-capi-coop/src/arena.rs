@@ -172,6 +172,8 @@ use wz_session_core::byte_cells::LentByteCells;
 const _: () = assert!(LentByteCells::RECORD_BYTES % ARENA_ALIGN == 0);
 #[cfg(all(feature = "app-transport", not(wz_on_use)))]
 use wz_session_core::app_link_table::LentQueues;
+#[cfg(feature = "app-transport")]
+use wz_session_core::app_link_table::LinkQueueMemory;
 #[cfg(wz_links_lent)]
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
@@ -1593,14 +1595,25 @@ impl TransportRows {
     /// The storage of the queues of the links over a program's transport, lent of `arena` zeroed
     /// as the plan laid it out ([`ArenaPlan::lay_program_queues`]): `None` where it laid out none.
     /// Each byte is zero where the arena's memory is, so a row no link writes stays unwritten.
+    /// Where the arena's memory gives each link its queues (`per_link`,
+    /// [`ArenaMemory::link_queues`]) the rows alone are lent, each link taking its queues of that
+    /// memory as it takes its row ([`ArenaPlan::reserved_over`] reserved no more).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(crate) fn program_queues_from(
         &self,
         arena: &mut wz_session_core::bounded::Arena,
+        per_link: Option<&'static dyn LinkQueueMemory>,
     ) -> Result<Option<LentQueues>, wz_session_core::bounded::LendRefused> {
         let (rows, bare, Some(queue)) = self.program_queues else {
             return Ok(None);
         };
+        if let Some(memory) = per_link {
+            let at = arena.lend_zeroed_span(LentQueues::table_bytes(rows, bare, queue))?;
+            // SAFETY: as below, the span holding the head and the rows alone.
+            return Ok(Some(unsafe {
+                LentQueues::over_rows(at, rows, bare, queue, memory)
+            }));
+        }
         let at = arena.lend_zeroed_span(LentQueues::bytes(rows, bare, queue))?;
         // SAFETY: the span was lent here to the table alone, zero, on an arena's alignment, of
         // the bytes the rows and their queues take, and it is the arena's, which outlives the
@@ -2991,6 +3004,26 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub const fn reserved_bytes(&self) -> Option<usize> {
         self.reserved
     }
+
+    /// The bytes an open reserves of its memory: [`Self::reserved_bytes`], less the queues of the
+    /// links over a program's transport where the memory gives each link its own as it takes its
+    /// row (`per_link`, [`ArenaMemory::link_queues`]). The rows of the links' table stay where
+    /// the plan laid them; their span is the last the plan lays out
+    /// ([`Self::lay_program_queues`]), so what the open does not take of it is the arena's end.
+    /// `None` past the address space.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub fn reserved_over(&self, per_link: bool) -> Option<usize> {
+        let reserved = self.reserved?;
+        let (rows, bare, Some(queue)) = self.transport.program_queues else {
+            return Some(reserved);
+        };
+        if !per_link {
+            return Some(reserved);
+        }
+        let whole = Arena::span(LentQueues::bytes(rows, bare, queue)?)?;
+        let table = Arena::span(LentQueues::table_bytes(rows, bare, queue)?)?;
+        reserved.checked_sub(whole)?.checked_add(table)
+    }
 }
 
 /// The rows a table of the limit `limit` is lent: `value`, the one the session's creator resolved
@@ -4178,6 +4211,16 @@ pub trait ArenaMemory: Sync {
         false
     }
 
+    /// The memory each link over a program's transport takes its queues of as it takes its row,
+    /// where this memory gives each link its own: the open then reserves the rows of the links'
+    /// table and no queue (`ArenaPlan::reserved_over`), and a link refused a block is refused
+    /// as one that finds every row held. `None`, the default, lays the queues out in the arena
+    /// with the rows, where a memory laid out when the build is compiled holds them.
+    #[cfg(feature = "app-transport")]
+    fn link_queues(&self) -> Option<&'static dyn LinkQueueMemory> {
+        None
+    }
+
     /// Give back what [`Self::reserve`] gave.
     ///
     /// # Safety
@@ -4230,10 +4273,35 @@ impl ArenaMemory for HostPages {
         true
     }
 
+    /// Each link's queues are a block of fresh pages of its own, mapped as it takes its row and
+    /// unmapped when the row is free again: the reservation, the commit charge and the resident
+    /// pages of a session grow with the links it holds, not with those its limits admit.
+    #[cfg(feature = "app-transport")]
+    fn link_queues(&self) -> Option<&'static dyn LinkQueueMemory> {
+        Some(&HostLinkPages)
+    }
+
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
         // SAFETY: the caller's contract: `reserve` mapped `base` for `layout.size()` bytes, and
         // it is given back once.
         unsafe { wz_host_sync::pages::release(base, layout.size()) }
+    }
+}
+
+/// The memory of [`HostPages`] each link over a program's transport takes its queues of: a block of
+/// fresh pages for each link ([`ArenaMemory::link_queues`]).
+#[cfg(all(any(unix, windows), feature = "app-transport"))]
+pub struct HostLinkPages;
+
+#[cfg(all(any(unix, windows), feature = "app-transport"))]
+impl LinkQueueMemory for HostLinkPages {
+    fn reserve(&self, bytes: usize) -> Option<NonNull<u8>> {
+        wz_host_sync::pages::reserve(bytes)
+    }
+
+    unsafe fn release(&self, base: NonNull<u8>, bytes: usize) {
+        // SAFETY: the caller's contract: `reserve` mapped `base` for `bytes`, given back once.
+        unsafe { wz_host_sync::pages::release(base, bytes) }
     }
 }
 
@@ -4559,7 +4627,11 @@ impl SessionArena {
         plan: &ArenaPlan<ROWS>,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        Self::of_bytes(plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?, memory)
+        #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+        let bytes = plan.reserved_over(memory.link_queues().is_some());
+        #[cfg(not(all(feature = "app-transport", not(wz_on_use))))]
+        let bytes = plan.reserved_bytes();
+        Self::of_bytes(bytes.ok_or(ArenaRefused::TooLarge)?, memory)
     }
 
     /// Reserve an arena of `bytes` from `memory`, after an image of no state, which is let go at
@@ -5079,7 +5151,7 @@ mod tests {
         let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
         let lent = plan
             .transport()
-            .program_queues_from(arena.arena_mut())
+            .program_queues_from(arena.arena_mut(), None)
             .expect("the plan holds the table")
             .expect("a table laid out");
         assert_eq!((lent.rows(), lent.bare(), lent.queue()), (3, 1, queue));
@@ -5090,40 +5162,109 @@ mod tests {
         );
         assert!(none
             .transport()
-            .program_queues_from(arena.arena_mut())
+            .program_queues_from(arena.arena_mut(), None)
             .expect("nothing to lend")
             .is_none());
     }
 
-    /// A session that listens at the build's limits over the program's transport reserves at its
-    /// open the rows of its links' table and no queue for a link it has not accepted: a link's
-    /// queues are the link's once the program gives it, so what the open reserves does not grow
-    /// with the faces and handshakes the limits admit. Turned red by a plan that lays a queue out
-    /// for each link the limits admit (`ArenaPlan::lay_program_queues`).
+    /// The plan of a session that listens at the build's limits, the links of whose stack keep
+    /// their queues in a table (`keep`, a program's transport) or keep none.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    #[test]
-    fn a_listener_reserves_no_queue_for_a_link_it_has_not_accepted() {
+    fn listener_plan(keep: bool) -> ArenaPlan {
         let limits = SessionLimits::defaults();
         let policy = wz_session_core::policy::SessionPolicy::defaults();
         let faces = admitted_faces(&limits).expect("the build admits its own faces");
         let pending = admitted_handshakes(&limits).expect("the build admits its own handshakes");
         let shape = PlanShape::listening(0, faces, pending, 1024, &policy);
         let mut plan = ArenaPlan::planned(shape, &limits).expect("the build's limits are laid out");
-        plan.lay_program_queues(true);
-        let (rows, bare, queue) = plan.transport().program_queues;
+        plan.lay_program_queues(keep);
+        plan
+    }
+
+    /// A session that listens at the build's limits over the program's transport reserves at its
+    /// open, of a host's pages, the rows of its links' table and no queue for a link it has not
+    /// opened or accepted: a link's queues are the link's once it takes its row, so what the open
+    /// reserves does not grow with the faces and handshakes the limits admit. Turned red by a
+    /// host's pages that lend no link its queues (`HostPages::link_queues`), or an open that
+    /// reserves the queues the plan lays out for each link the limits admit
+    /// (`ArenaPlan::reserved_over`).
+    #[cfg(all(feature = "app-transport", not(wz_on_use), any(unix, windows)))]
+    #[test]
+    fn a_listener_reserves_no_queue_for_a_link_it_has_not_accepted() {
+        let (kept, none) = (listener_plan(true), listener_plan(false));
+        let per_link = HostPages.link_queues().is_some();
+        assert!(per_link, "a host's pages give each link its queues");
+        let (rows, bare, queue) = kept.transport().program_queues;
         let queue = queue.expect("the build bounds a link's queue");
-        let table = LentQueues::bytes(0, rows + bare, queue).expect("the rows alone");
-        let laid: usize = plan
-            .rows()
-            .filter(|row| row.name == ArenaPart::ProgramLinkQueues)
-            .map(|row| row.count * row.entry_bytes)
-            .sum();
+        let table = LentQueues::table_bytes(rows, bare, queue)
+            .and_then(Arena::span)
+            .expect("the rows");
+        let laid = kept.reserved_over(per_link).expect("a reservation")
+            - none.reserved_over(per_link).expect("a reservation");
         assert!(
             laid <= table,
-            "the open reserved {laid} bytes for the queues of {rows} links and {bare} ports, \
-             {} bytes a link, where the table's rows take {table}; the whole plan reserves {:?}",
-            LentQueues::row_bytes(queue),
-            plan.reserved_bytes()
+            "the open reserved {laid} bytes for the table of {rows} links and {bare} ports, \
+             {} bytes a link's queues, where the table's rows take {table}",
+            LentQueues::row_bytes(queue)
+        );
+    }
+
+    /// CONTROL: a memory laid out when the build is compiled gives no link a block of its own, so
+    /// the open of the same listener reserves every link's queues with the rows, as the plan lays
+    /// them out, and the plan's whole reservation. Turned red by a static memory whose links take
+    /// their queues apart (`ArenaMemory::link_queues`), which a build that reserves nothing at
+    /// run time cannot give.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    #[test]
+    fn a_static_memory_reserves_every_links_queues_with_the_rows() {
+        static BLOCKS: StaticBlocks<1, 64> = StaticBlocks::new();
+        let per_link = BLOCKS.link_queues().is_some();
+        assert!(
+            !per_link,
+            "a static memory gives no link a block of its own"
+        );
+        let (kept, none) = (listener_plan(true), listener_plan(false));
+        let (rows, bare, queue) = kept.transport().program_queues;
+        let queue = queue.expect("the build bounds a link's queue");
+        assert_eq!(kept.reserved_over(per_link), kept.reserved_bytes());
+        assert_eq!(
+            kept.reserved_over(per_link)
+                .zip(none.reserved_over(per_link))
+                .map(|(kept, none)| kept - none),
+            LentQueues::bytes(rows, bare, queue).and_then(Arena::span),
+            "the rows and every link's queues, as the plan laid them"
+        );
+    }
+
+    /// Where the memory gives each link its queues, the plan's span of the links' table is lent
+    /// as its rows alone, and the arena the open reserves holds every other table whole: what the
+    /// lend takes is every byte reserved. Turned red by a lend of the rows and the queues over an
+    /// arena reserved without the queues, or a lend that leaves the memory of links out.
+    #[cfg(all(feature = "app-transport", not(wz_on_use), any(unix, windows)))]
+    #[test]
+    fn a_plan_lends_the_rows_alone_where_the_memory_gives_each_link_its_queues() {
+        let queue = Quota::at_most(64);
+        let mut plan = empty_plan();
+        plan.transport.program_queues = (3, 1, Some(queue));
+        plan.lay_program_queues(true);
+        let per_link = HostPages.link_queues();
+        let mut arena = SessionArena::reserve(&plan, &HostPages).expect("an arena");
+        let lent = plan
+            .transport()
+            .program_queues_from(arena.arena_mut(), per_link)
+            .expect("the plan holds the table")
+            .expect("a table laid out");
+        assert!(lent.per_link(), "each link takes its queues of the memory");
+        assert_eq!((lent.rows(), lent.bare(), lent.queue()), (3, 1, queue));
+        assert_eq!(
+            Some(arena.arena_mut().high_water()),
+            plan.reserved_over(true),
+            "the rows take every byte the open reserved"
+        );
+        assert_eq!(
+            plan.reserved_over(true),
+            LentQueues::table_bytes(3, 1, queue).and_then(Arena::span),
+            "the rows alone"
         );
     }
 
