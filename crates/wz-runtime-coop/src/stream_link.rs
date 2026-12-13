@@ -1691,6 +1691,22 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// microseconds (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
+/// The ticks a close that lingers looks for its peer's end (`StreamFlow::close_blocking`): more than
+/// any linger holds, which its due bounds.
+pub(crate) const LOOKS_LINGERING: u32 = u32::MAX;
+
+/// Whether the build ends links side by side, by turns that may leave one's close owing to whoever
+/// closes it next (`crate::faces::FacePlaces::closes_side_by_side`). A build without closes each
+/// link whole, in one call.
+const DRAINS_BESIDE: bool = cfg!(any(test, feature = "listen", feature = "group"));
+
+/// Whether the build has a stream whose protocol runs in the link itself, which says itself when
+/// its peer has every byte (`StreamSocket::delivered`): QUIC's.
+const DELIVERS_IN_LINK: bool = cfg!(any(
+    test,
+    all(feature = "quic", not(feature = "session-slot"))
+));
+
 /// The most reads of what its peer still sends one turn of a link's close makes
 /// (`StreamFlow::read_to_peer_end`): 4 KiB of the scratch's reads.
 const CLOSE_READS_PER_TURN: usize = 256;
@@ -3472,10 +3488,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // close another closer began and left owing is given its whole wait again on this clock. The
     // turn names what the close waits for: room while it owes, its peer's input while it reads the
     // peer to its end, a tick at a time, each tick counted whole whether input ended it or not, so
-    // the close takes no longer than its wait however its peer sends.
+    // the close takes no longer than its wait however its peer sends. A close that does not linger
+    // is made on the thread that reads the session's other links, unread for as long as it takes,
+    // so it waits for its stream to take what it holds and for nothing its peer does: what its
+    // peer sent by the turn that wrote all is read by that turn, and the next ends the close. The
+    // ticks a close looks for its peer's end (`looks`) say which it is, none or more than its wait
+    // holds (`LOOKS_LINGERING`): a count the loop spends, where a flag it only read would have the
+    // compiler write the loop twice.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn close_blocking(&self) {
-        {
+    pub(crate) fn close_blocking(&self, mut looks: u32) {
+        if DRAINS_BESIDE {
             let tx = self.tx.hold();
             if tx.close_due_us() != CLOSE_ENDED {
                 tx.set_close_due_us(CLOSE_UNTIMED);
@@ -3484,16 +3506,37 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // A turn answers a wait only before its due, and the clock starts at naught and moves by
         // the waits alone (`CloseClock`), so neither step of it below wraps.
         let mut clock = CloseClock::default();
+        // The due the last turn answered, and when a turn first answered it.
+        let mut owed = (CLOSE_UNTIMED, 0);
         loop {
-            let took_us = match self.close_turn(clock.now_us()) {
+            let now_us = clock.now_us();
+            let took_us = match self.close_turn(now_us) {
                 CloseTurn::Owes { due_us } => {
-                    self.socket
-                        .wait_writable(due_us.wrapping_sub(clock.now_us()))
-                        .1
+                    let left_us = due_us.wrapping_sub(now_us);
+                    let mut bound_us = left_us;
+                    // A stream that has taken all owes for its linger until its peer has it.
+                    if DELIVERS_IN_LINK && looks == 0 {
+                        if owed.0 != due_us {
+                            owed = (due_us, now_us);
+                        }
+                        let given_us = now_us.wrapping_sub(owed.1);
+                        bound_us = left_us.min(self.tx.close_wait_us().saturating_sub(given_us));
+                    }
+                    if DELIVERS_IN_LINK && bound_us == 0 {
+                        left_us
+                    } else {
+                        self.socket.wait_writable(bound_us).1
+                    }
                 }
-                CloseTurn::Reads { .. } => {
+                CloseTurn::Reads { .. } if looks > 0 => {
+                    looks = looks.wrapping_sub(1);
                     self.socket.wait_readable(SERVICE_WAIT_MS);
                     SERVICE_WAIT_US
+                }
+                // Told to wait for nothing, the link's last turn gives up on nothing either.
+                CloseTurn::Reads { due_us } => {
+                    self.tx.set_close_wait_us(0);
+                    due_us.wrapping_sub(now_us)
                 }
                 // Ended, or Held, which a link never answers. Named apart, the four answers make the
                 // turn's dispatch a table, with a copy of the clock's step behind each wait.
@@ -7106,7 +7149,7 @@ mod tests {
     #[test]
     fn a_closed_link_shuts_the_stream_and_is_gone() {
         let link = link();
-        link.close_blocking();
+        link.close_blocking(0);
         assert!(link.pipe().shut.get());
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
     }
@@ -7765,7 +7808,7 @@ mod tests {
         let link = trying();
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         link.pipe().takes.set(Some(2));
-        link.close_blocking();
+        link.close_blocking(0);
         assert_eq!(
             link.pipe().writes.borrow().concat(),
             batch(b"first")[..5].to_vec()
@@ -8003,7 +8046,7 @@ mod tests {
             LinkSendOutcome::Sent
         );
         link.pipe().takes.set(None);
-        link.close_blocking();
+        link.close_blocking(0);
         assert_eq!(
             link.pipe().writes.borrow().concat(),
             [batch(b"first"), batch(b"kept"), batch(&close)].concat(),
@@ -8024,7 +8067,7 @@ mod tests {
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         assert_eq!(send_lent(&link, b"close", Some(0)), LinkSendOutcome::Sent);
         link.pipe().takes.set(None);
-        link.close_blocking();
+        link.close_blocking(0);
         assert_eq!(
             link.pipe().writes.borrow().concat(),
             [batch(b"first"), batch(b"close")].concat()
@@ -8332,12 +8375,18 @@ mod tests {
 
         /// Droppable messages on a stream that takes no more bytes are each owed whole behind the
         /// one before, nothing written and nothing waited for, until the frames owed fill the
-        /// link's ring; those behind are dropped at once, closing nothing. Once the stream takes
-        /// bytes again the owed ones are written in the order they were sent, then the next. Turned
-        /// red by a question of room that waits for the stream within the message's wait, a send
-        /// that writes a stream with no room, or a ring that drops a frame it had room for.
+        /// link's ring; those behind are handed back to their caller at once, closing nothing, as
+        /// this link is asked for room once (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), and one whose
+        /// caller has spent its wait is dropped. Once the stream takes bytes again the messages
+        /// taken, and no other, are written in the order they were sent, then the next. Turned red
+        /// by a question of room that waits for the stream within the message's wait, a send that
+        /// writes a stream with no room, a ring that drops a frame it had room for, or a message
+        /// told taken that is not written.
         #[test]
-        fn droppable_messages_on_a_full_stream_fill_the_ring_and_the_rest_drop_at_once() {
+        fn droppable_messages_on_a_full_stream_fill_the_ring_and_the_rest_come_back_at_once() {
+            use wz_session_core::send_wire_error::SendWireError;
+            use wz_session_core::session_actions::RoomAsk;
+
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
@@ -8345,11 +8394,24 @@ mod tests {
             pipe(&link).full.set(true);
             let keys: std::vec::Vec<std::string::String> =
                 (0..16).map(|n| std::format!("home/d{n:02}")).collect();
-            for key in &keys {
-                actions
-                    .send_push_literal_qos(key, b"D", true, Priority::DEFAULT)
-                    .expect("a congestion drop is not the caller's error");
-            }
+            let answers: std::vec::Vec<Result<(), SendWireError>> = keys
+                .iter()
+                .map(|key| actions.send_push_literal_qos(key, b"D", true, Priority::DEFAULT))
+                .collect();
+            let taken = answers.iter().take_while(|sent| sent.is_ok()).count();
+            assert!(
+                answers[taken..]
+                    .iter()
+                    .all(|sent| *sent == Err(SendWireError::NoRoom)),
+                "every message behind a full ring is handed back: {answers:?}"
+            );
+            let asked = actions.set_room_ask(RoomAsk::Spent);
+            assert_eq!(
+                actions.send_push_literal_qos("home/spent", b"S", true, Priority::DEFAULT),
+                Ok(()),
+                "past its wait, a congestion drop is not the caller's error"
+            );
+            actions.set_room_ask(asked);
             assert!(
                 pipe(&link).writes.borrow().is_empty(),
                 "nothing reached the stream"
@@ -8374,6 +8436,8 @@ mod tests {
             let wire = pipe(&link).writes.borrow().concat();
             let has = |key: &str| wire.windows(key.len()).any(|bytes| bytes == key.as_bytes());
             let owed = keys.iter().take_while(|key| has(key)).count();
+            assert_eq!(owed, taken, "the messages told taken are written: {wire:?}");
+            assert!(!has("home/spent"), "the one past its wait was dropped");
             assert!(
                 owed >= 2,
                 "a message behind the owed one is owed while the ring has room: {wire:?}"
@@ -8381,7 +8445,7 @@ mod tests {
             assert!(owed < keys.len(), "the ring filled: {wire:?}");
             assert!(
                 keys[owed..].iter().all(|key| !has(key)),
-                "the messages behind a full ring were dropped: {wire:?}"
+                "a message handed back is not written: {wire:?}"
             );
             let at = |key: &str| {
                 wire.windows(key.len())
@@ -9302,6 +9366,149 @@ mod tests {
             assert_eq!(
                 link.lost(),
                 Some(wz_session_core::link::LostCause::CloseExpired)
+            );
+        }
+
+        /// A link its session's machine lets go of, as it does once its lease of the peer ran out,
+        /// is closed without a wait for the peer's end: the step is made on the thread that reads
+        /// the session's other links, and a peer that fell silent never ends its stream. What the
+        /// peer had sent by then is read, and the stream's sending half is ended. The CONTROL is
+        /// the same link ended by its holder (`SessionLinkActions::end_link`), which waits for that
+        /// end for the whole linger. A link ended beside the session's others
+        /// (`SessionLinkActions::end_link_beside_others`) is closed as the machine closes it. Turned
+        /// red by either close that lingers (`SessionLinkActions::carry_link_intents`,
+        /// `StreamFlow::close_blocking`), that lets go of the link with what the peer sent unread, or
+        /// that tells its loss as a close that gave up.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_link_its_machine_lets_go_of_waits_for_no_end_of_its_peer() {
+            use crate::session_drive::SessionDatagramLink;
+            use crate::session_runtime::SessionEntropy;
+            use wz_session_core::drive::{new_session_engine, step_session};
+            use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent as E;
+
+            struct Sevens;
+            impl wz_session_core::entropy::EntropySource for Sevens {
+                fn try_fill_bytes(
+                    &mut self,
+                    buf: &mut [u8],
+                ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+                    buf.fill(7);
+                    Ok(())
+                }
+            }
+
+            let held_open = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (control, control_held) = established(trying_link(), &held_open);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let control_link = unsafe { control_held.pump().reference() };
+            let waits = pipe(&control_link).waits.get();
+            control.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                u64::from(pipe(&control_link).waits.get() - waits),
+                close_linger_us(&control) / crate::stream_link::SERVICE_WAIT_US,
+                "CONTROL: a link its holder ends waits for the peer for the whole linger"
+            );
+
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: as above.
+            let link = unsafe { held.pump().reference() };
+            let mut engine = new_session_engine::<CoopRuntime<Stopped, Heap, Shared>, _>(
+                &actions,
+                SessionEntropy::try_new(Sevens).expect("the heap has room"),
+            );
+            engine.initialize().unwrap_or_else(|never| match never {});
+            step_session(&mut engine, E::OutboundStart);
+            assert_eq!(link.lost(), None, "CONTROL: the link stands");
+            pipe(&link)
+                .pieces
+                .borrow_mut()
+                .push_back(std::vec![7u8; 40]);
+            let waits = pipe(&link).waits.get();
+            step_session(&mut engine, E::LinkLost);
+            assert!(engine.is_in_final_state(), "the machine let go of its link");
+            assert_eq!(
+                pipe(&link).waits.get(),
+                waits,
+                "no wait for the peer's input"
+            );
+            assert!(pipe(&link).shut.get(), "the sending half ended");
+            assert!(
+                pipe(&link).pieces.borrow().is_empty(),
+                "what the peer had sent was read"
+            );
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::PeerClosed),
+                "a close that waits for no end gives up on none"
+            );
+
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (beside, held) = established(trying_link(), &runtime);
+            // SAFETY: as above.
+            let link = unsafe { held.pump().reference() };
+            let waits = pipe(&link).waits.get();
+            beside.end_link_beside_others(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                pipe(&link).waits.get(),
+                waits,
+                "nor is the peer waited for by the end of one link among others"
+            );
+            let wire = pipe(&link).writes.borrow().concat();
+            assert_eq!(
+                frames_of(&wire)
+                    .last()
+                    .and_then(|frame| frame.first())
+                    .map(|header| header & 0x1f),
+                Some(wz_session_core::wire_const::T_MID_CLOSE),
+                "its Close was written: {wire:?}"
+            );
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::PeerClosed)
+            );
+        }
+
+        /// A link closed beside the session's others whose stream says itself when its peer has
+        /// every byte (`StreamSocket::delivered`) waits for that its close's wait and not its
+        /// linger, and then gives up. The CONTROL is the same link ended by its holder, which waits
+        /// for the linger. Turned red by a close that waits for the delivery as long as one that
+        /// lingers (`StreamFlow::close_blocking`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_link_closed_beside_others_waits_for_its_delivery_one_close_wait() {
+            use crate::session_drive::{CloseClock, SessionDatagramLink};
+            use wz_session_core::close_reason::CloseReason;
+
+            let lingering = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (control, control_held) = established(trying_link(), &lingering);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let control_link = unsafe { control_held.pump().reference() };
+            pipe(&control_link).undelivered.set(u32::MAX);
+            control.end_link(CloseReason::Generic);
+            assert_eq!(
+                pipe(&control_link).room_waits.borrow().len() as u64,
+                close_linger_us(&control) / CloseClock::TICK_US,
+                "CONTROL: a link its holder ends waits for the delivery for the whole linger"
+            );
+
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: as above.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).undelivered.set(u32::MAX);
+            actions.end_link_beside_others(CloseReason::Generic);
+            assert_eq!(
+                pipe(&link).room_waits.borrow().len() as u64,
+                close_wait_us(&actions) / CloseClock::TICK_US,
+                "the delivery is waited for one close's wait"
+            );
+            assert_eq!(pipe(&link).shutdowns.get(), 1, "the sending half ended");
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::CloseExpired),
+                "the link gave up on its delivery"
             );
         }
 
