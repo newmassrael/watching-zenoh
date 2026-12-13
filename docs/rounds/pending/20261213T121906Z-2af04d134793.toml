@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name the engine's row by its pointer rather than by its address as a number, so only the one public C word exposes its provenance.
+'''
+changes = '''
+- fix(capi-coop): Name an engine's row by a pointer, not its address.
+'''
+verification = '''
+- 21 named tests in three crates; clippy; size-verdict nostd 0, RAM 0; 16 static gates
+'''
+carry = '''
+- pdef and api sizes and the Miri lane are read after this landing
+'''
