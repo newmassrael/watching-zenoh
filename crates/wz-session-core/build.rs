@@ -163,6 +163,13 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_frames");
     }
 
+    // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's
+    // receive and the group's kept walk, which then reach one walk body and one head read.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_walk)");
+    if group_frames && on("CARGO_FEATURE_REASSEMBLY") && on("CARGO_FEATURE_SESSION_UNICAST") {
+        println!("cargo:rustc-cfg=wz_group_walk");
+    }
+
     // Whether the build sends data: a message body (a put, a query, a reply, a declaration, a
     // token) through a send place. Every item of that path reads this one cfg, so a feature added
     // to the set is added here alone: a set repeated at each item lost a member at one of them and

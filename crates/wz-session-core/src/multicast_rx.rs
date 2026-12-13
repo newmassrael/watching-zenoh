@@ -1717,7 +1717,10 @@ where
                         _ => read.step(msg).unwrap_or(msg.len()),
                     }
                 }
-                Head::Refused => msg.len(),
+                Head::Refused(..) => msg.len(),
+                // Only a link's receive reads a unit as a lean batch.
+                #[cfg(all(feature = "transport-lowlatency", feature = "session-unicast"))]
+                Head::Lean => msg.len(),
             };
             ((), used, false)
         });
