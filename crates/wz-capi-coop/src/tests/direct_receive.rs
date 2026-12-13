@@ -432,8 +432,8 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 
 /// Every kind of record lent to the rows after the lock is read under one take of the session by
 /// its kind's arm of the one dispatch (`DirectSink::on_record`) and handed: a Push to its subscriber and a peer's
-/// reply to its get, each taking the session once (a Push none of its own in the one-lock form,
-/// whose step hands it the take the step is made under), a peer's query to its queryable, and a
+/// reply to its get, each taking the session once (none of its own in the one-lock form, whose
+/// step hands the record the take the step is made under), a peer's query to its queryable, and a
 /// peer's token to the liveliness subscriber, whose Declare takes the session a second time, after its
 /// read, to pin the liveliness subscribers the token reaches (`Session::hand_peer_token`). The
 /// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
@@ -554,20 +554,22 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
         {
             assert!(hands(kind) > before[at], "CONTROL: no {kind:?} was handed");
         }
-        let push_holds = if cfg!(wz_one_lock) { 0 } else { 1 };
+        // The one-lock form's step holds the session as it hands a record, which the record's
+        // dispatch takes over in place of a take of its own.
+        let own_take = usize::from(!cfg!(wz_one_lock));
         assert_eq!(
             holds(RecordKind::Push),
-            push_holds,
+            own_take,
             "a Push took the session other than once, or than under its step's take"
         );
         assert_eq!(
             holds(RecordKind::Response),
-            1,
-            "a Response took the session more than once"
+            own_take,
+            "a Response took the session more than once, or than under its step's take"
         );
         assert_eq!(
             holds(RecordKind::Declare),
-            2,
+            own_take + 1,
             "a token's Declare took the session other than for its lend and its subscribers' pin"
         );
     });
@@ -2646,7 +2648,8 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
 }
 
 /// A peer's reply, its Final and a declaration are each handed by their kind's one entry with one
-/// take of the session's lock, what the read hands out after each record apart, and each
+/// take of the session's lock (none of its own in the one-lock form, whose step hands the record
+/// the take the step is made under), what the read hands out after each record apart, and each
 /// declaration reaches the face's tables through the Declare's own entry, matched once. The
 /// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
 /// session twice for one record (a read and a dispatch each under a take of its own), or by a
@@ -2669,6 +2672,9 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             |kind: RecordKind| engine.takes.record_holds[kind as usize].load(Ordering::SeqCst);
         let entries =
             |kind: RecordKind| engine.takes.record_entries[kind as usize].load(Ordering::SeqCst);
+        // The one-lock form's step holds the session as it hands a record, which the record's
+        // dispatch takes over in place of a take of its own.
+        let own_take = usize::from(!cfg!(wz_one_lock));
         let declares = hands(RecordKind::Declare);
         let (declare_entries, interest_entries) =
             (entries(RecordKind::Declare), entries(RecordKind::Interest));
@@ -2685,7 +2691,11 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             RecordKind::Declare,
         ] {
             assert!(hands(kind) >= 1, "CONTROL: no {kind:?} was handed");
-            assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
+            assert_eq!(
+                holds(kind),
+                own_take,
+                "a {kind:?} took the session more than once, or than under its step's take"
+            );
         }
         assert_eq!(
             (
