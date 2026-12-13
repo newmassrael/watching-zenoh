@@ -5925,6 +5925,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5574": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "fix(wz-capi-coop): Judge a group at the open by the walk it opens past."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-16/-32; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
