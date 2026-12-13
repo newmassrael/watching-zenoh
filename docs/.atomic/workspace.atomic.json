@@ -8560,6 +8560,22 @@
       "carry_forward_bullets": [
         "the thumbv7em image is 12 bytes over its base and the thumbv7m image 4 under"
       ]
+    },
+    "Round 5724": {
+      "decision_summary": "Size the programs a tool starts by the cores and memory it was given, not by the tool's own budget, and build the upstream programs side by side.",
+      "changes_bullets": [
+        "feat(scripts): Build pico's programs side by side.",
+        "fix(scripts): Count a tool's builds by what its run was given."
+      ],
+      "verification_bullets": [
+        "runner selftest 393, jobs selftest; two new cases red before the change; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the time saved is not measured, nor is the Windows path run"
+      ]
     }
   },
   "inventory_entries": {
