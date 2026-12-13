@@ -153,6 +153,9 @@ jobs:
       jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
+      # The census's shards, read from the commit this run judges by a step of its own before the
+      # planner, so a planner that did not plan leaves them (lane_verdicts.py --check holds that).
+      census_shards: ${{ steps.census.outputs.shards }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -166,6 +169,11 @@ jobs:
           submodules: true
       - name: Fetch the commit this run judges
         run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --refmap= --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
+      - name: Read the census's shards of the commit this run judges
+        id: census
+        run: |
+          shards="$(python3 -I scripts/lib/test_sets.py --census-shards --list --rev "$WZ_JUDGED_SHA")"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4
@@ -518,18 +526,22 @@ jobs:
   # than the one measured. A unit no run has timed is planned at the largest
   # of its kind, so a count read from a run that reached some units only is
   # not short again: run 48848967821 ran sixteen, two were cancelled at the
-  # timeout, and 489 of the census's keys had no time. `test_sets.py --check`
-  # holds this job's count, its shard list and its timeout to that file;
-  # when it names another count, set both here. A shard LISTS its
+  # timeout, and 489 of the census's keys had no time. This file states no
+  # count: the plan job reads that file of the commit it judges (its `census`
+  # step), the matrix is that reading and WZ_CENSUS_SHARDS is the job's own
+  # rows, so a change that moves the count touches the derived file alone and
+  # two such changes still merge. `test_sets.py --check` holds this form and
+  # the timeout; `lane_verdicts.py --check` holds the plan job's step, and puts
+  # the count in each shard's key. A shard LISTS its
   # units and judges nothing, since a member's units may lie in two shards; the
   # verdict is `nondefault-census-join`'s, below.
   #
   # DROP-PROOF INVARIANT (the footprint job's, co-located on purpose): `shard`
-  # MUST list exactly [0 .. WZ_CENSUS_SHARDS-1]. The census asserts SHARD <
-  # SHARDS but cannot see a missing shard, and a missing shard is a set of
-  # units no longer listed. The join names any unit that did not reach it, and
-  # the `c1cn_part_binding` gate holds the join to the shards. Change the list and
-  # the count together.
+  # takes exactly [0 .. WZ_CENSUS_SHARDS-1], which holds by construction: the
+  # rows are the reading's [0 .. N-1] and the count is how many there are. The
+  # census asserts SHARD < SHARDS but cannot see a missing shard, and a missing
+  # shard is a set of units no longer listed. The join names any unit that did
+  # not reach it, and the `c1cn_part_binding` gate holds the join to the shards.
   #
   # The name is counted as written, `${{ }}` and all, since a run records a job
   # skipped whole by that text; `lane_verdicts.py --check` holds it to the 100
@@ -543,9 +555,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]
+        shard: ${{ fromJSON(needs.plan.outputs.census_shards) }}
     env:
-      WZ_CENSUS_SHARDS: "43"
+      WZ_CENSUS_SHARDS: ${{ strategy.job-total }}
       WZ_CENSUS_SHARD: ${{ matrix.shard }}
       # Where this shard writes the units it lists, handed to the join below.
       WZ_CENSUS_OUT: census-units
@@ -1051,9 +1063,9 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # Layers C1pw and C1pd, in a job of their own: each release profile's library (the two arms of
-  # configs/profiles/host-peer-ext-admin*.conf) compiled for x64 Windows, its debug and its release
-  # build (C1pw), then linked for x64 and x86 Windows as the packager links its DLL and read as the
-  # packager reads it (C1pd), on Linux. A Windows package job reads the whole DLL on a Windows runner; these two are
+  # configs/profiles/host-peer-ext-admin*.conf) compiled for x64 and x86 Windows, its debug and its
+  # release build (C1pw), then linked for x64 and x86 Windows as the packager links its DLL and read
+  # as the packager reads it (C1pd), on Linux. A Windows package job reads the whole DLL on a Windows runner; these two are
   # where a release profile that stops compiling or linking for Windows reds on Linux, every night.
   #
   # NO apt step, as C1pl: the link is the pinned toolchain's own `rust-lld` with no library of
@@ -1066,7 +1078,7 @@ jobs:
   # measurement, and `timeout-minutes` is a ceiling until then. Each release profile is built in its
   # debug and its release form for a target no cache entry holds, compiled from nothing.
   pico-windows-release:
-    name: the release profiles' library for x64 Windows, compiled and linked on Linux (Layers C1pw, C1pd)
+    name: the release profiles' library for x64 and x86 Windows, compiled and linked on Linux (Layers C1pw, C1pd)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
     runs-on: ubuntu-22.04
@@ -1105,7 +1117,7 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      - name: Layer C1pw — each release profile's library compiles for x64 Windows
+      - name: Layer C1pw — each release profile's library compiles for x64 and x86 Windows
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-windows-release/C1pw') }}
         run: bash scripts/run-ci.sh --layer C1pw
 

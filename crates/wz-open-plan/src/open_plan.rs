@@ -70,9 +70,9 @@ use crate::startup_phase::{DialPhase, ListenPhase, PhasePolicy};
 use crate::zenoh_config::{
     admit_connect_list, config_key_disposition, config_key_in_build, default_listen_endpoint,
     honoured_config_keys_in_build, honours_config_key, ConfigIngestError, ConfigKeyDisposition,
-    LinkSocketBuffers, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
-    HONOURED_KEY_PROBES, UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS,
-    UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
+    LinkSocketBuffers, ShmInitMode, TransportWeight, ZenohConfigIngest, ZenohNodeConfig,
+    HONOURED_CONFIG_KEYS, HONOURED_KEY_PROBES, UNHONOURED_READER_GAP,
+    UNHONOURED_UPSTREAM_CONFIG_KEYS, UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
 };
 
 /// What the engine that opens a plan carries of the capabilities a document can ask for. A
@@ -913,6 +913,11 @@ pub enum OpenRefusal {
     /// once. Held to the build's bound, the node would turn away sessions the document admits,
     /// and nothing would say so.
     SessionsPastBuild,
+    /// `routing/router/linkstate/transport_weights` gives two weights to the links to one router,
+    /// for a node whose graph would weigh them. Upstream reads such a document and fails the start
+    /// of the node that makes the graph (`zenoh/src/net/routing/hat/router/mod.rs` @
+    /// `link_weights_from_config(router_link_weights, ROUTERS_NET_NAME)?,`).
+    RepeatedLinkWeight,
     /// `transport/unicast/max_links` states more links to one peer than a face of the engine's
     /// build holds (`caps::MAX_FACE_LINKS`, `CONFIG_WZ_LIMIT_MAX_FACE_LINKS`). Held to the
     /// build's bound, a face's snapshot would leave out links the session holds, and nothing
@@ -946,6 +951,7 @@ impl OpenRefusal {
             Self::EndpointTailsDiffer => "connect/endpoints, listen/endpoints",
             Self::SessionsPastBuild => "transport/unicast/max_sessions",
             Self::LinksPastBuild => "transport/unicast/max_links",
+            Self::RepeatedLinkWeight => "routing/router/linkstate/transport_weights",
             Self::UnsupportedProtocol => "transport/link/protocols",
             Self::NothingToDial => "connect/endpoints, scouting/multicast/enabled",
             Self::GroupInConnect | Self::NoDialableEndpoint => "connect/endpoints",
@@ -1672,6 +1678,19 @@ pub struct OpenPlan {
     /// ([`EngineCarries::stats_filters`]), whose plan reports the stated key among
     /// [`Self::ignored`] instead.
     pub stats_filters: Vec<String>,
+    /// How long a node waits for the answers to an interest it sent on: `routing/interests/timeout`.
+    /// `None` for a document that states none, which leaves the engine's own (upstream's ten
+    /// seconds), and for an engine that does not act on the key
+    /// ([`EngineCarries::interest_timeout`]), whose plan reports it among [`Self::ignored`]
+    /// instead.
+    pub interest_timeout: Option<std::time::Duration>,
+    /// The weight the node's links to other routers carry in their graph, in the document's order:
+    /// `routing/router/linkstate/transport_weights`. A router named twice is here as the document
+    /// states it: upstream refuses it where a node makes the graph and nowhere else, so the engine
+    /// that makes one does ([`OpenRefusal::RepeatedLinkWeight`]). Empty for a document that states
+    /// none and for an engine that weighs no link ([`EngineCarries::link_weights`]), whose plan
+    /// reports the key among [`Self::ignored`] instead.
+    pub link_weights: Vec<TransportWeight>,
 }
 
 /// What an admin space is opened under, read off the document that enables it: what upstream's
@@ -2230,6 +2249,16 @@ impl OpenPlan {
             Some(node) if E::CARRIES.stats_filters => node.stats_filters.clone(),
             _ => Vec::new(),
         };
+        let interest_timeout = match &node {
+            Some(node) if E::CARRIES.interest_timeout => node
+                .interests_timeout_ms
+                .map(std::time::Duration::from_millis),
+            _ => None,
+        };
+        let link_weights = match &node {
+            Some(node) if E::CARRIES.link_weights => node.router_transport_weights.clone(),
+            _ => Vec::new(),
+        };
 
         Ok(Self {
             role,
@@ -2272,6 +2301,8 @@ impl OpenPlan {
             admin_space,
             link_socket_buffers,
             stats_filters,
+            interest_timeout,
+            link_weights,
         })
     }
 
@@ -3227,6 +3258,44 @@ mod tests {
             )),
             vec!["routing/interests/timeout".to_owned()]
         );
+    }
+
+    /// The wait for an interest's answers and the weights of a router's links reach the plan of an
+    /// engine that carries them as the document states them, a router weighed twice among them,
+    /// and neither the plan nor anything but its ignored keys of one that does not. The CONTROL
+    /// is a document that states neither, whose plan holds neither. Turned red by `resolve`
+    /// leaving either field out, or filling it for an engine whose key state is `Unmapped`.
+    #[test]
+    fn the_interest_timeout_and_the_link_weights_reach_the_plan_of_an_engine_that_carries_them() {
+        const TIMEOUT: &str = "routing/interests/timeout";
+        const WEIGHTS: &str = "routing/router/linkstate/transport_weights";
+        let silent = plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &format!("{{ {OFF} }}"))
+            .expect("a plan");
+        assert_eq!(silent.interest_timeout, None, "CONTROL");
+        assert!(silent.link_weights.is_empty(), "CONTROL");
+        let stated = format!(
+            "{{ {OFF}, routing: {{ interests: {{ timeout: 9000 }}, router: {{ linkstate: {{ \
+               transport_weights: [ {{ dst_zid: \"a1\", weight: 250 }}, \
+                                    {{ dst_zid: \"a1\", weight: 7 }} ] }} }} }} }}"
+        );
+        let carried =
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &stated).expect("a plan");
+        assert_eq!(
+            carried.interest_timeout,
+            Some(std::time::Duration::from_secs(9))
+        );
+        let weights: Vec<u16> = carried
+            .link_weights
+            .iter()
+            .map(|row| row.weight.get())
+            .collect();
+        assert_eq!(weights, [250, 7], "each row, in the document's order");
+        assert!(carried.ignored.is_empty(), "{:?}", carried.ignored);
+        let dropped = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &stated).expect("a plan");
+        assert_eq!(dropped.interest_timeout, None);
+        assert!(dropped.link_weights.is_empty());
+        assert_eq!(dropped.ignored, [TIMEOUT, WEIGHTS]);
+        assert_eq!(OpenRefusal::RepeatedLinkWeight.key(), WEIGHTS);
     }
 
     /// How a plugin named without a path is looked up is acted on by a session that loads the

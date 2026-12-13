@@ -322,6 +322,9 @@ PROFILES = CONFIGS / "profiles"
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
 KCONFIG_TOOL = "kconfiglib"
+# The same pin for the repository's hooks, whose PATH a tool named for them heads: an entry whose
+# directory there holds no interpreter (scripts/provision-kconfiglib-hooks.sh).
+KCONFIG_HOOK_TOOL = "kconfiglib-hooks"
 # A job that provisions kconfiglib arms this; where it is set, an absent interpreter is a FAIL
 # in every command that needs one, never a SKIP.
 KCONFIG_REQUIRED = os.environ.get("WZ_KCONFIG_REQUIRE") == "1"
@@ -4558,13 +4561,17 @@ def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
 
 
 def features_turned_on(crate: str, start: list[str],
-              deps_of: Callable[[str], dict[str, tuple[str, bool, bool, list[str]]]] = workspace_dependencies,
+              deps_of: Callable[[str], dict[str, tuple[str, bool, bool, list[str]]]] | None = None,
               features_of: Callable[[str], dict] | None = None) -> set[tuple[str, str]]:
     """Every (crate, feature) of the workspace a build of `crate` with `start` turns on, as Cargo
     resolves it: a weak edge (`x?/f`) turns `f` on only once `x` is on by an edge of its own, where
     `reached_features` takes it as though it were. What a build is told it carries is read here,
     since both errors stop or change it: a policy stated of code the build lacks leaves its default
     outside the domain, and one left unstated where its code runs runs another value."""
+    # Not a default of the parameter: one naming the reader is read where the module is imported, so
+    # every importer, and every lane that runs one, would hold the manifests it reads.
+    if deps_of is None:
+        deps_of = workspace_dependencies
     if features_of is None:
         def features_of(of: str) -> dict:
             return manifest_features(ROOT / "crates" / of / "Cargo.toml")
@@ -8885,22 +8892,23 @@ def tool_prefix(entry: dict, read: Callable[[str], str]) -> pathlib.Path:
     return pathlib.Path(link.replace("{version}", found.group(1))).expanduser()
 
 
-def kconfig_tool_prefix() -> pathlib.Path | None:
+def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     """The venv of the pinned kconfiglib in bx's tool store (`[tools.kconfiglib]` of bx.toml):
     bx places a run whose command names a script of the entry's `needed_by` only on a machine
-    that holds it, and this is where such a run finds it. None in a tree without bx.toml or the
+    that holds it, and this is where such a run finds it; `KCONFIG_HOOK_TOOL` is where a git hook or
+    a merge driver of the landing queue's integrator does. None in a tree without bx.toml or the
     entry."""
     if not BX_TOML.is_file():
         return None
-    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), KCONFIG_TOOL)
+    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), tool)
     if entry is None:
         return None
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
 
 
 def kconfiglib_module():
-    """The pinned kconfiglib, from the interpreter or the machine's venv (`kconfig_tool_prefix`);
-    None if neither holds it.
+    """The pinned kconfiglib, from the interpreter or a venv of the machine (`kconfig_tool_prefix`,
+    the runs' and then the hooks'); None if none holds it.
 
     scripts/provision-kconfiglib.sh installs it there, at the version and hashes
     scripts/requirements-kconfig.txt pins, for every checkout of the machine; bx-provision runs
@@ -8912,8 +8920,7 @@ def kconfiglib_module():
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
-    venv = kconfig_tool_prefix()
-    if venv is not None:
+    for venv in filter(None, (kconfig_tool_prefix(tool) for tool in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL))):
         sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
         for site in sites:
             sys.path.insert(0, str(site))

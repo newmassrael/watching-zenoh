@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
+use crate::image_lock;
 use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::shell::{parse_shell, ShellDefs, ShellParseError};
@@ -828,6 +829,25 @@ pub type Env = IndexMap<String, String>;
 pub struct Hosted {
     pub env: Env,
     pub prep: Vec<(Env, Vec<String>)>,
+    /// The job runs in the build image (its `container:` is [`IMAGE_CONTAINER`]).
+    pub image: bool,
+}
+
+/// `IMAGE_CONTAINER`: the expression a hosted job that runs in the build image gives `container:`.
+pub const IMAGE_CONTAINER: &str = "needs.image.outputs.container";
+
+/// `tree_image(bx)`: the `image` of the plan line of a unit that runs in the build image, the
+/// `[image]` of the text of bx.toml; none when it declares none.
+pub fn tree_image(bx: &str) -> Result<Option<J>, String> {
+    if !Re::new(r"^\[image\][ \t]*$", pyre::M).is_match(bx) {
+        return Ok(None);
+    }
+    let decl = image_lock::image_decl(bx)?;
+    Ok(Some(J::Dict(vec![
+        ("lock".into(), J::s(decl.lock)),
+        ("select".into(), J::strs(decl.select)),
+        ("repository".into(), J::s(decl.repository)),
+    ])))
 }
 
 fn env_eq(a: &Env, b: &Env) -> bool {
@@ -973,14 +993,17 @@ fn artifact_provisioning(workflows: &[Y]) -> IndexMap<String, Vec<(Env, Vec<Stri
     produced
 }
 
-/// `hosted_runs(workflows)`.
-pub fn hosted_runs(workflows: &[Y]) -> IndexMap<String, Hosted> {
+/// `hosted_runs(workflows)`; a lane run in the build image by one job and on the runner by another
+/// is refused.
+pub fn hosted_runs(workflows: &[Y]) -> Result<IndexMap<String, Hosted>, String> {
     let mut found: IndexMap<String, Vec<Hosted>> = IndexMap::new();
     let produced = artifact_provisioning(workflows);
     for workflow in workflows {
         let top = or_empty(workflow.get("env"));
         for job in jobs(workflow) {
             let job_env = or_empty(job.get("env"));
+            let image = or_empty(job.get("container"))
+                .is_some_and(|c| c.py_str().contains(IMAGE_CONTAINER));
             let mut prep: Vec<(Env, Vec<String>)> = vec![];
             for step in steps(job) {
                 if let Some(taken) = artifact_named(step, "actions/download-artifact") {
@@ -1005,6 +1028,7 @@ pub fn hosted_runs(workflows: &[Y]) -> IndexMap<String, Hosted> {
                         found.entry(m.g(1).to_string()).or_default().push(Hosted {
                             env: env.clone(),
                             prep: prep.clone(),
+                            image,
                         });
                     }
                 }
@@ -1027,9 +1051,16 @@ pub fn hosted_runs(workflows: &[Y]) -> IndexMap<String, Hosted> {
                 }
             }
         }
-        out.insert(lane, Hosted { env, prep });
+        let image = runs[0].image;
+        if runs.iter().any(|r| r.image != image) {
+            return Err(format!(
+                "lane {lane} runs in the build image in one hosted job and on the runner in \
+                 another; a unit runs in one of them"
+            ));
+        }
+        out.insert(lane, Hosted { env, prep, image });
     }
-    out
+    Ok(out)
 }
 
 /// The variable that names, to a copy of the tree with no checkout of its own, the checkout whose
@@ -1105,9 +1136,16 @@ pub fn read_parts(
     Ok(names)
 }
 
-/// `unit(lane, asks, part, resources)`: one plan line, its keys in the Python's order;
-/// `resources` is the lane's declared (parallelism, mem_gb), which bx grants the unit.
-pub fn unit(lane: &str, asks: &Asks, part: Option<&str>, resources: Option<(i64, i64)>) -> J {
+/// `unit(lane, asks, part, resources, image)`: one plan line, its keys in the Python's order;
+/// `resources` is the lane's declared (parallelism, mem_gb), which bx grants the unit, and `image`
+/// the tree's ([`tree_image`]) for a lane whose hosted job runs in the build image.
+pub fn unit(
+    lane: &str,
+    asks: &Asks,
+    part: Option<&str>,
+    resources: Option<(i64, i64)>,
+    image: Option<&J>,
+) -> J {
     let mut argv = vec![
         "python3".to_string(),
         "scripts/lib/runci_plan.py".into(),
@@ -1144,6 +1182,9 @@ pub fn unit(lane: &str, asks: &Asks, part: Option<&str>, resources: Option<(i64,
         u.set("parallelism", J::Int(parallelism));
         u.set("mem_gb", J::Int(mem_gb));
     }
+    if let Some(image) = image {
+        u.set("image", image.clone());
+    }
     u
 }
 
@@ -1170,6 +1211,9 @@ pub struct LaneTables {
     /// `parts`: the parts a caller already read for a lane of `parted`, whose lister is then not
     /// run (a lane of [`PRODUCT_PARTED`], listed from its product).
     pub listed: IndexMap<String, Vec<String>>,
+    /// `image`: the tree's ([`tree_image`]), which the unit of a lane whose hosted job runs in the
+    /// build image names; none in the planner's own tables, which read no bx.toml.
+    pub image: Option<J>,
 }
 
 impl LaneTables {
@@ -1183,6 +1227,7 @@ impl LaneTables {
             parted: parted_lanes(),
             resources: IndexMap::new(),
             listed: IndexMap::new(),
+            image: None,
         }
     }
 }
@@ -1206,6 +1251,7 @@ pub fn plan(
         parted,
         resources,
         listed,
+        image,
     } = tables;
     let ids = lanes(text).map_err(Refused)?;
     let unwired: Vec<&String> = ids.iter().filter(|i| !hosted.contains_key(*i)).collect();
@@ -1243,10 +1289,20 @@ pub fn plan(
             deaf.into_iter().cloned().collect::<Vec<_>>().join(", ")
         )));
     }
+    let imaged: Vec<&String> = ids.iter().filter(|i| hosted[*i].image).collect();
+    if !imaged.is_empty() && image.is_none() {
+        return Err(Refused(format!(
+            "lane(s) whose hosted job runs in the build image, and the tree declares no [image] \
+             for their units to name: {}",
+            imaged.into_iter().cloned().collect::<Vec<_>>().join(", ")
+        )));
+    }
     let asks = lane_asks(text, tables, doors).map_err(PlanError::Uncaught)?;
     let mut units = vec![];
     let mut unnamed: Vec<String> = vec![];
     for i in &ids {
+        let named = image.as_ref().filter(|_| hosted[i].image);
+        let sized = resources.get(i).copied();
         if let Some((_, argv)) = parted.get(i) {
             let parts = match listed.get(i) {
                 Some(parts) => parts.clone(),
@@ -1257,13 +1313,13 @@ pub fn plan(
                 if !is_unit_name(&name) {
                     unnamed.push(name);
                 }
-                units.push(unit(i, &asks[i], Some(&part), resources.get(i).copied()));
+                units.push(unit(i, &asks[i], Some(&part), sized, named));
             }
         } else {
             if !is_unit_name(i) {
                 unnamed.push(i.clone());
             }
-            units.push(unit(i, &asks[i], None, resources.get(i).copied()));
+            units.push(unit(i, &asks[i], None, sized, named));
         }
     }
     if !unnamed.is_empty() {
@@ -1278,13 +1334,14 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::{
-        doors_in, is_unit_name, lane_asks, leg_parts, leg_slice, network_lane, parse_runci, plan,
-        read_parts, unit, Asks, Hosted, LaneTables, NetworkDoor, Table, KCONFIG_TOOL,
-        SANDBOX_CAPABILITY, UNIT_NAME_MAX,
+        doors_in, hosted_runs, is_unit_name, lane_asks, leg_parts, leg_slice, network_lane,
+        parse_runci, plan, read_parts, tree_image, unit, Asks, Hosted, LaneTables, NetworkDoor,
+        PlanError, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY, UNIT_NAME_MAX,
     };
     use indexmap::IndexMap;
     use std::path::Path;
     use wz_corpus::py::J;
+    use wz_corpus::yaml::safe_load;
 
     /// Every table of `runci_plan.py` that says what of a lane, found by its name, and the fields of
     /// what a unit asks.
@@ -1331,7 +1388,7 @@ mod tests {
         let by_table = lane_asks(text, &tools, &[]).expect("the asks");
         // Red if a lane that provisions by another way loses the tool its table row gives it.
         assert_eq!(by_table["M"].tools, vec![KCONFIG_TOOL]);
-        let unit = unit("M", &by_table["M"], None, None);
+        let unit = unit("M", &by_table["M"], None, None, None);
         // Red if a unit leaves out the tools it asks: bx would give it a machine without them.
         assert_eq!(unit.get("tools"), Some(&J::strs([KCONFIG_TOOL])));
         // Red if it leaves out the kernel modules: the lane fails on a machine without them.
@@ -1359,7 +1416,7 @@ mod tests {
             needs: vec!["gh".to_string()],
             ..Asks::default()
         };
-        let sized = unit("A", &asks, Some("shard-1-of-3"), Some((8, 4)));
+        let sized = unit("A", &asks, Some("shard-1-of-3"), Some((8, 4)), None);
         let J::Dict(fields) = &sized else {
             panic!("a unit is a mapping");
         };
@@ -1377,7 +1434,7 @@ mod tests {
         );
         assert_eq!(sized.get("parallelism"), Some(&J::Int(8)));
         assert_eq!(sized.get("mem_gb"), Some(&J::Int(4)));
-        let bare = unit("A", &Asks::default(), None, None);
+        let bare = unit("A", &Asks::default(), None, None, None);
         assert_eq!((bare.get("parallelism"), bare.get("mem_gb")), (None, None));
         let text = "layer_a() {\n    local part=\"${WZ_A_PART:-}\"\n}\nlayer_c() {\n    true\n}\nrun_layer A layer_a || overall=1\nrun_layer C layer_c || overall=1\n";
         let hosted: IndexMap<String, Hosted> = ["A", "C"]
@@ -1425,6 +1482,99 @@ mod tests {
                 ("C".to_string(), None, None),
             ]
         );
+    }
+
+    const IMAGE_JOBS: &str = "jobs:\n  cost:\n    needs: image\n    container: ${{ needs.image.outputs.container }}\n    steps:\n      - run: bash scripts/run-ci.sh --layer A\n  other:\n    container: ubuntu:24.04\n    steps:\n      - run: bash scripts/run-ci.sh --layer C\n";
+
+    /// Red if a unit whose hosted job runs in the build image does not name the tree's image, whole
+    /// or part, or names it out of the Python's order; if a unit whose job runs in no image or in
+    /// another names one; or if a tree whose bx.toml declares no image is read as declaring one.
+    #[test]
+    fn runci_plan_a_unit_names_the_image_where_its_hosted_job_runs_in_it() {
+        let bx = "[platform.linux]\nimage = \"none\"\n\n[image]\nlock = \"scripts/image/image.lock\"\nselect = [\"noble\", \"build\"]\nrepository = \"images/x\"\n";
+        let image = tree_image(bx).expect("the table reads");
+        assert_eq!(
+            image,
+            Some(J::Dict(vec![
+                ("lock".into(), J::s("scripts/image/image.lock")),
+                ("select".into(), J::strs(["noble", "build"])),
+                ("repository".into(), J::s("images/x")),
+            ]))
+        );
+        assert_eq!(tree_image("[platform.linux]\nimage = \"none\"\n"), Ok(None));
+        assert!(tree_image("[image]\nlock = \"l\"\n").is_err());
+        let hosted = hosted_runs(&[safe_load(IMAGE_JOBS).expect("the workflow")])
+            .expect("each lane runs in one place");
+        assert_eq!((hosted["A"].image, hosted["C"].image), (true, false));
+        let text = "layer_a() {\n    local part=\"${WZ_A_PART:-}\"\n}\nlayer_c() {\n    true\n}\nrun_layer A layer_a || overall=1\nrun_layer C layer_c || overall=1\n";
+        let tables = LaneTables {
+            resources: IndexMap::from([("A".to_string(), (8, 4))]),
+            image: image.clone(),
+            ..LaneTables::default()
+        };
+        let images = |tables: &LaneTables| -> Vec<(String, Option<J>)> {
+            plan(text, &hosted, tables, Path::new("."), None, &[])
+                .expect("the plan")
+                .iter()
+                .map(|u| {
+                    let name = u.get("name").and_then(J::as_str).unwrap_or("");
+                    (name.to_string(), u.get("image").cloned())
+                })
+                .collect()
+        };
+        assert_eq!(
+            images(&tables),
+            vec![("A".to_string(), image.clone()), ("C".to_string(), None)]
+        );
+        let parted = LaneTables {
+            parted: IndexMap::from([(
+                "A".to_string(),
+                ("WZ_A_PART".to_string(), vec!["false".to_string()]),
+            )]),
+            listed: IndexMap::from([("A".to_string(), vec!["p".to_string()])]),
+            ..tables.clone()
+        };
+        assert_eq!(
+            images(&parted),
+            vec![("A:p".to_string(), image.clone()), ("C".to_string(), None)]
+        );
+        let J::Dict(fields) = unit("A", &Asks::default(), None, Some((8, 4)), image.as_ref())
+        else {
+            panic!("a unit is a mapping");
+        };
+        let keys: Vec<&str> = fields[3..].iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, ["parallelism", "mem_gb", "image"]);
+        // Red if a lane run in the image is planned for a tree that names no image.
+        let refused = plan(
+            text,
+            &hosted,
+            &LaneTables::default(),
+            Path::new("."),
+            None,
+            &[],
+        );
+        assert!(
+            matches!(&refused, Err(PlanError::Refused(m)) if m.contains("declares no [image]") && m.ends_with(": A")),
+            "{refused:?}"
+        );
+    }
+
+    /// Red if a lane one job runs in the build image and another on the runner is planned in either.
+    #[test]
+    fn runci_plan_a_lane_hosted_in_two_places_is_refused() {
+        let again = "  again:\n    steps:\n      - run: bash scripts/run-ci.sh --layer A\n";
+        let two = safe_load(&format!("{IMAGE_JOBS}{again}")).expect("the workflow");
+        let said = hosted_runs(&[two]).expect_err("two places");
+        assert!(
+            said.contains("lane A runs in the build image in one hosted job"),
+            "{said}"
+        );
+        let same = again.replace(
+            "    steps",
+            "    container: ${{ needs.image.outputs.container }}\n    steps",
+        );
+        let one = safe_load(&format!("{IMAGE_JOBS}{same}")).expect("the workflow");
+        assert!(hosted_runs(&[one]).expect("one place")["A"].image);
     }
 
     /// Red if a lane whose parts a caller read (one parted by a product) has its lister run, or
@@ -1484,7 +1634,7 @@ mod tests {
             tools: word.clone(),
             modules: word,
         };
-        let J::Dict(fields) = unit("L", &asks, None, None) else {
+        let J::Dict(fields) = unit("L", &asks, None, None, None) else {
             panic!("a unit is a mapping");
         };
         let asked: Vec<&String> = fields[3..].iter().map(|(key, _)| key).collect();
