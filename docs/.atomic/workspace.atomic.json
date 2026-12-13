@@ -6382,6 +6382,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5599": {
+      "decision_summary": "Classify the zenoh-c static-key-ids feature in the archive arm's manifest list, as shared-key-ids is.",
+      "changes_bullets": [
+        "fix(archive-arm): Classify static-key-ids as a capability."
+      ],
+      "verification_bullets": [
+        "zenoh_c_archive_arm selftest 45/45 and --check pass (main failed it); script only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
