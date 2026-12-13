@@ -131,6 +131,11 @@ mod row_site;
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 mod kept;
 
+/// What a put sends on one face under the hold of its send place, lent to a walk that is one body
+/// for whichever put it is.
+#[cfg(all(wz_promises, wz_face_places))]
+type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
+
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use kept::KeptWaits;
 
@@ -14172,7 +14177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         // A face a blocking send waits on for its room is passed over by a droppable leg before
@@ -14202,6 +14207,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         outcome
+    }
+
+    /// [`Self::on_face_legs`] for the legs of a put sent under its faces' promises, the asking's
+    /// and the sending's: one body out of line that calls the leg, where a plain put's legs are in
+    /// line in its own, which a put of every kind passes.
+    #[cfg(all(wz_promises, wz_face_places))]
+    #[inline(never)]
+    pub(super) fn on_promised_legs(
+        &self,
+        droppable: bool,
+        reached: &DroppedOn,
+        again: Option<&DroppedOn>,
+        leg: &mut LentLeg<'_, C, L>,
+    ) -> Result<usize, FanoutError> {
+        self.on_face_legs(droppable, reached, again, leg)
     }
 
     /// The first pass of a droppable publish under `held-publish-drop = every-face`
@@ -14334,7 +14354,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
-        leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Option<Result<usize, FanoutError>> {
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: `leg`
         // reaches the send part only as `LinkTx`, a shared borrow of the hold that ends before it.
