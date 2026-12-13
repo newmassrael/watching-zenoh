@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Say the skipped kconfig check inside the arm that reads the requirement.
+'''
+changes = '''
+- fix(wz-config): Decline without kconfiglib behind its flag.
+'''
+verification = '''
+- wz_config selftest and check; 16 static gates
+'''
+carry = '''
+- none
+'''
