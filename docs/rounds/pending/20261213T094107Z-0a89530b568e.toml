@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Answer an advanced put and declaration that fail with the code of what refused them, and run the pico harness's contract tests in a lane.
+'''
+changes = '''
+- refactor(capi-pico): Keep refusal codes off the path that succeeds.
+- docs(census): Place the advanced refusals' test file.
+- build(ci): Run the pico fuzz package's library tests in C2.
+- fix(fuzz): Hold the advanced put and declarations to their answers.
+- fix(capi-pico): Answer an advanced call as its plain door does.
+'''
+verification = '''
+- 52 named tests and the 3 contract tests, clippy in five forms, sixteen static gates; size-verdict 0/0/+216, RAM 0: the causes the fix tells apart, two attempts to lower it kept in the notes
+'''
+carry = '''
+- none
+'''
