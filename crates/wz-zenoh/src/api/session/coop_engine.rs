@@ -2082,7 +2082,7 @@ mod tests {
     fn a_document_that_configures_a_plugin_opens_on_this_engine() {
         let mut refused = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
         refused
-            .insert_json5("routing/interests/timeout", "5000")
+            .insert_json5("transport/link/tx/threads", "2")
             .expect("a key zenoh reads");
         assert!(crate::open(refused).wait().is_err(), "CONTROL");
         let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
@@ -2102,25 +2102,22 @@ mod tests {
         assert!(member.contains("demo/**"), "{member}");
     }
 
-    /// A document that states a key this engine does not act on is refused by the key, where the
-    /// same peer without it opens (the CONTROL). Turned red by an open that reads a key and leaves
-    /// it undone (`refuse_unmapped` handed another engine's carriage, or `resolve` leaving the key
-    /// out of `ignored`).
+    /// A document that states how long a current interest waits opens as the same peer without it
+    /// does (the CONTROL): the engine holds the session's own to it. Turned red by
+    /// `CoopBuild`'s `interest_timeout` left unstated, whose key the open then refuses.
     #[test]
-    fn a_key_the_engine_does_not_act_on_refuses_the_open() {
-        let opened = crate::open(peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), ""))
-            .wait()
-            .expect("CONTROL: the peer opens");
-        drop(opened);
-        const NOT_ACTED_ON: &str = "routing/interests/timeout";
-        let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
-        config
-            .insert_json5(NOT_ACTED_ON, "5000")
-            .expect("a key zenoh reads");
-        let refused = crate::open(config)
-            .wait()
-            .expect_err("a key the engine does not act on refuses the open");
-        assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
+    fn a_document_that_states_an_interests_wait_opens() {
+        for stated in [None, Some("5000")] {
+            let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+            if let Some(value) = stated {
+                config
+                    .insert_json5("routing/interests/timeout", value)
+                    .expect("a key zenoh reads");
+            }
+            if let Err(refused) = crate::open(config).wait() {
+                panic!("{stated:?}: {refused}");
+            }
+        }
     }
 
     /// Two sessions whose endpoints state connection keys in their `#` config, which the open

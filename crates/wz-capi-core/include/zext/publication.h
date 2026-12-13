@@ -247,8 +247,8 @@ zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
  * included) and what became of it. Part of the unstable surface. Each function
  * is in a build with any capability one of its members needs:
  * publication-options for qos, destination, attachment and report;
- * publication-targets for targets and target_count; publish-retry for retry;
- * switch-doors for links. A member whose capability the build lacks, set, is
+ * publication-targets for targets and target_count; publication-fallback for
+ * fallback and link_report; publish-retry for retry; switch-doors for links. A member whose capability the build lacks, set, is
  * ZEXT_ERR_UNSUPPORTED, and so is a reserved member set. Every options struct
  * is one the library reads, under the SIZED STRUCTS rule; its base is the
  * struct as declared here up to targets, and every member's zero is its
@@ -267,6 +267,17 @@ typedef uint8_t zext_send_outcome_t;
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. */
 #define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
+
+/* How a write to the one node its destination names is sent where no
+ * established link reaches that node (the fallback member of a write's
+ * options, publication-fallback): to nobody (0), as zenoh-pico's is, or to
+ * the one multicast group, of those the session joined, whose members include
+ * the node, the first the session joined; its other members take it too. A
+ * link up to the node takes the write instead, and no group, whether or not
+ * the link has room, so the node takes each write once and in the order they
+ * were made. Since revision @abi-revision(publication-fallback). */
+#define ZEXT_WRITE_FALLBACK_NONE ((uint8_t)0)
+#define ZEXT_WRITE_FALLBACK_GROUP ((uint8_t)1)
 
 /* The bits of zext_qos_t::stated, each naming a member the write states. */
 #define ZEXT_QOS_CONGESTION_CONTROL ((uint32_t)1u << 0)
@@ -376,6 +387,13 @@ typedef struct zext_put_options_t {
   /* Past the base, since revision @abi-revision(publication-targets): */
   const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
   size_t target_count;   /* zero with a NULL targets */
+  /* Past the set, since revision @abi-revision(publication-fallback): */
+  uint8_t fallback;                /* ZEXT_WRITE_FALLBACK_*, with a destination */
+  uint8_t reserved_fallback[7];    /* zero */
+  zext_link_report_t *link_report; /* NULL for none */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
+#endif
 } zext_put_options_t;
 
 /* What a delete states beside its upstream options. */
@@ -389,6 +407,13 @@ typedef struct zext_delete_options_t {
   /* Past the base, since revision @abi-revision(publication-targets): */
   const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
   size_t target_count;   /* zero with a NULL targets */
+  /* Past the set, since revision @abi-revision(publication-fallback): */
+  uint8_t fallback;                /* ZEXT_WRITE_FALLBACK_*, with a destination */
+  uint8_t reserved_fallback[7];    /* zero */
+  zext_link_report_t *link_report; /* NULL for none */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
+#endif
 } zext_delete_options_t;
 
 /* What a publisher's put states beside its upstream options. */
@@ -402,6 +427,13 @@ typedef struct zext_publisher_put_options_t {
   /* Past the base, since revision @abi-revision(publication-targets): */
   const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
   size_t target_count;   /* zero with a NULL targets */
+  /* Past the set, since revision @abi-revision(publication-fallback): */
+  uint8_t fallback;                /* ZEXT_WRITE_FALLBACK_*, with a destination */
+  uint8_t reserved_fallback[7];    /* zero */
+  zext_link_report_t *link_report; /* NULL for none */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
+#endif
 } zext_publisher_put_options_t;
 
 /* What a publisher's delete states beside its upstream options. */
@@ -415,6 +447,13 @@ typedef struct zext_publisher_delete_options_t {
   /* Past the base, since revision @abi-revision(publication-targets): */
   const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
   size_t target_count;   /* zero with a NULL targets */
+  /* Past the set, since revision @abi-revision(publication-fallback): */
+  uint8_t fallback;                /* ZEXT_WRITE_FALLBACK_*, with a destination */
+  uint8_t reserved_fallback[7];    /* zero */
+  zext_link_report_t *link_report; /* NULL for none */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
+#endif
 } zext_publisher_delete_options_t;
 
 /* What a publisher's declaration states beside its upstream options: its
@@ -467,7 +506,20 @@ typedef struct zext_publisher_options_t {
  * publisher was declared (ZEXT_ERR_POLICY_OFF while it is off); Z_EINVAL for
  * a set beside a destination, on a publisher declared for one node, of no id,
  * with an all-zero id or an id it repeats; ZEXT_ERR_NULL for a target_count
- * with a NULL targets. Congestion is met link by link, as by a write to every
+ * with a NULL targets. fallback (publication-fallback, with a destination):
+ * ZEXT_WRITE_FALLBACK_GROUP sends a write to a node no established link
+ * reaches to the one group that holds it, as above; with no group holding it
+ * the write is sent nothing, ZEXT_SEND_NO_ROUTE and Z_OK; a fallback with no
+ * destination, or another value, is ZEXT_ERR_UNSUPPORTED, and so is one on a
+ * publisher's write, which states no destination. link_report
+ * (publication-fallback): what became of each send of the write, link by
+ * link, in the get's report (zext_link_report_t): one entry for the link that
+ * took a write to one node, or for the group it fell back to, by its slot and
+ * no node. A report the call cannot fill refuses the write with the code its
+ * reading answers, nothing sent, and its counts are written on every path
+ * that read it; an engine that cannot say what became of each send apart, or
+ * a write sent all or none, with a retry or to a set, answers
+ * ZEXT_ERR_UNSUPPORTED, nothing sent. Congestion is met link by link, as by a write to every
  * node: a dropping write a congested link drops is ZEXT_SEND_DROPPED, and a
  * blocking one whose wait for room on a link ends is sent to the links that
  * had room. The payload, the attachment and the options' moved values are

@@ -2765,7 +2765,7 @@ impl<C, P: Storage, I: EntityIdSource> QueryableRegistry<C, P, I> {
                 }
             };
         // A pattern past the session's key bound is refused as one the row cannot hold.
-        if !self.key_quota.admits(pattern.len()) {
+        if !self.key_quota.admits_in::<P>(pattern.len()) {
             return Err(RegisterError::KeyexprTooLong);
         }
         // The quota before an id is taken: a refused registration changes nothing.

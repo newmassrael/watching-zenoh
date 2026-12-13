@@ -210,6 +210,8 @@ pub struct CounterWidthError {
     pub counter_bytes: usize,
 }
 
+wz_session_core::nested_pieces!(CounterWidthError);
+
 impl Pieces for CounterWidthError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         put_pieces!(

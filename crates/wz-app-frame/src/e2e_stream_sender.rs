@@ -166,6 +166,8 @@ pub enum SendError {
     },
 }
 
+wz_session_core::nested_pieces!(SendError);
+
 impl Pieces for SendError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {

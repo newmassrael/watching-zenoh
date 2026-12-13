@@ -173,6 +173,10 @@ use wz_session_core::byte_cells::LentByteCells;
 // A table's record takes whole spans of the arena, so its two rows take the one span the arena
 // lends the table.
 const _: () = assert!(LentByteCells::RECORD_BYTES % ARENA_ALIGN == 0);
+#[cfg(not(wz_on_use))]
+use wz_runtime_coop::kept::KeptHold;
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+use wz_runtime_coop::session_drive::LentRows;
 #[cfg(all(feature = "app-transport", not(wz_on_use)))]
 use wz_session_core::app_link_table::LentQueues;
 #[cfg(feature = "app-transport")]
@@ -203,7 +207,7 @@ use crate::engine::FACE_PEER_ROW_BYTES;
 #[cfg(not(wz_on_use))]
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
-use crate::image::{ImageHold, ImageTail};
+use crate::image::ImageTail;
 use crate::open_source::EndpointList;
 use crate::CoopConfig;
 
@@ -1652,9 +1656,8 @@ impl TransportRows {
         }
         let at = arena.lend_zeroed_span(LentQueues::bytes(rows, bare, queue))?;
         // SAFETY: the span was lent here to the table alone, zero, on an arena's alignment, of
-        // the bytes the rows and their queues take, and it is the arena's, which outlives the
-        // session's links and so the lease that gives the rows back before them
-        // (`wz_session_core::app_transport::RowsLease`).
+        // the bytes the rows and their queues take, and it is the arena's, a count of whose block
+        // the rows are lent with (`SessionArena::keeps_rows`).
         Ok(Some(unsafe { LentQueues::over(at, rows, bare, queue) }))
     }
 
@@ -4713,7 +4716,7 @@ pub(crate) struct SessionArena {
     arena: Arena,
     /// The count of the block the arena lies in, which every value placed in it that may outlive
     /// the session takes one of its own of (`Self::runtime_place`).
-    hold: ImageHold,
+    hold: KeptHold,
     /// Where the arena starts, which the tests read its bytes from.
     #[cfg(all(test, feature = "std"))]
     start: NonNull<u8>,
@@ -4774,6 +4777,18 @@ impl SessionArena {
         // while a count of it is held, which the arena holds until the session lets it go, after
         // the runtime is made.
         unsafe { RuntimePlace::new(at, bytes, self.hold.kept()) }
+    }
+
+    /// `queues`, rows this arena lent the session's links (`TransportRows::program_queues_from`), with
+    /// a count of the block they lie in: the block stands until they are withdrawn, the session's
+    /// links let go before its arena or after it.
+    ///
+    /// # Safety
+    /// The storage of `queues` is a span this arena lent.
+    #[cfg(feature = "app-transport")]
+    pub(crate) unsafe fn keeps_rows(&self, queues: LentQueues) -> LentRows {
+        // SAFETY: the span lies in the block the count is of, by the caller.
+        unsafe { queues.kept_by(self.hold.clone()) }
     }
 
     /// The bytes reserved: the plan's.

@@ -5101,6 +5101,8 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @
                 // `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`).
                 liveliness_to_self: None,
+                // zenoh-pico bounds no interest of the session's beside its own get's timeout.
+                interest_timeout: None,
                 // zenoh-pico has no namespace.
                 namespace: None,
                 // How the session gossips, from its document's `scouting/gossip` keys.

@@ -4266,6 +4266,10 @@ layer_c0_test_discipline() {
     # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
+    _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
+    # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
+    # workspace, whose build scripts rustc compiles and runs.
+    _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
     # its representative input, holds within its budget.
@@ -4341,6 +4345,8 @@ layer_c0_test_discipline() {
     _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
     # The commit hook's offline lock grading, under errexit, with a cargo stub that fails.
     _runci_leg lock_offline_grade.selftest -- bash scripts/lib/lock-offline-grade.sh --selftest
+    # What the commit hook asks of the commit being made, by four of the gates below, each refusing once.
+    _runci_leg change_gates.selftest -- bash scripts/lib/change-gates.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
@@ -14010,10 +14016,13 @@ layer_z8c_upstream_suite_coop() {
 # L23). It is where the scenarios a Windows host cannot carry are judged on the library: zenoh-pico
 # itself fails them there (each declared, with why, in HOST_CANNOT_CARRY of
 # scripts/lib/pico_upstream_programs.py), so the Windows night reads the host and not the library,
-# and this host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
+# and this host carries them. The lane provides its router, its Mbed TLS and its kconfiglib itself, each by
 # the script that owns its pin, and ends its last play before the deadline
 # (`WZ_PICO_UPSTREAM_SECONDS` from the layer's start, 6600 when unset), so the limit never cuts a
-# play. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
+# play. The library and the programs are built once and played in two parts side by side, every
+# scenario in one of them (`--part` of the runner), each play at ports and groups of its own; the
+# router is made first and handed to both, so neither part makes it while the other starts it. A part's lines are shown
+# whole when it ends. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
 # The nightly lane names it (`--layer Zpu`); a person asks with `WZ_RUN_LAYER_ZPU=1`.
 layer_zpu_pico_upstream_linux() {
     if [[ "$ONLY_LAYER" != "Zpu" && "${WZ_RUN_LAYER_ZPU:-0}" -ne 1 ]]; then
@@ -14025,9 +14034,17 @@ layer_zpu_pico_upstream_linux() {
         echo "  Zpu FAIL: WZ_PICO_UPSTREAM_SECONDS is a whole number of seconds, not '$seconds'" >&2
         return 1
     fi
-    local until=$(( $(date +%s) + seconds ))
+    local until=$(( $(date +%s) + seconds )) built
+    local router="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}"
+    built="$(_runci_lane_mktemp -d)" || return 1
     _runci_legs_open Zpu || return 1
-    _runci_leg run -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --until "$until"
+    _runci_legs_at_once 2 || return 1
+    _runci_leg router -- _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN
+    _runci_leg build -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --build-into "$built"
+    _runci_leg part-1 --after router,build -- env WZ_ZENOHD_BIN="$router" \
+        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 1/2 --until "$until"
+    _runci_leg part-2 --after router,build -- env WZ_ZENOHD_BIN="$router" \
+        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 2/2 --until "$until"
     _runci_legs_close
 }
 

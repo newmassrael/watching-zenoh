@@ -564,6 +564,9 @@ artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows
 alone = true
 network = "allow"
 keep = false
+# It builds the package `pico-size-windows` reads the sizes of, the same optimised build one rustc for
+# each core, which took 4.2 GB there.
+memory = { floor_mb = 8192, want_mb = 16384 }
 
 # The release's Windows size rows, every blank one of a width in one run. WZ_PICO_ARCH is x64 or x86;
 # the rows to write are in report/summary.md, and a run that finds a blank row ends 1.
@@ -1424,9 +1427,14 @@ local = "never"
 # - .cache/watching-zenoh/plan-store: the planner's records (scripts/lib/plan_store.py), each named
 #   by a digest of what made it and written by rename, trimmed under a lock of its own. Unshared,
 #   every slot planned the whole tree again; in the git directory, bx carried them back (RFC 0029).
+# - .cache/wz-verify-store: the gates binary of scripts/wz-verify.sh, an entry per digest of its
+#   sources, flags and C library. One caller of a key builds it under a lock of the key; an entry is
+#   renamed in whole, and keeping one prunes the store (32 entries of 32 MB, seven days). Unshared,
+#   a slot without it compiled the gates again inside the landing's filing of a round.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
           ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
-          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/plan-store"]
+          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/plan-store",
+          ".cache/wz-verify-store"]
 
 [land]
 remote         = "origin"

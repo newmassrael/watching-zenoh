@@ -245,7 +245,7 @@ impl<P: Storage> LocalTokenRegistry<P> {
         if !self.quota.admits(self.tokens.len().saturating_add(1)) {
             return Err(RegisterError::TableFull);
         }
-        if !self.key_quota.admits(keyexpr.len()) {
+        if !self.key_quota.admits_in::<P>(keyexpr.len()) {
             return Err(RegisterError::KeyexprTooLong);
         }
         let ke = self.keys.key(keyexpr).map_err(|unkept| match unkept {
