@@ -4427,7 +4427,8 @@ def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
     """Every (crate, feature) of the workspace a build of `crate` with `start` can turn on, read
     from the manifests alone and over-read where Cargo would not go: a weak edge (`x?/f`) is
     followed as if `x` were on. What it leaves out no build turns on, so a pair it does not hold is
-    off in every graph that builds `crate` with `start` alone."""
+    off in every graph that builds `crate` with `start` alone; what a build carries is read by
+    `features_turned_on`, which follows Cargo."""
     reached: set[tuple[str, str]] = set()
     entered: set[str] = set()
     stack = [(crate, f) for f in start]
@@ -4466,6 +4467,64 @@ def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
             else:
                 stack.append((of, edge))
     return {pair for pair in reached if pair[1]}
+
+
+def features_turned_on(crate: str, start: list[str],
+              deps_of: Callable[[str], dict[str, tuple[str, bool, bool, list[str]]]] = workspace_dependencies,
+              features_of: Callable[[str], dict] | None = None) -> set[tuple[str, str]]:
+    """Every (crate, feature) of the workspace a build of `crate` with `start` turns on, as Cargo
+    resolves it: a weak edge (`x?/f`) turns `f` on only once `x` is on by an edge of its own, where
+    `reached_features` takes it as though it were. What a build is told it carries is read here,
+    since both errors stop or change it: a policy stated of code the build lacks leaves its default
+    outside the domain, and one left unstated where its code runs runs another value."""
+    if features_of is None:
+        def features_of(of: str) -> dict:
+            return manifest_features(ROOT / "crates" / of / "Cargo.toml")
+    on: set[tuple[str, str]] = set()
+    deps_on: dict[str, set[str]] = {}
+    waiting: dict[tuple[str, str], list[str]] = {}
+    stack = [(crate, f) for f in start]
+
+    def enable(of: str, key: str) -> None:
+        if key in deps_on[of]:
+            return
+        deps_on[of].add(key)
+        target, _optional, defaults, feats = deps_of(of)[key]
+        stack.extend((target, f) for f in feats + (["default"] if defaults else []))
+        stack.append((target, ""))
+        stack.extend((target, f) for f in waiting.pop((of, key), []))
+
+    while stack:
+        of, feat = stack.pop()
+        if (of, feat) in on:
+            continue
+        on.add((of, feat))
+        deps = deps_of(of)
+        if of not in deps_on:
+            deps_on[of] = set()
+            for key, (_target, optional, _defaults, _feats) in deps.items():
+                if not optional:
+                    enable(of, key)
+        if not feat:
+            continue
+        for edge in features_of(of).get(feat, []):
+            if edge.startswith("dep:"):
+                if edge[4:] in deps:
+                    enable(of, edge[4:])
+            elif "/" in edge:
+                key, wanted = edge.split("/", 1)
+                weak = key.endswith("?")
+                key = key.rstrip("?")
+                if key not in deps:
+                    continue
+                if weak and key not in deps_on[of]:
+                    waiting.setdefault((of, key), []).append(wanted)
+                    continue
+                enable(of, key)
+                stack.append((deps[key][0], wanted))
+            else:
+                stack.append((of, edge))
+    return {pair for pair in on if pair[1]}
 
 
 #: The cases of the size lane (`capability_cost_gate.py`) whose pico images a session core built for
@@ -9015,13 +9074,13 @@ def policy_env(decl: dict, kconf, carries: Callable[[dict], bool],
 def linked_session_core(crate: str, features: list[str]) -> set[str]:
     """The capabilities whose code the session core carries in a build of `crate` with `features`
     and no defaults, which links the session core for itself (the split form's additional library):
-    each whose `carries-<id>` that build can turn on (`reached_features`, which over-reads, so a
-    capability it names may be stated there and is refused by the build if it is not, never left
-    unstated where its code runs). A build that reaches an original's feature
+    each whose `carries-<id>` that build turns on, as Cargo resolves it (`features_turned_on`): one it does
+    not carry is stated nothing, and one whose code runs is never left unstated. A build that
+    reaches an original's feature
     (`original_feature`) opens at that original's values, which no rule of a linked build states,
     and is refused."""
     # The crate itself is entered with no feature, so its fixed dependencies count with none named.
-    reached = {feature for of, feature in reached_features(crate, ["", *features]) if of == SESSION_CORE}
+    reached = {feature for of, feature in features_turned_on(crate, ["", *features]) if of == SESSION_CORE}
     originals = sorted(f for f in reached if f.startswith(ORIGINAL_FEATURE_PREFIX))
     if originals:
         raise ValueError(f"{crate} turns on {', '.join(originals)} of {SESSION_CORE}: a crate that "
@@ -9090,9 +9149,9 @@ ORIGINAL_OF_ABI = {abi: original for original, abi in BASE_ABI.items()}
 def stand_in_session_core(crate: str, features: list[str], original: str) -> set[str]:
     """The capabilities whose code the session core carries in a build of `crate` with `features`
     and no defaults that stands in for `original` (turns on its `original-<original>` of the
-    session core), read as `linked_session_core` reads a crate's graph. A build that does not turn
-    that feature on stands in for no such original, and is refused."""
-    reached = {feature for of, feature in reached_features(crate, ["", *features]) if of == SESSION_CORE}
+    session core), as Cargo resolves that build (`features_turned_on`). A build that does not turn that
+    feature on stands in for no such original, and is refused."""
+    reached = {feature for of, feature in features_turned_on(crate, ["", *features]) if of == SESSION_CORE}
     if ORIGINAL_FEATURE_PREFIX + original not in reached:
         raise ValueError(f"{crate} with {features or 'no feature'} does not turn on "
                          f"{ORIGINAL_FEATURE_PREFIX}{original} of {SESSION_CORE}: it stands in for no "
@@ -9113,10 +9172,62 @@ def stand_in_build_env(decl: dict, kconf, abi: str, crate: str, features: list[s
         carries = stand_in_session_core(crate, features, ORIGINAL_OF_ABI[abi])
     except (KeyError, ValueError) as exc:
         raise PresetError(str(exc)) from exc
+    return carried_build_env(decl, kconf, abi, carries)
+
+
+def carried_build_env(decl: dict, kconf, abi: str, carries: set[str]) -> list[str]:
+    """The environment of a build standing in for the original of `abi` under `kconf` whose session
+    core carries the capabilities `carries` (`stand_in_build_env`, given what it carries)."""
     have = sorted(carries)
     return resolved_limit_env(decl, kconf) + policy_env(
         decl, kconf, lambda pol: pol["capability"] in carries,
         lambda pol, allows: unstated_policy_value(pol, abi, have, allows))
+
+
+def stand_in_domain_findings(decl: dict, abi: str, carries: set[str], env: dict[str, str]) -> list[str]:
+    """Where a build standing in for the original of `abi`, whose session core carries the
+    capabilities `carries`, stops in the environment `env`: a policy whose default there falls
+    outside the domain that build allows, or whose value or allowance is stated of code the build
+    does not carry (`policy_domain`, as `default_is_allowed` of the generated module refuses it at
+    compile time). The build says this only by failing to compile, after a lane has spent a build
+    on it; this says it of the environment alone."""
+    have = set(carries)
+    no_os = statement_platform(abi, have) != "host"
+    selects = statement_selects(abi, have)
+    findings: list[str] = []
+    for pol in decl["policies"]:
+        carried = pol.get("capability") is None or pol["capability"] in have
+        try:
+            policy_domain(pol, env, no_os, selects, carried, (ORIGINAL_OF_ABI[abi],))
+        except ValueError as exc:
+            findings.append(str(exc))
+    return findings
+
+
+def stand_in_builds() -> list[tuple[str, str, list[str]]]:
+    """The builds a lane resolves with `--resolve-stand-in-env`, as (ABI, crate, features): the
+    family's zenoh of the cooperative arm of pico-compare.sh's Rust examples (`parity_stand_in_env`),
+    with the features its examples package builds (`z8_upstream_suite.examples_zenoh_features`)."""
+    import z8_upstream_suite
+
+    return [("core", "wz-zenoh", z8_upstream_suite.examples_zenoh_features("coop"))]
+
+
+def stand_in_build_findings(decl: dict) -> list[str]:
+    """Of each build of `stand_in_builds`, under its original's own configuration, what
+    `stand_in_domain_findings` finds of the environment `stand_in_build_env` gives it, judged
+    against what that build carries as Cargo resolves it."""
+    findings: list[str] = []
+    for abi, crate, features in stand_in_builds():
+        name = f"{crate} with {','.join(features)}"
+        try:
+            carries = stand_in_session_core(crate, features, ORIGINAL_OF_ABI[abi])
+            env = env_of_lines(stand_in_build_env(decl, configuration_of(abi, []), abi, crate, features))
+        except (PresetError, KeyError, ValueError) as exc:
+            findings.append(f"{name}: {exc}")
+            continue
+        findings += [f"{name}: {finding}" for finding in stand_in_domain_findings(decl, abi, carries, env)]
+    return findings
 
 
 def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
@@ -9792,6 +9903,14 @@ def cmd_check() -> int:
             {"package_features": [r for r in decl["package_features"] if r["package"] == package]},
             lambda _p, names=manifest_names: names)
     findings += package_fixture_findings(decl)
+    # The environment a stand-in build is given comes from its original's configuration, read on
+    # the pinned interpreter; without it that is said, as --check-presets says it.
+    stand_ins_judged = kconfiglib_module() is not None
+    if stand_ins_judged:
+        findings += [f"a stand-in build: {finding}" for finding in stand_in_build_findings(decl)]
+    elif KCONFIG_REQUIRED:
+        findings.append("kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
+                        "so the stand-in builds' environments cannot be judged")
     if shutil.which("rustc") is None:
         findings.append("rustc is absent, so the platform triples cannot be checked against it")
     else:
@@ -9812,6 +9931,11 @@ def cmd_check() -> int:
     if unassessed:
         print(f"  wz-config: platforms with no os_provides (unassessed, refused by the entry): "
               f"{', '.join(unassessed)}")
+    if stand_ins_judged:
+        print(f"  wz-config: {len(stand_in_builds())} stand-in build(s) keep every policy's default in "
+              f"the domain they carry")
+    else:
+        print("  wz-config: the stand-in builds SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     return 0
 
 
@@ -11367,7 +11491,7 @@ def cmd_selftest() -> int:
         return set(features_for(decl, abi, on))
 
     def graded_features(case_id: str) -> set[str]:
-        return {f for f in graded[case_id].features.split(",") if f}
+        return {f for f in (cost.feature_list(graded[case_id]) or "").split(",") if f}
 
     expect("the tcp/ link alone is the graded pico-client",
            derived("pico", {"link-tcp"}) == graded_features("pico-client"))
@@ -12911,6 +13035,36 @@ Close early.
                for crate, (_, feature) in LIMIT_CRATES.items() if feature is not None))
     expect("no pico image of the size lane builds the core for a zenoh preset",
            size_lane_zenoh_limits_findings() == [])
+    # Cargo's resolution of a weak edge (`x?/f`): it turns `f` on only once `x` is on by an edge of
+    # its own, in whichever order the two are met; `dep:x` and `x/f` turn `x` on with its defaults
+    # where the entry keeps them, and a dependency that is not optional is on with its crate.
+    fixture_deps = {"a": {"x": ("x", True, True, []), "y": ("y", True, False, []),
+                          "z": ("z", False, False, ["base"])}}
+    fixture_feats = {"a": {"weak": ["x?/f"], "strong": ["dep:x"], "named": ["y/g"]},
+                     "x": {"default": ["d"], "d": [], "f": []}, "y": {"g": []}, "z": {"base": []}}
+
+    def fixture_on(start: list[str]) -> set[tuple[str, str]]:
+        return features_turned_on("a", ["", *start], lambda of: fixture_deps.get(of, {}),
+                         lambda of: fixture_feats.get(of, {}))
+
+    expect("a weak edge into a dependency nothing else turns on turns nothing on, and a dependency "
+           "that is not optional is on with its crate",
+           fixture_on(["weak"]) == {("a", "weak"), ("z", "base")})
+    expect("a weak edge turns its feature on once another edge turns the dependency on, met before "
+           "or after it, with the dependency's defaults",
+           all({("x", "f"), ("x", "default"), ("x", "d")} <= fixture_on(order)
+               for order in (["weak", "strong"], ["strong", "weak"])))
+    expect("a strong edge turns the dependency on with the feature it names and, where its entry "
+           "keeps none, without its defaults",
+           ("y", "g") in fixture_on(["named"]) and ("y", "default") not in fixture_on(["named"]))
+    coop_examples = features_turned_on("wz-zenoh", ["", "engine-coop", "transport_tcp", "transport_udp"])
+    expect("the family's zenoh on the cooperative engine does not carry what only its tokio "
+           "engine's crate turns on, through a weak edge of its transports; its default does",
+           (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask") not in coop_examples
+           and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "tls-material-at-link") not in coop_examples
+           and (SESSION_CORE, "original-zenoh") in coop_examples
+           and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask")
+           in features_turned_on("wz-zenoh", ["", "default"]))
     coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)
     expect("a dependency whose entry spans lines is read: the cooperative engine's own on the "
            "session core, with what the entry turns on",
@@ -14336,6 +14490,36 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    (stand_in_run.returncode, stand_in_run.stdout)
                    == (0, "".join(f"{line}\n" for line in stand_in_build_env(
                        decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
+            # The cooperative arm of pico-compare's Rust examples builds the family's zenoh with its
+            # default moved to that engine, transports and all (`parity_stand_in_env`), under this
+            # environment. Red when it states a policy of code that build does not carry: Cargo takes
+            # no weak edge (`x?/f`) into a crate the build leaves out, and a default stated outside
+            # the build's domain stops it (`default_is_allowed` of the generated module).
+            import z8_upstream_suite
+
+            examples_coop = z8_upstream_suite.examples_zenoh_features("coop")
+            examples_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", examples_coop))
+            expect("the cooperative examples arm is stated no policy whose code its build does not carry",
+                   "WZ_POLICY_SCOUT_WILDCARD_ASK" not in examples_env
+                   and "WZ_POLICY_TLS_MATERIAL_AT_LINK" not in examples_env)
+            examples_carries = stand_in_session_core("wz-zenoh", examples_coop, "zenoh")
+            over_read = {f.removeprefix(CARRIER_FEATURE_PREFIX) for of, f in reached_features(
+                "wz-zenoh", ["", *examples_coop]) if of == SESSION_CORE and f.startswith(CARRIER_FEATURE_PREFIX)}
+            over_findings = stand_in_domain_findings(
+                decl, "core", examples_carries,
+                env_of_lines(carried_build_env(decl, zenoh_kconf, "core", over_read)))
+            expect("an environment read from the over-read graph is found where the build it is given "
+                   "stops: each policy it states of code the build lacks, with its default outside",
+                   stand_in_domain_findings(decl, "core", examples_carries, examples_env) == []
+                   and sorted(f.split(":", 1)[0] for f in over_findings)
+                   == ["policy scout-wildcard-ask", "policy tls-material-at-link"]
+                   and all("outside the domain" in f for f in over_findings))
+            expect("a default its own allowance leaves out is found",
+                   any(f.startswith("policy scout-wildcard-ask:") for f in stand_in_domain_findings(
+                       decl, "core", examples_carries | {"scout-wildcard-ask"},
+                       {**examples_env, "WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF": "off"})))
+            expect("every stand-in build a lane resolves keeps each policy's default in its domain",
+                   stand_in_build_findings(decl) == [])
             shipped_args, shipped_env = build_of(decl, "pico", [])
             expect("a build of the pico ABI that names no preset is its defconfig's: the "
                    "arguments --resolve-features gives it and every pico preset limit",
