@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hand a publisher's run of Pushes by one body, join a window's open frame, and make no options where a put states none.
+'''
+changes = '''
+- fix(host-bench): Ask the batched put of the transports too.
+- fix(capi-coop): Count a put's ways in the builds that put alone.
+- fix(capi-coop): Name no lifetime of a walk the bare form has none of.
+- refactor(capi-pico): Make a publisher put's options as before.
+- refactor(capi-coop): Ask for a prepared put first by window-joins.
+- refactor(capi-coop): Keep the pinned hand's body its name.
+- fix(capi-coop): Join a window's frame only where the build puts.
+- refactor(capi-pico): Make no options for a publisher's put of nothing.
+- test(capi-pico): Ask a publisher's bare put to make no options.
+- feat(config): Make a window's put joining its open frame a capability.
+- feat(config): Make a publisher's run of Pushes a pico capability.
+- refactor(capi-coop): Read a run's frame and hand its Push by one body.
+'''
+verification = '''
+- tests and three image sizes (+0) judged on the same sources before the merges were rebuilt; merge gate 0; 14 static gates; on the merge, every target of wz-capi-coop and wz-capi-pico checked
+'''
+carry = '''
+- the switches stay off until the shipped profile is measured with them
+'''
