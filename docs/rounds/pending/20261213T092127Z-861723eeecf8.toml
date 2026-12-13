@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep the group put's frame beside its prefix so the kept record is rebuilt where its key moved, one body for both.
+'''
+changes = '''
+- feat(capi-coop): Keep a put for the groups behind prepared-group-puts.
+- feat(capi-coop): Send a group's kept put under the send lock alone.
+'''
+verification = '''
+- one named test in each of five forms, clippy in four, fourteen static gates; size-verdict 0 in the three images, RAM 0
+'''
+carry = '''
+- none
+'''

@@ -1273,6 +1273,13 @@ transport-qos = ["wz-capi-coop?/transport-qos"]
 # read slot alone (docs/design/session-pico-preset.md, stage 1); with the switch each face keeps
 # its own place and the plans its sends are written from.
 face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
+# `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
+# (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
+# place it is sent under: each group row's own with `face-send-places`, the session's send lock in
+# the multi-threaded library without it, where the session's transport is its groups. Off, each put
+# to the groups is decided by a take of the session before it is sent, and the library keeps none.
+# A build with no group has no put to keep, and the switch builds nothing there.
+prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
 # its peer declared reaches the subscribers the plan in the alias's row names, compiled again only
 # after a subscriber came or went, and matches no subscriber's key. Off, as zenoh-pico matches each
@@ -1718,6 +1725,7 @@ pinning-lock = [
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
+    "prepared-group-puts",
     "rx-key-plans",
     "concurrent-reads",
     "thread-names",
