@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Plan a given-up shared buffer's references in every lock form, and say which links the program frees.
+'''
+changes = '''
+- docs(zext): Say which links the program frees without a close.
+- fix(shm): Plan a given-up buffer's references in every lock form.
+'''
+verification = '''
+- coop 198, 13, 9, 10; runtime-coop app_link 47; clippy in five forms; 14 static gates; size 0 in all four images
+'''
+carry = '''
+- the one-lock form was read, not run
+'''
