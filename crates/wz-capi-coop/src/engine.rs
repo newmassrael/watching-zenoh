@@ -6766,18 +6766,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn keys_locked(&self) -> KeysLocked<'_> {
         self.core.keys_locked()
     }
-
-    /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
-    /// hold: a step made under the session's lock (a group's, and a link's in the one-lock form)
-    /// hands the hold it is made under to the record it hands.
-    #[cfg(feature = "threads")]
-    fn of(core: CoreGuard<'a, L, C, Abi>) -> Self {
-        Self {
-            core: core::mem::ManuallyDrop::new(core),
-            #[cfg(wz_send_lock)]
-            send: None,
-        }
-    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Deref
