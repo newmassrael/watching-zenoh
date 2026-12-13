@@ -18,7 +18,9 @@
 //! (`vendor/zenoh-pico/src/session/queryable.c` @ `z_result_t _z_trigger_queryables(`), and zenoh
 //! keeps by sending the Final when the last `Query` is dropped
 //! (`zenoh/src/api/queryable.rs` @ `impl Drop for QueryInner {`). A query the program keeps past
-//! its callback is one hold more, released when the program lets it go.
+//! its callback is one hold more, released when the program lets it go. A dispatch that calls the
+//! queryables itself and waits for each call holds the query by its arrival alone
+//! ([`FinalHolds::end_owing`]), and its calls take no hold.
 //!
 //! The holds are rows of a fixed table, as many as the session's `MAX_PENDING_FINALS`, one for
 //! each query from its Request's arrival until its Final leaves. A Request that arrives when every
