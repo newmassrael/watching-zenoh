@@ -5508,9 +5508,10 @@ int main(void) {
      * 2: a `role` widens by `key` and `version`, with the field document's
      * 101. No key arrives; nothing retires.
      * 3: a receiver gains `ended_as`, `reopened` and `offer_seen`, which the
-     * row gains too. Keys and words arrive; nothing retires. */
+     * row gains too. Keys and words arrive; nothing retires.
+     * 4: `ended_as` widens by `not_received`. No key arrives; nothing retires. */
     revisioned[22].name = "transfers";
-    revisioned[22].revision = 3;
+    revisioned[22].revision = 4;
     revisioned[22].doc = NULL;
     rc = wz_dissect_pcap_transfers(pcap, sizeof pcap, "", WZ_DISSECT_LIMITS_NONE,
                                    NULL, 0, &revisioned[22].doc);
