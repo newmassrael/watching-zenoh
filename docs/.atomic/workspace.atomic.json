@@ -5863,6 +5863,53 @@
       "carry_forward_bullets": [
         "other session clones run --install once"
       ]
+    },
+    "Round 5570": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(coop): Read a declaration for the groups as the faces read it.",
+        "test(session-core): Read a declaration off its row as the walk reads it."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-272/-368; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5571": {
+      "decision_summary": "Refuse an engine pair whose two arms are one build, so a fan-in reading between them ends NOT-MEASURED before it builds.",
+      "changes_bullets": [
+        "fix(pico-compare): Refuse an engine pair whose two arms are one build."
+      ],
+      "verification_bullets": [
+        "z8_upstream_suite selftest red before the check (NameError) and OK after on both branches; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5572": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(wz-capi-coop): Judge the open's ports by the read's one rule.",
+        "test(wz-capi-coop): Open a looked-up walk past a port it passes over."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/-48; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

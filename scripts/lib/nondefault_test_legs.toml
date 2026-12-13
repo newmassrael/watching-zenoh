@@ -2559,6 +2559,13 @@
 "wz-capi-coop:tests::walk_lookup:::b3954f36 lookup-walk" = ""
 "wz-capi-coop:tests::walk_lookup:::b3954f36 scout-datagram" = ""
 
+# A client that looks its node up past a port its open passes over (`tests::walk_lookup::`,
+# compiled with `listen` beside the walk): the open goes on to its look.
+"wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7" = "wz-capi-coop|hook|tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open|"
+"wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 listen" = ""
+"wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 lookup-walk" = ""
+"wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 scout-datagram" = ""
+
 # The session's clock and word over a time base the program supplies (`time_base::tests::`,
 # 3, compiled with `time-base`): the clock reads the program's time, the word is the session's
 # hold of it, and the word wakes the one watch the session keeps.

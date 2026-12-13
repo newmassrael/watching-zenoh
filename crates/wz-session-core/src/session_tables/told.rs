@@ -1202,6 +1202,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// What the declaration the row `row` names tells a peer, in the caller's form of it
+    /// ([`OwedAs`]), read as the walk of what a face is owed reads each row it hands
+    /// ([`Self::next_declared`]): a key expression the peers are told, an entity told to them
+    /// (`told_entity`), or the Interest a write filter holds. `None` for a row that stands no more,
+    /// for one told to no peer, and for a kind the build declares to no peer. A destination other
+    /// than a face (a group, an Interest's answer) is told a declaration by this one reader.
+    pub fn declared_as<'t, X: OwedAs<'t>>(&'t self, row: DeclaredRow) -> Option<X> {
+        match ToldTable::of(row.table)? {
+            ToldTable::Keyexprs => {
+                let found = self.keyexpr(super::KeyexprHandle::from_bits(row.row)?)?;
+                found.told().then(|| X::keyexpr(found.id(), found.key()))
+            }
+            ToldTable::Entities => {
+                let found = self.subscriber(super::SubscriberHandle::from_bits(row.row)?)?;
+                let kind = found.callback().kind();
+                if !told_entity(kind, found.origin.get(), untold_entity(found)) {
+                    return None;
+                }
+                self.entity_as(DeclaredTable::of_listener(kind), found)
+            }
+            ToldTable::Filters => {
+                let filters = self.kept_write_filters()?;
+                let found = filters.get(super::WriteFilterHandle::from_bits(row.row)?)?;
+                found.interest().map(X::interest)
+            }
+        }
+    }
+
     /// The first entity told to the face at `at` whose row stands and is told no more, a change of
     /// it having withdrawn it from the peers (`ToldChange::Withdrawn`): its retraction is owed as
     /// a gone row's is, with what it says read off the row that stands. `None` where there is none.
@@ -1314,6 +1342,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// What the declaration of the entity `row`, of `table`, tells a face.
+    // Out of line where a group or an Interest's answer is told a declaration too
+    // (`Self::declared_as`): the walk of what a face is owed and that reader share this one body.
+    // Elsewhere the walk is its one caller, which inlines it.
+    #[cfg_attr(
+        any(feature = "group-role", feature = "interest-answer"),
+        inline(never)
+    )]
     fn entity_as<'t, X: OwedAs<'t>>(
         &'t self,
         table: DeclaredTable,
