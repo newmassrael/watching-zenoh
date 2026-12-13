@@ -825,8 +825,8 @@ impl QueryMarshal {
     /// runs. A marshal that has neither, built outside a dispatch, has no route to answer, and a
     /// row the engine runs no call of on this thread (a loaned query answered from another
     /// thread) is refused the same way.
-    fn reply(&self, keyexpr: &str, reply: PendingReply) -> ZResult {
-        let answer = answer_of(keyexpr, &reply, self.qos);
+    fn reply(&self, keyexpr: &str, reply: &PendingReply) -> ZResult {
+        let answer = answer_of(keyexpr, reply, self.qos);
         // A session gone answers nothing, and the reply is told `Z_OK` as before it was kept.
         let mut staged = Ok(());
         let mut write = |out: &mut dyn ReplyOut| staged = answer.write_to(out);
@@ -1987,10 +1987,53 @@ pub unsafe extern "C" fn z_query_reply_err(
     )
 }
 
+/// The reply of `kind` a door was moved: its payload and what its options moved in, each consumed
+/// whatever this answers (pico's "z_move consumes on all paths"), read with the options' stamps
+/// and express bit through the door's row of [`SendFacts`] ([`SendParts::of`]). Refused for a Put or
+/// an Err with no payload, and for one moved out of a callback's sample with no room for its copy.
+/// Out of line: the options' parts lie in this frame, given back before the reply is sent.
+///
+/// # Safety
+/// As [`send_reply`]'s, of `payload`, `options` and `facts`.
+#[inline(never)]
+unsafe fn take_reply(
+    kind: ReplyKind,
+    payload: *mut z_moved_bytes_t,
+    options: *const c_void,
+    facts: &'static SendFacts,
+) -> Result<PendingReply, ZResult> {
+    let payload = crate::pubsub::take_moved_bytes(payload);
+    let mut parts = SendParts::of(options, facts);
+    // A Del's attachment is let go with the parts: its body carries none.
+    let attachment = if kind == ReplyKind::Put {
+        parts.take_attachment()
+    } else {
+        Ok(None)
+    };
+    // A payload or an attachment moved out of a callback's sample is copied; with no room for
+    // the copy the reply is refused, every moved argument consumed all the same.
+    let payload = match payload {
+        Ok(Some(payload)) => payload,
+        Ok(None) if kind == ReplyKind::Del => crate::bytes::ByteBuf::new(),
+        Ok(None) => return Err(Z_ERR_NULL),
+        Err(no_room) => return Err(no_room.code()),
+    };
+    let attachment = attachment.map_err(|no_room| no_room.code())?;
+    Ok(PendingReply {
+        kind,
+        payload,
+        attachment,
+        meta: ReplyMetaOwned {
+            encoding: parts.take_encoding(),
+            timestamp: parts.timestamp.take(),
+            source_info: parts.source_info.take(),
+            express: parts.is_express,
+        },
+    })
+}
+
 /// The one body of the three reply doors, zenoh-pico's `_z_send_reply` and `_z_send_reply_err`,
-/// over the reply's `kind`: what the door was moved is consumed first, on every path (pico's
-/// "z_move consumes on all paths"), the payload and what the options moved in, read with their
-/// stamps and express bit through the door's row of [`SendFacts`] ([`SendParts::of`]); then the
+/// over the reply's `kind`: what the door was moved is consumed first ([`take_reply`]); then the
 /// query the reply answers, refused on a closed session, the key a sample names judged in canon
 /// form and against the query's, and the reply handed to the query's responder. An Err names no
 /// key (`keyexpr` is not read) and goes out under the query's own. A Del carries no attachment,
@@ -2012,31 +2055,9 @@ unsafe fn send_reply(
     facts: &'static SendFacts,
 ) -> ZResult {
     guarded(|| {
-        let payload = crate::pubsub::take_moved_bytes(payload);
-        let mut parts = SendParts::of(options, facts);
-        let meta = ReplyMetaOwned {
-            encoding: parts.take_encoding(),
-            timestamp: parts.timestamp.take(),
-            source_info: parts.source_info.take(),
-            express: parts.is_express,
-        };
-        // A Del's attachment is let go with the parts: its body carries none.
-        let attachment = if kind == ReplyKind::Put {
-            parts.take_attachment()
-        } else {
-            Ok(None)
-        };
-        // A payload or an attachment moved out of a callback's sample is copied; with no room for
-        // the copy the reply is refused, every moved argument consumed all the same.
-        let payload = match payload {
-            Ok(Some(payload)) => payload,
-            Ok(None) if kind == ReplyKind::Del => crate::bytes::ByteBuf::new(),
-            Ok(None) => return Z_ERR_NULL,
-            Err(no_room) => return no_room.code(),
-        };
-        let attachment = match attachment {
-            Ok(attachment) => attachment,
-            Err(no_room) => return no_room.code(),
+        let reply = match take_reply(kind, payload, options, facts) {
+            Ok(reply) => reply,
+            Err(code) => return code,
         };
         let Some(marshal) = query_marshal(query) else {
             return Z_EINVAL;
@@ -2046,15 +2067,9 @@ unsafe fn send_reply(
         if marshal.session_closed() {
             return Z_ERR_SESSION_CLOSED;
         }
-        let reply = PendingReply {
-            kind,
-            payload,
-            attachment,
-            meta,
-        };
         let query_key = marshal.key_text();
         if kind == ReplyKind::Err {
-            return marshal.reply(query_key, reply);
+            return marshal.reply(query_key, &reply);
         }
         // A reply's key not in canon form is refused as every door refuses one, before it is
         // judged against the query.
@@ -2064,7 +2079,7 @@ unsafe fn send_reply(
         };
         // Whether the key is one the query accepts is the session's responder's to say, in the
         // dialect the pico ABI opens its sessions in ([`reply_code`]).
-        marshal.reply(key.as_str(), reply)
+        marshal.reply(key.as_str(), &reply)
     })
 }
 
