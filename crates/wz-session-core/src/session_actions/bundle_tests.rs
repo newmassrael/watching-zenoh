@@ -337,6 +337,8 @@ struct CountingLink {
     opened: AtomicUsize,
     /// How many times the session closed the link.
     closed: AtomicUsize,
+    /// How many of those closes waited for the peer's end.
+    lingered: AtomicUsize,
     /// How many writes the session handed the link.
     written: AtomicUsize,
     /// How many times the session asked the link to leave its frames to its writer.
@@ -383,6 +385,11 @@ impl BoxedLinkDriver for CountingLink {
 
     fn close_blocking(&self) {
         self.closed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn close_lingering(&self) {
+        self.lingered.fetch_add(1, Ordering::SeqCst);
+        self.close_blocking();
     }
 
     fn tx_writer_only(&self) {
@@ -1710,6 +1717,34 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
         1,
         "the end drains the link"
     );
+}
+
+/// A link ended by its holder is closed waiting for its peer's end, and one ended beside the other
+/// links of its session, which the caller may be the thread that reads, is told the same Close and
+/// closed without that wait. Turned red by an end beside others that lingers
+/// (`SessionLinkActions::end_link_beside_others`), or a holder's end that does not
+/// (`SessionLinkActions::end_link`).
+#[cfg(feature = "codec-close")]
+#[test]
+fn only_a_link_ended_alone_waits_for_its_peers_end() {
+    for (beside, lingered) in [(false, 1), (true, 0)] {
+        let (actions, link) = bundle();
+        actions.enter_established();
+        if beside {
+            actions.end_link_beside_others(crate::close_reason::CloseReason::Generic);
+        } else {
+            actions.end_link(crate::close_reason::CloseReason::Generic);
+        }
+        assert_eq!(closes_written(&link), 1, "beside {beside}: told once");
+        assert_eq!(
+            (
+                link.closed.load(Ordering::SeqCst),
+                link.lingered.load(Ordering::SeqCst)
+            ),
+            (1, lingered),
+            "beside {beside}"
+        );
+    }
 }
 
 /// A link whose session says nothing at its end (`TxQueueConf::tells_its_end`) is handed no

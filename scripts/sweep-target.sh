@@ -148,8 +148,8 @@ record() {
 # a build INCLUDING cached ones, so a gate run with WZ_ARTIFACT_LOG set leaves a
 # keep-set that needs no approximation. scripts/lib/artifact_reap.py turns the
 # declared files into the UNITS they belong to and reaps, in every profile
-# directory, what belongs to no declared unit: `deps/` files, `build/`
-# directories and `.fingerprint/` directories alike, by set lookup. It measures
+# directory cargo holds a lock in, the entries of every unit none of them belongs
+# to, found by the hash cargo names a unit by and not by where its layout puts them. It measures
 # before it deletes and refuses a reap over the share limit, because an
 # artefact log from one lane condemns everything the others built; its selftest
 # drives that path on a fabricated target, from cargo's messages to the delete.
@@ -279,14 +279,15 @@ report)
     [ -e "$TARGET" ] || { echo "sweep-target: no $TARGET"; exit 0; }
     total=$(size_kb "$TARGET")
     echo "target: $(human "$total")"
-    deps="$TARGET/debug/deps"
-    if [ -d "$deps" ]; then
-        bins=$(find "$deps" -maxdepth 1 -type f -executable ! -name '*.*' | wc -l)
-        names=$(find "$deps" -maxdepth 1 -type f -executable ! -name '*.*' -printf '%f\n' |
-            sed 's/-[0-9a-f]\{16\}$//' | sort -u | wc -l)
-        kb=$(find "$deps" -maxdepth 1 -type f -executable ! -name '*.*' -printf '%s\n' |
-            awk '{s+=$1} END {printf "%d", s/1024}')
-        echo "debug/deps executables: $bins under $names names, $(human "$kb")"
+    if [ -d "$TARGET/debug" ]; then
+        # By the hash in a unit's name and not by the directory it lies in, which is
+        # cargo's layout and not the same in every version.
+        exes=$(find "$TARGET/debug" -regextype posix-extended -type f -executable \
+            -regex '.*/[^/.]+-[0-9a-f]{16}' -printf '%s %f\n')
+        bins=$(printf '%s' "$exes" | grep -c .)
+        names=$(printf '%s' "$exes" | sed 's/^[0-9]* //; s/-[0-9a-f]\{16\}$//' | sort -u | grep -c .)
+        kb=$(printf '%s' "$exes" | awk '{s+=$1} END {printf "%d", s/1024}')
+        echo "debug unit executables: $bins under $names names, $(human "$kb")"
         [ "$bins" -gt 0 ] && echo "  duplicates: $((bins - names)) ($(( (bins - names) * 100 / bins ))%)"
     fi
     [ -f "$STAMP" ] && echo "stamp: $(date -r "$STAMP" '+%F %T')" || echo "stamp: none"
