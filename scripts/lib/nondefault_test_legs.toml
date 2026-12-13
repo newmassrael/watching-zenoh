@@ -2853,6 +2853,14 @@
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 queryable" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 transport-shm" = ""
 
+# A session that closes while the stream holds part of a frame, in the C library's final form with
+# each peer told the end (`close-tells-peers`): the leg of the whole suite in that form holds the
+# build whose link has no place for the Close.
+"wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41" = "wz-capi-coop|hook|tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part|"
+"wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 tx-lend-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 wz-session-core/rx-lent-only" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
@@ -6096,6 +6104,14 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 alloc" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
+
+# A Close behind a frame the stream took part of, on a link whose ring holds one record in a build
+# whose sessions tell their end (`close-tells-peers`); the legs above hold the ring of several.
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781" = "wz-runtime-coop|hook|stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is|"
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 wz-session-core/tx-lend-only" = ""
 
 # A dial and a listener that size no socket (`stream-socket-buffers`) refuse an endpoint that
 # states a buffer before they connect or bind.
