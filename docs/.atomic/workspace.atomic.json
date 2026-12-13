@@ -7526,6 +7526,21 @@
       "carry_forward_bullets": [
         "the network-namespace test of a lost carrier is run after the landing"
       ]
+    },
+    "Round 5664": {
+      "decision_summary": "Do not read a whole AES table of the TLS library as a name of the core.",
+      "changes_bullets": [
+        "fix(shipped-names): Read no core name in AES's round tables."
+      ],
+      "verification_bullets": [
+        "the check's selftest (84), the static gates but two main breaks; the Windows size run judges the real DLL"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
