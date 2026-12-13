@@ -900,16 +900,19 @@ the five, so they land as LR-1, with the others carried in it.
 
 | step | what stands | what was left |
 |---|---|---|
-| LR-1 | one body each for a hold's let-go (the session's with the send lock, a group's row's with its place, a placing's), `live_to_send`, `hold_face`, `retracting`, `end_with_links` and a kept wait taken out; a row's kind read as one bit | the slot map's and the row pool's `next`, the once-taken rows' `get` in line beside its body, the unlock and `carry_next` in line |
+| LR-1 | one body each for a hold's let-go (the session's with the send lock, a group's row's with its place), `live_to_send`, `hold_face`, `retracting`, `end_with_links` and a kept wait taken out; a row's kind read as one bit | the once-taken rows' `get` where a walk reads every row, the members' chain step, the face plane's hold and the walk of the placed faces |
 | LR-2 | a refusal kept by one body, why a link ended read once in a look, and one place reached where a link comes up and one where it is lost | the row lent to the life's duties: a duty takes the whole state to change, so a row borrowed from that state cannot be held across it. Each find left is a call to the table's one body and a look at what it gave |
 | LR-3 | the facts built in the face's place, `names_into` gone; what a link said beyond its row is written there by the same hold | nothing |
-| LR-4 | one body | nothing |
-| LR-5 | one take of a due job in its loop, one read of the dues in a wait, one claim of a link's buffers | nothing |
+| LR-4 | one body, by another lane's change (`refactor(session-core): Keep one body of the batch a session advertises`) | nothing |
+| LR-5 | one take of a due job in its loop and one read of the dues in a wait; the claim of a link's buffers is one body by another lane's change (`refactor(runtime-coop): Claim a link's buffers through one body`) | nothing |
 
-What was left is LR-6. Read in the image of 14.1 with a call counted 20 B, its ceiling is 2,760 B (the
-unlock 524, `get` 477, the two `next` 665, `carry_next` 305, the members' chain step 287, the face
-plane's hold 263, `placed` 240); its low figure is a fifth of that, what estimates of this kind came
-to (`docs/size/steps/step-choice.md` 2).
+What was left is LR-6. Read in the image of 14.1 with a call counted 20 B, its ceiling is 1,270 B
+(`get` 477, the members' chain step 287, the face plane's hold 263, `placed` 240); its low figure is a
+fifth of that, what estimates of this kind came to (`docs/size/steps/step-choice.md` 2). The ceiling of
+14.3 also counted the unlock (524), the slot map's `next` (410) and the row pool's (255), and each of those is
+one body out of line already: what stands at their sites is the call and its arguments. So no more
+bodies taken out of line reach 17,200; what is left of entering and leaving is the holds themselves, which
+`one-message-paths.md` R2 takes once a run and not once a message.
 
 The steps touch no
 declaration's, send's or group's own body: what the same reading found there (`planned_told`'s entry
