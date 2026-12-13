@@ -1,7 +1,0 @@
-value = "c616cf4aa8e93fdbf5288202c61d3617c26ab1dd"
-at = 1797191208
-
-[[prefixes]]
-items = [2221, 2222, 2223]
-verdict = "derive-failed"
-said = "an action of abi-file file-round failed (status 1); the account says which"
