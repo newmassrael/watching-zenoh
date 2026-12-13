@@ -108,6 +108,7 @@ use crate::multicast_peer::{
 // no-alloc MCU profile (run-ci Layer G.12).
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::group_hold::Hold;
+use crate::member_row::{MemberColumn, MemberRow};
 use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason};
 use crate::multicast_peer_rows::PeerRows;
 #[cfg(all(
@@ -584,7 +585,7 @@ impl MulticastPeerActions for PeerBinding {
 /// holds a live peer (FSM != Free) and `None` when the slot is free. A free
 /// slot's `zid` names the peer that left it for a gap on its reliable channel,
 /// until that peer returns or the slot is needed for another.
-struct PeerSlot<W: WordCell> {
+struct PeerSlot<W: MemberRow> {
     engine: MulticastPeerMachine<PeerBinding>,
     /// The peer's transport SOURCE ADDRESS — the slot's primary key. `Some`
     /// while allocated, `None` when Free. Multicast Frame / KeepAlive /
@@ -600,7 +601,11 @@ struct PeerSlot<W: WordCell> {
     /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
     /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`; a free slot's
     /// keeps at most the zid of the peer that left it for a gap.
-    rx: crate::peer_rx::PeerRx<W>,
+    rx: crate::peer_rx::PeerRx<W::Word>,
+    /// What the group's read keeps of the member's messages between two datagrams, where the
+    /// row's type says it keeps them here ([`MemberRow::Chains`]). Empty while no member holds
+    /// the row.
+    chains: W::Chains,
     /// Whether the JOIN that admitted the member offered next numbers per priority.
     #[cfg(feature = "transport-qos")]
     offered_qos: bool,
@@ -661,7 +666,7 @@ struct PeerSlot<W: WordCell> {
     remote_subs: core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
 }
 
-impl<W: WordCell> PeerSlot<W> {
+impl<W: MemberRow> PeerSlot<W> {
     /// Build a free slot in `slot`, where the dispatcher keeps it, and enter its machine's
     /// initial `Free` leaf.
     ///
@@ -680,6 +685,7 @@ impl<W: WordCell> PeerSlot<W> {
                 engine: _,
                 src: _,
                 rx: _,
+                chains: _,
                 #[cfg(feature = "transport-qos")]
                     offered_qos: _,
                 #[cfg(feature = "routing-namespace")]
@@ -706,6 +712,7 @@ impl<W: WordCell> PeerSlot<W> {
             );
             addr_of_mut!((*at).src).write(None);
             addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
+            addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
             #[cfg(feature = "transport-qos")]
             addr_of_mut!((*at).offered_qos).write(false);
             #[cfg(feature = "routing-namespace")]
@@ -886,6 +893,8 @@ impl<W: WordCell> PeerSlot<W> {
         // lease and its negotiated patch level, so a recycled index can never read a new peer's
         // frames or fragment chains under a dead peer's gates or marker contract.
         self.rx.clear();
+        // A message under way goes with the member that sent it, its buffer with the column.
+        self.chains = MemberColumn::EMPTY;
         // §5.21 routing-namespace — drop this peer's blocked-id / incomplete-alias
         // correlation state with the slot so a recycled index can never inherit a
         // dead peer's namespace ingress state (the same recycle-safety the SN /
@@ -925,7 +934,7 @@ impl<W: WordCell> PeerSlot<W> {
 pub struct MulticastDispatcher<
     const MAX_PEERS: usize,
     Grow: TableGrowth = FixedTable,
-    W: WordCell = core::cell::Cell<u64>,
+    W: MemberRow = core::cell::Cell<u64>,
 > {
     session: SessionFsmMulticastMachine<SessionBinding>,
     peers: PeerRows<PeerSlot<W>, MAX_PEERS, Grow>,
@@ -939,7 +948,7 @@ pub struct MulticastDispatcher<
     /// handler of a datagram asks for its row. A hint, kept in the word the members' gates are,
     /// so the table is read through a shared reference as before: it answers only where its row
     /// holds the datagram's address, so a row freed, or taken by another member, is passed over.
-    last_row: W,
+    last_row: W::Word,
     /// How many rows hold a member, kept as a member is admitted and as one leaves: a group's step
     /// asks it to know whether a sweep is due, and every Join asks it against the cap, so neither
     /// walks the rows.
@@ -1010,13 +1019,13 @@ pub struct TableRef<
     't,
     const MAX_PEERS: usize,
     Grow: TableGrowth = FixedTable,
-    W: WordCell = core::cell::Cell<u64>,
+    W: MemberRow = core::cell::Cell<u64>,
 > {
     at: core::ptr::NonNull<MulticastDispatcher<MAX_PEERS, Grow, W>>,
     held: core::marker::PhantomData<&'t MulticastDispatcher<MAX_PEERS, Grow, W>>,
 }
 
-impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TableRef<'t, MAX_PEERS, Grow, W> {
+impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> TableRef<'t, MAX_PEERS, Grow, W> {
     /// The handle of a table its holder borrows exclusively for `'t`: nothing else reaches it.
     pub fn of(table: &'t mut MulticastDispatcher<MAX_PEERS, Grow, W>) -> Self {
         Self {
@@ -1103,7 +1112,7 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TableRef<'t, MA
 pub struct TablePlace<
     const MAX_PEERS: usize,
     Grow: TableGrowth = FixedTable,
-    W: WordCell = core::cell::Cell<u64>,
+    W: MemberRow = core::cell::Cell<u64>,
 > {
     built: core::cell::Cell<bool>,
     /// What the table's index of its members hashes under, the session's, kept for the table's
@@ -1112,7 +1121,7 @@ pub struct TablePlace<
     table: core::cell::UnsafeCell<MaybeUninit<MulticastDispatcher<MAX_PEERS, Grow, W>>>,
 }
 
-impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell> Default
+impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: MemberRow> Default
     for TablePlace<MAX_PEERS, Grow, W>
 {
     fn default() -> Self {
@@ -1121,7 +1130,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell>
 }
 
 /// The places of tables whose members' index needs no keys: the tables that keep none.
-impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell>
+impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: MemberRow>
     TablePlace<MAX_PEERS, Grow, W>
 {
     /// A place that holds no table yet, made in `slot`, where it stays: its table's room is left
@@ -1140,7 +1149,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell>
     }
 }
 
-impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TablePlace<MAX_PEERS, Grow, W> {
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> TablePlace<MAX_PEERS, Grow, W> {
     /// [`Self::init_in`] for a table of any growth, whose index of its members hashes under
     /// `index_keys`, the session's ([`TableGrowth::draw_index_keys`]), from its first build on.
     pub fn init_in_keyed(slot: &mut MaybeUninit<Self>, index_keys: Grow::IndexKeys) -> &mut Self {
@@ -1215,7 +1224,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TablePlace<MAX_PEER
     }
 }
 
-impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Drop
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> Drop
     for TablePlace<MAX_PEERS, Grow, W>
 {
     fn drop(&mut self) {
@@ -1508,7 +1517,7 @@ const _: () = {
 };
 
 /// The tables whose members' index needs no keys: the tables that keep none.
-impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell>
+impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: MemberRow>
     MulticastDispatcher<MAX_PEERS, Grow, W>
 {
     /// Build a Router with an Idle session and `MAX_PEERS` free slots over
@@ -1526,7 +1535,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell>
     }
 }
 
-impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     MulticastDispatcher<MAX_PEERS, Grow, W>
 {
     /// [`Self::new`] for a table of any growth, its members' index hashing under `index_keys`,
@@ -1591,7 +1600,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             addr_of_mut!((*at).by_src).write(
                 <Grow::Index<SocketAddr> as RowIndex<SocketAddr>>::empty(index_keys),
             );
-            addr_of_mut!((*at).last_row).write(W::new(0));
+            addr_of_mut!((*at).last_row).write(WordCell::new(0));
             addr_of_mut!((*at).members).write(0);
             addr_of_mut!((*at).gaps_untold).write([false; sn::GAPS_ARE_REACTED_TO as usize]);
             addr_of_mut!((*at).config).write(config);
@@ -2458,6 +2467,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.find_by_src(src)
     }
 
+    /// What row `idx` keeps of its member's messages ([`MemberRow::Chains`]), to change: `None` past
+    /// the rows. The group's read stages a fragment in it, and gives its buffers back to the arena
+    /// they are claimed of before the row is freed.
+    pub fn member_chains_mut(&mut self, idx: usize) -> Option<&mut W::Chains> {
+        self.peers.get_mut(idx).map(|peer| &mut peer.chains)
+    }
+
     /// R2848 — the zid the live peer at source address `src` announced in the
     /// JOIN that admitted it, or `None` if no live peer is keyed there. The
     /// identity a received network message is counted under: the wire names
@@ -2524,7 +2540,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         reason: MulticastPeerLostReason,
         on_lost: impl FnOnce(MulticastPeerLost),
     ) -> bool {
-        self.drop_by_src_evicting(src, reason, |_| {}, on_lost)
+        self.drop_by_src_evicting(src, reason, |_, _| {}, on_lost)
     }
 
     /// [`drop_by_src_with`](MulticastDispatcher::drop_by_src_with) with the
@@ -2536,12 +2552,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         &mut self,
         src: SocketAddr,
         reason: MulticastPeerLostReason,
-        on_evict: impl FnOnce(usize),
+        on_evict: impl FnOnce(usize, &mut W::Chains),
         on_lost: impl FnOnce(MulticastPeerLost),
     ) -> bool {
         match self.find_by_src(src) {
             Some(idx) => {
-                on_evict(idx);
+                if let Some(chains) = self.member_chains_mut(idx) {
+                    on_evict(idx, chains);
+                }
                 if let Some(lost) = self.depart(idx, reason) {
                     on_lost(lost);
                 }
@@ -2598,6 +2616,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// both upstreams hand up. It is where the peer machine's `emit_peer_lost`
     /// duty hands the departure as the peer enters Expired.
     ///
+    /// What a table keeps of a member's messages in its own row ([`MemberRow::Chains`]) is not
+    /// handed here: such a table is swept by [`Self::sweep_one`], whose observer is given it.
+    ///
     /// A session that is not running sweeps nothing (see [`Self::is_running`]).
     pub fn sweep_with(
         &mut self,
@@ -2607,7 +2628,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     ) -> usize {
         let mut expired = 0usize;
         let mut walk = LapseWalk::new();
-        while let Some(departed) = self.sweep_one(now_ms, &mut walk, &mut on_evict) {
+        let mut evicted = |at: usize, _: &mut W::Chains| on_evict(at);
+        while let Some(departed) = self.sweep_one(now_ms, &mut walk, &mut evicted) {
             if let Some(lost) = departed {
                 on_lost(lost);
             }
@@ -2638,8 +2660,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     }
 
     /// The next member past the rows `walk` read whose lease lapsed at `now_ms`, let go of as
-    /// [`Self::sweep_with`] lets each go, its row handed to `on_evict` first: `Some` of the departure
-    /// it answers (`None` inside for a machine that owes none), and `None` once no row past them
+    /// [`Self::sweep_with`] lets each go, its row and what the row keeps of its messages handed to
+    /// `on_evict` first: `Some` of the departure it answers (`None` inside for a machine that owes none), and `None` once no row past them
     /// lapsed, or the session is not running. Each member the walk passes that stands has its own
     /// lapse kept in `walk` ([`LapseWalk::next_due_ms`]), so the one walk that judges the leases at
     /// their due also reads the next: a member's lease is a peer's, judged at the instant it was
@@ -2659,7 +2681,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         &mut self,
         now_ms: u64,
         walk: &mut LapseWalk,
-        on_evict: &mut impl FnMut(usize),
+        on_evict: &mut impl FnMut(usize, &mut W::Chains),
     ) -> Option<Option<MulticastPeerLost>> {
         use crate::policy::LeaseExpiry;
         // A session that is not running holds no member for the walk to find.
@@ -2670,7 +2692,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             walk.next_due_ms = self.next_judgment_ms;
             return None;
         }
-        while let Some(slot) = self.peers.get(walk.at) {
+        while let Some(slot) = self.peers.get_mut(walk.at) {
             let at = walk.at;
             walk.at = at.wrapping_add(1);
             // A row freed for a gap names the member that left it, and holds none.
@@ -2689,7 +2711,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 LeaseExpiry::OnceALease => !slot.rx.take_heard(),
             };
             if lapsed {
-                on_evict(at);
+                on_evict(at, &mut slot.chains);
                 return Some(self.depart(at, MulticastPeerLostReason::LeaseExpired));
             }
             walk.least_lease_ms = walk.least_lease_ms.min(lease_ms);
@@ -2818,10 +2840,10 @@ pub struct GroupFragment<'a> {
 pub(crate) fn ingest_multicast_fragment_in_place<
     's,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     F,
     Grow: TableGrowth,
-    W: WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
@@ -2863,7 +2885,12 @@ where
             verdict: crate::sn::RxAdmit::Stale,
             ..
         } => {
-            reasm.clear_channel(peer_idx, priority, reliable);
+            if let Some(chains) = dispatcher
+                .exclusive(on_event.hold())
+                .member_chains_mut(peer_idx)
+            {
+                reasm.clear_channel(peer_idx, chains, priority, reliable);
+            }
             return None;
         }
         HeadIngest::Judged {
@@ -2876,9 +2903,27 @@ where
     let honours_markers = dispatcher
         .get(on_event.hold())
         .peer_honours_fragment_markers(peer_idx);
-    // The member the chain is from, copied out of the peer table before the ingest
-    // takes the Router: it is named to the observer ahead of the records, as the
-    // owned form names it ahead of its `Poll`.
+    // Staged before what the walk of a completed chain keeps of the member's row is read: the
+    // row's own buffers are written through the table held alone.
+    let staged = reasm.stage(
+        dispatcher
+            .exclusive(on_event.hold())
+            .member_chains_mut(peer_idx)?,
+        MemberFragment {
+            member: peer_idx,
+            honours_markers,
+            reliable,
+            sn,
+            follows,
+            more,
+            priority,
+            markers,
+            payload,
+            sn_mask,
+        },
+    );
+    // The member the chain is from, copied out of the peer table: it is named to the observer
+    // ahead of the records, as the owned form names it ahead of its `Poll`.
     let member = dispatcher
         .get(on_event.hold())
         .peer_zid_by_src(src)
@@ -2949,23 +2994,7 @@ where
     let mut gated = GatedSink::new(rows.ingress_gate(), on_event);
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
-    reasm.rejoin(
-        MemberFragment {
-            member: peer_idx,
-            honours_markers,
-            reliable,
-            sn,
-            follows,
-            more,
-            priority,
-            markers,
-            payload,
-            sn_mask,
-        },
-        now_ms,
-        face,
-        on_event,
-    );
+    reasm.hand(staged, now_ms, face, on_event);
     None
 }
 
@@ -3027,11 +3056,27 @@ pub(crate) struct MemberFragment<'a> {
     pub(crate) sn_mask: sn::Sn,
 }
 
+// Each row holds its member's buffers, where the table's rows keep them; a table that adds rows
+// past its fixed ones claims as many more as the group admits members, which the session's stated
+// pool bounds.
+#[cfg(feature = "reassembly")]
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> crate::chain_staging::ChainClaims
+    for MulticastDispatcher<MAX_PEERS, Grow, W>
+{
+    const AT_ONCE: Option<usize> = if Grow::GROWS && W::Chains::CHAINS > 0 {
+        None
+    } else {
+        MAX_PEERS.checked_mul(W::Chains::CHAINS)
+    };
+}
+
 /// Where a group's members' fragments rejoin, keyed by each member's row of the member table: the
 /// face's reassembly Router (`ReassemblyDispatcher`), its chains keyed by
-/// [`multicast_chain_key`], or a member's own buffers, one for each reliability
-/// (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold theirs. A row's
-/// chains are let go of before the row is given to another member.
+/// [`multicast_chain_key`], or a member's own buffers, one for each reliability, which lie in its
+/// row of that table (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
+/// theirs. `X` is what the table's rows keep ([`MemberRow::Chains`]): each call that reads or
+/// changes a member's chains is handed its row's. A row's chains are let go of before the row is
+/// given to another member.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -3039,12 +3084,20 @@ pub(crate) struct MemberFragment<'a> {
     feature = "codec-join",
     feature = "codec-close"
 ))]
-pub(crate) trait MemberChains {
+pub(crate) trait MemberChains<X> {
+    /// A fragment read into its member's chains ([`Self::stage`]), for [`Self::hand`].
+    type Staged<'f>;
     /// The gate of the member at `member` dropped a message of `priority` on the channel of
     /// `reliable`: the partial message under way there is dropped.
-    fn clear_channel(&mut self, member: usize, priority: crate::qos::Priority, reliable: bool);
+    fn clear_channel(
+        &mut self,
+        member: usize,
+        chains: &mut X,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    );
     /// The member at `member` leaves: every chain of its row is let go of.
-    fn let_go(&mut self, member: usize);
+    fn let_go(&mut self, member: usize, chains: &mut X);
     /// End the chains past their deadline at `now_ms`, each told `on_event`; nothing where a
     /// chain has no deadline.
     fn sweep_deadlines<F: FnMut(crate::driver_loop::IterationEvent<'_, '_>)>(
@@ -3052,12 +3105,16 @@ pub(crate) trait MemberChains {
         now_ms: u64,
         on_event: &mut F,
     );
-    /// Stage `fragment` and, where it completes its member's message, walk the message's records
+    /// Read `fragment` into what its member's row keeps, nothing handed out yet. What keeps its
+    /// chains itself reads nothing here: it stages and walks a fragment in one pass
+    /// ([`Self::hand`]).
+    fn stage<'f>(&mut self, chains: &mut X, fragment: MemberFragment<'f>) -> Self::Staged<'f>;
+    /// Where the fragment `staged` completes its member's message, walk the message's records
     /// into `sink` with what `face` says, then tell `sink` the chain it ended besides its own,
     /// a message that did not decode where `face` reports it, and its own drop, in that order.
-    fn rejoin<F: crate::driver_loop::EventSink + ?Sized>(
+    fn hand<F: crate::driver_loop::EventSink + ?Sized>(
         &mut self,
-        fragment: MemberFragment<'_>,
+        staged: Self::Staged<'_>,
         now_ms: u64,
         face: crate::driver_loop::ChainFace<'_>,
         sink: &mut F,
@@ -3071,17 +3128,25 @@ pub(crate) trait MemberChains {
     feature = "codec-join",
     feature = "codec-close"
 ))]
-impl<const SLOTS: usize, const CAP: usize, S, P> MemberChains
+impl<X, const SLOTS: usize, const CAP: usize, S, P> MemberChains<X>
     for ReassemblyDispatcher<SLOTS, CAP, S, P>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
 {
-    fn clear_channel(&mut self, member: usize, priority: crate::qos::Priority, reliable: bool) {
+    type Staged<'f> = MemberFragment<'f>;
+
+    fn clear_channel(
+        &mut self,
+        member: usize,
+        _: &mut X,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
         self.abort_channel(&multicast_chain_key(member), priority, reliable);
     }
 
-    fn let_go(&mut self, member: usize) {
+    fn let_go(&mut self, member: usize, _: &mut X) {
         abort_peer_chains(self, member);
     }
 
@@ -3093,7 +3158,11 @@ where
         crate::reassembly_dispatch::sweep_reporting(self, now_ms, on_event);
     }
 
-    fn rejoin<F: crate::driver_loop::EventSink + ?Sized>(
+    fn stage<'f>(&mut self, _: &mut X, fragment: MemberFragment<'f>) -> MemberFragment<'f> {
+        fragment
+    }
+
+    fn hand<F: crate::driver_loop::EventSink + ?Sized>(
         &mut self,
         fragment: MemberFragment<'_>,
         now_ms: u64,
@@ -3139,18 +3208,25 @@ where
     feature = "codec-join",
     feature = "codec-close"
 ))]
-impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S, G> MemberChains
-    for crate::face_rejoin::MemberRejoin<MEMBERS, SLOTS, CAP, S, G>
+impl<const SLOTS: usize, const CAP: usize, S> MemberChains<crate::face_rejoin::RejoinPair<S::Chain>>
+    for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    G: TableGrowth,
 {
-    fn clear_channel(&mut self, member: usize, priority: crate::qos::Priority, reliable: bool) {
-        crate::face_rejoin::MemberRejoin::clear_channel(self, member, reliable, priority);
+    type Staged<'f> = crate::face_rejoin::StagedMember<S::Chain>;
+
+    fn clear_channel(
+        &mut self,
+        _member: usize,
+        chains: &mut crate::face_rejoin::RejoinPair<S::Chain>,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        crate::face_rejoin::MemberRejoin::clear_channel(self, chains, reliable, priority);
     }
 
-    fn let_go(&mut self, member: usize) {
-        crate::face_rejoin::MemberRejoin::let_go(self, member);
+    fn let_go(&mut self, _member: usize, chains: &mut crate::face_rejoin::RejoinPair<S::Chain>) {
+        crate::face_rejoin::MemberRejoin::let_go(self, chains);
     }
 
     fn sweep_deadlines<F: FnMut(crate::driver_loop::IterationEvent<'_, '_>)>(
@@ -3160,17 +3236,12 @@ where
     ) {
     }
 
-    fn rejoin<F: crate::driver_loop::EventSink + ?Sized>(
+    fn stage<'f>(
         &mut self,
-        fragment: MemberFragment<'_>,
-        _now_ms: u64,
-        face: crate::driver_loop::ChainFace<'_>,
-        sink: &mut F,
-    ) {
-        use crate::driver_loop::ReassemblyDropReason;
-        use crate::face_rejoin::{FaceFragment, Rejoin};
+        chains: &mut crate::face_rejoin::RejoinPair<S::Chain>,
+        fragment: MemberFragment<'f>,
+    ) -> Self::Staged<'f> {
         let MemberFragment {
-            member,
             honours_markers,
             reliable,
             sn,
@@ -3181,10 +3252,10 @@ where
             payload,
             ..
         } = fragment;
-        let mut dropped_by_decode = None;
-        let rejoined = self.fragment(
-            member,
-            FaceFragment {
+        self.read_fragment(
+            chains,
+            sn,
+            crate::face_rejoin::FaceFragment {
                 reliable,
                 follows,
                 more,
@@ -3192,15 +3263,23 @@ where
                 markers: honours_markers.then_some(markers),
                 payload,
             },
-            |chain| {
-                dropped_by_decode = crate::driver_loop::walk_rejoined(
-                    chain,
-                    (reliable, sn, priority),
-                    face,
-                    &mut *sink,
-                );
-            },
-        );
+        )
+    }
+
+    fn hand<F: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        staged: Self::Staged<'_>,
+        _now_ms: u64,
+        face: crate::driver_loop::ChainFace<'_>,
+        sink: &mut F,
+    ) {
+        use crate::driver_loop::ReassemblyDropReason;
+        use crate::face_rejoin::Rejoin;
+        let channel = staged.channel();
+        let mut dropped_by_decode = None;
+        let rejoined = self.hand_staged(staged, |chain| {
+            dropped_by_decode = crate::driver_loop::walk_rejoined(chain, channel, face, &mut *sink);
+        });
         // A first fragment that finds no buffer drops its message, reported as the Router reports
         // a chain refused for want of one; what it cleared is reported before it.
         let (ended, dropped) = match rejoined.rejoin {
@@ -4055,31 +4134,32 @@ mod tests {
                 JoinOutcome::Admitted
             );
             assert!(
-                d.sweep_one(1_000, &mut LapseWalk::new(), &mut |_| {})
+                d.sweep_one(1_000, &mut LapseWalk::new(), &mut |_, _| {})
                     .is_none(),
                 "{rule:?}: the admissions' walk lets no member go"
             );
             assert!(d.refresh_by_src(SRC_B, 3_000), "B heard later");
             let mut walk = LapseWalk::new();
             assert!(
-                d.sweep_one(first_due - 1, &mut walk, &mut |_| {}).is_none(),
+                d.sweep_one(first_due - 1, &mut walk, &mut |_, _| {})
+                    .is_none(),
                 "{rule:?}: no member is let go before the first due"
             );
             assert_eq!(walk.next_due_ms(), first_due, "{rule:?}: the first due");
             let mut walk = LapseWalk::new();
-            let lost = d.sweep_one(first_due, &mut walk, &mut |_| {});
+            let lost = d.sweep_one(first_due, &mut walk, &mut |_, _| {});
             assert!(
                 matches!(lost, Some(Some(ref lost)) if lost.peer.as_slice() == ZID_A.as_slice()),
                 "{rule:?}: A, heard nothing since it was admitted, is let go"
             );
             assert!(
-                d.sweep_one(first_due, &mut walk, &mut |_| {}).is_none(),
+                d.sweep_one(first_due, &mut walk, &mut |_, _| {}).is_none(),
                 "{rule:?}: B, heard since, is kept"
             );
             assert_eq!(walk.next_due_ms(), b_due, "{rule:?}: B's due");
             let mut walk = LapseWalk::new();
             assert!(
-                d.sweep_one(b_due, &mut walk, &mut |_| {}).is_some(),
+                d.sweep_one(b_due, &mut walk, &mut |_, _| {}).is_some(),
                 "{rule:?}: B, heard nothing since, is let go"
             );
             assert_eq!(d.active_peers(), 0);
@@ -4142,7 +4222,7 @@ mod tests {
                 JoinOutcome::Admitted
             );
             let mut walk = LapseWalk::new();
-            assert!(d.sweep_one(20_000, &mut walk, &mut |_| {}).is_none());
+            assert!(d.sweep_one(20_000, &mut walk, &mut |_, _| {}).is_none());
             assert_eq!(walk.next_due_ms(), c_due, "{rule:?}: C's due");
         }
         assert!(read >= 1, "a build holds its default rule");
@@ -4186,7 +4266,7 @@ mod tests {
         ] {
             let mut walk = LapseWalk::new();
             let mut gone = 0;
-            while d.sweep_one(now_ms, &mut walk, &mut |_| {}).is_some() {
+            while d.sweep_one(now_ms, &mut walk, &mut |_, _| {}).is_some() {
                 gone += 1;
             }
             assert_eq!((gone, walk.next_due_ms()), (lost, next), "at {now_ms}");
@@ -4213,16 +4293,16 @@ mod tests {
             crate::policy::LeaseExpiry::of_the_build((5_001, 8_001), (5_000, 10_001));
         let mut walk = LapseWalk::new();
         assert!(
-            d.sweep_one(4_000, &mut walk, &mut |_| {}).is_none(),
+            d.sweep_one(4_000, &mut walk, &mut |_, _| {}).is_none(),
             "CONTROL: nothing lapsed"
         );
         assert_eq!(walk.next_due_ms(), first_due, "the first due of all");
         let mut walk = LapseWalk::new();
         let mut evicted = std::vec::Vec::new();
-        let lost = d.sweep_one(5_001, &mut walk, &mut |at| evicted.push(at));
+        let lost = d.sweep_one(5_001, &mut walk, &mut |at, _| evicted.push(at));
         assert!(matches!(lost, Some(Some(ref lost)) if lost.peer.as_slice() == ZID_A.as_slice()));
         assert!(d
-            .sweep_one(5_001, &mut walk, &mut |at| evicted.push(at))
+            .sweep_one(5_001, &mut walk, &mut |at, _| evicted.push(at))
             .is_none());
         assert_eq!(evicted.len(), 1, "A's row alone handed over");
         assert_eq!(walk.next_due_ms(), next_due, "B, heard later, lapses next");
@@ -4893,7 +4973,7 @@ mod tests {
             let_go(&mut d, SRC_A, MulticastPeerLostReason::ReliableGap);
             let mut walk = LapseWalk::new();
             assert!(
-                d.sweep_one(1, &mut walk, &mut |_| {}).is_none(),
+                d.sweep_one(1, &mut walk, &mut |_, _| {}).is_none(),
                 "{rule:?}: nobody is lost"
             );
             assert_eq!(walk.next_due_ms(), 5_001, "{rule:?}: B's due");
@@ -5621,7 +5701,7 @@ mod tests {
         assert!(d.drop_by_src_evicting(
             SRC_B,
             MulticastPeerLostReason::CapabilitiesChanged,
-            |idx| evicted.push(idx),
+            |idx, _| evicted.push(idx),
             |lost| departed.push(lost),
         ));
         assert_eq!(evicted, [1], "B's slot, reported before it was freed");
@@ -5637,7 +5717,7 @@ mod tests {
         assert!(!d.drop_by_src_evicting(
             SRC_B,
             MulticastPeerLostReason::CapabilitiesChanged,
-            |idx| evicted.push(idx),
+            |idx, _| evicted.push(idx),
             |lost| departed.push(lost),
         ));
         assert_eq!(evicted, [1], "no peer at the address, no index");
@@ -5700,7 +5780,7 @@ mod tests {
         assert!(d.drop_by_src_evicting(
             SRC_B,
             MulticastPeerLostReason::CapabilitiesChanged,
-            |_| {},
+            |_, _| {},
             |lost| departed.push(lost),
         ));
         assert_eq!(d.active_peers(), 1);
@@ -5794,22 +5874,17 @@ mod tests {
         /// walked where it was staged and its records lent to `on_event`.
         fn ingest_multicast_fragment<
             const MAX_PEERS: usize,
-            const SLOTS: usize,
-            const CAP: usize,
-            S,
+            M: MemberChains<W::Chains>,
             F,
             Grow: TableGrowth,
-            W: WordCell,
-            P,
+            W: MemberRow,
         >(
             dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-            reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
+            reasm: &mut M,
             fragment: GroupFragment<'_>,
             now_ms: u64,
             on_event: &mut F,
         ) where
-            S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-            P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
             F: EventSink + ?Sized,
         {
             let lets_member_go = ingest_multicast_fragment_in_place(
@@ -5858,6 +5933,148 @@ mod tests {
                 if let Some(chain) = self.open.take() {
                     self.payloads.push(chain);
                 }
+            }
+        }
+
+        /// A row that holds its member's buffers, heap ones.
+        #[cfg(feature = "alloc")]
+        type OwnRow = crate::member_row::RowWithChains<
+            core::cell::Cell<u64>,
+            crate::face_rejoin::RejoinPair<crate::chain_staging::HeapChain<4096>>,
+        >;
+
+        /// What the members of a table of [`OwnRow`]s claim their buffers of, four at most.
+        #[cfg(feature = "alloc")]
+        type OwnChains =
+            crate::face_rejoin::MemberRejoin<4, 4096, crate::chain_staging::HeapStaging<4, 4096>>;
+
+        #[cfg(feature = "alloc")]
+        fn own_chains() -> OwnChains {
+            OwnChains::new(crate::chain_staging::BuildsOwnStorage::new())
+        }
+
+        #[cfg(feature = "alloc")]
+        fn claims_left(chains: &OwnChains) -> usize {
+            crate::chain_staging::ChainStaging::available(chains.staging())
+        }
+
+        /// A running table of one fixed row that grows to four, each holding its member's buffers,
+        /// with the members at `SRC_A` (the fixed row) and `SRC_B` (the first grown one).
+        #[cfg(feature = "alloc")]
+        fn two_own_members() -> MulticastDispatcher<1, GrowingTable, OwnRow> {
+            let mut d = MulticastDispatcher::<1, GrowingTable, OwnRow>::new_keyed(
+                MulticastConfig::new(5_000).with_max_sessions(Some(4)),
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            );
+            assert_eq!(d.create(), OPEN_LINK);
+            assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+            d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+            d.ingest_join(ZID_B, SRC_B, sn0(), 0);
+            assert_eq!(
+                d.peers.len(),
+                2,
+                "CONTROL: the second member's row is grown"
+            );
+            d
+        }
+
+        /// Members whose fragments interleave on the same sequence numbers each rejoin in their own
+        /// row of the table, a grown one as a fixed one: the row that admitted a member is the one
+        /// its message is staged in, so a table that grows needs no second one to grow with it.
+        /// Turned red by a fragment staged in another member's row, or dropped for a grown one
+        /// (`member_chains_mut`).
+        #[cfg(feature = "alloc")]
+        #[test]
+        fn each_member_rejoins_its_message_in_its_row_of_the_table() {
+            let mut d = two_own_members();
+            let mut chains = own_chains();
+            let batch = push_batch_bytes("demo/mc", b"in-the-members-row");
+            let (head, tail) = batch.split_at(batch.len() / 2);
+            let mut cap = Captured::default();
+            for src in [SRC_A, SRC_B] {
+                ingest_multicast_fragment(
+                    &mut d,
+                    &mut chains,
+                    frag(src, true, 0, true, head),
+                    0,
+                    &mut cap,
+                );
+            }
+            assert_eq!(claims_left(&chains), 2, "a buffer for each member");
+            for src in [SRC_A, SRC_B] {
+                ingest_multicast_fragment(
+                    &mut d,
+                    &mut chains,
+                    frag(src, true, 1, false, tail),
+                    1,
+                    &mut cap,
+                );
+            }
+            assert_eq!(cap.payloads, [(true, 1, 1), (true, 1, 1)]);
+            assert!(cap.drops.is_empty());
+            assert_eq!(claims_left(&chains), 4);
+        }
+
+        /// A member let go of at its lease gives its row's buffers back, and a session that ends
+        /// empties every row that holds one, the grown ones with their rows: what the rows held
+        /// may be claimed again once the chains are told (`MemberRejoin::let_go_every`). Turned red
+        /// by a sweep that does not hand the row's buffers (`sweep_one`), by a release that leaves
+        /// one in a row (`PeerSlot::leave`), or by a `let_go_every` that leaves one counted.
+        #[cfg(feature = "alloc")]
+        #[test]
+        fn a_rows_buffers_go_with_its_member_and_with_its_session() {
+            let part = |src| frag(src, true, 0, true, b"part");
+            let mut d = two_own_members();
+            let mut chains = own_chains();
+            let mut cap = Captured::default();
+            ingest_multicast_fragment(&mut d, &mut chains, part(SRC_A), 0, &mut cap);
+            assert_eq!(d.sweep(0), 0, "the admissions' walk");
+            ingest_multicast_fragment(&mut d, &mut chains, part(SRC_B), 3_000, &mut cap);
+            assert_eq!(claims_left(&chains), 2, "CONTROL: each holds a buffer");
+            let mut walk = LapseWalk::new();
+            let lapsed = d.sweep_one(5_001, &mut walk, &mut |_, bufs| chains.let_go(bufs));
+            assert!(lapsed.is_some(), "the first member's lease passed");
+            assert_eq!(claims_left(&chains), 3, "its buffer is given back");
+
+            d.ingest_join(ZID_A, SRC_A, sn0(), 5_001);
+            ingest_multicast_fragment(&mut d, &mut chains, part(SRC_A), 5_001, &mut cap);
+            assert_eq!(
+                claims_left(&chains),
+                2,
+                "CONTROL: it came back and holds one"
+            );
+            assert!(d.stop().release());
+            assert_eq!(d.peers.len(), 1, "the grown row went with the session");
+            assert!(d.member_chains_mut(0).is_some_and(|bufs| !bufs.holds(true)));
+            chains.let_go_every();
+            assert_eq!(claims_left(&chains), 4);
+        }
+
+        /// A table states what its rows claim: two buffers for each member where the rows hold
+        /// them, no bound where it grows, and none where its members' chains lie elsewhere. Turned
+        /// red by a claim that does not read the row's type (`ChainClaims`).
+        #[test]
+        fn a_table_claims_what_its_rows_hold() {
+            use crate::chain_staging::{ChainClaims, HeapChain};
+            type Row = crate::member_row::RowWithChains<
+                core::cell::Cell<u64>,
+                crate::face_rejoin::RejoinPair<HeapChain<4096>>,
+            >;
+            assert_eq!(
+                <MulticastDispatcher<3, FixedTable, Row> as ChainClaims>::AT_ONCE,
+                Some(6)
+            );
+            assert_eq!(<MulticastDispatcher<3> as ChainClaims>::AT_ONCE, Some(0));
+            #[cfg(feature = "alloc")]
+            {
+                assert_eq!(
+                    <MulticastDispatcher<3, GrowingTable, Row> as ChainClaims>::AT_ONCE,
+                    None
+                );
+                assert_eq!(
+                    <MulticastDispatcher<3, GrowingTable> as ChainClaims>::AT_ONCE,
+                    Some(0)
+                );
             }
         }
 

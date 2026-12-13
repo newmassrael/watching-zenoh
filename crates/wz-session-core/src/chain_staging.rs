@@ -329,6 +329,17 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
     }
 }
 
+/// An arena whose chains' handles lie in rows that are let go of all at once, without the arena: a
+/// group's member table empties its rows as its session ends, and a chain's handle goes with its
+/// row.
+pub trait ReclaimsChains<const SLOTS: usize, const CAP: usize>: ChainStaging<SLOTS, CAP> {
+    /// Take back what the arena still holds for, or counts against, the chains it handed out, none
+    /// of whose handles is left: each was returned ([`ChainStaging::release`]) or dropped with
+    /// the row it lay in. A handle kept past this is the caller's error: it names a place of the
+    /// arena the next chain may hold.
+    fn reclaim(&mut self);
+}
+
 /// An arena that makes its own storage, so a Router can build it unasked
 /// ([`ReassemblyDispatcher::new`](crate::reassembly_dispatch::ReassemblyDispatcher::new)).
 ///
@@ -367,6 +378,12 @@ pub struct HeapStaging<const SLOTS: usize, const CAP: usize> {
     /// backing every Router in the tree runs, so an accounting bug in the
     /// dispatcher's acquire/release pairing shows up here or nowhere.
     outstanding: usize,
+}
+
+impl<const SLOTS: usize, const CAP: usize> ReclaimsChains<SLOTS, CAP> for HeapStaging<SLOTS, CAP> {
+    fn reclaim(&mut self) {
+        self.outstanding = 0;
+    }
 }
 
 /// One chain's heap staging. The bytes live in the handle, so an idle chain
@@ -584,6 +601,14 @@ impl<const SLOTS: usize, const CAP: usize> LentStaging<SLOTS, CAP> {
     }
 }
 
+impl<const SLOTS: usize, const CAP: usize> ReclaimsChains<SLOTS, CAP> for LentStaging<SLOTS, CAP> {
+    fn reclaim(&mut self) {
+        for buf in &mut self.bufs {
+            *buf = None;
+        }
+    }
+}
+
 impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for LentStaging<SLOTS, CAP> {
     type Chain = LentChain;
 
@@ -784,6 +809,15 @@ impl<const SLOTS: usize, const CAP: usize> OwnStaging<SLOTS, CAP> {
         // Below the count, which is at most `SLOTS`.
         self.held = self.held.wrapping_add(1);
         Some(OwnChain { buf, reserved: 0 })
+    }
+}
+
+// A chain dropped with its row gave its buffer back to the table itself: the staging's own count
+// alone is behind.
+#[cfg(feature = "alloc")]
+impl<const SLOTS: usize, const CAP: usize> ReclaimsChains<SLOTS, CAP> for OwnStaging<SLOTS, CAP> {
+    fn reclaim(&mut self) {
+        self.held = 0;
     }
 }
 

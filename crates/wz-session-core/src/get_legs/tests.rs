@@ -47,6 +47,26 @@ fn a_place_of_the_last_word_is_owed_and_the_first_past_it_is_refused() {
     );
 }
 
+/// A column less another keeps the places the other does not owe at, across the words, and counts
+/// the places that owe. CONTROL: the two columns share a place of each word. Turned red by a word
+/// left unread, or by a place of the other alone counted or kept.
+#[test]
+fn a_column_less_another_keeps_the_places_the_other_does_not_owe_at() {
+    let column = |places: &[usize]| {
+        let mut owed = OwedLegs::<2, 1>::NONE;
+        for at in places {
+            assert_eq!(owed.owe(*at, LegOwes::Final), Some(1));
+        }
+        owed
+    };
+    let planned = column(&[0, 3, 64, 70]);
+    let took = column(&[3, 70, 100]);
+    assert_eq!(planned.less(&took), column(&[0, 64]));
+    assert_eq!(planned.places_owing(), 4);
+    assert_eq!(planned.less(&planned).places_owing(), 0);
+    assert!(planned.less(&planned).is_empty());
+}
+
 /// The walk of the places that owe finds each owed place from where it starts, across the words,
 /// and none past the last; an empty column owes none. Turned red by a walk that misses the bits of
 /// a later word, returns a place before where it starts, or names a place that owes nothing.
