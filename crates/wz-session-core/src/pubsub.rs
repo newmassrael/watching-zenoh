@@ -1193,7 +1193,10 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
         }
         // The quota first, before the key gate numbers an entity or an id is taken: a refused
         // registration changes nothing.
-        if !self.quota.admits(self.subscribers.len().saturating_add(1)) {
+        if !self
+            .quota
+            .admits_in::<P>(self.subscribers.len().saturating_add(1))
+        {
             return Err(RegisterError::TableFull);
         }
         // The row's key, also before an entity or an id is taken: a pattern with no room where
@@ -1306,7 +1309,9 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
     /// many as its limit admits, or its storage has no row left. Asked before anything is taken
     /// for a declaration, so a full table refuses it with nothing spent.
     pub fn is_full(&self) -> bool {
-        !self.quota.admits(self.subscribers.len().saturating_add(1))
+        !self
+            .quota
+            .admits_in::<P>(self.subscribers.len().saturating_add(1))
             || self.subscribers.free_slots() == 0
     }
 
@@ -4616,7 +4621,7 @@ impl<P: Storage> PeerNaming<P> {
                 crate::row_pool::PeerSlot::Aliases,
                 id,
                 row,
-                |count| quota.admits(count),
+                |count| quota.admits_in::<P>(count),
             )
         };
     }
@@ -4873,7 +4878,7 @@ impl<P: Storage> InterestSide<P> {
         // The count is read in a statement of its own: the lent view it is read through would
         // otherwise be held to the end of the one below, across the push.
         let held = self.rows_ref(keys).len();
-        if !self.quota.admits(held.saturating_add(1)) {
+        if !self.quota.admits_in::<P>(held.saturating_add(1)) {
             return Err(Unkept::Full);
         }
         let Some(decl_id) = subs.take_entity_id() else {
