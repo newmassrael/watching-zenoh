@@ -202,6 +202,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by bx as the formal-units product action (bx.toml), which a planner asks for each commit whose units it needs",
     ),
     (
+        "scripts/formal/unit-memory.sh",
+        "measures what each unit of Layer FM holds, running every unit of the lane twice or more; unit_memory.py, which it runs, has its selftest in a lane",
+        "run by hand as the formal-unit-memory command (bx.toml) when a model's change leaves units unmeasured",
+    ),
+    (
         "scripts/formal/regen-transport-models.sh",
         "writes the transport chart's TLA+ modules under docs/formal/transport, which a lane must not write; the judge refuses a module written at another SCE revision",
         "run by the main session as the formal-transport-models action (bx.toml), in the commit that moves the SCE pin",

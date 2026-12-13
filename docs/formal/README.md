@@ -48,6 +48,7 @@ promises those levels will be held to.
 | `EntityLifecycleService.tla` | 1, promise | What a C program of the zenoh-pico preset may rely on of the life of what it declares, calls made from several threads and from inside a callback: no callback after an end returned, each closure dropped once after its last call, an undeclaration or a close inside a callback that returns, and the answer of each refused call (OK, CLOSED, UNKNOWN) |
 | `EntityLifecycles.tla` | 2, protocol | How the target structure of `docs/c-abi-architecture.md` keeps it: one door of the sans-I/O core that takes each end once, the core's outputs only for live rows, the row's latch of calls, the drop at its last release, the close as an ask answered later. `Refines` checks it against the promise |
 | `EntityLifecycles*.cfg` | bounded exploration | Two threads, a subscriber and a get, calls nested two deep; the handles' answers on one thread with a publisher; the form that waits inside a callback with two subscribers; one configuration per part taken out |
+| `unit-memory.json` | record | What each unit of Layer FM was measured to hold, written by `scripts/formal/unit_memory.py` and by no hand (section 6) |
 | `models.json` | manifest | Every module and configuration, in the format of SCE's `schemas/sce-formal-models.v1.schema.json` (`"v": 1`, no tool pin) |
 
 ## 2. Each part of the query's Final has a configuration that fails without it
@@ -470,6 +471,15 @@ runs on, under `~/.local`, fetching only what is not already the pinned one;
 `scripts/lib/formal_tools.py` finds TLC and Java there for the one other reader of a module here,
 `api_trace_check.py`. Each call of the judge takes one run and its time is printed;
 `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K` takes one of every N runs of each manifest.
+
+Each unit is judged at a memory of its own, `--memory`, from which the judge sizes the heap of its
+tools, so the heap is the unit's and not the machine's. The memory is the least whole GB above the
+most the unit was measured to hold at which the judge also ended as declared, read from
+`unit-memory.json`. A unit that file does not hold, or holds under another key because a file it
+reads has changed, is given 8 GB, and the product of the action `formal-units` says so
+(`"basis": "unmeasured"` or `"stale"`, with `samples`, `max_kb` and `commit` where there are any).
+`bx --command formal-unit-memory` measures the units that have no measurement; its artifact,
+`target/formal-unit-memory/unit-memory.json`, is committed here as `unit-memory.json`.
 
 The hosted job `formal-models` of `.github/workflows/nightly.yml` builds the pinned `sce-codegen`
 (`scripts/build-sce.sh`) and runs the layer in three shards, armed and installing. On a machine of

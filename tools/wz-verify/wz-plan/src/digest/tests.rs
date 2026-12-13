@@ -1694,7 +1694,7 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
             lane_decl::DECL_PATH,
             DECL_FIXTURE.replace(
                 "id = \"W\"\nfn = \"layer_w_workspace\"\nclass = \"E\"\n",
-                "id = \"FM\"\nfn = \"layer_w_workspace\"\nclass = \"E\"\ndecl = [\"docs/formal/**\"]\n",
+                "id = \"FM\"\nfn = \"layer_w_workspace\"\nclass = \"E\"\ndecl = [\"docs/formal/**\"]\nresources = { parallelism = 8, mem_gb = 8 }\n",
             ),
         ),
         (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer FM")),
@@ -1726,18 +1726,35 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
         &[("crates/app/src/main.rs", Some("fn main() { 7; }\n"))],
         &[],
     );
+    let weighed = fx.commit(&[("docs/formal/unit-memory.json", Some("2\n"))], &[]);
     let laid: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(vec![]));
     let lay = {
         let laid = laid.clone();
         move |root: &Path, commit: &str, into: &Path| -> Result<PathBuf, formal_units::Refused> {
             laid.borrow_mut().push(commit.to_string());
             let manifest = "docs/formal/models.json";
+            // The GB of A's unit in this fixture's record; a commit without one measured nothing.
+            let record = git(
+                root,
+                &[
+                    "ls-tree",
+                    "--name-only",
+                    commit,
+                    "docs/formal/unit-memory.json",
+                ],
+            )
+            .expect("a listing");
             let units: Vec<serde_json::Value> = [
                 ("A/A.cfg", vec!["A.cfg", "A.tla"]),
                 ("B/B.cfg", vec!["A.tla", "B.cfg", "B.tla"]),
             ]
             .into_iter()
             .map(|(unit, inputs)| {
+                let mem_gb = if unit == "A/A.cfg" && !record.is_empty() {
+                    2
+                } else {
+                    8
+                };
                 let inputs: Vec<serde_json::Value> = inputs
                     .into_iter()
                     .map(|p| {
@@ -1750,7 +1767,7 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
                 serde_json::json!({
                     "part": formal_units::part_name(manifest, unit).expect("a part"),
                     "manifest": manifest, "unit": unit, "kind": "run", "weight": 1, "key": "k",
-                    "inputs": inputs,
+                    "inputs": inputs, "memory": {"mem_gb": mem_gb, "basis": "unmeasured"},
                 })
             })
             .collect();
@@ -1803,6 +1820,11 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
         parts.to_vec(),
         "a file the lane reads elsewhere moves every unit"
     );
+    assert_eq!(
+        moved(&app, &weighed),
+        vec![None, Some("api-trace"), Some("root.A.A.cfg")],
+        "a unit's memory moves the lane, the trace checker and that unit alone"
+    );
     let mut tables = empty_tables();
     tables.parted = Some(Parted::from([(
         "FM".to_string(),
@@ -1820,10 +1842,36 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
         vec!["FM:api-trace", "FM:root.A.A.cfg", "FM:root.B.B.cfg"],
         "the lane is listed from its product, not by its lister"
     );
+    // Red if a unit is planned with the lane's memory though its product says its own, or the plan
+    // and the digest of a part read another memory.
+    let planned: Vec<Option<J>> = dg
+        .lanes(&weighed, &tables, None, true)
+        .expect("the lanes")
+        .iter()
+        .filter(|u| u.get("lane") == Some(&J::s("FM")))
+        .map(|u| u.get("unit").and_then(|unit| unit.get("mem_gb")).cloned())
+        .collect();
+    let keyed: Vec<Option<J>> = parts[1..]
+        .iter()
+        .map(|part| {
+            let id = format!("FM:{}", part.expect("a part"));
+            let record = dg
+                .record(&weighed, &id, Some(reader), None)
+                .expect("a record");
+            let spec = record.get("spec").expect("a spec");
+            spec.get("unit").and_then(|u| u.get("mem_gb")).cloned()
+        })
+        .collect();
+    assert_eq!(planned, keyed);
+    assert_eq!(
+        planned,
+        [8, 2, 8].map(|gb| Some(J::Int(gb))).to_vec(),
+        "a unit asks its own memory"
+    );
     let distinct: BTreeSet<String> = laid.borrow().iter().cloned().collect();
     assert_eq!(
         (laid.borrow().len(), distinct.len()),
-        (4, 4),
+        (5, 5),
         "a product is laid once for each of its keys: {:?}",
         laid.borrow()
     );
