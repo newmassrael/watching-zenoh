@@ -8817,7 +8817,7 @@ fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 /// Whether the link of `actions` has room for a change of the declarations, waited for within a
 /// blocking message's wait. One whose wait was spent is settled by the session's expiry policy, as
 /// a message's is.
-#[cfg(all(wz_in_place, feature = "push"))]
+#[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
 fn room_waited<C: ClockSource + 'static, D: ?Sized + DynSink>(actions: &LinkActions<C, D>) -> bool {
     use wz_session_core::session_actions::WireRoom;
     let priority = wz_session_core::declare_ext_qos::QOS_DECLARE.priority();
@@ -9484,7 +9484,9 @@ impl GetSend<'_> {
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
         let took = self.send_to(actions);
-        let no_room = actions.take_room_refused();
+        // One that waits for its link's room in its send is settled by it.
+        let no_room = actions.take_room_refused()
+            && !(cfg!(wz_in_place) && matches!(how, wz_session_core::face_send::FaceSend::Send));
         actions.set_chain_sender(named);
         actions.set_room_ask(before);
         match (no_room, took) {

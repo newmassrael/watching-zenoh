@@ -1420,7 +1420,7 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// sent as a message of an operation's own is, waiting for its link's room.
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
-    #[cfg(not(any(wz_plans, wz_told_at_once)))]
+    #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
     waits: bool,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
@@ -1428,10 +1428,11 @@ struct OwedSend<'d, 't> {
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        #[cfg(not(any(wz_plans, wz_told_at_once)))]
+        #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
         let waits = self.waits;
-        // A change sent as it is made asks once and waits for room itself (`at_once::send`).
-        #[cfg(any(wz_plans, wz_told_at_once))]
+        // A change sent as it is made where the reader waits for no room asks once and waits for
+        // it itself (`at_once::send`).
+        #[cfg(not(any(wz_in_place, not(any(wz_plans, wz_told_at_once)))))]
         let waits = false;
         let before = actions.room_ask();
         if !waits {
@@ -1440,7 +1441,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
         let took = ControlMsg::Change(self.delta).send_to(actions);
-        let no_room = actions.take_room_refused();
+        // A wait spent in the send is told as no room too, and where the session's expiry ends the
+        // link for it, by that end's order.
+        let no_room = actions.take_room_refused()
+            || (cfg!(wz_in_place) && actions.congestion_close_ordered());
         actions.set_room_ask(before);
         self.no_room.set(no_room);
         self.ended.set(!took && !no_room && ended_stream(actions));

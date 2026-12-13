@@ -14941,10 +14941,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             RoomAsk::Waits
         });
-        // A refusal before this leg was another send's.
+        // A refusal before this leg was another send's. One that waits is settled by its send.
+        #[cfg(not(wz_in_place))]
         let _ = actions.take_room_refused();
         let sent = leg(tx, true);
-        let refused = actions.take_room_refused();
+        let refused = cfg!(not(wz_in_place)) && actions.take_room_refused();
         actions.set_room_ask(before);
         if !refused {
             return sent;

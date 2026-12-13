@@ -107,8 +107,8 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     true
 }
 
-/// Send `change` to the link of the face at `at` through `legs`, which waits for the
-/// link's room as a message that may not be dropped does. An operation waited for it before its
+/// Send `change` to the link of the face at `at` through `legs`, which waits for the link's room
+/// in the send as a message that may not be dropped does. An operation waited for it before its
 /// take (`Session::wait_links_room`), so this one waits for a frame past the operation's first,
 /// and for a replay's, and for no link that wait was spent on. A link whose wait was spent ends
 /// whatever the session's expiry policy, for its peer was not told what stands: the next link is
@@ -129,35 +129,28 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     else {
         return Sent::Took;
     };
+    #[cfg(all(feature = "push", wz_send_lock))]
+    let waits = !legs.spent.has(at);
+    #[cfg(not(all(feature = "push", wz_send_lock)))]
+    let waits = true;
     let asked = OwedSend {
         delta: change,
+        waits,
         no_room: Cell::new(false),
         ended: Cell::new(false),
     };
-    #[cfg(all(feature = "push", wz_send_lock))]
-    let mut waited = legs.spent.has(at);
-    #[cfg(all(feature = "push", not(wz_send_lock)))]
-    let mut waited = false;
-    loop {
-        // A link lent to no send here has ended, and the next one is told what stands.
-        if super::super::send_through(&wire, legs.tx, &asked) != Some(false) {
-            return Sent::Took;
-        }
-        if !asked.no_room.get() {
-            return if asked.ended.get() {
-                Sent::SendsEnded
-            } else {
-                Sent::Refused
-            };
-        }
-        #[cfg(feature = "push")]
-        if !core::mem::replace(&mut waited, true)
-            && super::super::send_through(&wire, legs.tx, &super::super::room_waited) == Some(true)
-        {
-            continue;
-        }
+    let took = super::super::send_through(&wire, legs.tx, &asked);
+    if asked.no_room.get() {
         core.engine.transport.links.abort_link(&core.faces, at);
         return Sent::Refused;
+    }
+    // A link lent to no send here has ended, and the next one is told what stands.
+    if took != Some(false) {
+        Sent::Took
+    } else if asked.ended.get() {
+        Sent::SendsEnded
+    } else {
+        Sent::Refused
     }
 }
 
