@@ -33,16 +33,18 @@ use wz_session_core::wire_id::EntityId;
 use super::query::QueryableCall;
 use super::{row_of, tables, ClockSource, CoopLinks, EngineCallbacks, EngineState, Session};
 
-/// The publishers a session gates at once; one more is refused as a full table.
-pub(super) const GATED_PUBLISHERS: usize = 4;
+/// The publishers a session gates at once (`MAX_GATED_PUBLISHERS`); one more is refused as a full
+/// table.
+pub(super) const GATED_PUBLISHERS: usize = wz_session_core::caps::MAX_GATED_PUBLISHERS;
 
 /// The links of one gated publisher whose gates are closed at once: one for each face the session
-/// holds, eight at most. A link that comes up while every row is closed is not gated, as a link
-/// that came up before the publisher was.
-const CLOSED_LINKS: usize = if crate::arena::MAX_FACE_SETS < 8 {
+/// holds, `MAX_GATED_LINKS` at most. A link that comes up while every row is closed is not gated,
+/// as a link that came up before the publisher was.
+const CLOSED_LINKS: usize = if crate::arena::MAX_FACE_SETS < wz_session_core::caps::MAX_GATED_LINKS
+{
     crate::arena::MAX_FACE_SETS
 } else {
-    8
+    wz_session_core::caps::MAX_GATED_LINKS
 };
 
 /// The milliseconds of the session's clock reading `now_us`, the time a gate is kept in.
