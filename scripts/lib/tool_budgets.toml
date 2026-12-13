@@ -1231,6 +1231,14 @@ where = "local"
 mem_mb = 192
 where = "local"
 
+[tool."profile_input.py"]
+mem_mb = 512
+where = "local"
+
+[tool."profile_input.py --selftest"]
+mem_mb = 192
+where = "local"
+
 [tool."prose_dep_graph_gate.py"]
 mem_mb = 512
 where = "local"
