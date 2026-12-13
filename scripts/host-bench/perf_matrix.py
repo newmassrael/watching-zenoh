@@ -67,7 +67,7 @@ committed rows.
         trace, else committed for both, the sides that lack their own named (`pair_layout`); the record written to
         OUT, which `run --run-text-record` takes and refuses when its sides differ (`layout_refusal`), and the word
         printed
-    perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB [--turn-on CAP[,CAP...]]
+    perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB [--turn-on CAP[,CAP...]] [--first-link]
         arm W of the parity matrix's pico family (scripts/pico-compare.sh parity pico): wz-capi-pico-lib for
         configs/ORIGINAL_defconfig alone, its features and its limits and policies from the one resolver
         (`wz_config.configuration_of`, `capability_cost_gate.case_limits`), with STDLIB (`bench-stdlib`), built as
@@ -2695,7 +2695,16 @@ def turn_on_list(text: str) -> list[str]:
     return names
 
 
-def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple[str, ...] = ()) -> int:
+def preset_arm_words(shape: str, turn_on: tuple[str, ...], first: bool) -> str:
+    """The end of the preset arm's record line: the size gate's case `shape` it is built as and how it differs from
+    that case. The two ways are apart (one picks the capabilities compiled, the other the link's layout), so an arm
+    may have both, and then the line names both."""
+    return (f"(the size gate's {shape}{', its first link, no run laid out' if first else ''})"
+            + (f", capabilities turned on over the preset: {','.join(turn_on)}" if turn_on else ""))
+
+
+def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple[str, ...] = (),
+                   first: bool = False) -> int:
     """Arm W of the parity matrix (docs/upstream-parity.md section 5b) for the pico family: wz-capi-pico-lib for
     configs/<original>_defconfig alone, its features from the one resolver's configuration
     (`wz_config.configuration_of`), with `stdlib`, built as the size gate builds the case of that form
@@ -2704,7 +2713,14 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
     parity's size and memory cells read the library a release ships unless told another form; its library copied
     to OUT/lib-W and its build's log to OUT/build-wz.log. The two lines it prints are the run record's.
     With `turn_on`, each of those capabilities is turned on over the configuration
-    (`wz_config.with_capabilities`), one it cannot turn on refused unbuilt, and the first line names them."""
+    (`wz_config.with_capabilities`), one it cannot turn on refused unbuilt, and the first line names them.
+
+    `first` builds the case's first link (`capability_cost_gate.first_link`): the same compilation, its functions
+    left where the linker puts them in `.text`, with no run-text list moving them to an output section of their own.
+    A callgrind profile of the laid-out library names no object, file or line in any function the list moves to
+    `.text.run`, though the line tables hold them (a run of 2026-12-12: every function the list names read `???`,
+    every one it leaves read by its lines); the first link's profile reads them all. Its instructions are the
+    laid-out library's: the list moves code and changes none."""
     import capability_cost_gate as cost
     import wz_config
 
@@ -2718,6 +2734,8 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
         engine = wz_config.statement_engine("pico")
         wz_config.engine_stdlib(engine, stdlib)
         case = bench_case("W", engine, stdlib, named)
+        if first:
+            case = cost.first_link(case)
         env, _ = cost.build_env()
         plan = cost.case_build(case, env)
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
@@ -2735,8 +2753,7 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
     shutil.copy2(plan.lib, lib / plan.lib.name)
     print(f"wz_build={built_as(case)}; stdlib {stdlib}, profile {case.profile}, "
           f"cargo configuration {list(case.cargo_configs) or 'none'}, linker arguments {list(plan.link_args)} "
-          f"(the size gate's {shape_name(engine, stdlib)})"
-          + (f", capabilities turned on over the preset: {','.join(turn_on)}" if turn_on else ""), flush=True)
+          f"{preset_arm_words(shape_name(engine, stdlib), turn_on, first)}", flush=True)
     print(f"wz_build_env={' '.join(plan.limits)}", flush=True)
     return 0
 
@@ -5026,6 +5043,17 @@ def cmd_selftest() -> int:
            bare.features == "os-host,link-udp" and bare.profile == cases["pico-client-coop-nostd"].profile
            and bare.cargo_configs == cases["pico-client-coop-nostd"].cargo_configs and bare.id == "perf-W"
            and shape_name("coop", "nostd") == "pico-client-coop-nostd")
+    unlaid = cost.first_link(bare)
+    expect("the preset arm's first link is its case with the run-text configuration alone left out",
+           cost.RUN_TEXT_CONFIG in bare.cargo_configs and cost.RUN_TEXT_CONFIG not in unlaid.cargo_configs
+           and [c for c in bare.cargo_configs if c != cost.RUN_TEXT_CONFIG] == list(unlaid.cargo_configs)
+           and (unlaid.profile, unlaid.features, unlaid.image) == (bare.profile, bare.features, bare.image)
+           and inspect.signature(cmd_preset_arm).parameters["first"].default is False)
+    expect("the preset arm's record names its first link and the capabilities turned on, both when it has both",
+           preset_arm_words("S", (), False) == "(the size gate's S)"
+           and preset_arm_words("S", (), True) == "(the size gate's S, its first link, no run laid out)"
+           and preset_arm_words("S", ("a", "b"), True)
+           == "(the size gate's S, its first link, no run laid out), capabilities turned on over the preset: a,b")
     levels = cost.capi_library_build.LEVELS
     moved_to = next(name for name, level in levels.items() if level.profile != bare.profile)
     moved = bench_case("W", "coop", "nostd", ["os-host", "link-udp"], level=moved_to)
@@ -6327,13 +6355,14 @@ def main(argv: list[str]) -> int:
         preset.add_argument("--original", required=True)
         preset.add_argument("--stdlib", required=True, choices=STDLIBS)
         preset.add_argument("--turn-on", default="")
+        preset.add_argument("--first-link", action="store_true")
         asked = preset.parse_args(argv[2:])
         try:
             turn_on = tuple(turn_on_list(asked.turn_on))
         except Refused as error:
             print(f"perf-matrix: NOT-MEASURED, {error}", flush=True)
             return 2
-        return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib, turn_on)
+        return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib, turn_on, asked.first_link)
     if len(argv) in (4, 5) and argv[1] == "resident-text":
         return cmd_resident_text(pathlib.Path(argv[2]), pathlib.Path(argv[3]), argv[4] if len(argv) == 5 else "W")
     if len(argv) in (3, 4) and argv[1] == "run-text-check":

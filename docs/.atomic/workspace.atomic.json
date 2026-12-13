@@ -6865,6 +6865,42 @@
       "carry_forward_bullets": [
         "the plan job's wall time on the hosted runner is read from the first run after the landing"
       ]
+    },
+    "Round 5626": {
+      "decision_summary": "Read once whether a token's link names an engine, and write down why the step's estimate was wrong.",
+      "changes_bullets": [
+        "refactor(capi-port): Read whether a link names an engine once.",
+        "docs(design): Say why CP-E5 read less than was expected of it."
+      ],
+      "verification_bullets": [
+        "port cancellation tests 14/14, coop token and cancel tests 12/12 and the racing cancel 1/1; clippy of two port forms; size-verdict on the lane base 0/-32/-16, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5627": {
+      "decision_summary": "Profile the shipped arm's first link, which has names, and count each function's calls a received message.",
+      "changes_bullets": [
+        "feat(pico-compare): Count each function's calls a received message.",
+        "test(pico-compare): Hold the first link's refusal beside a package.",
+        "fix(pico-compare): Read the package arm's first link, which has names.",
+        "feat(pico-compare): Profile the shipped arm's first link on request.",
+        "fix(bench): Build the wz arm again where its level or switches move.",
+        "feat(bench): Build the shipped wz arm with capabilities turned on."
+      ],
+      "verification_bullets": [
+        "pico-compare selftest and perf_matrix selftest pass; six static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
