@@ -3365,6 +3365,11 @@
 "wz-capi-pico:advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it:140143c2" = "wz-capi-pico|hook|advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it|"
 "wz-capi-pico:advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it:140143c2 link-history-gate" = ""
 
+# An advanced publisher whose options gate each new link on its cache (`link-history-gate`): the
+# gate refused without a cache, and two gated publishers declared beside each other.
+"wz-capi-pico:advanced::tests::a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it:140143c2" = "wz-capi-pico|hook|advanced::tests::a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it|"
+"wz-capi-pico:advanced::tests::a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it:140143c2 link-history-gate" = ""
+
 # An advanced publisher and its parts on a session of the simulated world whose table names link
 # sets (`entity-link-table`, `link-set-reads`).
 "wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989" = "wz-capi-pico|hook|advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key|"
@@ -4164,8 +4169,7 @@
 "wz-capi-pico:handlers::tests:::015a9756 query" = ""
 
 # The `link_history` member of an advanced subscriber's options and the `link_history_ms` member of
-# an advanced publisher's (`link-history-gate`): the doors' reading of them, the gates and their
-# refusals.
+# an advanced publisher's (`link-history-gate`): the doors' reading of them and their refusals.
 "wz-capi-pico:history_storage::tests:::140143c2" = "wz-capi-pico|hook|history_storage::tests::|"
 "wz-capi-pico:history_storage::tests:::140143c2 link-history-gate" = ""
 
