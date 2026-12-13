@@ -651,11 +651,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&Again>,
         kept: impl FnOnce() -> Option<usize>,
     ) -> Option<usize> {
+        again?;
         #[cfg(test)]
         self.takes
             .chain_reads
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        let _ = again;
         kept()
     }
 
