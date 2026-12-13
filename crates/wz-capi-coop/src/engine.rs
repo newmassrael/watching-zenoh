@@ -3201,6 +3201,7 @@ pub(crate) struct Takes {
     pub(crate) namings: core::sync::atomic::AtomicUsize,
     /// The reads of a put's way in its write filter's word, with nothing of the session taken
     /// (`Session::way_of`).
+    #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
     /// The takes of input by the pump of the one link the read steps itself that read a unit
     /// (`direct`).
