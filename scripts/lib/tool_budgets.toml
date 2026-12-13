@@ -771,6 +771,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."kconfig_fragment.py"]
+mem_mb = 512
+where = "local"
+
+[tool."kconfig_fragment.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."kit_compare.py"]
 mem_mb = 512
 where = "local"

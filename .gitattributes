@@ -125,6 +125,26 @@ docs/zenoh-logic-as-sce-kinds/S12.md merge=wz-doc-rows
 docs/zenoh-logic-as-sce-kinds/crates.md merge=wz-doc-rows
 docs/zenoh-logic-as-sce-kinds/files.md merge=wz-doc-rows
 
+# A build profile is a Kconfig fragment a person writes, and lanes that each turn a switch on add a
+# line at the end of one group, most often the end of the file, and meet there as a text conflict
+# though no key of theirs conflicts. The driver merges each conflict alone: lines both sides added
+# at one place are kept, ours then theirs, and assignments merge by key; a key both sides set
+# differently, wherever its lines stand, stays a conflict. A clone registers it once
+# (scripts/lib/kconfig_fragment.py, "Merging a profile by its keys"); one that has not falls back
+# to git's text merge, and the landing queue installs its own from bx.toml.
+# kconfig_fragment.py --check holds these lines to the tracked profiles.
+configs/profiles/host-c-peer.conf merge=wz-kconfig-fragment
+configs/profiles/host-client-tcp-query.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-admin-st.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-admin.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-all-st.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-all.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-ext-admin-st.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-ext-admin.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-ext.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-raweth.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer.conf merge=wz-kconfig-fragment
+
 # A Rust source a Rust test reads from the tree is the same kind of bytes.
 # `wz-capi-pico`'s `result::tests::no_door_answers_a_bare_number` cuts each
 # file at "#[cfg(test)]\nmod "; on the Windows checkout the sources arrived

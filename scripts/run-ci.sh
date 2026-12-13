@@ -4252,6 +4252,10 @@ layer_c0_test_discipline() {
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
     _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
+    # The merge of the build profiles (scripts/lib/kconfig_fragment.py): its fixtures and the replay
+    # of history's profile merges, then every profile a fragment and the driver declared.
+    _runci_leg kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --selftest
+    _runci_leg kconfig_fragment --after kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --check
     # The derive actions' outputs (scripts/lib/derive_outputs_gate.py): its fixtures, then each action
     # of bx.toml's [land] derive held to what its code writes, no wider.
     _runci_leg derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --selftest
