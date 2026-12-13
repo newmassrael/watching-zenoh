@@ -1850,11 +1850,6 @@ pub struct LinkStamps {
     /// takes neither the clock nor this stamp. Storage form and clock epoch match
     /// `last_inbound_at` (u64 ms).
     pub keepalive_tick_at: Option<u64>,
-    /// When the link's lease was last judged and passed under the session's `lease-expiry` of
-    /// `once-a-lease`: `None` until the first judgment passes, the establishment standing for the
-    /// judgment before it. The lease judge moves it a lease on as it passes each
-    /// (`crate::drive::judge_lease`). Storage form and clock epoch match `last_inbound_at`.
-    pub lease_check_at: Option<u64>,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -2085,13 +2080,26 @@ pub struct PubkeyBound(());
 const NO_STAMP: u64 = u64::MAX;
 
 /// The word that holds `stamp`.
-fn stamp_word(stamp: Option<u64>) -> u64 {
+pub(crate) fn stamp_word(stamp: Option<u64>) -> u64 {
     stamp.map_or(NO_STAMP, |at| at.min(NO_STAMP - 1))
 }
 
+/// The word that holds a reading of the session's clock, which no reading of it makes `NO_STAMP`.
+fn clock_word(now_ms: u64) -> u64 {
+    debug_assert!(now_ms != NO_STAMP, "a clock does not reach its last count");
+    now_ms
+}
+
 /// The stamp `word` holds.
-fn word_stamp(word: u64) -> Option<u64> {
+pub(crate) fn word_stamp(word: u64) -> Option<u64> {
     (word != NO_STAMP).then_some(word)
+}
+
+/// The later of the stamps two words hold, as a word: the one that holds a stamp where the other
+/// holds none, and no stamp where neither does. One above each word is compared, where the word
+/// of no stamp is 0 and below every other.
+fn later_word(a: u64, b: u64) -> u64 {
+    a.wrapping_add(1).max(b.wrapping_add(1)).wrapping_sub(1)
 }
 
 /// Where a link's session stands against its establishment, as the session machine moves it: the
@@ -2111,15 +2119,13 @@ pub enum EstablishPhase {
     Established = 0b11,
 }
 
-/// A link's four stamps ([`LinkStamps`]), each a word of the runtime's (`SessionRuntime::Word`:
+/// A link's three stamps ([`LinkStamps`]), each a word of the runtime's (`SessionRuntime::Word`:
 /// an atomic where threads hold the link, a cell where one task does), so the receive stamps a
 /// message with one store and the deadlines read them with loads, under no lock.
 ///
 /// Each stamp has one writer at a time: the receive for `last_inbound_at`, the machine's
 /// `Established` entry for `established_at`, the keepalive judge for `keepalive_tick_at` (one
-/// compare-and-swap, so two judges of one tick end it once), the lease judge for
-/// `lease_check_at` (one store: its judge holds the link's session machine exclusively, so no
-/// two judge one judgment), and a reopen for all four. A reader
+/// compare-and-swap, so two judges of one tick end it once), and a reopen for all three. A reader
 /// that compares two of them reads them while the duty that compares them is armed
 /// (`LinkState::stamps_while`): a reopen lowers both duties before it clears the stamps, so a
 /// reader that saw a stamp cleared sees its duty lowered too and is answered with nothing.
@@ -2127,7 +2133,6 @@ pub(crate) struct StampWords<W: crate::runtime_cell::WordCell> {
     established_at: W,
     last_inbound_at: W,
     keepalive_tick_at: W,
-    lease_check_at: W,
 }
 
 impl<W: crate::runtime_cell::WordCell> StampWords<W> {
@@ -2136,7 +2141,6 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
             established_at: W::new(NO_STAMP),
             last_inbound_at: W::new(NO_STAMP),
             keepalive_tick_at: W::new(NO_STAMP),
-            lease_check_at: W::new(NO_STAMP),
         }
     }
 
@@ -2151,7 +2155,6 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
             established_at: Self::read(&self.established_at),
             last_inbound_at: Self::read(&self.last_inbound_at),
             keepalive_tick_at: Self::read(&self.keepalive_tick_at),
-            lease_check_at: Self::read(&self.lease_check_at),
         }
     }
 
@@ -2167,39 +2170,49 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         answer
     }
 
-    /// Clear the four, as a reopen does once it has lowered the duties that read them.
+    /// Clear the three, as a reopen does once it has lowered the duties that read them.
     #[cfg(feature = "session-reconnect")]
     fn clear(&self) {
         for word in [
             &self.established_at,
             &self.last_inbound_at,
             &self.keepalive_tick_at,
-            &self.lease_check_at,
         ] {
             word.store(NO_STAMP, core::sync::atomic::Ordering::Release);
         }
     }
 
-    /// End the keepalive tick that began at `read` by starting the next at `now_ms`: `false`,
-    /// and nothing written, when the tick running is no longer that one.
+    /// The words of the establishment and of the later of it and the last receipt.
+    #[inline]
+    fn heard(&self) -> (u64, u64) {
+        let acquire = core::sync::atomic::Ordering::Acquire;
+        let established = self.established_at.load(acquire);
+        let received = self.last_inbound_at.load(acquire);
+        (established, later_word(established, received))
+    }
+
+    /// The words of the establishment, of the keepalive tick's start and of the later of the two.
     #[cfg(feature = "transport-keepalive")]
-    fn end_tick(&self, read: Option<u64>, now_ms: u64) -> bool {
+    #[inline]
+    fn line(&self) -> (u64, u64, u64) {
+        let acquire = core::sync::atomic::Ordering::Acquire;
+        let established = self.established_at.load(acquire);
+        let tick = self.keepalive_tick_at.load(acquire);
+        (established, tick, later_word(established, tick))
+    }
+
+    /// End the keepalive tick whose start the word `read` holds by starting the next at `now_ms`:
+    /// `false`, and nothing written, when the tick running is no longer that one.
+    #[cfg(feature = "transport-keepalive")]
+    fn end_tick(&self, read: u64, now_ms: u64) -> bool {
         self.keepalive_tick_at
             .compare_exchange(
-                stamp_word(read),
-                stamp_word(Some(now_ms)),
+                read,
+                clock_word(now_ms),
                 core::sync::atomic::Ordering::AcqRel,
                 core::sync::atomic::Ordering::Acquire,
             )
             .is_ok()
-    }
-
-    /// Pass the lease's judgment, the next due at `next_ms`.
-    fn pass_check(&self, next_ms: u64) {
-        self.lease_check_at.store(
-            stamp_word(Some(next_ms)),
-            core::sync::atomic::Ordering::Release,
-        );
     }
 }
 
@@ -2234,35 +2247,45 @@ macro_rules! link_stamp_doors {
                 self.stamps.row()
             }
 
-            /// Every stamp of the link, for a duty that runs while `armed` reads it raised
-            /// ([`Self::lease_armed`], `Self::keepalive_armed`): `None` when it is lowered
-            /// before the stamps are read or after. A reopen lowers the duties before it clears
-            /// the stamps, so a row read in part after a clear is never answered.
+            /// What `read` takes off the link's stamps, for a duty that runs while `armed`
+            /// reads it raised ([`Self::lease_armed`], `Self::keepalive_armed`): `None` when it
+            /// is lowered before the stamps are read or after. A reopen lowers the duties before
+            /// it clears the stamps, so stamps read in part after a clear are never answered.
             #[inline]
-            pub(crate) fn stamps_while(
+            pub(crate) fn stamps_while<T>(
                 &self,
                 armed: impl Fn(&Self) -> bool,
-            ) -> Option<LinkStamps> {
+                read: impl FnOnce(&Self) -> T,
+            ) -> Option<T> {
                 if !armed(self) {
                     return None;
                 }
-                let stamps = self.stamps.row();
+                let stamps = read(self);
                 armed(self).then_some(stamps)
             }
 
-            /// End the keepalive tick a judge read as beginning at `read`, starting the next at
-            /// `now_ms`: `false` when another judge ended it first.
-            #[cfg(feature = "transport-keepalive")]
+            /// The establishment, and the later of it and the last receipt, as the words that
+            /// hold them: what the lease counts from.
             #[inline]
-            pub(crate) fn end_keepalive_tick(&self, read: Option<u64>, now_ms: u64) -> bool {
-                self.stamps.end_tick(read, now_ms)
+            pub(crate) fn heard_words(&self) -> (u64, u64) {
+                self.stamps.heard()
             }
 
-            /// Pass the lease's judgment, the next due at `next_ms`: a store, since the one
-            /// judge is the link's session machine's (`crate::drive::judge_lease`).
+            /// The establishment, the keepalive tick's start and the later of the two, as the
+            /// words that hold them: what the keepalive counts from.
+            #[cfg(feature = "transport-keepalive")]
             #[inline]
-            pub(crate) fn pass_lease_check(&self, next_ms: u64) {
-                self.stamps.pass_check(next_ms)
+            pub(crate) fn line_words(&self) -> (u64, u64, u64) {
+                self.stamps.line()
+            }
+
+            /// End the keepalive tick whose start a judge read in the word `read`
+            /// ([`Self::line_words`]), starting the next at `now_ms`: `false` when another
+            /// judge ended it first.
+            #[cfg(feature = "transport-keepalive")]
+            #[inline]
+            pub(crate) fn end_keepalive_tick(&self, read: u64, now_ms: u64) -> bool {
+                self.stamps.end_tick(read, now_ms)
             }
         }
     };
@@ -2438,6 +2461,17 @@ impl<R: SessionRuntime> LinkState<R> {
         self.rearm();
     }
 
+    /// Stamp the link's establishment at `now_ms`, and have its due read anew: every deadline
+    /// counts from the stamp.
+    pub(crate) fn note_established_at(&self, now_ms: u64) {
+        crate::runtime_cell::WordCell::store(
+            &self.stamps.established_at,
+            clock_word(now_ms),
+            core::sync::atomic::Ordering::Release,
+        );
+        self.rearm();
+    }
+
     /// Stamp the receipt of a transport message at `now_ms`, with one store. A receipt moves the
     /// lease's deadline only later, so it counts no move: the timers find the later deadline when
     /// the one they hold falls due.
@@ -2445,7 +2479,7 @@ impl<R: SessionRuntime> LinkState<R> {
     pub(crate) fn note_received_at(&self, now_ms: u64) {
         crate::runtime_cell::WordCell::store(
             &self.stamps.last_inbound_at,
-            stamp_word(Some(now_ms)),
+            clock_word(now_ms),
             core::sync::atomic::Ordering::Release,
         );
     }
@@ -6180,7 +6214,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn enter_established(&self) {
         // The shared monotonic clock, the scale the lease comparator reads its stamps on.
         let now = self.clock.now_monotonic_ms();
-        self.link.fact_established_at(|slot| *slot = Some(now));
+        self.link.note_established_at(now);
         self.link.set_establish_phase(EstablishPhase::Established);
         // Before the limits: the envelope of a compressing link holds the batch header.
         #[cfg(feature = "transport-compression")]
@@ -16079,12 +16113,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// arrival (unicast/transport.c:193/269) and every task reads the
     /// same `_common._lease`.
     pub fn adopted_lease_ms(&self) -> u64 {
-        let peer = self.fact_peer_open_lease_ms(|ms| *ms);
-        let own = self.own_lease_ms();
-        match peer {
-            Some(advertised) => advertised.min(own),
-            None => own,
-        }
+        // The word of a peer that advertised none is above every lease, so it leaves the own one.
+        crate::runtime_cell::WordCell::load(
+            &self.peer_open_lease_ms,
+            core::sync::atomic::Ordering::Acquire,
+        )
+        .min(self.own_lease_ms())
     }
 
     /// The lease this link announces in its Open and adopts at most: the session's, or the one
