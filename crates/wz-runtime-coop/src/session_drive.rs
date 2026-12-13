@@ -2035,7 +2035,7 @@ pub trait SharedPump<N: crate::link_cells::CountKind = crate::link_cells::OneTas
 /// The storage of the rows of a session's links over a program's transport and the count of the
 /// memory it lies in, as the session lends them to its stack ([`SessionLinks::lend_program_queues`]):
 /// what the stack keeps of them keeps the memory.
-#[cfg(feature = "app-link")]
+#[cfg(all(feature = "app-link", not(feature = "session-slot")))]
 pub type LentRows = wz_session_core::app_link_table::KeptQueues<crate::kept::KeptHold>;
 
 /// What a network stack gives a session shell that is written once for all of
