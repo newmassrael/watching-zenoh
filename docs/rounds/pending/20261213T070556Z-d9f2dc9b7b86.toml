@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep a kept get answer in a cell at its row's own place.
+'''
+changes = '''
+- refactor(session-core): Keep a kept answer in a cell at its row's place.
+'''
+verification = '''
+- session-core and coop named tests; clippy four forms; flash 0/-448/-224 by symbols; size-verdict at 4f627ad606: pdef and api below 0, nostd +8 of rodata padding with no symbol moved, the same +8 a script-only control read there, and +0 on a147508152
+'''
+carry = '''
+- none
+'''
