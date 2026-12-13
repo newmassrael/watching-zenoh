@@ -1419,7 +1419,13 @@ pub fn parse_inbound_observed(bytes: &[u8]) -> Result<(InboundFrame, usize), Inb
 /// (`commons/zenoh-codec/src/core/zenohid.rs` @
 /// `ZenohIdProto::try_from(&id[..size]).map_err(|_| DidntRead)`), so every zid a
 /// session records of a peer is a [`crate::session_zid::SessionZid`].
+///
+/// A JOIN's role is refused with it ([`refuse_undefined_role`]).
 fn refuse_unnamed_zid(frame: &InboundFrame) -> Result<(), InboundParseError> {
+    #[cfg(all(feature = "alloc", feature = "codec-join"))]
+    if let InboundFrame::Join { body, .. } = frame {
+        refuse_undefined_role(body.whatami())?;
+    }
     match frame.names_no_zid() {
         Some(refused) => Err(InboundParseError::InvalidZid(refused)),
         None => Ok(()),
@@ -2712,11 +2718,30 @@ fn read_keep_alive<'a>(
     Ok(())
 }
 
+/// A participant's refusal of a JOIN whose role, in its 2-bit wire form, is none of the three, as
+/// zenoh's decoder refuses it (`commons/zenoh-codec/src/transport/join.rs` @
+/// `_ => return Err(DidntRead),`). The group's reader judges it with the announcement's other
+/// terms (`crate::multicast_join::judge_join`).
+#[cfg(all(
+    feature = "codec-join",
+    any(
+        feature = "alloc",
+        all(feature = "codec-frame", feature = "session-unicast")
+    )
+))]
+fn refuse_undefined_role(whatami: u8) -> Result<(), InboundParseError> {
+    match wz_codecs::whatami::WhatAmI::from_wire(whatami) {
+        Some(_) => Ok(()),
+        None => Err(InboundParseError::UndefinedRole),
+    }
+}
+
 /// Read the JOIN at `cursor` to its end with the refusals its decode answers, in the decode's
-/// order (the message and its chain, then its zid), keeping nothing: a participant acts on nothing
-/// a JOIN says here, so the zid is judged where it lies. The chain's refusals are its read's: an
-/// entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`), and the owned
-/// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
+/// order (the message and its chain, then its role and its zid), keeping nothing: a participant
+/// acts on nothing a JOIN says here, so both are judged where they lie. The chain's refusals are
+/// its read's: an entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`),
+/// and the owned decode stores it on the heap, which refuses no body, so a second walk of it
+/// refuses nothing.
 #[cfg(all(
     feature = "codec-join",
     any(
@@ -2729,6 +2754,7 @@ fn pass_join<'a>(
     hook: Option<&mut crate::ext_admit::TransportReadHook<'a>>,
 ) -> Result<(), InboundParseError> {
     let view = crate::join_decode::join_at(cursor, hook)?;
+    refuse_undefined_role(view.body.whatami())?;
     if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner().as_slice())
     {
         return Err(InboundParseError::InvalidZid(refused));
@@ -3421,6 +3447,33 @@ mod join_tests {
         );
     }
 
+    /// Every participant's read refuses a JOIN whose role bits name no role, and an observer
+    /// reads it whole, so that a capture that holds one still reads past it. CONTROL: a JOIN of
+    /// each role is read by both. Turned red by a role the decode does not judge, or one the
+    /// observer's read refuses.
+    #[test]
+    fn a_join_of_no_role_is_refused_by_a_participant_and_read_by_an_observer() {
+        for role in 0b00..=0b11u8 {
+            let mut join = sample();
+            join.set_whatami(role);
+            let wire = join_wire(wire_const::FLAG_T_JOIN_S, &join);
+            let refused = (role == 0b11).then_some(InboundParseError::UndefinedRole);
+            assert_eq!(parse_inbound(&wire).err(), refused, "{role:#04b}");
+            let shared = crate::link::RxBytes::lend(wire.clone());
+            assert_eq!(
+                parse_inbound_consuming_in(&shared).err(),
+                refused,
+                "{role:#04b}"
+            );
+            let (observed, used) = parse_inbound_observed(&wire).expect("an observer reads it");
+            assert_eq!(used, wire.len());
+            assert!(matches!(
+                observed,
+                InboundFrame::Join { body, .. } if body.whatami() == role
+            ));
+        }
+    }
+
     /// A JOIN is a group's message and no step of a link's establishment, so the projection told
     /// no state answers it with the framing error the establishment ends on. Turned red by a JOIN
     /// projected to no event, which an establishment would wait past.
@@ -4078,6 +4131,9 @@ mod control_read_tests {
             };
             let mut wire = vec![T_MID_JOIN | FLAG_T_JOIN_S];
             wire.extend_from_slice(&unnamed.encode_to_vec());
+            wires.push(wire.clone());
+            // Role bits that name no role, refused by both readers before the zid is judged.
+            wire[2] |= 0b11;
             wires.push(wire);
         }
         wires.push(vec![0x1F]);
