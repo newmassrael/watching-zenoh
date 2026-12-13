@@ -180,6 +180,9 @@ os-host = [
     "dep:wz-capi-coop",
     "dep:wz-cdylib-runtime",
     "dep:wz-host-sync",
+    # A thread the library starts on the host keeps its record in a block of the heap its last end
+    # gives back (`wz-host-sync`'s `spawn_fn`).
+    "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
     # zenoh-pico's put, delete and publisher write the Push.
     "wz-capi-coop/push",
@@ -798,8 +801,8 @@ entropy-source = ["unstable-api"]
 # surface makes no allocation for them either. The sessions they count are rows of its table of engines,
 # which the doors keep (`wz-capi-coop`'s `engine-rows`).
 object-pool = ["unstable-api", "wz-capi-coop?/engine-rows"]
-# `object-pool-region`: the same pools over memory the program hands over
-# (`zext_object_pool_place`), for a program that states where its memory lies.
+# `object-pool-region`: the library's context and the same pools after it, over memory the
+# program hands over (`zext_object_pool_place`), for a program that states where its memory lies.
 object-pool-region = ["object-pool"]
 # `memory-provider`: a program's own memory for an area of the library (`zext_memory_provide`):
 # the process pools', and the TLS library's arena's where the build has one. wz's own, off as the
@@ -983,6 +986,21 @@ lease-expiry-close = [
     "wz-capi-coop?/lease-expiry-close",
     "wz-session-core/lease-expiry-close",
 ]
+# `close-tells-peers`: a session's close tells the peer of each of its links with a Close before it
+# lets the link go, as zenoh's close tells every link
+# (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let msg: TransportMessage = Close {`).
+# Off, as in the zenoh-pico preset, the close writes nothing on its links and the peer reads their
+# end alone, as zenoh-pico's `_z_session_close` does. The rest of the session's wire stays
+# zenoh-pico's (`src/session.rs`, `pico_link_policy`); the Close's writer is the one a lease's
+# expiry uses, so the build links nothing more.
+close-tells-peers = []
+# `initial-final-every-peer-link`: every link the session meets a peer on, its first transport too,
+# is told the `DeclareFinal` of the initial interest once the session's declarations were told it,
+# as zenoh's peer tells every new face (`zenoh/src/net/routing/hat/peer/mod.rs` @
+# `let do_initial_interest =`). Off, as in the zenoh-pico preset, the first transport is told none
+# (`InitialFinal::BESIDE_THE_FIRST_TRANSPORT`). The engine's rule of the zenoh-c ABI, selected here
+# by value (`src/session.rs`, `INITIAL_FINAL`); a build without `peer` has no peer link to tell.
+initial-final-every-peer-link = []
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
@@ -1663,6 +1681,8 @@ pinning-lock = [
     "accept-pending-close",
     "handshake-regions",
     "lease-expiry-close",
+    "close-tells-peers",
+    "initial-final-every-peer-link",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
@@ -1822,6 +1842,12 @@ required-features = [
 
 # The memory a program provides for an area of the library: a process of its own, as the areas are
 # the process's.
+# Listeners over the program's transport at the build's limits, opened at once: what their opens
+# reserve of the host, read from the process alone, so a binary of its own.
+[[test]]
+name = "app_transport_reserve"
+required-features = ["app-transport", "peer"]
+
 [[test]]
 name = "memory_provider_doors"
 required-features = ["memory-provider", "object-pool"]

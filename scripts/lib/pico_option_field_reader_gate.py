@@ -70,7 +70,10 @@ A struct read through a FACTS TABLE is read where the table names its fields: a
 `static` whose type is a `*Facts` table (`static GET_SHAPE: ShapeFacts = ShapeFacts {
 .. }`) holds the offset of each field one body reads where it lies, written
 `field_at!(z_get_options_t, target: z_query_target_t)` or `offset_of!(T, f)`, and
-each field so named in the static's initializer is read. A default's row
+each field so named in the static's initializer is read. A `const` of a `*Facts` type that the
+static's initializer names (`levels: Some(PUT_LEVELS)`) is part of the table, its fields read as
+the static's own, and so is a const that one names; a const no such static reaches reads nothing.
+A default's row
 (`static PUT_DEFAULTS: Defaults = ..`, `crate::option_defaults`) is no facts table: it
 names the fields a default WRITES, and reads nothing. An `offset_of!` anywhere else, a
 layout pin's `const _: () = assert!(..)` among them, reads nothing.
@@ -670,9 +673,29 @@ def generic_reads(code):
 
 # A `static` of a facts table, up to its `=`, and a field one names by its offset.
 FACTS_STATIC_RE = re.compile(r"\bstatic\s+\w+\s*:\s*(?:\w+\s*::\s*)*\w*Facts\s*=")
+# A `const` of a facts type, the part of a table a static names.
+FACTS_CONST_RE = re.compile(r"\bconst\s+(\w+)\s*:\s*(?:\w+\s*::\s*)*\w*Facts\s*=")
 FACTS_FIELD_RE = re.compile(
     r"\b(?:field_at|offset_of)\s*!\s*\(\s*(?:\w+\s*::\s*)*(\w+_options_t)\s*,\s*(\w+)"
 )
+
+
+def facts_tables(code):
+    """The initializer of each `*Facts` static in `code`, and of each `*Facts` const one names, by
+    name or through a const it names. Consts of one name are joined."""
+    consts = {}
+    for m in FACTS_CONST_RE.finditer(code):
+        consts.setdefault(m.group(1), []).append(code[m.end():statement_end(code, m.end())])
+    out = [code[m.end():statement_end(code, m.end())] for m in FACTS_STATIC_RE.finditer(code)]
+    reached = set()
+    for text in out:
+        for name in re.findall(r"\w+", text):
+            if name in consts and name not in reached:
+                reached.add(name)
+                out.extend(consts[name])
+    return out
+
+
 def analyse(sources):
     """(structs, functions, unread) over `{path: source text}`.
 
@@ -820,12 +843,11 @@ def analyse(sources):
                         for trait, method in pairs:
                             fields = by_trait.get((trait, typ), {}).get(method, ())
                             read.update(f"{typ}.{f}" for f in fields)
-    # A facts table reads a field where it lies, by its offset: each field a `*Facts` static's
-    # initializer names in `field_at!` or `offset_of!` is read. A layout pin's `offset_of!` in a
-    # const assertion is no static's, and reads nothing.
-    for m in FACTS_STATIC_RE.finditer(code):
-        end = statement_end(code, m.end())
-        for fm in FACTS_FIELD_RE.finditer(code[m.end():end]):
+    # A facts table reads a field where it lies, by its offset: each field a table's initializer
+    # names in `field_at!` or `offset_of!` is read. A layout pin's `offset_of!` in a const
+    # assertion is no table's, and reads nothing.
+    for table in facts_tables(code):
+        for fm in FACTS_FIELD_RE.finditer(table):
             typ, fld = fm.group(1), fm.group(2)
             if typ in structs and any(f == fld for f, _ in structs[typ]):
                 read.add(f"{typ}.{fld}")
@@ -1299,6 +1321,25 @@ def selftest():
     _, _, unread = analyse({"f.rs": facts.replace("static A: GetFacts", "static A: Table")})
     assert unread == {"a_options_t.x", "a_options_t.c", "a_options_t.y", "a_options_t.z"}, (
         f"a static of no facts type reads nothing: {unread}"
+    )
+    # A const a facts static names is part of its table, through another const too; one no static
+    # reaches (a default's row names it and reads nothing), or of no facts type, reads nothing.
+    nested = """
+        pub struct a_options_t { pub x: i32, pub y: i32, pub z: i32 }
+        const DEEP: DeepFacts = DeepFacts { z: field_at!(a_options_t, z: i32) };
+        const LEVELS: LevelFacts = LevelFacts { y: field_at!(a_options_t, y: i32), deep: DEEP };
+        static A_DEFAULTS: Defaults = LEVELS.defaults::<a_options_t>();
+        static A: SendFacts = SendFacts { x: field_at!(a_options_t, x: i32), levels: Some(LEVELS) };
+    """
+    _, _, unread = analyse({"f.rs": nested})
+    assert unread == set(), f"a facts const a facts static names is read with it: {unread}"
+    _, _, unread = analyse({"f.rs": nested.replace("Some(LEVELS)", "None")})
+    assert unread == {"a_options_t.y", "a_options_t.z"}, (
+        f"a facts const no facts static names reads nothing: {unread}"
+    )
+    _, _, unread = analyse({"f.rs": nested.replace("LEVELS: LevelFacts", "LEVELS: Levels")})
+    assert unread == {"a_options_t.y", "a_options_t.z"}, (
+        f"a const of no facts type is no part of a table: {unread}"
     )
 
     # Every options default door hands its struct to the one writer and writes nothing itself; the

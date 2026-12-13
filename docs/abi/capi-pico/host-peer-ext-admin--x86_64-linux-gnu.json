@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 80,
+ "revision": 81,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -30,7 +30,7 @@
   },
   {
    "revision": 12,
-   "reason": "R0: the extension final form (docs/design/zext-conventions.md), the one re-baseline before the first release.",
+   "reason": "The extension final form, the conventions the opening comment of zext.h states, the one re-baseline before the first release.",
    "rebase": "before first release",
    "breaks": [
     "function zext_advanced_subscriber_losses removed",
@@ -3280,7 +3280,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 80",
+  "ZEXT_ABI_REVISION": "= 81",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -3296,6 +3296,7 @@
   "ZEXT_CAP_CALLBACKS_REFUSED": "= 42",
   "ZEXT_CAP_CAPABILITY_QUERY": "= 76",
   "ZEXT_CAP_CLOCK_SOURCE": "= 18",
+  "ZEXT_CAP_CLOSE_TELLS_PEERS": "= 145",
   "ZEXT_CAP_CONCURRENT_READS": "= 107",
   "ZEXT_CAP_CONFIG_DOCUMENT": "= 77",
   "ZEXT_CAP_CONFIG_DRIVE": "= 35",
@@ -3328,6 +3329,7 @@
   "ZEXT_CAP_GROUP_SHARED_PORT": "= 113",
   "ZEXT_CAP_HANDSHAKE_REGIONS": "= 96",
   "ZEXT_CAP_HANDSHAKE_SIEVE": "= 130",
+  "ZEXT_CAP_INITIAL_FINAL_EVERY_PEER_LINK": "= 146",
   "ZEXT_CAP_INSTANCE_KEY": "= 52",
   "ZEXT_CAP_INTEREST_ANSWER": "= 88",
   "ZEXT_CAP_INTEREST_FUTURE": "= 87",
@@ -3567,6 +3569,7 @@
   "ZEXT_FEATURE_CALLBACKS_REFUSED": "= 1",
   "ZEXT_FEATURE_CAPABILITY_QUERY": "= 1",
   "ZEXT_FEATURE_CLOCK_SOURCE": "= 1",
+  "ZEXT_FEATURE_CLOSE_TELLS_PEERS": "= 0",
   "ZEXT_FEATURE_CONCURRENT_READS": "= 1",
   "ZEXT_FEATURE_CONFIG_DOCUMENT": "= 1",
   "ZEXT_FEATURE_CONFIG_DRIVE": "= 1",
@@ -3598,6 +3601,7 @@
   "ZEXT_FEATURE_GROUP_SHARED_PORT": "= 0",
   "ZEXT_FEATURE_HANDSHAKE_REGIONS": "= 1",
   "ZEXT_FEATURE_HANDSHAKE_SIEVE": "= 1",
+  "ZEXT_FEATURE_INITIAL_FINAL_EVERY_PEER_LINK": "= 0",
   "ZEXT_FEATURE_INSTANCE_KEY": "= 1",
   "ZEXT_FEATURE_INTEREST_ANSWER": "= 1",
   "ZEXT_FEATURE_INTEREST_FUTURE": "= 1",

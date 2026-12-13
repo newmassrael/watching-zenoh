@@ -115,7 +115,7 @@ use crate::held_list::HeldList;
 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{IdMap, IdRead, PeerAliasRow, PeerAliases, PeerIds};
+use crate::id_map::{IdRead, PeerAliasRow, PeerAliases, PeerIds};
 use crate::key_gate::{Admitted, ClassId, EntityId, EntityKind, KeyGate, KeyId, PeerOp, Refused};
 #[cfg(feature = "key-set-closed")]
 use crate::keyexpr_match::keyexpr_intersects_text;
@@ -3959,7 +3959,7 @@ impl<P: Storage> SubscriberPeer<P> {
         )))]
         let _ = keys;
         #[cfg(feature = "storage-profile")]
-        self.naming.aliases_mut(keys).reset();
+        self.naming.reset_aliases(keys);
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
         self.interests.forget(keys);
         // A build that keeps neither the aliases nor the interests keeps nothing under the keys.
@@ -4373,24 +4373,22 @@ impl<P: Storage> SubscriberPeer<P> {
                     Ok(text) => text,
                     Err(crate::bounded::KeyUnkept::TooLong) => return,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
-                        self.naming.aliases_mut(keys).count_refused();
+                        self.naming.count_alias_refused(keys);
                         return;
                     }
                 };
                 // A refusal, for want of room or past the quota, is counted by the
                 // table itself; the declaration that did not fit is dropped here, with
                 // the peer none the wiser.
-                let quota = self.naming.alias_quota;
-                let _ = self.naming.aliases_mut(keys).bind_within(
+                self.naming.bind_alias(
+                    keys,
                     crate::wire_id::declared_peer_key(d.id),
                     crate::id_map::AliasRow::new(text),
-                    |count| quota.admits(count),
                 );
             }
             DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
                 self.naming
-                    .aliases_mut(keys)
-                    .unbind(crate::wire_id::declared_peer_key(u.id));
+                    .unbind_alias(keys, crate::wire_id::declared_peer_key(u.id));
             }
             // DeclSubscriber / UndeclSubscriber are observed by
             // `crate::declare::subscriber::DeclSubscriberRegistry`
@@ -4467,7 +4465,7 @@ impl<P: Storage> SubscriberPeer<P> {
         feature = "storage-profile"
     ))]
     pub(crate) fn forget_aliases(&mut self, keys: &P::Keys) {
-        self.naming.aliases_mut(keys).reset();
+        self.naming.reset_aliases(keys);
     }
 
     /// Every subscriber Interest of the peer's the side keeps the FUTURE half of, as
@@ -4524,7 +4522,7 @@ impl<P: Storage> SubscriberPeer<P> {
                     feature = "codec-close",
                 ))]
                 if crate::multicast_member_scope::past_member_keyexprs(key, self.alias_ids(keys)) {
-                    self.naming.aliases_mut(keys).count_refused();
+                    self.naming.count_alias_refused(keys);
                     return;
                 }
                 let mut frame = Default::default();
@@ -4545,22 +4543,17 @@ impl<P: Storage> SubscriberPeer<P> {
                     Ok(text) => text,
                     Err(crate::bounded::KeyUnkept::TooLong) => return,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
-                        self.naming.aliases_mut(keys).count_refused();
+                        self.naming.count_alias_refused(keys);
                         return;
                     }
                 };
                 // A refusal is counted by the table itself, as for the owned form.
-                let quota = self.naming.alias_quota;
-                let _ = self.naming.aliases_mut(keys).bind_within(
-                    key,
-                    crate::id_map::AliasRow::new(text),
-                    |count| quota.admits(count),
-                );
+                self.naming
+                    .bind_alias(keys, key, crate::id_map::AliasRow::new(text));
             }
             DeclareVariant::CodecZenohUndeclKexpr(u) => {
                 self.naming
-                    .aliases_mut(keys)
-                    .unbind(crate::wire_id::declared_sender_peer_key(sender, u.id));
+                    .unbind_alias(keys, crate::wire_id::declared_sender_peer_key(sender, u.id));
             }
             // The other arms are the dedicated registries', as in the owned form.
             DeclareVariant::CodecZenohDeclSubscriber(_)
@@ -4575,8 +4568,15 @@ impl<P: Storage> SubscriberPeer<P> {
     }
 }
 
-/// The peer's alias table lent its side's keys, to bind and unbind ([`PeerIds::lend`]).
-#[cfg(feature = "storage-profile")]
+/// The peer's alias table lent its side's keys, to bind and unbind ([`PeerIds::lend`]): what the
+/// in-place receive's tests bind through.
+#[cfg(all(
+    test,
+    feature = "storage-profile",
+    feature = "alloc",
+    feature = "pubsub-put",
+    feature = "rx-push"
+))]
 type AliasesMut<'a, P> =
     <PeerAliases<P> as PeerIds<PeerAliasRow<P>, <P as Storage>::Keys>>::Mut<'a>;
 
@@ -4592,20 +4592,78 @@ impl<P: Storage> crate::table_view::KeyedTable for PeerNaming<P> {
 
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> PeerNaming<P> {
-    /// The peer's aliases lent the side's keys, to bind and unbind: the one place the table is
-    /// paired with the space its rows lie in.
+    /// The peer's aliases lent the side's keys, to bind and unbind.
+    #[cfg(all(test, feature = "alloc", feature = "pubsub-put", feature = "rx-push"))]
     fn aliases_mut<'a>(&'a mut self, keys: &'a P::Keys) -> AliasesMut<'a, P> {
         self.names_changed();
-        // SAFETY: `keys` is the handle of the set that holds this side, which every caller reads
-        // off that set; the alias table's rows lie only in the space it names for the aliases'
-        // slot, and `PeerTables::keep_keys_in` gives every row back through the old handle before
-        // it changes it, so the keys lend the table the space its rows lie in.
+        // SAFETY: as `aliases_ref`'s.
         unsafe {
             <PeerAliases<P> as PeerIds<PeerAliasRow<P>, P::Keys>>::lend(
                 &mut self.aliases,
                 keys,
                 crate::row_pool::PeerSlot::Aliases,
             )
+        }
+    }
+
+    /// Bind the peer's alias `id` to `row`, the table lent the side's keys for this bind alone.
+    /// Past the alias quota or the table's room it is refused and counted by the table.
+    #[cfg(feature = "codec-declare")]
+    fn bind_alias(&mut self, keys: &P::Keys, id: u64, row: PeerAliasRow<P>) {
+        self.names_changed();
+        let quota = self.alias_quota;
+        // SAFETY: as `aliases_ref`'s.
+        let _ = unsafe {
+            PeerIds::bind_lent(
+                &mut self.aliases,
+                keys,
+                crate::row_pool::PeerSlot::Aliases,
+                id,
+                row,
+                |count| quota.admits(count),
+            )
+        };
+    }
+
+    /// Unbind the peer's alias `id`, the table lent the side's keys for this alone.
+    #[cfg(feature = "codec-declare")]
+    fn unbind_alias(&mut self, keys: &P::Keys, id: u64) {
+        self.names_changed();
+        // SAFETY: as `aliases_ref`'s.
+        let _ = unsafe {
+            PeerIds::<PeerAliasRow<P>, P::Keys>::unbind_lent(
+                &mut self.aliases,
+                keys,
+                crate::row_pool::PeerSlot::Aliases,
+                id,
+            )
+        };
+    }
+
+    /// Count an alias refused before it reached the table, with what the table refuses.
+    #[cfg(feature = "codec-declare")]
+    fn count_alias_refused(&mut self, keys: &P::Keys) {
+        self.names_changed();
+        // SAFETY: as `aliases_ref`'s.
+        unsafe {
+            PeerIds::<PeerAliasRow<P>, P::Keys>::count_refused_lent(
+                &mut self.aliases,
+                keys,
+                crate::row_pool::PeerSlot::Aliases,
+            );
+        }
+    }
+
+    /// Unbind every alias the peer declared, the refusals kept.
+    fn reset_aliases(&mut self, keys: &P::Keys) {
+        self.names_changed();
+        // SAFETY: as `aliases_ref`'s.
+        unsafe {
+            PeerIds::<PeerAliasRow<P>, P::Keys>::reset_lent(
+                &mut self.aliases,
+                keys,
+                crate::row_pool::PeerSlot::Aliases,
+            );
         }
     }
 
@@ -4621,8 +4679,11 @@ impl<P: Storage> PeerNaming<P> {
 
     /// The peer's aliases beside the side's keys, to read.
     fn aliases_ref<'a>(&'a self, keys: &'a P::Keys) -> AliasesRef<'a, P> {
-        // SAFETY: as `aliases_mut`'s: the keys name the space the table was attached to, for as
-        // long as the shared borrow of the side holds them both unchanged.
+        // SAFETY: `keys` is the handle of the set that holds this side, which every caller reads
+        // off that set; the alias table's rows lie only in the space it names for the aliases'
+        // slot, and `PeerTables::keep_keys_in` gives every row back through the old handle before
+        // it changes it, so the keys name the space the table's rows lie in, for as long as the
+        // borrow of the side holds them both unchanged.
         unsafe {
             crate::id_map::PairedIds::new(&self.aliases, keys, crate::row_pool::PeerSlot::Aliases)
         }
@@ -4632,7 +4693,7 @@ impl<P: Storage> PeerNaming<P> {
     /// or the side goes: nothing on a policy whose table keeps its own rows.
     fn release_aliases(&mut self, keys: &P::Keys) {
         self.names_changed();
-        // SAFETY: as `aliases_mut`'s: the keys name the space the table was attached to.
+        // SAFETY: as `aliases_ref`'s: the keys name the space the table was attached to.
         unsafe {
             <PeerAliases<P> as PeerIds<PeerAliasRow<P>, P::Keys>>::release(
                 &mut self.aliases,

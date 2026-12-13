@@ -1481,6 +1481,15 @@ pub struct NodeAsk {
     /// Whether the router drops a Put it relays whose timestamp its clock refuses as too far ahead,
     /// rather than stamping it again (`timestamping/drop_future_timestamp`).
     pub drop_future_timestamp: bool,
+    /// How long the router waits for its gateway's end of an interest it sent on, its clients' and
+    /// the session's own, before it ends the interest itself (`routing/interests/timeout`);
+    /// `None` leaves the router's own bound, upstream's ten seconds.
+    pub interest_timeout: Option<core::time::Duration>,
+    /// The weight each link to another router carries in the graph of the routers, by the zid at
+    /// its far end (`routing/router/linkstate/transport_weights`); a link it names none for
+    /// weighs upstream's default. A node whose partition keeps no router's graph weighs nothing by
+    /// it.
+    pub link_weights: wz_routing_graph::LinkWeights,
 }
 
 /// What [`CoopConfig::node`] holds in a build without `router`: the session routes between none
@@ -3260,12 +3269,13 @@ pub(crate) struct Takes {
     /// a read waited in a group's receive (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_inputs_rested: core::sync::atomic::AtomicUsize,
-    /// The events of a group's step handed with the lock the step is made under let go of: those
-    /// a plane reads (`direct`). A step holds that lock only where other threads reach the session.
+    /// The events of a group's step whose dispatch let go of the lock the step is made under, which
+    /// it is handed: those a plane reads (`direct`). A step holds that lock only where other
+    /// threads reach the session.
     #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) group_events_let_go: core::sync::atomic::AtomicUsize,
-    /// The records of a group's step handed with the lock the step is made under let go of and
-    /// taken again for the record's own hand: every kind but a Push (`direct`).
+    /// The records of a group's step whose hand let go of the lock the step is made under, which
+    /// the record's arm is handed: every kind but a Push, handed it apart (`direct`).
     #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) group_records_let_go: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
@@ -12827,10 +12837,11 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// End every face's link, whatever it is doing: each writes what it holds before its stream
     /// ends, its close drained side by side with the others' on the session's clock and its
-    /// stack's waits, and an established peer is told with a Close where the session's dialect
-    /// says so ([`WireDialect::tells_peers_of_a_close`], kept in each link's queue from the
-    /// open). Each face's life is closed after, by the close of its row, once the session's lock
-    /// is let go of (`Session::close_row`).
+    /// stack's waits, and an established peer is told with a Close where the session's queue
+    /// says so (`TxQueueConf::tells_its_end`, built at the open in the session's dialect,
+    /// [`WireDialect::tells_peers_of_a_close`], or told by its ABI beyond it). Each face's life
+    /// is closed after, by the close of its row, once the session's lock is let go of
+    /// (`Session::close_row`).
     fn end_links(&mut self)
     where
         C: Clone;
@@ -13987,10 +13998,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
-        // built the queue in the dialect (`TxQueueConf::spoken_in`).
-        debug_assert_eq!(
-            config.tx_queue.tells_its_end,
-            config.wire_dialect.tells_peers_of_a_close(),
+        // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its
+        // dialect, as the pico ABI's `close-tells-peers` does, so only a queue that tells nothing
+        // in a dialect that tells is refused.
+        debug_assert!(
+            config.tx_queue.tells_its_end || !config.wire_dialect.tells_peers_of_a_close(),
             "the session's queue is built in its wire dialect"
         );
         // What goes to the transport and the judge apart from the config the engine keeps.
@@ -16270,6 +16282,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_push_runs)]
         let alone = alone + self.takes.repeats.load(Ordering::Relaxed);
         (alone, lookups, fanned)
+    }
+
+    /// How often a face's tables were looked up since the open (`DispatchCounts::lookups`): what
+    /// a test of the lookups one record's hand makes counts.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "queryable",
+        feature = "liveliness-get"
+    ))]
+    pub(crate) fn face_lookups(&self) -> u64 {
+        self.lock().0.delivery.counts.lookups()
     }
 
     /// The lent Responses and ResponseFinals the session's links handed to the pending gets alone

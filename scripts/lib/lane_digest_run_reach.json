@@ -275,6 +275,39 @@
     "fixture",
     "selftest"
    ]
-  }
+  },
+ {
+  "case": "a string or comment that spells a name no code spells is no code: the runs stay read apart",
+  "given": [
+   "selftest"
+  ],
+  "options": true,
+  "reads": [
+   "docs/self.md"
+  ],
+  "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    \"\"\"Calls no globals() of its own.\"\"\"\n    # Neither eval(x) nor sys.modules is read here.\n    print(\"docs/other.md\", \"exec(x)\", r'vars(y)', b\"__dict__\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+ },
+ {
+  "case": "an f-string's field is code: a name no code spells there reads the script whole",
+  "given": [
+   "selftest"
+  ],
+  "options": false,
+  "reads": [
+   "docs/never.md",
+   "docs/other.md",
+   "docs/self.md"
+  ],
+  "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\", f\"{globals()['x']}\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+ },
+ {
+  "case": "a string or comment that spells a way to set an option leaves the options decided",
+  "given": [],
+  "options": true,
+  "reads": [
+   "docs/other.md"
+  ],
+  "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    # setattr(args, \"selftest\", True) would set it\n    print(\"docs/other.md\", \"Namespace(selftest=True)\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+ }
  ]
 }

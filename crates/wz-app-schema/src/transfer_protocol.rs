@@ -345,6 +345,18 @@ impl TransferProtocol {
         self.id_count
     }
 
+    /// The two halves of `id`: the number its counting bits hold, and the one the sender's own
+    /// hold, `None` where the count takes every bit an id of this protocol has. `None` when no
+    /// message states an id.
+    pub fn id_halves(&self, id: u64) -> Option<(u64, Option<u64>)> {
+        let counted = self.id_count?;
+        let cells = Rows(&self.channels)
+            .all()
+            .filter_map(|(_, row)| row.cell(Role::Id));
+        let whole = cells.map(|cell| cell.width).min() == Some(counted.width);
+        Some((counted.count(id), (!whole).then(|| counted.own(id))))
+    }
+
     /// The results by name.
     pub fn results(&self) -> &[(String, u64)] {
         &self.results

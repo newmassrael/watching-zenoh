@@ -505,6 +505,10 @@ router = [
     # A group the session joins is a face of its router (`group`), the engine naming what the
     # group is sent through.
     "wz-router-core/router-multicast-faces",
+    # A node passes a current interest of its south on to its gateway and ends it once that
+    # answers, or at the bound it states (`NodeAsk::interest_timeout`). Without it a client's
+    # interest is ended from the node's own tables, before its gateway has said what it knows.
+    "wz-router-core/routing-interest-pending-gc",
     # The router tells the nodes it federates with what each member of its group declared, so
     # it reads each member's keyexprs apart, as the tokio engine's group face does.
     "multicast-declarations",
@@ -1565,11 +1569,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # (`tests::host_ws`, `tests::host_unixsock`). On Windows a read team's owners wait on ports of their
 # own (`owner-ports`), as the presets with `read-team` build them.
 wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream", "owner-ports"] }
-# A test binary is one process whose tests open their sessions beside each other, each with its
-# read team and its owners, as a zenoh preset's process opens as many as it needs: the host's pool
-# of threads takes that preset's size (`limits-zenoh`), where the declared default of one word ran
-# out under sixteen tests at once and refused the threads their owners asked for.
-wz-host-sync = { path = "../wz-host-sync", features = ["limits-zenoh"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }

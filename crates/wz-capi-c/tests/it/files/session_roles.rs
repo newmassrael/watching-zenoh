@@ -362,6 +362,40 @@ fn a_router_opened_through_the_c_abi_forwards_between_its_clients() {
     }
 }
 
+/// A router that states an empty `listen/endpoints` and dials a peer opens, and the peer it dials
+/// attaches: what the peer puts reaches the router's subscriber. Nothing to listen on leaves the
+/// router its dial role alone, as zenoh's router opens on no listener and connects to the peers it
+/// is told of (`zenoh/src/net/runtime/orchestrator.rs` @ `self.connect_peers(&peers, false).await?;`).
+/// Runs on both engines, the tokio node the control. Turned red by an open that refuses a router
+/// with no listener while it has an endpoint to dial, or by a dial that does not join the face.
+#[cfg(feature = "router-node")]
+#[test]
+fn a_router_with_nothing_to_listen_on_opens_and_the_peer_it_dials_attaches() {
+    let port_peer = free_port();
+    // SAFETY: fresh configs and sessions.
+    let (rc, peer) = unsafe { open_with(&stated("peer", Some(port_peer), None)) };
+    assert_eq!(rc, Z_OK, "the peer opens on its listener");
+    let mut router = stated("router", None, Some(port_peer));
+    router.push(("listen/endpoints", String::from("[]")));
+    // SAFETY: a fresh config and session.
+    let (rc, router) = unsafe { open_with(&router) };
+    assert_eq!(
+        rc, Z_OK,
+        "a router with nothing to listen on that dials a peer opens"
+    );
+    // SAFETY: the sessions are live; the context is freed after them.
+    unsafe {
+        let (hits, ctx) = count_samples(&router);
+        assert!(
+            put_until_it_arrives(&peer, &hits),
+            "what the peer put never reached the router that dialled it"
+        );
+        close_session(router);
+        close_session(peer);
+        drop(Box::from_raw(ctx));
+    }
+}
+
 /// On the cooperative engine the session is the router, and a router asked to aggregate the
 /// session's declarations opens through the C ABI and keeps them, as a peer does: its router hosts
 /// each aggregate as one subscriber. The CONTROL is the same router without the key.

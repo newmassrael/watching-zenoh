@@ -226,7 +226,13 @@ verification to minutes):
    a correction that names a revision filed before the register kept records, or a pending record
    of the family that does; a token that names no record is refused, and no note states a
    revision by its number;
-6. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
+6. **public words**: what each revision says to a reader (its last correction's words, else its
+   own), the reasons the baselines record and what each pending record says hold public names alone:
+   no path of the repository, no file, module or type of a source tree, no option of a program, no
+   commit, round or debt item, and no name of wz's that the family's shipped headers do not hold.
+   What is public is read from those headers, so no list is kept. A filed revision that says one is
+   corrected by a correction record; the row itself never changes;
+7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released

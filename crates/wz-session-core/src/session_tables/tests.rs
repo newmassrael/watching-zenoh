@@ -9696,14 +9696,6 @@ fn pin_one(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Option<Pin
 }
 
 /// Every row `fan` pins, each call ended at once: the number each row's closure was given.
-#[cfg(any(
-    all(
-        feature = "keyexpr-wildcard-single",
-        feature = "keyexpr-wildcard-double"
-    ),
-    feature = "key-set-closed",
-    feature = "link-sets"
-))]
 fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec<u32> {
     let mut seen = Vec::new();
     while let Some(call) = pin_one(tables, fan) {
