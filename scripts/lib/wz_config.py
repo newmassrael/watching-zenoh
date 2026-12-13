@@ -8914,6 +8914,12 @@ def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
 
 
+def venv_sites(venv: pathlib.Path) -> list[pathlib.Path]:
+    """Where the virtual environment `venv` keeps its modules: lib/python*/site-packages on Linux and
+    macOS, Lib/site-packages on Windows; none where no environment is there."""
+    return sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
+
+
 def kconfiglib_module():
     """The pinned kconfiglib, from the interpreter or a venv of the machine (`kconfig_tool_prefix`,
     the runs' and then the hooks'); None if none holds it.
@@ -8921,16 +8927,14 @@ def kconfiglib_module():
     scripts/provision-kconfiglib.sh installs it there, at the version and hashes
     scripts/requirements-kconfig.txt pins, for every checkout of the machine; bx-provision runs
     the same script for `[tools.kconfiglib]`. kconfiglib is pure Python, so a venv's site-packages
-    serves the interpreter that runs this tool. A venv keeps it in lib/python*/site-packages on
-    Linux and macOS and in Lib/site-packages on Windows.
+    (`venv_sites`) serves the interpreter that runs this tool.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
     for venv in filter(None, (kconfig_tool_prefix(tool) for tool in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL))):
-        sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
-        for site in sites:
+        for site in venv_sites(venv):
             sys.path.insert(0, str(site))
             try:
                 return importlib.import_module("kconfiglib")
