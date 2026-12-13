@@ -459,9 +459,9 @@ Two parts have no body in zenoh-pico and stay, so every other job has to pay for
 | LD-1 | the seconds of a history get by one 64-bit product | this branch |
 | LD-1b | R5: the `@adv` keys by one writer of chunks; a chunk's name a non-zero word, and a cache's queue read where it lies | this branch |
 | LD-2 | R1: an entity's place lent zeroed, the advanced states and what they keep `ZeroEmpty`; R2: the subscriber's rows and the publisher's cache made where they stay | this branch |
-| LD-3 | R3 and R4 in the get family | to do |
-| LD-4 | R3 and R2 in the open | to do |
-| LD-5 | R2 in the publisher's declaration | to do |
-| LD-6 | R2 and R4 in the advanced publish and let-go | to do |
+| LD-3 | R3 and R4 in the get family: what a get is asked under, lent to its source | this branch |
+| LD-4 | R3 and R2 in the open: the session placed from its request where the request lies | this branch |
+| LD-5 | R2 in the publisher's declaration: one body for the plain, the advanced and the beacon publisher | this branch |
+| LD-6 | R4 in the advanced publish: an admitted sample kept or withdrawn at one end. R5: the five chunks of an `@adv` key by one walk, and a source named once. R1: a kept sample and a kept query written in their place | this branch |
 
 The branch is measured at its tip, and a step that leaves an image larger is undone.

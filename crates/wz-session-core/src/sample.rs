@@ -115,7 +115,7 @@ impl TimestampZid {
         let unset = u128::from_le_bytes(bytes).leading_zeros() / u8::BITS;
         Self {
             bytes,
-            len: (u128::BITS / u8::BITS - unset) as u8,
+            len: (u128::BITS / u8::BITS).saturating_sub(unset) as u8,
         }
     }
 
