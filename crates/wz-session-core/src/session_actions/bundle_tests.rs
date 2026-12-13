@@ -12891,6 +12891,27 @@ mod no_unicast_use {
         }
     }
 
+    /// A JOIN whose role bits name none of the three does not decode, as upstream's read of it
+    /// fails (`commons/zenoh-codec/src/transport/join.rs` @ `_ => return Err(DidntRead),`), and
+    /// ends the link. CONTROL: the same JOIN of each role is read past. Turned red by a role the
+    /// read does not judge.
+    #[cfg(feature = "codec-join")]
+    #[test]
+    fn a_join_of_no_role_ends_the_link() {
+        for join in joins() {
+            for (role, state) in [
+                (0b00, S::Established),
+                (0b01, S::Established),
+                (0b10, S::Established),
+                (0b11, S::Closing),
+            ] {
+                let mut join = join.clone();
+                join[2] = (join[2] & !0b11) | role;
+                assert_eq!(read(&ESTABLISHED, &join).0, state, "{join:02x?}");
+            }
+        }
+    }
+
     /// In the establishment, where each step takes one message and no other, a whole one ends the
     /// attempt, as zenoh's handshake refuses it
     /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
