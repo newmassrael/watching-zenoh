@@ -15,6 +15,7 @@
 //! | `layout_table` | where the numbers of one kind of message stand in its bytes, as plain data | always |
 //! | `message_layout` | the reader of such a layout | `alloc` |
 //! | `key_table` | the keys an application's messages are put on, by number: its reader | `alloc` |
+//! | `transfer_options` | how a node conducts its transfers, judged once against the protocol it runs | always |
 //! | `transfer_plan` | that description as plain data, for a node that runs it with no allocator | always |
 //! | `transfer_protocol` | how an application moves a message larger than a sample: its data model and its reader | `alloc` |
 //! | `segment_profile` | the profile of the header in front of each piece of a split message: its data model and its reader | `alloc` |
@@ -64,6 +65,7 @@ pub mod proto_schema;
 pub mod proto_types;
 #[cfg(feature = "alloc")]
 pub mod segment_profile;
+pub mod transfer_options;
 pub mod transfer_plan;
 #[cfg(feature = "alloc")]
 pub mod transfer_protocol;

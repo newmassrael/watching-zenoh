@@ -3039,6 +3039,98 @@ mod tests {
         }
     }
 
+    /// The program is asked to close a link once where the session lets it go, up or still being
+    /// opened, and never where the program told the link's end first: by its close, by a failure
+    /// it stated, by a send it answered closed or failed, or by refusing the open. What the
+    /// program holds for such a link it frees itself, so a close that came for one would free it
+    /// twice. A link the program ends while the session is already letting it go is closed once.
+    /// The CONTROL is the link let go of while it carries. Turned red by a link's end that asks
+    /// for the close whoever told it, or by one told during the close that takes the close back.
+    #[test]
+    fn the_program_closes_a_link_once_and_never_one_whose_end_it_told_first() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        let dial = |transport: &Arc<AppTransport>| {
+            AppStreamDial {
+                transport: session(transport, 64),
+                waits: AppWaits::new(Arc::clone(transport)),
+                open_bound: None,
+            }
+            .dial(PEER)
+        };
+        for end in [
+            StreamEnd::Close,
+            StreamEnd::Send(ProgramSend::Closed),
+            StreamEnd::Send(ProgramSend::Failed),
+            StreamEnd::Failed(LinkCause::new(LinkCauseKind::Reset, 104)),
+        ] {
+            let (script, transport) = transport();
+            let stream = dial(&transport).unwrap();
+            let handle = stream.held.handle;
+            match end {
+                StreamEnd::Close => transport.event(handle, ProgramEvent::Closed).unwrap(),
+                StreamEnd::Failed(cause) => transport.failed(handle, cause).unwrap(),
+                StreamEnd::Send(answer) => {
+                    *script.answers.lock().unwrap() = vec![answer];
+                    let _ = told_by_write(&stream);
+                }
+            }
+            drop(stream);
+            assert!(
+                script.closes.lock().unwrap().is_empty(),
+                "{end:?}: the program told the end first"
+            );
+        }
+
+        let (script, refusing) = transport();
+        *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
+        assert!(dial(&refusing).is_err());
+        assert_eq!(
+            script.opens.lock().unwrap().len(),
+            1,
+            "the program was asked"
+        );
+        assert!(
+            script.closes.lock().unwrap().is_empty(),
+            "the program refused the open"
+        );
+
+        let (script, carrying) = transport();
+        let stream = dial(&carrying).unwrap();
+        let handle = stream.held.handle;
+        drop(stream);
+        assert_eq!(
+            script.closes.lock().unwrap().as_slice(),
+            [handle],
+            "CONTROL: a link let go of while it carries"
+        );
+
+        let (script, pending) = transport();
+        *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
+        let begun = AppLinks::new(session(&pending, 64))
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let opening = script.opens.lock().unwrap()[0].0;
+        drop(begun);
+        assert_eq!(
+            script.closes.lock().unwrap().as_slice(),
+            [opening],
+            "a link let go of while its open is under way"
+        );
+
+        let (script, crossing) = transport();
+        let stream = dial(&crossing).unwrap();
+        let handle = stream.held.handle;
+        let let_go = crossing.with(|table| table.release(handle));
+        crossing.event(handle, ProgramEvent::Closed).unwrap();
+        crossing.perform(let_go);
+        drop(stream);
+        assert_eq!(
+            script.closes.lock().unwrap().as_slice(),
+            [handle],
+            "a link whose end crosses the session's close"
+        );
+    }
+
     #[test]
     fn a_datagram_goes_whole_or_is_dropped() {
         let (script, transport) = transport();

@@ -1694,8 +1694,10 @@ class = "E"
 tier = "postsubmit"
 cadence = "change"
 reason = "it runs rustup's pinned nightly and the machine's C toolchain, which the key does not hold"
-# The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = [".:wz-capi-pico-lib", ".:zenoh-pico-sys"]
+# What its legs `programs` and `upstream` build: the C library with its programs, its package and
+# zenoh-pico itself. Each of its parts of one unit reads its own crate instead
+# (runci_plan.VERIFY_PARTED).
+packages = [".:wz-capi-pico", ".:wz-capi-pico-lib", ".:zenoh-pico-sys"]
 
 [[lane]]
 id = "Vmiri"

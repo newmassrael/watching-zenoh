@@ -2815,9 +2815,8 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
-    /// A get of the group alone, whose ended gets are handed out between the holds of its issue
-    /// (`Takes::hands_out_mid_issue`), as another thread's step may between its first hold and
-    /// the group's, stands through them: the group's leg is owed from the first hold, the member is
+    /// A get of the group alone, whose issue hands out what its holds ended between its first hold
+    /// and the group's (`Takes::hands_out_mid_issue`), stands through them: the group's leg is owed from the first hold, the member is
     /// asked, and its reply and Final end the get. The CONTROL is the hand-out, which runs inside
     /// the issue. Turned red by an issue whose first hold ends the row before the group's leg is
     /// owed (`Session::ask_legs`): the hand-out retires the get, the group is asked of no row,

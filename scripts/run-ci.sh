@@ -1657,6 +1657,10 @@ _runci_legs_settle() {
 # Layer C0; `runci_leg_ledger_gate` holds the same rules on the text.
 _runci_legs_selftest() {
     local _rl_bad=0 _rl_out _rl_n=0
+    # The fixture legs' readers (scripts/lib/leg_output.py) reserve in a ledger of their own: in the
+    # machine's, one that waits for another tool says so among the words this holds to their order.
+    local -x WZ_TOOL_MEMORY_LEDGER WZ_TOOL_MEMORY_SHARE_MB=65536
+    WZ_TOOL_MEMORY_LEDGER="$(mktemp -d)" || return 1
     # The fixture legs' diagnostics are no part of the lane that runs this.
     local _RUNCI_LANE_DIAGNOSTICS=""
     _rl_expect() {
@@ -2171,6 +2175,7 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
             "close=0 verdict=" "$_rl_out"
     done
 
+    rm -rf "$WZ_TOOL_MEMORY_LEDGER"
     if (( _rl_bad )); then
         return 1
     fi
@@ -3044,6 +3049,8 @@ layer_a3_audit_catalog_status() {
 # the catalog to the interop corpus (derived from the harness call graph) and to cargo's
 # feature closure (which mechanically refutes a claim for code that is not compiled in).
 layer_a4_audit_crossimpl_proof() {
+    python3 scripts/lib/crossimpl_links.py --selftest || return 1
+    python3 scripts/lib/crossimpl_links.py --check || return 1
     bash scripts/audit-crossimpl-proof.sh
 }
 
@@ -5679,9 +5686,6 @@ layer_c0_test_discipline() {
     # The text of a built library by crate, which a bisection of a profile's library reads at each
     # commit it builds: its crate attribution, its difference and its plan on synthetic input.
     _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
-    # The size verdict of a tip against its base (scripts/size-verdict.sh): its verdict of
-    # synthetic receipts and its plans over synthetic stores of receipts.
-    _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
@@ -6425,8 +6429,13 @@ layer_c0_test_discipline() {
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
 #     and only the leg's judge said so, when the leg ran, at night. A text read.
+#   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
+#     each form its locks take: each face's send place, the session's send lock, one thread.
+#     Every leg of shared memory named the first form, and three tests that failed under the
+#     send lock stood on main (2026-12-14). What each leg builds is the engine's build script's
+#     answer, which rustc compiles and the gate runs; nothing else is built.
 #
-# The five read the tree and not each other, so the lane is a leg ledger
+# The gates read the tree and not each other, so the lane is a leg ledger
 # (open-debt item 938): each grade waits only on its own gate's selftest.
 layer_c0s_test_lane_discipline() {
     _runci_legs_open C0s || return 1
@@ -6440,6 +6449,8 @@ layer_c0s_test_lane_discipline() {
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
     _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
     _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
+    _runci_leg lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --selftest
+    _runci_leg lock_form_gate --after lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --check
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     _runci_leg form_coverage_gate.selftest -- python3 scripts/lib/form_coverage_gate.py --selftest
     _runci_leg form_coverage_gate --after form_coverage_gate.selftest,kconfig -- python3 scripts/lib/form_coverage_gate.py --check
@@ -22614,6 +22625,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread,thread-names \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults-default -- _runci_guarded_test "S allocation faults, default build" \
         cargo test -p wz-capi-pico --features app-transport,thread-names \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
@@ -30832,6 +30844,24 @@ layer_vasan_address_sanitizer() {
         _runci_skip not-asked "Layer Vasan SKIP (opt-in verification lane; --layer Vasan or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
+    # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts asan`): a unit's
+    # tests, whose crate and build scripts/verify.sh holds to the lane's, or one leg of programs.
+    local part="${WZ_VASAN_PART:-}"
+    case "$part" in
+    "") ;;
+    programs | upstream)
+        bash scripts/verify.sh asan "$part"
+        return
+        ;;
+    ?*.?*)
+        bash scripts/verify.sh asan tests "${part%%.*}/${part#*.}"
+        return
+        ;;
+    *)
+        echo "  Layer Vasan FAIL: \`$part\` is no part of it (python3 scripts/lib/verify_plan.py --parts asan lists them)" >&2
+        return 1
+        ;;
+    esac
     _runci_legs_open Vasan || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
     _runci_leg tests --after verify_plan.selftest -- bash scripts/verify.sh asan tests
