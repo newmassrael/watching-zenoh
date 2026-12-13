@@ -324,7 +324,7 @@
         "wz-capi-coop::engine::reach::RowPlaces",
         "wz-capi-coop::engine::reach::EngineRows",
         "wz-capi-coop::engine::open::OpenHold",
-        "wz-capi-coop::held_memory::placed::HeldMemory"
+        "wz-capi-coop::held_memory"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:234",
