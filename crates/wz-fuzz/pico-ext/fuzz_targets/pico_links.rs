@@ -40,10 +40,10 @@
 //! Held beside not crashing and the harness's own promises: a set made of slots is the slots named,
 //! and one that names none or one past 63 is refused with `out` untouched; a set that names no
 //! slot states none; an entity declared on a set reads that set back, and one declared on none
-//! reads none, and one is refused as a failed send only once a link has ended; a struct short of
+//! reads none; every answer is one the door's header states for that call and what has become of
+//! the session, judged in one table (`wz_fuzz_pico_ext::contract`); a struct short of
 //! its first version is refused with nothing written; a write filter's links are the one link the
-//! session dials; a retry out of its range, or a struct short of its first version, is refused
-//! before anything is sent; a table with a row of no key or no slot is refused; a link event's
+//! session dials; a table with a row of no key or no slot is refused; a link event's
 //! cause is a kind the header names, unstated for a link that came, and a copy of the
 //! event reads the same cause; a listener's `drop(context)` runs once; a get's closure is dropped
 //! once, before the door returns on a refusal; a channel holds no more than its capacity, answers
@@ -99,8 +99,7 @@ use wz_capi_pico::publication::{
     zext_put_options_default, zext_put_options_t, zext_retry_t,
 };
 use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED, Z_OK, Z_RES_CHANNEL_CLOSED,
+    ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK, Z_RES_CHANNEL_CLOSED,
     Z_RES_CHANNEL_NODATA,
 };
 use wz_capi_pico::{
@@ -118,8 +117,9 @@ use wz_capi_pico::{
     z_view_keyexpr_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use wz_fuzz_ingress_common::units;
+use wz_fuzz_pico_ext::contract::{self, chained, invalid, retry_refusal, Moment};
 use wz_fuzz_pico_ext::far_end::FarEnd;
-use wz_fuzz_pico_ext::{stated, Reader};
+use wz_fuzz_pico_ext::Reader;
 
 /// The keys an entity, a put or a get names.
 const KEYS: [&CStr; 3] = [c"demo/links/**", c"demo/links/one", c"**"];
@@ -168,17 +168,23 @@ fn view(key: &CStr) -> z_view_keyexpr_t {
     view
 }
 
+/// What an answer of a call just made turns on, the call itself having ended a link among it, for one that states a set of links or a retry where `stated`
+/// and whose message is whole in one batch.
+fn at(far: &FarEnd, stated: bool) -> Moment {
+    Moment {
+        link_ended: far.link_ended(),
+        stated,
+        chained: false,
+    }
+}
+
 /// A payload of the rest.
 fn payload(a: &mut Reader) -> z_owned_bytes_t {
     let bytes = a.rest();
     let mut owned: z_owned_bytes_t = unsafe { core::mem::zeroed() };
     // SAFETY: `bytes` is readable for its length; the slot is writable.
     let rc = unsafe { z_bytes_copy_from_buf(&mut owned, bytes.as_ptr(), bytes.len()) };
-    stated(
-        "z_bytes_copy_from_buf",
-        rc,
-        &[Z_OK, Z_ERR_SYSTEM_OUT_OF_MEMORY],
-    );
+    contract::BYTES.hold("z_bytes_copy_from_buf", None, Moment::default(), rc);
     owned
 }
 
@@ -194,12 +200,17 @@ fn links(a: &mut Reader) -> Option<zext_link_set_t> {
             let mut out = zext_link_set_t { slots: 0xA5A5 };
             // SAFETY: `named` is readable for its length; `out` is writable.
             let rc = unsafe { zext_link_set_from_slots(&mut out, named.as_ptr(), named.len()) };
-            if count == 0 || named.iter().any(|&slot| slot > 63) {
-                assert_eq!(rc, Z_EINVAL, "link_set_from_slots of {named:?}");
+            let refused = count == 0 || named.iter().any(|&slot| slot > 63);
+            contract::OK.hold(
+                "link_set_from_slots",
+                invalid(refused),
+                Moment::default(),
+                rc,
+            );
+            if refused {
                 assert_eq!(out.slots, 0xA5A5, "a refused set was written");
                 return Some(zext_link_set_t { slots: 0 });
             }
-            assert_eq!(rc, Z_OK, "link_set_from_slots of {named:?}");
             let mask = named.iter().fold(0u64, |mask, &slot| mask | 1 << slot);
             assert_eq!(out.slots, mask, "link_set_from_slots of {named:?}");
             Some(out)
@@ -266,30 +277,6 @@ enum Held {
 struct Entity {
     held: Held,
     set: Option<zext_link_set_t>,
-}
-
-/// The codes a declaration on a set answers: the set's and the policy's refusals before the
-/// declaration's own, and the failed send of a declaration the session's one link did not take.
-const DECLARED: [ZResult; 7] = [
-    Z_OK,
-    Z_EINVAL,
-    ZEXT_ERR_POLICY_OFF,
-    ZEXT_ERR_UNSUPPORTED,
-    Z_ERR_SESSION_CLOSED,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY,
-    Z_ERR_TRANSPORT_TX_FAILED,
-];
-
-/// Hold `rc`, the answer of the declaring door named `door`, to [`DECLARED`]. The far end takes
-/// every byte it is sent, so a send fails only once a link has ended.
-fn declared(far: &FarEnd, door: &str, rc: ZResult) {
-    stated(door, rc, &DECLARED);
-    if rc == Z_ERR_TRANSPORT_TX_FAILED {
-        assert!(
-            far.link_ended(),
-            "{door}: answered {rc} and no link the session dialled has ended"
-        );
-    }
 }
 
 fn declare(far: &FarEnd, seen: &Seen, held: &mut Vec<Entity>, a: &mut Reader) {
@@ -439,7 +426,12 @@ fn declare(far: &FarEnd, seen: &Seen, held: &mut Vec<Entity>, a: &mut Reader) {
             }
         }
     };
-    declared(far, "declare on links", rc);
+    contract::DECLARE.hold(
+        "declare on links",
+        None,
+        at(far, restriction(&set).is_some()),
+        rc,
+    );
     if rc != Z_OK {
         return;
     }
@@ -447,7 +439,7 @@ fn declare(far: &FarEnd, seen: &Seen, held: &mut Vec<Entity>, a: &mut Reader) {
         held: entity,
         set: restriction(&set),
     };
-    read_set(&entity, 0);
+    read_set(far, &entity, 0);
     held.push(entity);
     if held.len() > ENTITIES {
         // SAFETY: an entity this input declared on the live session, let go of once.
@@ -457,7 +449,7 @@ fn declare(far: &FarEnd, seen: &Seen, held: &mut Vec<Entity>, a: &mut Reader) {
 
 /// Read `entity`'s set into a struct cut short by `cut` bytes and hold it to the set it was
 /// declared on.
-fn read_set(entity: &Entity, cut: usize) {
+fn read_set(far: &FarEnd, entity: &Entity, cut: usize) {
     let size = core::mem::size_of::<zext_entity_links_t>();
     let mut out = zext_entity_links_t {
         struct_size: size - cut,
@@ -481,14 +473,11 @@ fn read_set(entity: &Entity, cut: usize) {
             Held::Key(k) => zext_keyexpr_get_link_set(z_keyexpr_loan(&**k), &mut out),
         }
     };
-    stated(
-        "link_set",
-        rc,
-        &[Z_OK, Z_EINVAL, Z_ERR_SESSION_CLOSED, ZEXT_ERR_UNSUPPORTED],
-    );
-    if cut > 0 {
-        assert_eq!(rc, Z_EINVAL, "link_set into a struct short of its own");
-    }
+    let read = match &entity.held {
+        Held::Key(_) => contract::KEY_READ,
+        _ => contract::ENTITY_READ,
+    };
+    read.hold("link_set", invalid(cut > 0), at(far, false), rc);
     if rc != Z_OK {
         assert_eq!(
             (out.struct_size, out.restricted, out.links.slots),
@@ -506,7 +495,7 @@ fn read_set(entity: &Entity, cut: usize) {
 }
 
 /// Read the write filter of a publisher or a querier into a struct cut short by `cut` bytes.
-fn read_matching(entity: &Entity, cut: usize) {
+fn read_matching(far: &FarEnd, entity: &Entity, cut: usize) {
     let size = core::mem::size_of::<zext_matching_links_t>();
     let mut out = zext_matching_links_t {
         struct_size: size - cut,
@@ -527,17 +516,7 @@ fn read_matching(entity: &Entity, cut: usize) {
             _ => return,
         }
     };
-    stated(
-        "get_matching_links",
-        rc,
-        &[Z_OK, Z_EINVAL, Z_ERR_SESSION_CLOSED, ZEXT_ERR_UNSUPPORTED],
-    );
-    if cut > 0 {
-        assert_eq!(
-            rc, Z_EINVAL,
-            "get_matching_links into a struct short of its own"
-        );
-    }
+    contract::ENTITY_READ.hold("get_matching_links", invalid(cut > 0), at(far, false), rc);
     if rc != Z_OK {
         assert_eq!(
             (out.struct_size, out.matching.slots, out.routed.slots),
@@ -585,11 +564,7 @@ unsafe fn undeclare(far: &FarEnd, entity: Entity) {
         Held::Querier(mut q) => z_querier_drop(z_querier_move(&mut *q)),
         Held::Key(mut k) => {
             let rc = z_undeclare_keyexpr(far.session(), z_keyexpr_move(&mut *k));
-            stated(
-                "z_undeclare_keyexpr",
-                rc,
-                &[Z_OK, Z_EINVAL, Z_ERR_SESSION_CLOSED],
-            );
+            contract::KEY_UNDECLARE.hold("z_undeclare_keyexpr", None, at(far, false), rc);
         }
     }
 }
@@ -797,12 +772,11 @@ impl<K: Kind> Channel<K> {
         let mut bytes = usize::MAX;
         // SAFETY: the options are readable for their size; `bytes` is writable.
         let rc = unsafe { K::bytes(&options, &mut bytes) };
+        contract::OK.hold(K::NAME, invalid(refused), Moment::default(), rc);
         if refused {
-            assert_eq!(rc, Z_EINVAL, "{}: bytes of refused options", K::NAME);
             assert_eq!(bytes, 0, "{}: bytes of refused options", K::NAME);
             bytes = 256;
         } else {
-            assert_eq!(rc, Z_OK, "{}: bytes", K::NAME);
             assert!(bytes > 0, "{}: a channel of no bytes", K::NAME);
         }
         let short = shape & 0x20 != 0;
@@ -821,14 +795,8 @@ impl<K: Kind> Channel<K> {
                 &mut *handle,
             )
         };
-        let expected = if refused {
-            Z_EINVAL
-        } else if short {
-            Z_ERR_SYSTEM_OUT_OF_MEMORY
-        } else {
-            Z_OK
-        };
-        assert_eq!(rc, expected, "{}: place", K::NAME);
+        let required = invalid(refused).or(short.then_some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+        contract::OK.hold(K::NAME, required, Moment::default(), rc);
         // Whether the storage is held is asked of storage a channel was placed in alone: a refused
         // place writes nothing there, so its first byte is still this harness's fill, which reads
         // as no answer of the library's (`docs/design/zext-channels-in-program-memory.md`).
@@ -871,11 +839,7 @@ impl<K: Kind> Channel<K> {
                     K::try_recv(loaned, &mut element)
                 }
             };
-            stated(
-                K::NAME,
-                last,
-                &[Z_OK, Z_RES_CHANNEL_NODATA, Z_RES_CHANNEL_CLOSED],
-            );
+            contract::RECEIVE.hold(K::NAME, None, Moment::default(), last);
             if last != Z_OK {
                 break;
             }
@@ -1018,7 +982,12 @@ fn channels(far: &FarEnd, fed: &mut Vec<Fed>, a: &mut Reader) {
                         ),
                     )
                 };
-                declared(far, "declare a channel's subscriber", rc);
+                contract::DECLARE.hold(
+                    "declare a channel's subscriber",
+                    None,
+                    at(far, restriction(&set).is_some()),
+                    rc,
+                );
                 fed.push(Fed::Samples(channel, (rc == Z_OK).then_some(subscriber)));
             } else {
                 let Some((channel, mut callback)) = Channel::<Queries>::place(a) else {
@@ -1043,7 +1012,12 @@ fn channels(far: &FarEnd, fed: &mut Vec<Fed>, a: &mut Reader) {
                         ),
                     )
                 };
-                declared(far, "declare a channel's queryable", rc);
+                contract::DECLARE.hold(
+                    "declare a channel's queryable",
+                    None,
+                    at(far, restriction(&set).is_some()),
+                    rc,
+                );
                 fed.push(Fed::Queries(channel, (rc == Z_OK).then_some(queryable)));
             }
         }
@@ -1074,11 +1048,13 @@ fn write_or_get(far: &FarEnd, gets: &mut Vec<Get>, a: &mut Reader) {
     let how = a.u8();
     let key = view(KEYS[usize::from(a.u8()) % KEYS.len()]);
     let set = links(a);
+    let stated = restriction(&set).is_some();
     if how & 1 == 0 {
+        let chained = chained(a.len());
         let mut body = payload(a);
         let mut ext: zext_put_options_t = unsafe { core::mem::zeroed() };
         // SAFETY: a live session; the payload is moved once; `ext` is writable for its size.
-        unsafe {
+        let rc = unsafe {
             zext_put(
                 far.session(),
                 z_view_keyexpr_loan(&key),
@@ -1087,6 +1063,15 @@ fn write_or_get(far: &FarEnd, gets: &mut Vec<Get>, a: &mut Reader) {
                 declared_on!(set, zext_put_options_t, zext_put_options_default, &mut ext),
             )
         };
+        contract::WRITE.hold(
+            "zext_put on links",
+            None,
+            Moment {
+                chained,
+                ..at(far, stated)
+            },
+            rc,
+        );
         return;
     }
     if gets.len() >= GETS {
@@ -1132,6 +1117,7 @@ fn write_or_get(far: &FarEnd, gets: &mut Vec<Get>, a: &mut Reader) {
             declared_on!(set, zext_get_options_t, zext_get_options_default, &mut ext),
         )
     };
+    contract::GET.hold("zext_get on links", None, at(far, stated), rc);
     if rc != Z_OK {
         match &channel {
             None => assert_eq!(
@@ -1149,12 +1135,12 @@ fn write_or_get(far: &FarEnd, gets: &mut Vec<Get>, a: &mut Reader) {
     gets.push(Get { asked, channel });
 }
 
-/// The retry the next bytes state, the code with which a door must refuse it, and whether the
-/// options it is stated in are cut short of their first version; none for no options at all.
-fn retry(a: &mut Reader) -> (Option<(zext_retry_t, bool)>, Option<ZResult>) {
+/// The retry the next bytes state, and whether the options it is stated in are cut short of their
+/// first version; none for no options at all.
+fn retry(a: &mut Reader) -> Option<(zext_retry_t, bool)> {
     let shape = a.u8();
     if shape.is_multiple_of(3) {
-        return (None, None);
+        return None;
     }
     let cut = shape & 0x10 != 0;
     let raw_attempts = a.u32();
@@ -1171,15 +1157,15 @@ fn retry(a: &mut Reader) -> (Option<(zext_retry_t, bool)>, Option<ZResult>) {
     } else {
         raw_delay
     };
-    let refusal = (cut || !(1..=255).contains(&attempts) || !(1..=65_535).contains(&delay_ms))
-        .then_some(Z_EINVAL);
-    (Some((zext_retry_t { attempts, delay_ms }, cut)), refusal)
+    Some((zext_retry_t { attempts, delay_ms }, cut))
 }
 
 fn write_with_retry(far: &FarEnd, held: &[Entity], a: &mut Reader) {
     let door = a.u8() % 4;
-    let (stated_retry, refusal) = retry(a);
+    let stated_retry = retry(a);
     let key = view(KEYS[usize::from(a.u8()) % KEYS.len()]);
+    // A delete carries no payload to fragment.
+    let chained = door % 2 == 0 && chained(a.len());
     let publisher = held.iter().find_map(|entity| match &entity.held {
         Held::Publisher(p) => Some(&**p),
         _ => None,
@@ -1248,9 +1234,18 @@ fn write_with_retry(far: &FarEnd, held: &[Entity], a: &mut Reader) {
             (_, None) => return,
         }
     };
-    if let Some(refusal) = refusal {
-        assert_eq!(rc, refusal, "a write with a retry the door refuses");
-    }
+    let write = if door < 2 {
+        contract::WRITE
+    } else {
+        contract::PUBLISHER_WRITE
+    };
+    let refused = stated_retry.and_then(|(retry, cut)| retry_refusal(!cut, retry));
+    let stated = stated_retry.is_some_and(|(retry, _)| retry != zext_retry_t::default());
+    let moment = Moment {
+        chained,
+        ..at(far, stated)
+    };
+    write.hold("a write with a retry", refused, moment, rc);
 }
 
 fn table(a: &mut Reader) {
@@ -1287,7 +1282,7 @@ fn table(a: &mut Reader) {
             );
         }
         let rc = zext_config_set_entity_links(loaned, rows.as_ptr(), count);
-        stated("config_entity_links", rc, &[Z_OK, Z_ERR_NULL, Z_EINVAL]);
+        contract::TABLE.hold("config_entity_links", None, Moment::default(), rc);
         if keys.iter().any(Option::is_none) || slots.contains(&0) {
             assert_ne!(
                 rc, Z_OK,
@@ -1459,17 +1454,7 @@ fn listener(
             &mut options,
         )
     };
-    stated(
-        "declare_link_events_listener",
-        rc,
-        &[
-            Z_OK,
-            Z_EINVAL,
-            ZEXT_ERR_UNSUPPORTED,
-            Z_ERR_SESSION_CLOSED,
-            Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        ],
-    );
+    contract::LISTENER.hold("declare_link_events_listener", None, at(far, false), rc);
     if rc == Z_OK {
         *held = Some((listen, owned));
     } else {
@@ -1723,12 +1708,12 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                     &ext,
                 )
             };
-            if refused || !cache {
-                assert_eq!(
-                    rc, Z_EINVAL,
-                    "declare_advanced_publisher of storage it refuses"
-                );
-            }
+            contract::ADVANCED_DECLARE.hold(
+                "declare_advanced_publisher",
+                invalid(refused || !cache),
+                at(far, false),
+                rc,
+            );
             released("declare_advanced_publisher", &lent, rc, !cut);
             // SAFETY: the handle the door wrote.
             let live = unsafe { ze_internal_advanced_publisher_check(&*owned) };
@@ -1803,12 +1788,12 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                     &ext,
                 )
             };
-            if refused {
-                assert_eq!(
-                    rc, Z_EINVAL,
-                    "declare_advanced_subscriber of storage it refuses"
-                );
-            }
+            contract::ADVANCED_DECLARE.hold(
+                "declare_advanced_subscriber",
+                invalid(refused),
+                at(far, false),
+                rc,
+            );
             released("declare_advanced_subscriber", &lent, rc, !cut);
             // SAFETY: the handle the door wrote.
             let live = unsafe { ze_internal_advanced_subscriber_check(&*owned) };
@@ -1843,14 +1828,15 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                         &mut losses,
                     )
                 };
+                contract::OK.hold(
+                    "advanced_subscriber_losses",
+                    invalid(cut > 0),
+                    at(far, false),
+                    rc,
+                );
                 if cut > 0 {
-                    assert_eq!(
-                        rc, Z_EINVAL,
-                        "advanced_subscriber_losses into a short struct"
-                    );
                     assert_eq!(losses.unattributed, u64::MAX, "a refused read wrote");
                 } else {
-                    assert_eq!(rc, Z_OK, "advanced_subscriber_losses");
                     assert_eq!(losses.struct_size, size);
                 }
             }
@@ -1881,18 +1867,16 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                     clock as *const Clock as *mut c_void,
                 )
             };
-            stated("session_history_clock", rc, &[Z_OK, Z_ERR_SESSION_CLOSED]);
+            contract::OK.hold("session_history_clock", None, at(far, false), rc);
             let share = usize::from(a.u8() % 8);
             // SAFETY: a live session.
             let rc = unsafe { zext_session_set_history_queryables(far.session(), share) };
-            stated(
+            contract::HISTORY_SHARE.hold(
                 "session_history_queryables",
+                None,
+                at(far, share > 0),
                 rc,
-                &[Z_OK, Z_EINVAL, Z_ERR_SESSION_CLOSED],
             );
-            if share == 0 {
-                assert_ne!(rc, Z_EINVAL, "a share of no row is past the rows kept");
-            }
         }
     }
 }
@@ -1931,8 +1915,8 @@ fuzz_target!(|data: &[u8]| {
             5 => {
                 let cut = usize::from(a.u8() & 1);
                 for entity in &held {
-                    read_set(entity, cut);
-                    read_matching(entity, cut);
+                    read_set(&far, entity, cut);
+                    read_matching(&far, entity, cut);
                 }
             }
             6 => write_with_retry(&far, &held, &mut a),
@@ -1958,10 +1942,11 @@ fuzz_target!(|data: &[u8]| {
         }
         kept.drop_publisher();
         kept.drop_subscriber();
-        stated(
+        contract::OK.hold(
             "session_history_clock taken back",
+            None,
+            at(&far, false),
             zext_session_set_history_clock(far.session(), None, core::ptr::null_mut()),
-            &[Z_OK, Z_ERR_SESSION_CLOSED],
         );
         far.close(&mut []);
     }
