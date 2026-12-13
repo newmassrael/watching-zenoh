@@ -30,7 +30,7 @@ second copy written here could only fall behind it, as it did (9 here while the 
 19). So that family's pinned revision is read from the register: still a number the artifact did
 not supply, so a library built from another tree, or a stamp that stopped carrying the constant,
 fails as before. The capi-c library's revision is its register's too (`docs/abi/capi-c/register.toml`),
-read here through `capi_c_abi_pin.EXPECTED_REVISION`.
+read here through `capi_c_abi_pin.expected_revision`.
 
 ## What must agree
 
@@ -77,9 +77,12 @@ def register_revision() -> int:
 #   capi-c           docs/abi/capi-c/register.toml            (read by capi_c_abi_pin)
 #   ap-demo-surface  crates/wz-ap-demo/src/surface.rs         SURFACE_REVISION
 #   declared-node    deploy/host-slot-node/src/bin/declared_node.rs   SURFACE_REVISION
+# A revision is what answers it when it is asked: a register is read for a stamp that is judged, not
+# as this module is imported, which may be in the tree of a commit older than the register
+# (`dll_lanes.py`).
 EXPECTED = {
     "capi-pico": {
-        "revision": register_revision(),
+        "revision": register_revision,
         "layout": {
             "multi_thread": True,
             # The default build is zenoh-pico's own, whose config.h leaves Z_FEATURE_UNSTABLE_API
@@ -91,14 +94,14 @@ EXPECTED = {
         },
     },
     "capi-c": {
-        # Read from capi_c_abi_pin.EXPECTED_REVISION, the pin of the header and the export list,
+        # Read from capi_c_abi_pin.expected_revision, the pin of the header and the export list,
         # which reads the register of the library's ABI; a second copy here fell behind it once (14
         # in the artifact, 13 here), and one pin cannot fall behind itself.
-        "revision": capi_c_abi_pin.EXPECTED_REVISION,
+        "revision": capi_c_abi_pin.expected_revision,
         "layout": {"unstable_api": True, "shared_memory": False},
     },
-    "ap-demo-surface": {"revision": 1, "layout": {}},
-    "declared-node": {"revision": 1, "layout": {}},
+    "ap-demo-surface": {"revision": lambda: 1, "layout": {}},
+    "declared-node": {"revision": lambda: 1, "layout": {}},
 }
 
 
@@ -169,10 +172,9 @@ def stamp_findings(family: str, stamp: dict) -> list[str]:
     out = []
     if stamp["family"] != family:
         out.append(f"the stamp's family is {stamp['family']!r}, the artifact is a {family!r}")
-    if stamp["revision"] != want["revision"]:
-        out.append(
-            f"{family} revision is {stamp['revision']} in the artifact and pinned at {want['revision']}"
-        )
+    revision = want["revision"]()
+    if stamp["revision"] != revision:
+        out.append(f"{family} revision is {stamp['revision']} in the artifact and pinned at {revision}")
     have, pinned = stamp["layout"], want["layout"]
     for key in sorted(set(have) - set(pinned)):
         out.append(f"{family} layout has the key {key!r}, which the pin does not")
@@ -295,7 +297,7 @@ def selftest() -> int:
         if not condition:
             raise Fatal(f"selftest: {label}")
 
-    good = EXPECTED["capi-pico"]
+    good = {**EXPECTED["capi-pico"], "revision": EXPECTED["capi-pico"]["revision"]()}
     clean = stamp_bytes("capi-pico", good["revision"], good["layout"])
     elf = mini_elf([(elf_facts.STAMP_SECTION, elf_facts.STAMP_OWNER, 1, clean)])
 
@@ -391,7 +393,7 @@ def selftest() -> int:
     expect("a pinned family names no profile it is built under", set(REQUIRED_PROFILES) == set(EXPECTED))
     expect("a door is named for a family that is not pinned", set(DOORS) <= set(EXPECTED))
     expect("a pinned revision is not a non-negative integer",
-           all(isinstance(v["revision"], int) and v["revision"] >= 0 for v in EXPECTED.values()))
+           all(isinstance(r, int) and r >= 0 for r in (v["revision"]() for v in EXPECTED.values())))
     expect("the layouts read off this file's text are not the pin",
            pinned_layouts(pathlib.Path(__file__).read_text(encoding="utf-8"))
            == {family: pin["layout"] for family, pin in EXPECTED.items()})
