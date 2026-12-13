@@ -1097,7 +1097,7 @@ jobs:
   # measurement, and `timeout-minutes` is a ceiling until then. Each release profile is built in its
   # debug and its release form for a target no cache entry holds, compiled from nothing.
   pico-windows-release:
-    name: the release profiles' library for x64 and x86 Windows, compiled and linked on Linux (Layers C1pw, C1pd)
+    name: the release profiles' library for Windows, compiled and linked on Linux (Layers C1pw, C1pd)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
     runs-on: ubuntu-22.04

@@ -2267,6 +2267,9 @@ jobs:
     outputs:
       container: ${{ steps.lock.outputs.container }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (the lock, bx.toml and the reader)
         uses: actions/checkout@v4
         with:
