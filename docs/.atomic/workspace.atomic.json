@@ -9639,6 +9639,36 @@
       "carry_forward_bullets": [
         "the lane C1g is run on main after the landing"
       ]
+    },
+    "Round 5787": {
+      "decision_summary": "Read a lane's cargo call from the workspace cargo itself would find.",
+      "changes_bullets": [
+        "fix(lanes): Read a cargo call in crates/ as the root workspace's."
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 516; wz-plan two named tests over six places; clippy; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the whole lane_digest --check is read beside this landing"
+      ]
+    },
+    "Round 5788": {
+      "decision_summary": "Build the group row's hold in one constructor: main compiles again.",
+      "changes_bullets": [
+        "fix(coop): Build the group row's hold in one place."
+      ],
+      "verification_bullets": [
+        "coop clippy in two forms and check of every feature; the pico and zenoh-c libraries check; 53 group tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
