@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Reap a build target whatever layout cargo gives it.
+'''
+changes = '''
+- fix(scripts): Reap a target whatever layout cargo gives it.
+- fix(scripts): Read what cargo's new layout moved.
+'''
+verification = '''
+- the reap judged by this tree's own cargo, red on the old reader; selftests; 14 static gates
+'''
+carry = '''
+- none
+'''

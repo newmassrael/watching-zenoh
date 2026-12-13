@@ -19,7 +19,7 @@ program, uplifted to `<profile>/<name>` for every command that runs it.
 
 WHY THIS EXISTS RATHER THAN A `find` OVER `target/`. The reaper's question is
 "which of these files does the current gate still use", and only cargo can
-answer it: the hash in `deps/wz_capture-1538b00b5385bd2c` is cargo's internal
+answer it: the hash in `wz_capture-1538b00b5385bd2c` is cargo's internal
 computation and is exposed nowhere else -- not in `--unit-graph`, which names
 units logically and carries no filename, and not to a `rustc-wrapper`, which a
 fresh unit never invokes at all. Both were checked at R311y734.
@@ -30,7 +30,7 @@ silently contributes nothing to the keep-set is how a reaper deletes a live
 lane's output.
 
 A BUILD SCRIPT'S RUN IS A UNIT TOO. Its output directory
-(`<profile>/build/<pkg>-<hash>/out`) is named by no `compiler-artifact`
+(the `OUT_DIR` it wrote to) is named by no `compiler-artifact`
 message, only by the `build-script-executed` one, and without it the reaper
 (`artifact_reap.py`) would condemn every build script's output and the
 fingerprint that says it is current. So that directory is declared as well.
