@@ -358,7 +358,7 @@ enum KeyVerdict {
 }
 
 /// How the query a callback is handed is answered and kept while the callback runs, lent to its
-/// marshal by the dispatch for the call ([`QueryMarshal::with_call`]): through the session's
+/// marshal by the dispatch for the call ([`QueryMarshal::set_call`]): through the session's
 /// engine, by the row the engine handed the call ([`RowCall`]).
 trait QueryCall {
     /// Write a reply of the query, whose key is `query_key`, through `write`: refused with
@@ -420,7 +420,7 @@ unsafe fn lend_call<'a>(call: &'a (dyn QueryCall + 'a)) -> NonNull<dyn QueryCall
 ///
 /// Reads the query's keyexpr, parameters and value where the wz [`QueryRef`] holds them for the
 /// call, caches the loaned views the accessors hand back, and hands each reply the callback asks
-/// for to the query's engine as it is asked for, by the call's row ([`Self::with_call`]).
+/// for to the query's engine as it is asked for, by the call's row ([`Self::set_call`]).
 pub(crate) struct QueryMarshal {
     /// The query's key, where the view holds it for the callback's call, or in the block of a
     /// query kept past it ([`Self::block`]).
@@ -464,7 +464,7 @@ pub(crate) struct QueryMarshal {
     /// seed its replies from it.
     qos: wz_session_core::sample::QosLevel,
     /// How the query is answered and kept while the callback runs ([`QueryCall`]), lent by the
-    /// dispatch for the length of the callback this marshal is handed to ([`Self::with_call`]).
+    /// dispatch for the length of the callback this marshal is handed to ([`Self::set_call`]).
     /// `None` on an escaped copy, which asks its held query instead, and on one built outside a
     /// dispatch (a test fixture), which is exactly the case that can neither answer nor be
     /// escaped — see [`clone_query_marshal`].
@@ -489,7 +489,7 @@ pub(crate) struct QueryMarshal {
     /// Present only on an ESCAPED marshal: the query held past its dispatch,
     /// which a reply issued long after it goes through. `None` means this
     /// marshal is the ordinary borrowed one, whose replies go by the call's row
-    /// while the callback runs ([`Self::with_call`]). Each escape from a callback
+    /// while the callback runs ([`Self::set_call`]). Each escape from a callback
     /// is its own hold (pushing the same query into two channels is legal); a clone of an escaped
     /// marshal is one count more of it ([`Deferred::hold_once_more`]), and the hold is released
     /// with the last of them.
@@ -598,32 +598,30 @@ impl QueryMarshal {
     /// # Safety
     /// The marshal is dropped before the borrow of `call` ends, as it is before the borrow of the
     /// view it was built from ([`Self::new`]).
-    unsafe fn with_call<'a>(mut self, call: &'a (dyn QueryCall + 'a)) -> Self {
+    unsafe fn set_call<'a>(&mut self, call: &'a (dyn QueryCall + 'a)) {
         // SAFETY: the caller's contract keeps the pointer inside the borrow, and an escaped copy
         // does not take it (`Self::write_deferred_copy`).
         self.call = Some(unsafe { lend_call(call) });
-        self
     }
 
     /// Lend the session the face's queries are kept on, which an escape holds while the program
-    /// holds the query. Called only by the dispatch, with [`Self::with_call`].
+    /// holds the query. Called only by the dispatch, with [`Self::set_call`].
     ///
     /// # Safety
     /// The marshal is dropped before the borrow of `session` ends.
-    unsafe fn with_session(mut self, session: &EngineHandle) -> Self {
+    unsafe fn set_session(&mut self, session: &EngineHandle) {
         self.session = Some(NonNull::from(session));
-        self
     }
 
     /// The session the face's queries are kept on, while the dispatch lends it.
     fn session(&self) -> Option<&EngineHandle> {
-        // SAFETY: `Self::with_session`'s contract: the pointer is live for as long as this marshal.
+        // SAFETY: `Self::set_session`'s contract: the pointer is live for as long as this marshal.
         self.session.map(|session| unsafe { &*session.as_ptr() })
     }
 
     /// How the query is answered and kept, while the dispatch lends it.
     fn call(&self) -> Option<&dyn QueryCall> {
-        // SAFETY: `Self::with_call`'s contract: the pointer is live for as long as this marshal.
+        // SAFETY: `Self::set_call`'s contract: the pointer is live for as long as this marshal.
         self.call.map(|call| unsafe { &*call.as_ptr() })
     }
 
@@ -929,42 +927,6 @@ pub(crate) type CQueryClosure = FfiClosure<z_closure_query_callback_t>;
 // `drop` runs only when the engine lets the row's callback go, after its last call has returned.
 unsafe impl Sync for CQueryClosure {}
 
-/// Hand `view` to the C callback `call` with its `context`, marshalled into the borrowed
-/// `z_loaned_query_t` it reads for the length of the call, each reply it asks for and an escape it
-/// asks for made by `row`, the call's, on `session`.
-///
-/// The marshal (and so the borrowed keyexpr / payload) is valid only for the duration of that
-/// call — pico's contract, which is why the C side must copy anything it keeps.
-fn hand_query(
-    call: unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
-    context: *mut c_void,
-    view: &QueryRef<'_>,
-    row: QueryRow,
-    session: &EngineHandle,
-) {
-    let answering = RowCall { row, session };
-    // SAFETY: the marshal is dropped at the end of this call, inside the borrows of `view`,
-    // `answering` and `session`.
-    let mut marshal = unsafe {
-        QueryMarshal::new(view)
-            .with_call(&answering)
-            .with_session(session)
-    };
-    // Bind AFTER the move out of `new` — the marshal is at its final
-    // address only here. See `QueryMarshal::bind`.
-    marshal.bind();
-    let query_ptr = &marshal as *const QueryMarshal as *const z_loaned_query_t;
-    // A panic unwinding OUT of the C callback across this `extern "C"` boundary
-    // is UB and would tear down the thread dispatching it, so it is caught here.
-    crate::ffi::InCallback::run(&mut || {
-        // SAFETY: `call` is the C callback; `marshal` outlives the call and the
-        // borrowed query is valid only for its duration (pico contract).
-        let _ = crate::ffi::catch(|| unsafe {
-            call(query_ptr, context);
-        });
-    });
-}
-
 /// The C function of a queryable's closure, its first argument erased as the port holds it.
 fn erase_query_call(
     call: unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
@@ -1000,7 +962,12 @@ pub(crate) fn queryable_sink(
 }
 
 /// Hand `view` with `row` to a C queryable's closure: the function its row holds, erased, called
-/// with `context`, with `session` the queryable's session for a query the callback keeps.
+/// with `context` and the borrowed `z_loaned_query_t` it reads for the length of the call, each
+/// reply it asks for and an escape it asks for made by `row` on `session`, the queryable's
+/// session for a query the callback keeps.
+///
+/// The marshal (and so the borrowed keyexpr / payload) is valid only for the duration of that
+/// call — pico's contract, which is why the C side must copy anything it keeps.
 ///
 /// # Safety
 /// `call` is a query callback `erase_query_call` erased, `context` its closure's context, and
@@ -1012,14 +979,28 @@ pub(crate) unsafe fn marshal_query(
     row: QueryRow,
     session: &EngineHandle,
 ) {
-    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-    let call = unsafe {
-        core::mem::transmute::<
-            wz_capi_port::CCall,
-            unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
-        >(call)
-    };
-    hand_query(call, context, view, row, session);
+    let answering = RowCall { row, session };
+    // SAFETY: the marshal is dropped at the end of this call, inside the borrows of `view`,
+    // `answering` and `session`.
+    let mut marshal = unsafe { QueryMarshal::new(view) };
+    // Lent where the marshal lies, so it is not moved again before it is bound.
+    // SAFETY: as above.
+    unsafe {
+        marshal.set_call(&answering);
+        marshal.set_session(session);
+    }
+    // Bind AFTER the move out of `new` — the marshal is at its final
+    // address only here. See `QueryMarshal::bind`.
+    marshal.bind();
+    // SAFETY: the caller's; the marshal outlives the call, and the borrowed query is valid only
+    // for its length (pico's contract).
+    unsafe {
+        crate::ffi::InCallback::call(
+            call,
+            core::ptr::from_ref(&marshal).cast::<c_void>(),
+            context,
+        );
+    }
 }
 
 /// A C queryable closure's parts as the cooperative engine's row holds them, with its session:
@@ -2461,7 +2442,7 @@ mod tests {
             payload: b"value-payload".to_vec(),
             attachment: b"att".to_vec(),
         };
-        // Exactly the shape `hand_query` uses: construct, move out
+        // Exactly the shape `marshal_query` uses: construct, move out
         // of `new`, then bind at the final address.
         // SAFETY: the marshal is dropped before `view`.
         let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
@@ -3619,10 +3600,12 @@ mod tests {
         session: Option<&EngineHandle>,
     ) -> (ZResult, z_owned_query_t) {
         // SAFETY: the marshal is dropped before `view`, `call` and `session`.
-        let mut marshal = unsafe { QueryMarshal::new(&view.record()).with_call(call) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
+        // SAFETY: as above.
+        unsafe { marshal.set_call(call) };
         if let Some(session) = session {
             // SAFETY: as above.
-            marshal = unsafe { marshal.with_session(session) };
+            unsafe { marshal.set_session(session) };
         }
         marshal.bind();
         // SAFETY: an owned element's null value is all zero bits.
@@ -3934,7 +3917,9 @@ mod tests {
             session: &session,
         };
         // SAFETY: the marshal is dropped before `view` and `unlent`.
-        let mut marshal = unsafe { QueryMarshal::new(&view.record()).with_call(&unlent) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
+        // SAFETY: as above.
+        unsafe { marshal.set_call(&unlent) };
         marshal.bind();
         // SAFETY: an owned element's null value is all zero bits; the loaned query is live.
         let control = unsafe {

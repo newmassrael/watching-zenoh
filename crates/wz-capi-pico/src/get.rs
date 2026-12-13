@@ -661,14 +661,8 @@ pub(crate) unsafe fn marshal_reply(
     context: *mut c_void,
     view: &ReplyRef<'_>,
 ) {
-    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-    let call = unsafe {
-        core::mem::transmute::<
-            wz_capi_port::CCall,
-            unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
-        >(call)
-    };
-    hand_reply(call, context, view);
+    // SAFETY: the caller's.
+    unsafe { hand_reply(call, context, view) };
 }
 
 /// A C reply closure's parts as the cooperative engine's get holds them: this ABI's own get
@@ -707,19 +701,24 @@ fn erase_reply_call(
 /// Marshals the wz [`ReplyRef`] into a borrowed `z_loaned_reply_t` and invokes
 /// `call`. The marshal is valid only for that call — pico's contract, which is
 /// why the C side must copy anything it keeps.
-fn hand_reply(
-    call: unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
-    context: *mut c_void,
-    view: &ReplyRef<'_>,
-) {
+///
+/// # Safety
+/// [`marshal_reply`]'s.
+unsafe fn hand_reply(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
     // A reply lent walked that the payload pools hold no copy of is not handed, as zenoh-pico
     // drops a reply its heap cannot hold.
-    lend_whole(view, &mut |parts| hand_whole(call, context, view, parts));
+    lend_whole(view, &mut |parts| {
+        // SAFETY: the caller's.
+        unsafe { hand_whole(call, context, view, parts) }
+    });
 }
 
 /// [`hand_reply`] of `view` read with its byte strings in `parts`.
-fn hand_whole(
-    call: unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
+///
+/// # Safety
+/// [`marshal_reply`]'s.
+unsafe fn hand_whole(
+    call: wz_capi_port::CCall,
     context: *mut c_void,
     view: &ReplyRef<'_>,
     parts: Whole<'_>,
@@ -728,16 +727,14 @@ fn hand_whole(
     // SAFETY: the marshal is dropped at the end of this call, before `sample` and inside the
     // borrows of `view` and `parts`.
     let mut marshal = unsafe { ReplyMarshal::lent(view, &sample) };
-    let reply_ptr = &mut marshal as *mut ReplyMarshal as *mut z_loaned_reply_t;
-    // SAFETY: `call` is the C callback; `marshal` outlives it and the borrowed
-    // reply is valid only for its duration (pico contract). A panic unwinding
-    // OUT of the C callback across this `extern "C"` boundary is UB and would
-    // tear down the drive thread, so it is caught here.
-    crate::ffi::InCallback::run(&mut || {
-        let _ = crate::ffi::catch(|| unsafe {
-            call(reply_ptr, context);
-        });
-    });
+    // pico hands its reply callback a mutable reply (`z_closure_reply_callback_t`), so the pointer
+    // is the marshal's mutable one, erased to the port's argument.
+    let reply = core::ptr::from_mut(&mut marshal)
+        .cast::<c_void>()
+        .cast_const();
+    // SAFETY: the caller's; the marshal outlives the call, and the borrowed reply is valid only
+    // for its length (pico's contract).
+    unsafe { crate::ffi::InCallback::call(call, reply, context) };
 }
 
 /// A reply's payload, attachment and encoding schema, in that order, each in one slice: what its

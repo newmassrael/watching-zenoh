@@ -858,16 +858,8 @@ pub(crate) unsafe fn marshal_liveliness(
     );
     // SAFETY: the marshal is let go at the end of this call, before `sample` and the event's key.
     let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-    let sample_ptr = marshal.as_loaned();
-    // SAFETY + panic discipline identical to `hand_sample`:
-    // the marshal outlives the call, the borrowed sample is valid only for
-    // its duration, and an unwind out of the C callback would tear down the
-    // drive thread, so it is caught here.
-    crate::ffi::InCallback::run(&mut || {
-        let _ = crate::ffi::catch(|| unsafe {
-            call(sample_ptr.cast::<c_void>(), ctx);
-        });
-    });
+    // SAFETY: as `marshal_sample`'s.
+    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
 }
 
 /// A C liveliness subscriber's closure as the engine's row holds it, as a subscriber's is
@@ -956,18 +948,9 @@ pub(crate) unsafe fn marshal_sample(
 ) {
     // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` holds.
     let marshal = unsafe { SampleMarshal::lent(sample, shows_timestamp) };
-    let sample_ptr = marshal.as_loaned();
-    // SAFETY: `call` is the C callback; `marshal` outlives the call and the
-    // borrowed sample is valid only for its duration (pico contract).
-    // `context` travels with the drive dispatch. A panic unwinding OUT of
-    // the C callback across this `extern "C"` boundary is UB and would tear
-    // down the drive thread, so it is caught here — the drive loop survives
-    // a misbehaving callback.
-    crate::ffi::InCallback::run(&mut || {
-        let _ = crate::ffi::catch(|| unsafe {
-            call(sample_ptr.cast::<c_void>(), ctx);
-        });
-    });
+    // SAFETY: the caller's; the marshal outlives the call, and the borrowed sample is valid only
+    // for its length (pico's contract).
+    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
 }
 
 /// A C subscriber's closure as the engine's row holds it: its C function, context and drop,
