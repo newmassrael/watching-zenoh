@@ -289,11 +289,19 @@ impl LinkLease {
         Self::opened(Authority::Placed(authority), dialled)
     }
 
-    /// [`Self::placed`] for the link the node's dial role dials
-    /// ([`LinkAdmission::open_dial_role`]).
-    pub fn placed_dial_role(authority: crate::placed::PlacedRef<dyn LinkAdmission>) -> Self {
+    /// [`Self::placed`], opened for the link the node's dial role dials where `dial_role`
+    /// ([`LinkAdmission::open_dial_role`]), which this node dialled whatever `dialled` says.
+    pub fn placed_as(
+        authority: crate::placed::PlacedRef<dyn LinkAdmission>,
+        dialled: bool,
+        dial_role: bool,
+    ) -> Self {
         let authority = Authority::Placed(authority);
-        let token = authority.admission().open_dial_role();
+        let token = if dial_role {
+            authority.admission().open_dial_role()
+        } else {
+            authority.admission().open(dialled)
+        };
         Self::with_token(authority, token)
     }
 

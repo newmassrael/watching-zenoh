@@ -766,15 +766,11 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-admission")]
         {
             let dialled = matches!(role, SessionRole::Initiator);
-            if dial_role && dialled {
-                placed
-                    .actions
-                    .install_placed_dial_role_admission(self.admission);
-            } else {
-                placed
-                    .actions
-                    .install_placed_link_admission(self.admission, dialled);
-            }
+            placed.actions.install_placed_link_admission(
+                self.admission,
+                dialled,
+                dial_role && dialled,
+            );
         }
         #[cfg(not(feature = "link-admission"))]
         let _ = (role, dial_role);
