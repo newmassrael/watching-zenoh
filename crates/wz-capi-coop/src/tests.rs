@@ -2040,9 +2040,14 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
     )
     .expect("a session with ids left declares")
     .id;
-    let params = options
-        .plain_put_params()
-        .expect("a put with no options of its own is plain");
+    // Such a build reads no options as a plain put, so the facts of one are written out.
+    let params = wz_session_core::publish_options::PlainPutParams {
+        destination: Locality::Remote,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: wz_session_core::qos::Priority::DEFAULT,
+    };
     assert_eq!(
         SessionApi::put_plain_filtered(session, filter, b"v", &params),
         FilteredPut::Sent(Err(FanoutError::NoPush)),
