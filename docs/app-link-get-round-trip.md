@@ -88,8 +88,8 @@ a Request still wakes it at once.
 
 ```text
 cargo test -p wz-runtime-coop --features app-link --lib app_link::
-cargo test -p wz-capi-pico --no-default-features --features os-host,app-transport,peer,query,queryable,multi-thread --test it files::app_transport_doors::
-cargo test -p wz-capi-pico --features app-transport --test it files::app_transport_doors::
+cargo test -p wz-capi-pico --no-default-features --features os-host,app-transport,peer,query,queryable,multi-thread --test wz_capi_pico_it files::app_transport_doors::
+cargo test -p wz-capi-pico --features app-transport --test wz_capi_pico_it files::app_transport_doors::
 ```
 
 And Layer S's gets count on the cooperative engine

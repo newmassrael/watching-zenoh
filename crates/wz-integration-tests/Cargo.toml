@@ -378,3 +378,18 @@ wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
 
 [lints]
 workspace = true
+
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
+# a run of several packages prints a test by its executable's name alone, which must say whose
+# test it is (`scripts/lib/test_sets.py`, `--check`).
+[[test]]
+name = "wz_integration_tests_it"
+path = "tests/it/main.rs"
+
+[[test]]
+name = "wz_integration_tests_it_wz_capi_pico"
+path = "tests/it_wz_capi_pico/main.rs"
+
+[[test]]
+name = "wz_integration_tests_it_zenoh_pico_sys"
+path = "tests/it_zenoh_pico_sys/main.rs"

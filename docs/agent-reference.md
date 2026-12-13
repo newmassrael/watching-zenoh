@@ -101,8 +101,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   says what the queue would return the item for that git alone decides
   (`scripts/lib/land_preflight.py --check`): a conflict with `origin/main`,
   made as the integrator merges, with `bx.toml`'s merge drivers; a merge of the
-  item that pre-push gate 0m refuses; and a conflict with an open item ahead of
-  it, the items stacked in the queue's order. It names the paths, the other
+  item that pre-push gate 0m refuses (some seconds for each merge whose
+  generated files are derived again, once in a clone); and a conflict with an
+  open item ahead of it, the items stacked in the queue's order. It names the paths, the other
   side's commits on them and how to land, and submits nothing (exit 1). It
   reads git's objects for seconds and is no lane. It refuses too an item that
   changes nothing, round descriptors aside, that main and the open items do not

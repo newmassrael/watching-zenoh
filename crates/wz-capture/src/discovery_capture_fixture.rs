@@ -318,48 +318,15 @@ fn rebuild() -> Vec<u8> {
     crate::pcap::write(LINKTYPE_ETHERNET, &refs)
 }
 
-/// Rewrite the tracked file from `rebuild`. `#[ignore]`d: the REFRESHER, not a
-/// check.
-///
-/// ```text
-/// cargo test -p wz-capture --features dissect --lib \
-///   refresh_the_tracked_discovery_capture -- --ignored
-/// ```
-#[test]
-#[ignore = "REFRESHER, not a check: rewrites the tracked capture"]
-fn refresh_the_tracked_discovery_capture() {
-    let path = wz_codegen_build::data("captures/scout-and-hello-ipv4-ipv6.pcap");
-    let bytes = rebuild();
-    std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("writing {path:?}: {e}"));
-    std::println!(
-        "wrote {} byte(s) to {} — now re-run the suite to grade it",
-        bytes.len(),
-        TRACKED_PATH
-    );
-}
-
 /// The tracked file IS what the encoders emit, byte for byte.
 #[test]
 fn the_tracked_discovery_capture_is_byte_identical_to_what_wz_emits() {
-    let rebuilt = rebuild();
-    assert_eq!(
-        TRACKED.len(),
-        rebuilt.len(),
-        "{TRACKED_PATH} is {} byte(s) and the encoders emit {} — refresh it with \
-         `cargo test -p wz-capture --features dissect --lib \
-         refresh_the_tracked_discovery_capture -- --ignored` if an encoder \
-         changed on purpose",
-        TRACKED.len(),
-        rebuilt.len()
+    crate::golden::assert_tracked(
+        TRACKED_PATH,
+        TRACKED,
+        &rebuild(),
+        "The file has been hand-edited, or an encoder changed.",
     );
-    if let Some(at) = TRACKED.iter().zip(rebuilt.iter()).position(|(a, b)| a != b) {
-        panic!(
-            "{TRACKED_PATH} first differs from what the encoders emit at byte {at}: \
-             tracked {:#04x}, emitted {:#04x}. The file has been hand-edited, or an \
-             encoder changed and the fixture was not refreshed.",
-            TRACKED[at], rebuilt[at]
-        );
-    }
 }
 
 /// One packet of the tracked file, taken apart far enough to say who sent what

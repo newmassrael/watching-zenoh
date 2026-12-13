@@ -2,4 +2,5 @@ image ubuntu22
 bubblewrap
 clang
 libclang-dev
+llvm
 pkg-config

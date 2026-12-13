@@ -181,7 +181,7 @@ impl<'w> Layout<'w> {
 /// Out of line: inlined, each sender's closure that writes a get, a reply or a publication held
 /// a copy of it, where a call is a few bytes and `lay` is reached through its reference anyway.
 #[inline(never)]
-pub(crate) fn store_tx<B: TxBuf<Error = CodecError> + ?Sized>(
+pub(crate) fn store_tx<B: TxBuf<Error = CodecError>>(
     sink: &mut TxSink<'_, B>,
     windowless: bool,
     lay: &dyn Fn(&mut Layout<'_>) -> Result<(), CodecError>,

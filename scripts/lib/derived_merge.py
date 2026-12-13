@@ -107,11 +107,13 @@ merged tree does not exist yet. `git merge` names the commit it merges in the en
 program it runs (`GITHEAD_<commit>`); with it the driver asks `git merge-tree --write-tree HEAD
 <commit>` for the merged tree, writes it out into a scratch directory (each submodule as this
 checkout holds it at the merged commit) and derives there. That nested merge runs the drivers of
-the tree again, this one among them; `WZ_DERIVED_MERGE_NESTED` tells it so, and it keeps our copy,
-because a derived file's copy in the nested tree is never read: the merge that asked for the tree
-derives it. The nested merge runs in a scratch work tree of links to the checkout
-(`git_tree.links_beside`), where git writes the three files it hands each driver, so a merge ended
-while a driver runs leaves them in a scratch directory and never in the checkout.
+the tree again, but this one's paths keep our copy, because a derived file's copy in the nested tree
+is never read: the merge that asked for the tree derives it. The shell does that, in the place of
+each registered command that runs this driver (`OWN_COMMAND`); one whose spelling that does not
+match runs, and `WZ_DERIVED_MERGE_NESTED` tells it to keep our copy. The nested merge runs in a
+scratch work tree of links to the checkout (`git_tree.links_beside`), where git writes the three
+files it hands each driver, so a merge ended while a driver runs leaves them in a scratch directory
+and never in the checkout.
 
 When there is no one commit merged (a pick, a rebase, an octopus merge) or the merge leaves another
 path unmerged, there is no merged tree to derive from: a lock is merged by stage 1 alone and a
@@ -155,6 +157,13 @@ run, to pre-push, whose gate 0m makes a pushed merge again at the pins of the pu
 version the runs' tool pins. The other way round, a tool whose `needed_by` names a generator's
 script is one `GENERATORS` gives it. A tool a generator comes to call that neither names is found by
 neither: its first run without it says so.
+
+The generator a merge runs is the merged tree's, and it looks for a tool where the code and the
+bx.toml of that tree say. A tree older than the hooks' entry does not look there, and the
+integrator's account holds that entry alone: gate 0m, which makes the merges of a branch again,
+would refuse there a merge that passes where it was made. So the driver gives each generator the
+modules of its tools (PYTHONPATH), from the places this checkout's bx.toml names, at the version
+the merged tree pins (`GitHost._tool_modules`).
 
 A hook's PATH begins with the directory of each tool named for it, so a tool whose directory holds a
 python has every script the hooks call run by that python: a venv named so had pre-commit end on a
@@ -237,7 +246,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, clean_env, git, glob_regex, links_beside  # noqa: E402
 import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, laid out in a tree)
 from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, read_decl_toml, tool_entry,  # noqa: E402
-                       tool_prefix)
+                       tool_prefix, venv_sites)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -255,6 +264,8 @@ DRIVER = "wz-derived"
 BX_TOML = "bx.toml"
 BX_MERGE = "derived"
 BX_DRIVER = "python3 scripts/lib/derived_merge.py --merge %O %A %B %P --marker-size=%L"
+#: A registered command that runs this driver, whatever it wraps it in.
+OWN_COMMAND = re.compile(r"derived_merge\.py['\"]?\s+--merge\b")
 #: The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
 MARKER_SIZE = 7
 #: Set by the driver for the merge it asks git for, so its own runs there keep our copy.
@@ -830,6 +841,13 @@ class GitHost:
         digest.update(attributes.read_bytes() if attributes.is_file() else b"")
         return gitdir / KEPT / digest.hexdigest()[:32]
 
+    def _drivers(self) -> list[tuple[str, str]]:
+        """Each merge driver git's configuration registers, by its name, with its command."""
+        listed = subprocess.run(["git", "config", "-z", "--get-regexp", r"^merge\..*\.driver$"], cwd=self.top,
+                                env=self.env, capture_output=True, text=True, check=False).stdout
+        pairs = [entry.split("\n", 1) for entry in listed.split("\0") if "\n" in entry]
+        return [(key[len("merge."):-len(".driver")], command) for key, command in pairs]
+
     def merged_tree(self, commit: str) -> tuple[str, list[str]]:
         entry = self._kept_entry(commit)
         self.__dict__["_entry"] = entry
@@ -841,7 +859,12 @@ class GitHost:
             tree = pathlib.Path(scratch, "tree")
             links_beside(self.top, tree)
             asked = pathlib.Path(scratch, "asked")
-            run = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+            # What this driver answers there (`nested`, `note_asked`), by the shell git runs a driver
+            # with: a start of python for each path costs as much as deriving them all.
+            named_there = f"printf '%%s\\0' %P >>{shlex.quote(str(asked))}"
+            own = [word for name, command in self._drivers() if OWN_COMMAND.search(command)
+                   for word in ("-c", f"merge.{name}.driver={named_there}")]
+            run = subprocess.run(["git", *own, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
                                   "HEAD", commit], cwd=tree,
                                  env={**self.env, "GIT_DIR": gitdir, "GIT_WORK_TREE": str(tree), NESTED: "1",
                                       ASKED: str(asked)},
@@ -1085,12 +1108,33 @@ class GitHost:
                     made["fmt"][path] = {**laid, "from": hashlib.sha256(data).hexdigest()}
         return made
 
+    def _tool_modules(self, root: pathlib.Path, generator: Generator) -> list[str]:
+        """Where this machine keeps the modules of `generator`'s tools, at the version the merged tree
+        at `root` pins: in the runs' entry of this checkout's bx.toml or the hooks' (HOOK_TOOLS). The
+        merged tree's own generator looks where its own code and bx.toml say, and those of a tree older
+        than an entry do not name it. A place that does not read gives nothing: the generator says
+        what it lacks."""
+        found: list[str] = []
+        with contextlib.suppress(OSError, ValueError):
+            bx_text = (self.top / BX_TOML).read_text(encoding="utf-8")
+            for tool in generator.tools:
+                for name in (tool, HOOK_TOOLS.get(tool, tool)):
+                    entry = tool_entry(bx_text, name)
+                    if entry is not None:
+                        venv = tool_prefix(entry, lambda path: (root / path).read_text(encoding="utf-8"))
+                        found += [str(site) for site in venv_sites(venv)]
+        return found
+
     def _run(self, root: pathlib.Path, generator: Generator) -> str | None:
         """A generator run in the merged tree: None, or why it did not write."""
         script = root / generator.argv[0]
         if not script.is_file():
             return f"the merged tree has no {generator.argv[0]}"
-        run = subprocess.run([sys.executable, str(script), *generator.argv[1:]], cwd=root, env=self._foreign_env(),
+        env = self._foreign_env()
+        given = [*self._tool_modules(root, generator), *filter(None, [env.get("PYTHONPATH")])]
+        if given:
+            env["PYTHONPATH"] = os.pathsep.join(given)
+        run = subprocess.run([sys.executable, str(script), *generator.argv[1:]], cwd=root, env=env,
                              capture_output=True, text=True, check=False)
         if run.returncode == 0:
             return None
@@ -2377,12 +2421,14 @@ wz_package.write_fixtures()
             git(fx.root, "add", "-A")
             return fx.commit({})
 
-        def branches(ours: str, theirs: str, kconfig: bool) -> str:
+        def branches(ours: str, theirs: str, kconfig: bool, also: dict[str, str] | None = None) -> str:
             """Ours checked out and theirs committed, each a switch of its own on, and with `kconfig` a
-            file only wz_config.py writes moved by both; theirs' commit."""
+            file only wz_config.py writes moved by both, from a start that holds `also` too; theirs'
+            commit."""
             start = commit({".gitattributes": f"{FIXTURES}/synthetic/** -text merge={DRIVER}\n"
                                               f"{FIXTURES}/index.json merge={DRIVER}\ngen/kconfig.out merge={DRIVER}\n",
-                            WZ_PACKAGE: package, WZ_CONFIG: config, "switches/base": "", "kconfig/k0": ""})
+                            WZ_PACKAGE: package, WZ_CONFIG: config, "switches/base": "", "kconfig/k0": "",
+                            **(also or {})})
             other = commit({f"switches/{theirs}": "", **({f"kconfig/{theirs}": ""} if kconfig else {})})
             git(fx.root, "reset", "-q", "--hard", start)
             commit({f"switches/{ours}": "", **({f"kconfig/{ours}": ""} if kconfig else {})})
@@ -2415,16 +2461,45 @@ wz_package.write_fixtures()
         expect("the fixtures merge as the merged tree's wz_package.py writes them, with one run of it",
                status == 0 and left == [] and again == "" and ran == ["wz_package"], (status, left, again, ran))
         other = branches("sd", "sc", kconfig=True)
+        # The driver as a clone registers it, each start of it in a nested merge told of in a file.
+        nested = pathlib.Path(held, "nested")
+        command = git(fx.root, "config", f"merge.{DRIVER}.driver").decode().strip()
+        git(fx.root, "config", f"merge.{DRIVER}.driver",
+            f'if [ -n "${NESTED}" ]; then echo %P >>{shlex.quote(str(nested))}; fi; {command}')
         status, left, ran = merged(other)
+        named = nested.read_text(encoding="utf-8").split() if nested.is_file() else []
+        git(fx.root, "config", f"merge.{DRIVER}.driver", command)
         subprocess.run([sys.executable, str(fx.root / WZ_CONFIG)], cwd=fx.root,
                        env={**env, "FX_RUNS": str(pathlib.Path(held, "again"))}, check=True)
         again = git(fx.root, "status", "--porcelain").decode()
         kept = sorted(p.name for p in (fx.root / ".git" / KEPT).iterdir())
+        expect("the merge the driver asked for starts this driver for no path", named == [], named)
         # Red if a merge that needs wz_config.py runs wz_package.py again after it, or keeps the
         # derivations of an earlier merge beside its own.
         expect("a merge that needs both generators runs wz_config.py once, which writes the fixtures",
                status == 0 and left == [] and again == "" and ran == ["wz_config"] and len(kept) == 1,
                (status, left, again, ran, kept))
+        # A merged tree whose generator imports the pinned kconfiglib and looks for it nowhere else, as a
+        # tree does that is older than the hooks' entry of the tool, on a machine that holds that entry
+        # alone: the landing queue's integrator.
+        home = pathlib.Path(held, "home")
+        site = home / "hooks-tool" / "9.1" / "lib" / "python3.x" / "site-packages"
+        site.mkdir(parents=True)
+        (site / "kconfiglib.py").write_text("", encoding="utf-8")
+        places = "".join(f"[platform.{BX_PLATFORM}.tools.{name}]\nversion_file = \"pin.txt\"\n"
+                         f"version_pattern = 'k==([0-9.]+)'\nprefix_link = \"~/{place}/{{version}}\"\n"
+                         for name, place in ((KCONFIG_TOOL, "runs-tool"), (KCONFIG_HOOK_TOOL, "hooks-tool")))
+        package = "import kconfiglib\n" + package
+        env["HOME"] = str(home)
+        for what, pin, on, derives in (("finds the hooks' kconfiglib", "9.1", ("sf", "se"), True),
+                                       ("is given no other version than its own pin", "9.2", ("sh", "sg"), False)):
+            git(fx.root, "reset", "-q", "--hard")
+            env["PYTHONPATH"] = str(site)
+            other = branches(*on, kconfig=False, also={"pin.txt": f"k=={pin}\n", BX_TOML: places})
+            del env["PYTHONPATH"]
+            status, left, ran = merged(other)
+            expect(f"a merged tree's generator {what}", (status == 0 and left == [] and ran == ["wz_package"])
+                   if derives else (status != 0 and set(derived) <= set(left)), (status, left, ran))
     if not _rustfmt_case(expect):
         print("derived_merge selftest: rustfmt is not on PATH: the cases of the real rustfmt did not run")
     if not _cargo_case(expect):

@@ -1729,15 +1729,25 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
         }
         1 => {
             if let Some(publisher) = &history.publisher {
+                let chained = chained(a.len());
                 let mut body = payload(a);
                 // SAFETY: a live publisher; the payload is moved once.
-                unsafe {
+                let rc = unsafe {
                     ze_advanced_publisher_put(
                         ze_advanced_publisher_loan(&*publisher.owned),
                         z_bytes_move(&mut body),
                         core::ptr::null_mut(),
                     )
                 };
+                contract::ADVANCED_WRITE.hold(
+                    "advanced_publisher_put",
+                    None,
+                    Moment {
+                        chained,
+                        ..at(far, false)
+                    },
+                    rc,
+                );
             }
         }
         2 if history.subscriber.is_none() => {

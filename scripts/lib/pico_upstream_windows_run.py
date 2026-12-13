@@ -7,6 +7,7 @@ Windows size rows, made on a Windows machine bx places the run on (bx.toml
 `[commands.pico-upstream-windows]` and `[commands.pico-upstream-windows-measure]` for the programs).
 
     pico_upstream_windows_run.py --run OUT
+    pico_upstream_windows_run.py --build-into OUT
     pico_upstream_windows_run.py --run-measure OUT
     pico_upstream_windows_run.py --run-size OUT
     pico_upstream_windows_run.py --selftest
@@ -19,6 +20,14 @@ make on a hosted runner, one width: the pinned CMake and Kconfig interpreter in 
 `host-peer-ext-admin` without `std` (`--build`, in `OUT/package`), its regression test (`--test`),
 and zenoh-pico's programs on it through the stock zenohd of the pin (`pico_upstream_programs.py
 --package --zenohd`), each verdict line also written to `OUT/report/summary.md`.
+
+`--build-into` makes the same package and tests it, then builds once zenoh-pico and every program the run
+plays, against both libraries, in `OUT/programs` (`pico_upstream_programs.py --build-into`), and plays
+nothing. That directory plays on any Windows machine, whatever it names its adapters and with no compiler
+of its own: a `--run` whose programs' arguments name it (`WZ_PICO_PROGRAMS="--prebuilt DIR --only ..."`)
+builds no package and nothing else, and is refused where the directory is not of this commit, of the
+width asked, of the pinned toolchain, or not whole. Several such runs, each of its own scenarios, play on
+one machine at once: each play holds ports and a multicast group of its own.
 
 The width and the programs come from the caller's environment, since a declared command takes no
 arguments: `WZ_PICO_ARCH` (`x64`, the default, or `x86`) and `WZ_PICO_PROGRAMS`, the arguments of
@@ -77,7 +86,11 @@ ARCHES = ("x64", "x86")
 #: the like-for-like rows are read over its reading alone (`pico_windows_package.features_arm_refusal`).
 SIZE_PROFILES = (PROFILE, "host-peer-ext-admin-st")
 #: The arguments the run gives `pico_upstream_programs.py` itself.
-OWN_ARGUMENTS = ("--package", "--zenohd", "--host-library")
+OWN_ARGUMENTS = ("--package", "--zenohd", "--host-library", "--build-into", "--width")
+#: The argument that has the run play a tree `--build-into` made, in the place of a package it builds.
+PREBUILT = "--prebuilt"
+#: The arguments a build of the programs takes of the caller: what it builds them for.
+BUILD_ARGUMENTS = ("--sets",)
 #: The arguments that make the run a measurement (`--run-measure`).
 MEASURE_ARGUMENTS = ("--measure", "--measure-bound")
 REQUIREMENTS = ("scripts/requirements-cmake-windows.txt", "scripts/requirements-kconfig.txt")
@@ -131,6 +144,28 @@ def program_arguments(env: dict, measure: bool) -> list[str]:
     return words
 
 
+def build_arguments(env: dict) -> list[str]:
+    """The caller's arguments of a build of the programs, which plays none: their sets alone."""
+    words = program_arguments(env, False)
+    other = sorted({w.split("=", 1)[0] for w in words if w.startswith("--")} - set(BUILD_ARGUMENTS))
+    if other:
+        raise Refusal(f"WZ_PICO_PROGRAMS names {', '.join(other)}, and a build of the programs plays none: it takes "
+                      f"{', '.join(BUILD_ARGUMENTS)}")
+    return words
+
+
+def plays_prebuilt(words: list[str]) -> bool:
+    return any(w.split("=", 1)[0] == PREBUILT for w in words)
+
+
+def programs_command(python: pathlib.Path, zenohd: pathlib.Path, arch: str, built: pathlib.Path | None,
+                     words: list[str]) -> list:
+    """The command that plays the programs: on the package `built`, or on the tree built once the caller's
+    `words` name, held to the width asked."""
+    of = ["--width", arch] if built is None else ["--package", built]
+    return [python, LIB / "pico_upstream_programs.py", *of, "--zenohd", zenohd, *words]
+
+
 def package_zip(directory: pathlib.Path, arch: str) -> pathlib.Path:
     """The one package without `std` of `arch` that `--build` left in `directory`."""
     found = sorted(directory.glob(f"*-windows-{arch}-nostd-*.zip"))
@@ -153,10 +188,10 @@ def source_command(sizes: bool) -> list:
     return [sys.executable, LIB / "pico_windows_package.py", "--source", *(["--clean"] if sizes else [])]
 
 
-def build_environment(out: pathlib.Path, sizes: bool) -> tuple[pathlib.Path, dict]:
+def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tuple[pathlib.Path, dict]:
     """The interpreter of the run's venv, with the pinned CMake and Kconfig interpreter in it, and the
-    environment its commands run in, on a host held to the pinned MSVC toolset and CMake and of a tree
-    whose source is known (`source_command`)."""
+    environment its commands run in, on a host held to the pinned MSVC toolset and CMake where the run
+    `builds` anything, and of a tree whose source is known (`source_command`)."""
     if call(source_command(sizes), dict(os.environ)) != 0:
         raise Refusal("the tree's source is not one the run can build from")
     venv = out / "venv"
@@ -167,7 +202,7 @@ def build_environment(out: pathlib.Path, sizes: bool) -> tuple[pathlib.Path, dic
     if call([python, "-m", "pip", "install", "-q", "--require-hashes", "--no-deps",
              *[a for r in REQUIREMENTS for a in ("-r", r)]], env) != 0:
         raise Refusal("the pinned CMake and Kconfig interpreter did not install")
-    if call([python, LIB / "pico_windows_package.py", "--pinned-toolchain"], env) != 0:
+    if builds and call([python, LIB / "pico_windows_package.py", "--pinned-toolchain"], env) != 0:
         raise Refusal("the host does not build with the pinned MSVC toolset and CMake")
     return python, env
 
@@ -244,6 +279,26 @@ def run_size(out: pathlib.Path) -> int:
     return 1 if red else 0
 
 
+def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str) -> pathlib.Path:
+    """The release package of `arch`, built in `out` and passed by its regression test."""
+    built = built_package(python, env, out / "package", PROFILE, arch)
+    if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
+        raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
+    return built
+
+
+def build_into(out: pathlib.Path) -> int:
+    arch = arch_of(os.environ)
+    words = build_arguments(os.environ)
+    if sys.platform != "win32":
+        raise Refusal("the run builds a Windows package and programs of it: a Windows host makes them")
+    python, env = build_environment(out, sizes=False)
+    built = tested_package(python, env, out, arch)
+    report_into(out, env)
+    return call([python, LIB / "pico_upstream_programs.py", "--package", built, "--build-into", out / "programs",
+                 *words], env)
+
+
 def run(out: pathlib.Path, measure: bool) -> int:
     arch = arch_of(os.environ)
     programs = program_arguments(os.environ, measure)
@@ -253,12 +308,11 @@ def run(out: pathlib.Path, measure: bool) -> int:
                          pathlib.Path.home())
     if not zenohd.is_file():
         raise Refusal(f"no router at {zenohd}: bx installs it as [platform.windows.tools.zenohd]")
-    python, env = build_environment(out, sizes=False)
-    built = built_package(python, env, out / "package", PROFILE, arch)
-    if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
-        raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
+    prebuilt = plays_prebuilt(programs)
+    python, env = build_environment(out, sizes=False, builds=not prebuilt)
+    built = None if prebuilt else tested_package(python, env, out, arch)
     report_into(out, env)
-    return call([python, LIB / "pico_upstream_programs.py", "--package", built, "--zenohd", zenohd, *programs], env)
+    return call(programs_command(python, zenohd, arch, built, programs), env)
 
 
 def bx_tool_table(text: str, name: str) -> dict[str, str]:
@@ -316,13 +370,30 @@ def selftest() -> int:
            == ["--only", "tests/z_perf_tx", "--no-control", "--measure", "3", "--measure-bound", "900"]
            and program_arguments({}, False) == []
            and program_arguments({"WZ_PICO_PROGRAMS": "--only tests/c11/z_sub"}, False) == ["--only", "tests/c11/z_sub"])
-    for word in ("--zenohd x.exe", "--package=p.zip", "--host-library p"):
+    for word in ("--zenohd x.exe", "--package=p.zip", "--host-library p", "--build-into d", "--width x64"):
         for measure in (False, True):
             try:
                 program_arguments({"WZ_PICO_PROGRAMS": f"--only x --measure 1 {word}"}, measure)
                 expect(f"an argument the run gives itself is refused ({word})", False)
             except Refusal as err:
                 expect(f"an argument the run gives itself is refused ({word})", "gives itself" in str(err), err)
+    # Red when a run of a tree built once builds a package over it, or plays it at another width than asked.
+    py, router, zipped = pathlib.Path("py"), pathlib.Path("z.exe"), pathlib.Path("p.zip")
+    once = program_arguments({"WZ_PICO_PROGRAMS": "--prebuilt build/d --only tests/c11/z_sub"}, False)
+    expect("a run of programs built once names their tree and the width, and no package",
+           plays_prebuilt(once) and plays_prebuilt(["--prebuilt=d"]) and not plays_prebuilt(["--only", "x"])
+           and programs_command(py, router, "x86", None, once)[2:]
+           == ["--width", "x86", "--zenohd", router, "--prebuilt", "build/d", "--only", "tests/c11/z_sub"]
+           and programs_command(py, router, "x86", zipped, ["--only", "x"])[2:]
+           == ["--package", zipped, "--zenohd", router, "--only", "x"])
+    expect("a build of the programs takes their sets", build_arguments({"WZ_PICO_PROGRAMS": "--sets tests,c11"})
+           == ["--sets", "tests,c11"] and build_arguments({}) == [])
+    for words in ("--only tests/c11/z_sub", "--prebuilt d", "--no-control"):
+        try:
+            build_arguments({"WZ_PICO_PROGRAMS": words})
+            expect(f"a build of the programs refuses what is of a play ({words})", False)
+        except Refusal as err:
+            expect(f"a build of the programs refuses what is of a play ({words})", "plays none" in str(err), err)
     # Red when a run that judges the library takes a measurement's arguments.
     for words in ("--only tests/z_perf_tx --measure 3", "--measure-bound=900"):
         try:
@@ -398,6 +469,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="zenoh-pico's programs on the release DLL on a Windows host (module doc).")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--build-into", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-measure", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-size", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
@@ -407,6 +479,8 @@ def main(argv: list[str]) -> int:
     try:
         if args.run_size is not None:
             return run_size(args.run_size.absolute())
+        if args.build_into is not None:
+            return build_into(args.build_into.absolute())
         measure = args.run_measure is not None
         return run((args.run_measure if measure else args.run).absolute(), measure)
     except (Refusal, OSError) as err:

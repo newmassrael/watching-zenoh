@@ -15,8 +15,8 @@
 use wz_capi_pico::publication::zext_retry_t;
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
-    Z_RES_CHANNEL_CLOSED, Z_RES_CHANNEL_NODATA,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK, Z_RES_CHANNEL_CLOSED, Z_RES_CHANNEL_NODATA,
 };
 use wz_fuzz_ingress_common::BATCH;
 
@@ -64,27 +64,22 @@ impl When {
     }
 }
 
-/// The codes a door answers a call whose arguments it has no refusal for.
-pub enum Answers {
-    Listed(&'static [(ZResult, When)]),
-    /// The header names the upstream call's answers and no list of them, so only the refusal the
-    /// arguments require is held.
-    Upstream,
-}
+/// The codes a door answers a call whose arguments it has no refusal for, each with its condition.
+pub struct Answers(&'static [(ZResult, When)]);
 
 use When::{Always, LinkEnded, LinkEndedOrChained, NoLinkUp, Stated};
 
 /// A door that refuses its arguments or answers `Z_OK`: `zext_link_set_from_slots`, a channel's
 /// storage size, placing and counts, `zext_session_set_history_clock`,
 /// `zext_advanced_subscriber_get_losses`.
-pub const OK: Answers = Answers::Listed(&[(Z_OK, Always)]);
+pub const OK: Answers = Answers(&[(Z_OK, Always)]);
 
 /// A payload copied onto the heap.
-pub const BYTES: Answers = Answers::Listed(&[(Z_OK, Always), (Z_ERR_SYSTEM_OUT_OF_MEMORY, Always)]);
+pub const BYTES: Answers = Answers(&[(Z_OK, Always), (Z_ERR_SYSTEM_OUT_OF_MEMORY, Always)]);
 
 /// An entity or a key declared on a set of links (`routing.h`, `publication.h`). A declaration
 /// made while no link is up is kept, so it is no transport's refusal; one its link did not take is.
-pub const DECLARE: Answers = Answers::Listed(&[
+pub const DECLARE: Answers = Answers(&[
     (Z_OK, Always),
     (Z_ERR_SYSTEM_OUT_OF_MEMORY, Always),
     (ZEXT_ERR_POLICY_OFF, Stated),
@@ -95,7 +90,7 @@ pub const DECLARE: Answers = Answers::Listed(&[
 
 /// A put or a delete of a session (`publication.h`, the writes; `session.h`, a driven session
 /// before its transport and past a link's bound).
-pub const WRITE: Answers = Answers::Listed(&[
+pub const WRITE: Answers = Answers(&[
     (Z_OK, Always),
     (ZEXT_ERR_POLICY_OFF, Stated),
     (ZEXT_ERR_UNSUPPORTED, Stated),
@@ -104,7 +99,7 @@ pub const WRITE: Answers = Answers::Listed(&[
 ]);
 
 /// A put or a delete of a publisher: a session's, and its session closed.
-pub const PUBLISHER_WRITE: Answers = Answers::Listed(&[
+pub const PUBLISHER_WRITE: Answers = Answers(&[
     (Z_OK, Always),
     (ZEXT_ERR_POLICY_OFF, Stated),
     (ZEXT_ERR_UNSUPPORTED, Stated),
@@ -114,7 +109,7 @@ pub const PUBLISHER_WRITE: Answers = Answers::Listed(&[
 ]);
 
 /// A get (`routing.h`): out of memory is a session with no place left for a pending one.
-pub const GET: Answers = Answers::Listed(&[
+pub const GET: Answers = Answers(&[
     (Z_OK, Always),
     (Z_ERR_SYSTEM_OUT_OF_MEMORY, Always),
     (ZEXT_ERR_POLICY_OFF, Stated),
@@ -124,7 +119,7 @@ pub const GET: Answers = Answers::Listed(&[
 ]);
 
 /// An entity's set, or its write filter link by link, read back (`links.h`).
-pub const ENTITY_READ: Answers = Answers::Listed(&[
+pub const ENTITY_READ: Answers = Answers(&[
     (Z_OK, Always),
     (ZEXT_ERR_UNSUPPORTED, Always),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
@@ -132,10 +127,10 @@ pub const ENTITY_READ: Answers = Answers::Listed(&[
 
 /// A key's set read off the key itself (`links.h`): a closed session changes nothing, and a key
 /// with no declaration of its own is `Z_EINVAL`.
-pub const KEY_READ: Answers = Answers::Listed(&[(Z_OK, Always), (Z_EINVAL, Always)]);
+pub const KEY_READ: Answers = Answers(&[(Z_OK, Always), (Z_EINVAL, Always)]);
 
 /// `z_undeclare_keyexpr`.
-pub const KEY_UNDECLARE: Answers = Answers::Listed(&[
+pub const KEY_UNDECLARE: Answers = Answers(&[
     (Z_OK, Always),
     (Z_EINVAL, Always),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
@@ -143,18 +138,17 @@ pub const KEY_UNDECLARE: Answers = Answers::Listed(&[
 
 /// A config's table of sets (`links.h`): its rows are judged one by one, so which of the two a
 /// table of several bad rows answers is not stated.
-pub const TABLE: Answers =
-    Answers::Listed(&[(Z_OK, Always), (Z_ERR_NULL, Always), (Z_EINVAL, Always)]);
+pub const TABLE: Answers = Answers(&[(Z_OK, Always), (Z_ERR_NULL, Always), (Z_EINVAL, Always)]);
 
 /// A link events listener (`links.h`).
-pub const LISTENER: Answers = Answers::Listed(&[
+pub const LISTENER: Answers = Answers(&[
     (Z_OK, Always),
     (Z_ERR_SYSTEM_OUT_OF_MEMORY, Always),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
 ]);
 
 /// A receive from a channel that waits for nothing (`memory.h`).
-pub const RECEIVE: Answers = Answers::Listed(&[
+pub const RECEIVE: Answers = Answers(&[
     (Z_OK, Always),
     (Z_RES_CHANNEL_NODATA, Always),
     (Z_RES_CHANNEL_CLOSED, Always),
@@ -162,15 +156,32 @@ pub const RECEIVE: Answers = Answers::Listed(&[
 
 /// The share of the rows kept for history caches (`session.h`): how many the build keeps is not
 /// the program's to know, so a share past them may be refused and one of no row may not.
-pub const HISTORY_SHARE: Answers = Answers::Listed(&[
+pub const HISTORY_SHARE: Answers = Answers(&[
     (Z_OK, Always),
     (Z_EINVAL, Stated),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
 ]);
 
-/// An advanced publisher or subscriber declared over lent bytes (`memory.h`): what its upstream
-/// declaration answers, past the refusal of the bytes.
-pub const ADVANCED_DECLARE: Answers = Answers::Upstream;
+/// An advanced publisher or subscriber declared over lent bytes (`memory.h`): past the refusal of
+/// the bytes, what the plain declarations it is made of answer, as its upstream twin returns theirs.
+pub const ADVANCED_DECLARE: Answers = Answers(&[
+    (Z_OK, Always),
+    (Z_ERR_SYSTEM_OUT_OF_MEMORY, Always),
+    (Z_ERR_SESSION_CLOSED, LinkEnded),
+    (Z_ERR_TRANSPORT_TX_FAILED, LinkEnded),
+]);
+
+/// A put or a delete of an advanced publisher: a publisher's, which its upstream twin returns, and
+/// before it the stamp and the cache's room (`memory.h`): the program's clock that answers no time,
+/// or one past which the session has none left, and a full cache that refuses the new sample.
+pub const ADVANCED_WRITE: Answers = Answers(&[
+    (Z_OK, Always),
+    (Z_ERR_TIMESTAMP_GENERATION_FAILED, Always),
+    (Z_ERR_SYSTEM_OUT_OF_MEMORY, Always),
+    (Z_ERR_SESSION_CLOSED, LinkEnded),
+    (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
+    (Z_ERR_TRANSPORT_TX_FAILED, LinkEndedOrChained),
+]);
 
 impl Answers {
     /// Whether `rc` is what the header states for a call whose arguments require `refused`, or
@@ -183,9 +194,7 @@ impl Answers {
                 Err(format!("answered {rc} where its arguments require {code}"))
             };
         }
-        let Self::Listed(listed) = self else {
-            return Ok(());
-        };
+        let Self(listed) = self;
         match listed.iter().find(|(code, _)| *code == rc) {
             None => Err(format!(
                 "answered {rc}, a code its documentation does not state for this call ({listed:?})"
@@ -232,6 +241,7 @@ mod tests {
     use crate::far_end::FarEnd;
     use wz_capi_pico::link_cause::zext_link_cause_t;
     use wz_capi_pico::publication::{zext_put, zext_put_options_default, zext_put_options_t};
+    use wz_capi_pico::result::Z_ERR_GENERIC;
     use wz_capi_pico::{
         z_bytes_copy_from_buf, z_bytes_move, z_owned_bytes_t, z_view_keyexpr_from_str,
         z_view_keyexpr_loan, z_view_keyexpr_t,
@@ -294,10 +304,11 @@ mod tests {
         assert!(!write(None, ended, Z_EINVAL));
         assert!(write(Some(Z_EINVAL), ended, Z_EINVAL));
         assert!(!write(Some(Z_EINVAL), ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
-        assert!(ADVANCED_DECLARE.judge(None, up, Z_ERR_NULL).is_ok());
-        assert!(ADVANCED_DECLARE
-            .judge(Some(Z_EINVAL), up, Z_ERR_NULL)
-            .is_err());
+        // The generic error is a payload past the protocol's length alone, which no input holds.
+        let advanced = |at, rc| ADVANCED_WRITE.judge(None, at, rc).is_ok();
+        assert!(advanced(ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
+        assert!(!advanced(up, Z_ERR_TRANSPORT_NOT_AVAILABLE));
+        assert!(!advanced(ended, Z_ERR_GENERIC));
     }
 
     /// The answer of `zext_put` stating `retry` in options handed in `whole`, or cut short of

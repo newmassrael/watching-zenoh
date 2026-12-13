@@ -128,6 +128,8 @@ pub enum NewError {
     BadBoundList,
 }
 
+wz_session_core::nested_pieces!(NewError);
+
 impl Pieces for NewError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
@@ -177,6 +179,8 @@ pub enum ReceiveError {
     /// The counter did not fit the judge's width: a frame of another profile.
     Counter(CounterWidthError),
 }
+
+wz_session_core::nested_pieces!(ReceiveError);
 
 impl Pieces for ReceiveError {
     fn put_to(&self, out: &mut dyn PieceOut) {

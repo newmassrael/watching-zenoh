@@ -54,11 +54,13 @@ static SECTION_RE: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 static GRADES_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^#\s*grades:\s*([a-z-]+)\b", pyre::M));
-static INDEX_CONTENT: LazyLock<[Re; 3]> = LazyLock::new(|| {
+static INDEX_CONTENT: LazyLock<[Re; 4]> = LazyLock::new(|| {
     [
         Re::new(r#"git\s+show\s+["']?:"#, pyre::NONE),
         Re::new(r#"git\s+cat-file\s+\S+\s+["']?:"#, pyre::NONE),
         Re::new(r"\s':'(\s|$)", pyre::NONE),
+        // The tree object of the index: what reads it reads the staged bytes.
+        Re::new(r"git\s+write-tree", pyre::NONE),
     ]
 });
 static INDEX_PATHS: LazyLock<[Re; 2]> = LazyLock::new(|| {
@@ -240,6 +242,7 @@ const SELECT: &str = "staged=$(git diff --cached --name-only)\n";
 const FMT_TREE: &str = "cargo fmt --all -- --check\n";
 const READ_BLOB: &str = "git show \":$path\" | rustfmt --check --edition 2021\n";
 const SPEC_ARG: &str = "wz_schema_pin_gate ':' 'pre-commit' 'the index'\n";
+const WRITE_TREE: &str = "tree=\"$(git write-tree)\"\nwz_change_gates \"$tree\" 'pre-commit'\n";
 const IDENT: &str = "wz_ident_gate_pending 'pre-commit'\n";
 
 /// (name, verdict wanted, hook text).
@@ -250,6 +253,7 @@ fn cases() -> Vec<(&'static str, bool, String)> {
         ("no declaration at all", false, sec(c1, None, READ_BLOB)),
         ("the new Check 2: index paths, index-fed formatter", true, sec(c1, Some("index-content"), &format!("{SELECT}{READ_BLOB}"))),
         ("index-content through a ':' spec argument", true, sec(c1, Some("index-content"), SPEC_ARG)),
+        ("index-content through the tree of the index", true, sec(c1, Some("index-content"), WRITE_TREE)),
         ("index-content declared, only paths read", false, sec(c1, Some("index-content"), SELECT)),
         ("index-paths declared, no path query", false, sec(c1, Some("index-paths"), "echo hi\n")),
         ("a surface nobody defined", false, sec(c1, Some("staging-area"), READ_BLOB)),
@@ -477,7 +481,7 @@ mod tests {
         let report = HookGradedSurface.selftest(&cx);
         assert_eq!(
             report.stdout,
-            "  hook-surface: selftest passed (23 cases, both verdicts)\n"
+            "  hook-surface: selftest passed (24 cases, both verdicts)\n"
         );
     }
 

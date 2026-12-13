@@ -44,6 +44,7 @@ use wz_session_core::bounded::{Lent, Placer, UnmadeTable};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
@@ -129,6 +130,7 @@ use wz_session_core::session_actions::EgressVerdict;
 
 use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
+use super::room_wait::GroupsSent;
 
 /// The fixed rows of each group's member table (`MAX_GROUP_MEMBERS`). Where what the peers add is
 /// held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held is turned
@@ -141,7 +143,7 @@ pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
 /// members it admitted. One table for both forms of the session, so a holder reads either alike. What the session's watchers of its faces are told of the members is
 /// the face table's: each member is a peer row of the group's face there.
-#[cfg(any(feature = "query", test))]
+#[cfg(any(feature = "query", feature = "publish-fallback", test))]
 type MemberTable =
     wz_session_core::multicast_dispatch::MulticastDispatcher<GROUP_MEMBERS, crate::PeerGrowth>;
 
@@ -2033,8 +2035,9 @@ impl<
     }
 
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
-    /// addressed to that node that no link reaches is asked of such a group alone.
-    #[cfg(feature = "query")]
+    /// addressed to that node that no link reaches is asked of such a group alone, and a write so
+    /// addressed is sent on one such group.
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
         !self.has_ended()
             && self.table().is_some_and(|table| {
@@ -2371,7 +2374,7 @@ impl<
 
     /// The group's member table, which this face holds and the group's session is stepped over by
     /// the read; `None` before a session built it.
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     fn table(&self) -> Option<&MemberTable> {
         // SAFETY: a face of the group is read under the session's lock. The read that steps the
         // group's session holds that lock whenever it changes the table's rows, and one that hands
@@ -2556,11 +2559,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel as it is pushed onto the group's stage, and written by this call.
     /// Where the read steps the group's session, a group whose link is not open (a join not yet
-    /// seated, a session that ended) is sent nothing.
-    pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
-        if !self.is_live() {
-            return Ok(0);
+    /// seated, a session that ended) is sent nothing. A group whose link was lost, before the put
+    /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
+    /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not seated yet lost nothing. The
+    /// group took the put where its link was open, still is and the send did not fail. The send is
+    /// then ended as every holder of the row's place ends one (`Self::left`).
+    // Out of line: inlined in the walk of the faces, the put's bytes would be counted by a writer of
+    // their own.
+    #[inline(never)]
+    pub(super) fn publish(&self, put: GroupPut<'_>) -> GroupsSent {
+        let Some(link) = self.link else {
+            return GroupsSent::NONE;
+        };
+        let sent = if link.is_open() {
+            let sent = self.write_put(put);
+            GroupsSent::row(sent, sent.is_ok())
+        } else {
+            GroupsSent::NONE
+        };
+        self.left();
+        // Read once behind the send, which answers for the loss before it and by it alike.
+        if link.lost() {
+            GroupsSent::row(Err(FanoutError::LinkLost), false)
+        } else {
+            sent
         }
+    }
+
+    /// Write `put` on the group's open link ([`Self::publish`]).
+    #[inline]
+    fn write_put(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2702,6 +2731,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.left();
         pushed
     }
+
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
     /// `zp_send_join` sends one: whether it left. One the socket had no room for is asked of the
     /// session's next step, in the join's cells (`RowCells::ask_join`).
@@ -3440,8 +3470,9 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: a session is opened under the session's lock with no step of the group under
         // way, so no handle of the table and no reader's reference to it is live.
         let mut prepared = unsafe { table.prepare(MulticastConfig::of_group(&run.params, true)) };
-        // SAFETY: as above: nothing is handed out while the session is opened.
-        let dispatcher = unsafe { prepared.exclusive() };
+        // SAFETY: as above, under the session's lock, and nothing is handed out while the session is
+        // opened.
+        let dispatcher = prepared.exclusive(unsafe { Hold::assume() });
         run.step = Some(SessionStep::opened(
             dispatcher,
             &mut StepLink(&mut run.transport),
@@ -3492,9 +3523,9 @@ impl<T: GroupTransport> GroupPlace<T> {
         let Some(step) = run.step.as_mut() else {
             return Some(MulticastOutcome::Stopped);
         };
-        // SAFETY: the member table lies in the group's row, which outlives the place; the step is
-        // made under the session's lock, which every reader of the table reads it under, and
-        // changes the table only between two hand-outs (`TableRef::exclusive`).
+        // SAFETY: the member table lies in the group's row, which outlives the place; every reader
+        // of the table reads it under the session's lock, which the sink `reader` hands its reads
+        // to takes as it is asked to hold (`DirectSink::hold`).
         let Some(mut dispatcher) = (*table).and_then(|table| unsafe { table.as_ref().handle() })
         else {
             run.shared.write_end(MulticastOutcome::Stopped);
@@ -3540,11 +3571,14 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains: &mut *chains,
         };
-        let outcome = match step.begin(input, &mut parts, stats) {
+        // SAFETY: the step is made with the session's lock held (`Session::step_group`,
+        // `GroupPump::leave`), and nothing is handed out before its reads.
+        let held = unsafe { Hold::assume() };
+        let outcome = match step.begin(input, &mut parts, stats, held) {
             Ok(begun) if D::READS => {
                 let mut reads = step.reads(begun, most, parts, stats);
                 reader.walk(&mut reads, now_ms);
-                reader.end(|events| reads.settle(events));
+                reads.settle(reader.sink());
                 None
             }
             // A reader that reads nothing is handed only the stop's step, which ends at its begin
@@ -3574,8 +3608,12 @@ pub(super) trait StepReader {
     /// the socket holds, or a run of datagrams waited for in its receive ([`GroupStepReads`]).
     fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64);
 
-    /// Hand `end` the sink the step's end tells the departures it judges.
-    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink));
+    /// The sink the step's end tells the departures it judges, of the reader's own type, so a
+    /// build's one reader hands it without an object.
+    type Sink: EventSink + ?Sized;
+
+    /// That sink.
+    fn sink(&mut self) -> &mut Self::Sink;
 }
 
 /// Walk `reads`, a begun step's reads as a face's receive, at the step's reading `now_ms`, into
@@ -3596,10 +3634,12 @@ pub(super) fn walk_reads<X: FaceRx, H: EventSink>(
 impl StepReader for wz_session_core::driver_loop::Unread {
     const READS: bool = false;
 
+    type Sink = Self;
+
     fn walk<X: GroupStepReads>(&mut self, _reads: &mut X, _now_ms: u64) {}
 
-    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
-        end(self);
+    fn sink(&mut self) -> &mut Self {
+        self
     }
 }
 
@@ -4741,6 +4781,10 @@ pub(super) struct GroupPut<'a> {
     /// The buffer the payload lies in, which a group of shared memory is sent the descriptor of
     /// (`GroupTx::publish`).
     pub(super) shm: super::InShm<'a>,
+    /// The caller's report of the put's sends, link by link, which each group's leg notes; `None`
+    /// for a put that states none.
+    #[cfg(wz_write_reports)]
+    pub(super) report: Option<&'a super::link_report::ReportedLegs<'a>>,
 }
 
 /// What a read does with a group between two turns of its own ([`read_awaited`]): one step of
@@ -5617,6 +5661,10 @@ mod place_tests {
             self.0.event(event);
         }
 
+        fn hold(&mut self) {
+            self.0.hold();
+        }
+
         fn fragment(&mut self, fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {
             self.0.fragment(fragment);
         }
@@ -5630,13 +5678,15 @@ mod place_tests {
         }
     }
 
-    impl StepReader for SinkHand<'_> {
+    impl<'e> StepReader for SinkHand<'e> {
+        type Sink = dyn EventSink + 'e;
+
         fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64) {
             walk_reads(reads, now_ms, self);
         }
 
-        fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
-            end(&mut *self.0);
+        fn sink(&mut self) -> &mut (dyn EventSink + 'e) {
+            &mut *self.0
         }
     }
 

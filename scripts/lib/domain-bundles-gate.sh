@@ -51,6 +51,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/build-evidence.sh"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 # shellcheck source=scripts/lib/lane-forms.sh
 source scripts/lib/lane-forms.sh
+# Filled through their names.
+bundle_names=()
+bundles=()
 _runci_forms_into bundle_names bundles wz-domain-bundles || {
     echo "domain-bundles: FAIL -- the set of domain bundles could not be read" >&2
     exit 1

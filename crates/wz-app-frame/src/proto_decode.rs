@@ -197,6 +197,8 @@ pub struct WireError {
     pub reason: String,
 }
 
+wz_session_core::nested_pieces!(WireError);
+
 impl Pieces for WireError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         out.put("byte ");
@@ -223,6 +225,8 @@ pub enum DecodeError {
     /// The schema is sound and the bytes are not a message of it.
     Wire(WireError),
 }
+
+wz_session_core::nested_pieces!(DecodeError);
 
 impl Pieces for DecodeError {
     fn put_to(&self, out: &mut dyn PieceOut) {

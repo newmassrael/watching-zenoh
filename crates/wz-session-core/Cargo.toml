@@ -115,6 +115,7 @@ default = [
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
+    "unheld-token-retraction",
     "key-matching-listener",
     "shared-application-half",
 ]
@@ -267,6 +268,17 @@ scouting-ext-read-past = []
 # up-front refusal and the session's per face are one judgement.
 outbound-key-canon = []
 
+# `unheld-token-retraction`: a peer's retraction of a token the session does not hold is told to
+# the liveliness subscribers as a `Delete` under the key its extension carries, as zenoh's session
+# tells it (`zenoh/src/api/session.rs` @ `} else if m.ext_wire_expr.wire_expr != WireExpr::empty() {`);
+# a retraction that names no key tells nothing either way. Without it such a retraction tells
+# nothing, as zenoh-pico's session drops a retraction of an id it does not hold
+# (`vendor/zenoh-pico/src/session/liveliness.c` @
+# `z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,`). On by
+# default; the pico ABI's capability of the same name (deploy/wz-config.toml) turns it on there.
+# Gate-only.
+unheld-token-retraction = []
+
 # `key-matching-listener`: a matching listener declared on a key rather than on an entity's write
 # filter (`SessionTables::declare_matching_listener_on`), which judges through a write filter of
 # its own, held to the key listeners' rows apart from the publishers' and the queriers' bounds, and
@@ -387,11 +399,19 @@ filter-listeners = []
 # cooperative engine's `get-to-peer`.
 addressed-gets = []
 
-# `link-report`: a get's options may carry the caller's report of what became of each of its
-# sends, link by link (`link_report::LinkReport`), which the engine notes an entry in for each
-# face or group a send was decided for. Off by default, as upstream reports no link apart; named
-# by the cooperative engine's `link-report`.
+# `link-report`: a get's or a write's options may carry the caller's report of what became of each
+# of its sends, link by link (`link_report::LinkReport`), which the engine notes an entry in for
+# each face or group a send was decided for. Off by default, as upstream reports no link apart;
+# named by the cooperative engine's `link-report`.
 link-report = []
+
+# `publish-fallback`: a publish addressed to one node may fall back to one multicast group whose
+# member table holds the node where no link reaches it (`PublishOptions::node_fallback`,
+# `peer_target::fallback_leg`), a statement beside the target node of `publish-statements`, which
+# it takes. Without it the options hold no fallback, so no publish states one and an engine has
+# none to refuse. Off by default, as upstream restricts a write by its locality alone; named by the
+# cooperative engine's `publish-fallback`.
+publish-fallback = ["publish-statements"]
 
 # `link-history-gate`: a gate on each link an entity's live traffic crosses (`link_gate`), closed
 # when the link comes up and opened once the history that link owes the entity is in, or at a
@@ -2250,3 +2270,10 @@ says = "selects no storage profile by itself"
 when = ["session-close-ingress"]
 one-of = ["secure-channel"]
 says = "(the session lifecycle verbs) needs"
+
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
+# a run of several packages prints a test by its executable's name alone, which must say whose
+# test it is (`scripts/lib/test_sets.py`, `--check`).
+[[test]]
+name = "wz_session_core_it"
+path = "tests/it/main.rs"

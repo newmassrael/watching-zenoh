@@ -2062,19 +2062,24 @@ def _kind_targets(files: list[str], d: str, kind: str, auto: bool,
             out[name] = found.get(name, (base + name + ".rs", base + name))
         else:
             out[name] = _root_places(d, path)
-    return out
+    # A target the manifest declares at a root cargo would find is that target under the declared
+    # name, not a second one: cargo infers no target at a path a table names.
+    named_roots = {out[name][0] for name in declared if out.get(name)}
+    return {name: places for name, places in out.items()
+            if name in declared or not places or places[0] not in named_roots}
 
 
 def _test_file_target(files: list[str], d: str, tests: dict[str, tuple[str, ...]], name: str) -> str | None:
     """The test target `wz_test_args <crate> <name>` (scripts/lib/test_target.sh) names of the
-    package in `d`, whose files are `files` and whose test targets are `tests`: the target of the
-    file `tests/<name>.rs`, else the first, by name, of the directory targets that hold
-    `tests/<target>/files/<name>.rs`; None when that is no target of the package."""
-    base = _join(d, "tests") + "/"
-    if base + name + ".rs" in files:
-        return name if name in tests else None
-    for target in sorted(tests):
-        if f"{base}{target}/files/{name}.rs" in files:
+    package in `d`, whose files are `files` and whose test targets are `tests`: the target whose
+    root is the file `tests/<name>.rs`, else the first, by name, of the directory targets whose
+    directory holds `files/<name>.rs`, whatever name the manifest gives them; None when that is no
+    target of the package."""
+    own = _join(d, "tests") + "/" + name + ".rs"
+    if own in files:
+        return next((t for t, places in sorted(tests.items()) if places[:1] == (own,)), None)
+    for target, places in sorted(tests.items()):
+        if any(f"{place}/files/{name}.rs" in files for place in places[1:]):
             return target
     return None
 
@@ -3118,6 +3123,15 @@ def selftest() -> int:
            one == own - {"t/tgt/tests/a.rs", "t/tgt/tests/common.rs", "t/tgt/tests/helper/mod.rs"}, sorted(one))
     # Red if a declared target's directory is not its own, or a file another target's directory
     # holds is dropped though the target compiled declares it.
+    # Red if a target the manifest names at a root cargo would find is read as two, or a file of a
+    # target is looked up by the name of the place that holds it rather than by the target's places.
+    kfiles = ["t/k/tests/it/main.rs", "t/k/tests/it/files/m.rs", "t/k/tests/one.rs", "t/k/tests/two.rs"]
+    named = _kind_targets(kfiles, "t/k", "tests", True, {"k_it": "tests/it/main.rs", "k_one": "tests/one.rs"})
+    expect("a declared root is one target, under its declared name",
+           sorted(named) == ["k_it", "k_one", "two"], sorted(named))
+    expect("a file is found in its target by the target's places, under the declared name",
+           [_test_file_target(kfiles, "t/k", named, n) for n in ("m", "one", "two", "it")]
+           == ["k_it", "k_one", "two", None], [_test_file_target(kfiles, "t/k", named, n) for n in ("m", "one", "two", "it")])
     it = left_out(frozenset({"test:it"}))
     expect("a declared target keeps its directory, and no other target",
            "t/tgt/tests/it/files/mod.rs" not in it and "t/tgt/tests/a.rs" in it, sorted(it))

@@ -823,7 +823,7 @@ jobs:
                 if [ "$crate" = wz-capi-pico ] && [ "$integrated" = PASS ]; then
                   integrated=FAIL
                   _runci_guarded_test "capi-probe wz-capi-pico it with object-pool" \
-                    cargo test -p wz-capi-pico --features object-pool --test it -- --nocapture \
+                    cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it -- --nocapture \
                     && integrated=PASS
                 fi
               fi
@@ -1226,7 +1226,7 @@ jobs:
           verdict=FAIL
           if _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features os-host,link-tcp,peer,multi-thread,object-pool --test it files::coop_tcp_teardown::; then
+            --features os-host,link-tcp,peer,multi-thread,object-pool --test wz_capi_pico_it files::coop_tcp_teardown::; then
             verdict=PASS
           fi
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict"
