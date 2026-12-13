@@ -2576,7 +2576,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
         room: &'s mut wz_session_core::reply::ReplyRoom,
-    ) -> wz_session_core::reply::LentResponse<'s, 'f> {
+    ) -> wz_session_core::reply::LentResponse<'s> {
         let Some(response) = record.response_read() else {
             return Ok(None);
         };

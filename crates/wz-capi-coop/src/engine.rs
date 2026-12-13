@@ -6089,10 +6089,10 @@ unsafe impl<'r> HeldPast<'r> for wz_session_core::query::pinned::PinnedQuery<'_>
 }
 
 #[cfg(feature = "query")]
-// SAFETY: the two differ in the borrow of the registry that read the reply alone; the frame's
-// lifetime is kept.
-unsafe impl<'r, 'f: 'r> HeldPast<'r> for wz_session_core::reply::LentReply<'_, 'f> {
-    type Past = wz_session_core::reply::LentReply<'r, 'f>;
+// SAFETY: the two differ in their one lifetime alone, the borrow of the registry that read the
+// reply and of the frame it lies in, which the record that lends it does not outlive.
+unsafe impl<'r> HeldPast<'r> for wz_session_core::reply::LentReply<'_> {
+    type Past = wz_session_core::reply::LentReply<'r>;
 }
 
 /// `value`, read under the session's lock, held past it for as long as `_record`, the record it
