@@ -155,7 +155,7 @@ cooperative engines. The dispatcher's SN gate already tells a forward jump from 
 
 ## 5. A gap on a unicast link
 
-`drive::refuse_by_sn` ends a link whose reliable channel jumped, under the same policy, and the
+`drive::refuse_frame` ends a link whose reliable channel jumped, under the same policy, and the
 cooperative engine redials a link it dialled. TCP does not jump, so the measured scenario on TCP
 (S3) is unchanged; a datagram link reaches the gate.
 

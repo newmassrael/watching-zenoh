@@ -55,10 +55,9 @@ pub(crate) enum Head {
 /// unit lies: a `Frame`'s, and a `Fragment`'s in a build that reassembles, judged by its own
 /// extension chain under `rules`, as zenoh's decode of either refuses a chain with a mandatory
 /// entry it does not know; every other id is the control arm's.
-// Out of line where a link's receive and a member's both read a head here; where only a link's
-// does, inlined into its read of a unit as if written there.
-#[cfg_attr(wz_group_walk, inline(never))]
-#[cfg_attr(not(wz_group_walk), inline)]
+// Inlined into each receive's read of a unit, where the arm of the head it answers is taken from
+// the read itself; a `Fragment`'s is read out of line (`inbound::fragment_head_in_place`).
+#[inline(always)]
 pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     match unit.first().map(|header| header & 0x1F) {
         Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {
