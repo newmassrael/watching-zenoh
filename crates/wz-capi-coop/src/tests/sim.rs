@@ -423,6 +423,12 @@ struct NetState {
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
+    /// The stream ends whose next write reaches the other end only in the bytes beside each,
+    /// though its writer is told of the whole, by the address each is bound at
+    /// (`Sim::tear_the_next_write_of`).
+    tears: BTreeMap<SocketAddr, usize>,
+    /// Each write a tear took part of, in order: the bytes it was answered and the bytes that went.
+    torn_writes: Vec<(usize, usize)>,
     /// The most bytes a stream end holds unread before the stream to it takes no more
     /// (`Sim::bound_streams`); `None` holds any.
     window: Option<usize>,
@@ -719,7 +725,7 @@ impl NetState {
     /// Write `bytes` from the stream end `id` to the other end: how many the stream took, as
     /// many as the other end's window holds (all of them where no window is set), no more than a
     /// cut of its peer allows (after which the peer's room is withheld), or none while the room of
-    /// its peer is withheld. A stream either end has ended takes nothing more, as a connection
+    /// its peer is withheld. A write a tear took part of is answered whole all the same. A stream either end has ended takes nothing more, as a connection
     /// reset fails its writes.
     fn write(&mut self, id: usize, bytes: &[u8]) -> Result<usize, StreamReset> {
         let (ended, other) = self
@@ -745,7 +751,15 @@ impl NetState {
             self.withheld.insert(peer);
             self.cut_writes.push((bytes.len(), take));
         }
-        let bytes = &bytes[..take];
+        let torn = self
+            .streams
+            .get(&id)
+            .and_then(|end| self.tears.remove(&end.local));
+        let went = torn.map_or(take, |kept| kept.min(take));
+        if torn.is_some() {
+            self.torn_writes.push((take, went));
+        }
+        let bytes = &bytes[..went];
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
         #[cfg(all(
@@ -765,7 +779,7 @@ impl NetState {
             }
         }
         self.moves += 1;
-        Ok(bytes.len())
+        Ok(take)
     }
 
     /// The bytes waiting at the stream end `id`, as many as `buf` holds, written into its front:
@@ -3374,11 +3388,13 @@ impl Sim {
 
     /// End the stream whose end is bound at `at` both ways, as a network that drops the
     /// connection: each end reads what was written to it, then the end. What a test that loses
-    /// one link of several to a peer cuts, whose faces join the links (`wz_face_joins`), and what
-    /// a test of a send on an ended stream ends, at the stand-in's end of it.
+    /// one link of several to a peer cuts, whose faces join the links (`wz_face_joins`), what a
+    /// test of a send on an ended stream ends, at the stand-in's end of it, and what a test of a
+    /// stream that ends inside a batch ends.
     #[cfg(any(
         all(wz_face_joins, feature = "connectivity"),
-        all(feature = "query", feature = "declaration-refusal-excludes")
+        all(feature = "query", feature = "declaration-refusal-excludes"),
+        all(feature = "push", feature = "listen", feature = "connectivity")
     ))]
     pub(super) fn end_stream_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
@@ -3521,6 +3537,22 @@ impl Sim {
     #[cfg(feature = "push")]
     pub(super) fn cut_writes(&self) -> Vec<(usize, usize)> {
         self.net.state().cut_writes.clone()
+    }
+
+    /// The next write of the stream end bound at `at` reaches the other end only in its first
+    /// `kept` bytes, though its writer is told the stream took it whole, and the writes after it
+    /// reach the other end behind that part: what the peer of zenoh-pico's peer reads where a send
+    /// of a batch wrote part of it and the rest was dropped (`tests::short_writes`).
+    #[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
+    pub(super) fn tear_the_next_write_of(&self, at: SocketAddr, kept: usize) {
+        self.net.state().tears.insert(at, kept);
+    }
+
+    /// Each write a tear took part of ([`Self::tear_the_next_write_of`]), in order: the bytes it
+    /// was answered and the bytes that reached the other end.
+    #[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
+    pub(super) fn torn_writes(&self) -> Vec<(usize, usize)> {
+        self.net.state().torn_writes.clone()
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
@@ -4144,6 +4176,18 @@ impl StandIn {
     #[cfg(feature = "push")]
     pub(super) fn push(&self, key: &'static str, value: &'static [u8]) {
         self.send(Command::Push(key, value));
+    }
+
+    /// Whether the stand-in's session read the Close of the session under test, rather than the end
+    /// of its stream alone.
+    #[cfg(feature = "push")]
+    pub(super) fn read_a_close(&self) -> bool {
+        use wz_session_core::transport_refusal::HandshakeLoss;
+        matches!(
+            &*self.inner.link.borrow(),
+            StandInLink::Running(running)
+                if running.session.actions.handshake_loss() == HandshakeLoss::ClosedByPeer
+        )
     }
 
     /// Whether the stand-in's session has ended: over a datagram link, by the session's Close alone,

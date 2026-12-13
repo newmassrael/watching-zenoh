@@ -279,22 +279,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         }
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
-        #[cfg(not(wz_push_runs))]
-        let reached = self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false);
-        #[cfg(wz_push_runs)]
-        let reached = match repeats {
-            None => self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false),
-            Some((repeats, record)) => {
-                let mut held = held;
-                let mut walk = Walk::Sample(&sample, &mut fan);
-                let mut calls =
-                    wz_session_core::session_tables::PinnedSubscribers::<CoopRows<Abi>>::new();
-                let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
-                self.note_repeat(repeats, &held, record, &sample, &calls, whole);
-                drop(held);
-                self.call_pinned(&mut calls, whole, walk, false)
-            }
-        };
+        let reached = self.pin_and_call(
+            held,
+            Walk::Sample(&sample, &mut fan),
+            false,
+            #[cfg(wz_push_runs)]
+            repeats,
+        );
         #[cfg(test)]
         if reached > 0 {
             self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
@@ -435,7 +426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             opts.loopback_record(keyexpr, payload)
         };
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+        Ok(self.pin_and_hand(held, Walk::Sample(&sample, &mut fan), false))
     }
 
     /// [`Self::publish_to_subscribers`] of a put whose caller hands its buffer of shared memory over
@@ -473,23 +464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let sample = opts.loopback_record_shared(keyexpr, &view);
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
-    }
-}
-
-impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    LiveCore<'a, L, C, Abi>
-{
-    /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
-    /// hold: a step made under the session's lock (a group's, and a link's in the one-lock form)
-    /// hands the hold it is made under to a Push.
-    #[cfg(feature = "threads")]
-    pub(in crate::engine) fn of(core: CoreGuard<'a, L, C, Abi>) -> Self {
-        Self {
-            core: core::mem::ManuallyDrop::new(core),
-            #[cfg(wz_send_lock)]
-            send: None,
-        }
+        Ok(self.pin_and_hand(held, Walk::Sample(&sample, &mut fan), false))
     }
 }
 

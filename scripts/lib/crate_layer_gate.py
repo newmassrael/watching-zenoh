@@ -35,7 +35,7 @@ workspace is held by a table of its own (a pinning repository's included).
 ## The table
 
     schema = "wz-crate-layers/1"
-    manifest = "crates/Cargo.toml"          the workspace, from the root
+    manifest = "Cargo.toml"                 the workspace, from the root
     root = ".."                             the root, from the table's directory
     runtimes = ["tokio", ...]               crates that are an async runtime
 

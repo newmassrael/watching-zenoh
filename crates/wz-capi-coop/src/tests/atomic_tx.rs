@@ -13,14 +13,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{FanoutError, StatementNotHonoured, SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
-use super::{client_config, config_zid, CatchAll};
+use super::sim::{
+    beside_the_next_withheld_room, each_seed, room_again, HandedSession, IpEngine, Sim,
+    SESSION_HOST,
+};
+use super::{client_config, config_zid, longer_than_a_ring, CatchAll, SHORT_BATCH};
 use crate::CoopConfig;
 
 /// The policies of a build's defaults, with `multi-route-atomic-tx` on.
@@ -85,8 +89,8 @@ fn an_all_or_none_publish_reaches_the_face_of_a_session_that_admits_it() {
 /// stream takes nothing is full after them.
 const FILLS: usize = 2 * wz_session_core::tx_ring::RING_RECORDS;
 
-/// The batch the tests' sessions negotiate (`client_config`).
-const BATCH: usize = 1024;
+/// How long a blocking put of the listener's waits for room in all, in microseconds.
+const WAIT_US: u64 = 200_000;
 
 /// A listener on the session's host whose policy admits the all-or-none form, writing each
 /// message as it is sent (no batching), so a link whose stream takes nothing fills its ring with
@@ -99,6 +103,8 @@ fn writing_each_put(sim: &Sim) -> (HandedSession, SocketAddr) {
         listen: vec![format!("tcp/{SESSION_HOST}:0")],
         ..client_config()
     };
+    config.batch_size = u16::try_from(SHORT_BATCH).expect("a batch a wire length holds");
+    config.tx_queue.wait_before_close_us = WAIT_US;
     config.tx_queue.batching = false;
     config.tx_queue.no_progress_us = None;
     config.tx_queue.expiry_keeps_session = true;
@@ -138,6 +144,66 @@ fn counting(session: &IpEngine, key: &str) -> Arc<AtomicUsize> {
     heard
 }
 
+/// A subscriber on `key` of `session`, and how many samples of the bytes `payload` it has heard.
+fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let (count, payload) = (heard.clone(), payload.to_vec());
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    if sample.payload == payload {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    heard
+}
+
+/// The two clients that dialled `listener` at `at`, on the hosts `10.0.0.3` and `10.0.0.4`, its
+/// faces to them up.
+fn two_clients(sim: &Sim, listener: &HandedSession, at: SocketAddr) -> Vec<HandedSession> {
+    (0..2u8)
+        .map(|n| {
+            let client = sim.hand(sim.open_ip_on(
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + n)),
+                CoopConfig {
+                    endpoints: vec![format!("tcp/{at}")],
+                    zid: config_zid(0xc1 + n),
+                    ..client_config()
+                },
+            ));
+            sim.turns_until("the listener to hold the client's face", || {
+                listener.faces_up() == usize::from(n) + 1
+            });
+            client
+        })
+        .collect()
+}
+
+/// How many samples each subscriber of `counts` has heard.
+fn heard_by(counts: &[Arc<AtomicUsize>]) -> Vec<usize> {
+    counts.iter().map(|n| n.load(Ordering::SeqCst)).collect()
+}
+
+/// Run `act` inside the first wait for room withheld that begins once `clock` reads `at_us`: what
+/// a test does to a send that waited that long.
+fn beside_a_wait_past(clock: impl ClockSource + 'static, at_us: u64, act: impl FnOnce() + 'static) {
+    beside_the_next_withheld_room(move || {
+        if clock.now_us() < at_us {
+            beside_a_wait_past(clock, at_us, act);
+        } else {
+            act();
+        }
+    });
+}
+
 /// An all-or-none put of `listener`'s of `payload` on `key`, blocking where it is sent, and its
 /// answer.
 fn put_all_or_none(
@@ -172,22 +238,7 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, at) = writing_each_put(&sim);
-        let clients: Vec<HandedSession> = (0..2u8)
-            .map(|n| {
-                let client = sim.hand(sim.open_ip_on(
-                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + n)),
-                    CoopConfig {
-                        endpoints: vec![format!("tcp/{at}")],
-                        zid: config_zid(0xc1 + n),
-                        ..client_config()
-                    },
-                ));
-                sim.turns_until("the listener to hold the client's face", || {
-                    listener.faces_up() == usize::from(n) + 1
-                });
-                client
-            })
-            .collect();
+        let clients = two_clients(&sim, &listener, at);
         let ready: Vec<Arc<AtomicUsize>> = clients
             .iter()
             .map(|client| counting(client, "lab/ready"))
@@ -229,7 +280,11 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
             filled,
             "CONTROL: a put found the full link's ring without room"
         );
-        let answer = put_all_or_none(&listener, "lab/all/x", &[b'x'; BATCH + BATCH / 2]);
+        let answer = put_all_or_none(
+            &listener,
+            "lab/all/x",
+            &[b'x'; SHORT_BATCH + SHORT_BATCH / 2],
+        );
         sim.give_room(full);
         sim.turns_until(
             "both clients to hear the put after the full link took its fill",
@@ -245,6 +300,116 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
             (Ok(0), vec![0, 0]),
             "the put to the full face reached no face, and was answered as dropped"
         );
+    });
+}
+
+/// An all-or-none put longer than any link's ring holds, which leaves in a chain no link can promise
+/// the whole of, reaches both faces whole: every link is asked for the room of the chain's first
+/// frame, and the put goes on to the end of both chains once each promised it. Turned red by a
+/// promise asked for every frame of the chain (`SessionLinkActions::promise_frames`), which no link
+/// gives, so the put is answered as dropped however long its links are empty.
+#[test]
+fn an_all_or_none_put_longer_than_a_links_ring_reaches_every_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, at) = writing_each_put(&sim);
+        let clients = two_clients(&sim, &listener, at);
+        let long = longer_than_a_ring();
+        let heard: Vec<_> = clients
+            .iter()
+            .map(|client| hearing(client, "lab/long", &long))
+            .collect();
+        sim.turns_to_rest();
+        assert_eq!(put_all_or_none(&listener, "lab/long", &long), Ok(0));
+        sim.turns_until("both clients to hear the long put whole", || {
+            heard_by(&heard) == [1, 1]
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard_by(&heard), [1, 1], "each client once");
+    });
+}
+
+/// An all-or-none put longer than a link's ring whose link takes nothing more after the chain's
+/// first write, until three of the put's waits are over, goes on to the end of the chain: it is
+/// answered as sent, both clients hear it whole, and a put after it reaches both. CONTROL: the
+/// second link's room came back only then. Turned red by a put whose deadline cuts a chain it
+/// began (`SendWait::to_the_end` waiting as `SendWait::of` does), which the client whose link
+/// stalled never hears.
+#[test]
+fn a_begun_all_or_none_put_outlasts_its_deadline() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, at) = writing_each_put(&sim);
+        let clients = two_clients(&sim, &listener, at);
+        let long = longer_than_a_ring();
+        let heard: Vec<_> = clients
+            .iter()
+            .map(|client| hearing(client, "lab/long", &long))
+            .collect();
+        let after: Vec<_> = clients
+            .iter()
+            .map(|client| counting(client, "lab/after"))
+            .collect();
+        sim.turns_to_rest();
+        let stalls = sim
+            .dialled_from(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), at)
+            .expect("the second client dialled the listener");
+        sim.cut_the_next_write(stalls, 2 * SHORT_BATCH);
+        let reads_again = Arc::new(AtomicUsize::new(0));
+        let (clock, again) = (sim.clock(), reads_again.clone());
+        let over_us = clock.now_us() + 3 * WAIT_US;
+        beside_a_wait_past(clock, over_us, move || {
+            again.fetch_add(1, Ordering::SeqCst);
+            room_again(stalls);
+        });
+        assert_eq!(put_all_or_none(&listener, "lab/long", &long), Ok(0));
+        assert_eq!(
+            reads_again.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the put still waited once its deadline was over"
+        );
+        assert_eq!(put_all_or_none(&listener, "lab/after", b"after"), Ok(0));
+        sim.turns_until("both clients to hear both puts", || {
+            (heard_by(&heard), heard_by(&after)) == (vec![1, 1], vec![1, 1])
+        });
+    });
+}
+
+/// An all-or-none put longer than a link's ring whose link takes nothing more after the chain's
+/// first write ends once a whole lease passed with nothing of the put leaving: the link is lost,
+/// as its peer's lease would end it, so the put is answered as sent to the faces left and the link
+/// is closed for congestion. Turned red by a put that waits on past the lease, which the wait's own
+/// end at two leases ends the test on, or by a stalled link that fails the put.
+#[test]
+fn a_begun_all_or_none_put_gives_a_link_up_after_a_lease_with_nothing_leaving() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, at) = writing_each_put(&sim);
+        let clients = two_clients(&sim, &listener, at);
+        let long = longer_than_a_ring();
+        let heard = hearing(&clients[0], "lab/long", &long);
+        let _other = counting(&clients[1], "lab/long");
+        sim.turns_to_rest();
+        let stalls = sim
+            .dialled_from(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), at)
+            .expect("the second client dialled the listener");
+        sim.cut_the_next_write(stalls, 2 * SHORT_BATCH);
+        let clock = sim.clock();
+        let (began_us, lease_us) = (clock.now_us(), client_config().lease_ms * 1_000);
+        beside_a_wait_past(sim.clock(), began_us + 2 * lease_us, || {
+            panic!("the put waits on past two leases")
+        });
+        assert_eq!(put_all_or_none(&listener, "lab/long", &long), Ok(0));
+        assert!(
+            clock.now_us() - began_us >= lease_us,
+            "CONTROL: the put waited a lease for the link"
+        );
+        sim.turns_until("the first client to hear the put whole", || {
+            heard.load(Ordering::SeqCst) == 1
+        });
+        sim.turns_until("the listener to give the stalled link up", || {
+            listener.faces_up() < 2
+        });
     });
 }
 

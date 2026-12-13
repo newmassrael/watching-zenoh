@@ -919,7 +919,7 @@ def selftest() -> int:
     expect("an artifact root inside the checkout is written after the checkout",
            maps.index(("/srv/tree/out", "/wz")) > maps.index(("/srv/tree", "/wz")))
     expect("a product under such a root reads as its tree path",
-           _remapped("/srv/tree/out/crates/target/gen.rs", maps) == "/wz/crates/target/gen.rs"
+           _remapped("/srv/tree/out/target/gen.rs", maps) == "/wz/target/gen.rs"
            and _remapped("/srv/tree/crates/a/src/lib.rs", maps) == "/wz/crates/a/src/lib.rs")
     nested_cargo = mappings(at("/srv/tree", cargo="/srv/tree/.cargo"))
     expect("a cargo home inside the checkout is written after the checkout, and wins",
@@ -1031,19 +1031,19 @@ def selftest() -> int:
            != codegen_digest(measured)
            and codegen_digest({**measured, "PATH": "/usr/bin", EPOCH: "9"})
            == codegen_digest(measured))
-    stands = "/var/out/crates/target"
+    stands = "/var/out/target"
     moved_dir = f"{stands}/cases/a"
     moved = relocated_env(normalized_env({"CFLAGS": "-O2"}, rooted, None), moved_dir, stands, rooted)
     expect("a build directory reads as the directory it stands for, its map after the rule's",
            moved["RUSTFLAGS"].split()
-           == [*rust, f"--remap-path-prefix={moved_dir}=/wz/crates/target"]
+           == [*rust, f"--remap-path-prefix={moved_dir}=/wz/target"]
            and moved["CFLAGS"].split()
-           == ["-O2", *cflags(rooted), f"-ffile-prefix-map={moved_dir}=/wz/crates/target"]
+           == ["-O2", *cflags(rooted), f"-ffile-prefix-map={moved_dir}=/wz/target"]
            and moved["CXXFLAGS"].split()
-           == [*cflags(rooted), f"-ffile-prefix-map={moved_dir}=/wz/crates/target"]
+           == [*cflags(rooted), f"-ffile-prefix-map={moved_dir}=/wz/target"]
            and _remapped(f"{moved_dir}/ship/build/x/out/gen.rs",
-                         [*mappings(rooted), (moved_dir, "/wz/crates/target")])
-           == "/wz/crates/target/ship/build/x/out/gen.rs")
+                         [*mappings(rooted), (moved_dir, "/wz/target")])
+           == "/wz/target/ship/build/x/out/gen.rs")
     try:
         relocated_env({}, moved_dir, "/elsewhere/target", rooted)
         expect("a build directory standing for a directory under no prefix is refused", False)
@@ -1070,7 +1070,7 @@ def selftest() -> int:
     expect("a file holding the checkout's path names it",
            leaked(b"\x00panicked at /srv/tree/crates/a.rs\x00", rooted) == ["/srv/tree"])
     expect("a file holding the artifact root's or the cargo home's path names it",
-           leaked(b"/var/out/crates/target/x /opt/cargo/registry/y", rooted)
+           leaked(b"/var/out/target/x /opt/cargo/registry/y", rooted)
            == ["/var/out", "/opt/cargo"])
     expect("a file holding only the replacements is clean",
            leaked(b"/wz/crates/a.rs /cargo/registry/y", rooted) == [])
@@ -1222,10 +1222,10 @@ def selftest() -> int:
                and identity[f"{a}/../../out/a/gen.rs"]
                == identity[os.path.normpath(str(top / "ws" / "out" / "a" / "gen.rs"))] == "generated a:gen.rs")
         maps = ship_mappings(sources, [("workspace", "/x/ws"), ("checkout", "/x"),
-                                       ("target", "/x/ws/crates/target")])
+                                       ("target", "/x/ws/target")])
         expect("the broad prefixes come first, the one another starts with before it, each to its role's "
                "token, then the files",
-               [src for src, _ in maps[:3]] == ["/x", "/x/ws", "/x/ws/crates/target"]
+               [src for src, _ in maps[:3]] == ["/x", "/x/ws", "/x/ws/target"]
                and [dst for _, dst in maps[:3]] == ["_checkout", "_workspace", "_target"]
                and [src for src, _ in maps[3:]] == spellings)
         names = {dst for _, dst in maps[3:]}

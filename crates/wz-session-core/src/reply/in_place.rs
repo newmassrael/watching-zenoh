@@ -815,10 +815,10 @@ mod tests {
         let mut delivered = 0;
         for (i, response) in cases.iter().enumerate() {
             let (owned, lent) = both(response);
-            // A build that lends only refuses, where it lies, the last case on the fixed backing,
-            // which cannot compose its key; it delivers every other case lent.
+            // A build that lends only refuses, where it lies, the last case where the buffer a key
+            // is composed in is fixed and cannot hold its key; it delivers every other case lent.
             let refused = cfg!(feature = "rx-lent-only")
-                && crate::bounded::ENFORCES_CAPACITY
+                && crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED
                 && i == cases.len() - 1;
             if refused {
                 assert!(lent.is_empty(), "case {i}: {lent:?}");

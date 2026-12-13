@@ -23,25 +23,15 @@ critical = ["actions.*.products", "actions.*.sources", "checks.*.uses", "command
 # anyway; bx now does what the value says, so the value has to say this.
 send = "tracked+submodules"
 
-# `crates/target` is a SYMLINK into ~/.buildcache (SKILL rule 1) and would
-# arrive as a broken link; `git ls-files` omits it and `/target`, and that is
-# what keeps both home. An `exclude` line sat here until 2026-10-17 "to survive
+# `target` is a SYMLINK into ~/.buildcache (SKILL rule 1) and would
+# arrive as a broken link; `git ls-files` omits it, and that is what keeps it
+# home. An `exclude` line sat here until 2026-10-17 "to survive
 # a future switch to `send = "all"`": bx never read it, and bx.toml has no
 # `all` to switch to and refuses a key bx does not define.
 
-# WHERE THIS TREE'S CARGO WORKSPACE IS, because it is not the repository root and
-# cannot be derived. Read by bx when a cargo command is issued from a directory
-# with no `Cargo.toml` at or above it: without this the command reaches cargo,
-# which exits 101 saying it could not find a manifest — the same 101 a panicking
-# test binary returns, so "the command never started" and "the code is red" are
-# one number. Measured: five calls in one session were issued from the root by
-# accident and one was nearly recorded as a probe's own verdict.
-#
-# It has to be DECLARED rather than found, because deriving it lands on a tie:
-# eight tracked manifests here declare `[workspace]`, and `crates/` and `xtask/`
-# both sit one level down. Which one a bare `cargo test` meant is this tree's
-# knowledge, not a build wrapper's.
-workspace_dir = "crates"
+# No `workspace_dir`: the workspace's manifest is the repository root's, so a
+# cargo command issued anywhere in the tree finds it by cargo's own lookup, and
+# bx has no directory to choose for it.
 
 # THE PLATFORM OF A RUN THAT NAMES NONE (bx RFC 0002, section 7.1): this declaration has a second platform,
 # Windows, for the commands that say `platform = "windows"`; every other run, command, action and set of
@@ -128,7 +118,7 @@ image = "none"
 
 # THE DISK A RUN OF THIS REPOSITORY TAKES, MEASURED. One full `bash scripts/run-ci.sh` on a build
 # machine took the disk from 295 GB free to 126 GB free, 169 GB, of which 151 GB was build output
-# left in the checkout (the run before it left 153 GB, 140 GB of that in `crates/target`). bx gives
+# left in the checkout (the run before it left 153 GB, 140 GB of that in `target`). bx gives
 # a slot what it declares here, less what the slot already holds, and refuses a machine that cannot
 # give it, so a floor below the measured cost admits a machine the run then fills: a shared disk
 # reached 100% with 4.9 GB free that way. 170 is the measured drop rounded up; raise it with the
@@ -375,7 +365,7 @@ prefix_link     = "~/.local/share/kconfiglib/{version}"
 install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib.sh"
 install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt"]
 packages        = ["python3-venv"]
-needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "no_panic_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
+needed_by       = ["abi-file", "batch_control.py", "build_path_independence.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "no_panic_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
 
 # THE SAME PIN FOR THE HOOKS of the landing queue's integrator, which merges in an account of its own
 # and on no machine chosen by `needed_by`: bx builds there the tools a hook is named for, before each
@@ -546,6 +536,18 @@ needed_by = ["pico_upstream_windows_run.py"]
 # caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
 [env]
 pass = ["WZ_BUILD_SOURCE", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
+
+# A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
+# RFC 0011): the file the repository that ships the library keeps, put in this checkout by
+# `python3 scripts/lib/profile_input.py --carry PATH`, git-ignored, and sent by its content to a run
+# that names it and to no other:
+# `bx --untracked-inputs profile-file -- <command> --profile-file profile-input/<ID>.conf`. What the
+# run builds records the digest of the file's bytes (`profile_input.py`, whose selftest holds the name
+# and the place here to its own). A repository that pins this one and keeps the profile in its own
+# tree sends it with that tree and needs none of this.
+[[untracked_input]]
+name = "profile-file"
+paths = ["profile-input/*.conf"]
 
 # ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
@@ -998,7 +1000,7 @@ capabilities = ["multicast-loopback"]
 # the gate the other machines run. A command table states no kernel module, so the run names it:
 # `bx --require module:vsock_loopback --command vsock-loopback`.
 [commands.vsock-loopback]
-run = "cargo test --manifest-path crates/Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path crates/Cargo.toml -p wz-capi-c --no-default-features --features os-host,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path crates/Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock a_put_crosses_a_vsock_link_each_way"
+run = "cargo test --manifest-path Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path Cargo.toml -p wz-capi-c --no-default-features --features os-host,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock a_put_crosses_a_vsock_link_each_way"
 
 [commands.upstream-traces]
 run = "python3 scripts/formal/upstream_traces.py"
@@ -1072,7 +1074,7 @@ run = "bash scripts/regen-codegen.sh"
 inputs = [
     ".cargo/**",
     ".gitmodules",
-    "crates/Cargo.toml",
+    "Cargo.toml",
     "crates/wz-ap-demo-app/sources/**",
     "crates/wz-ap-demo-app/wz-switchboard.yaml",
     "crates/wz-codegen-build/**",
@@ -1610,6 +1612,7 @@ driver = "python3 scripts/lib/kconfig_fragment.py --merge %O %A %B %P --marker-s
 # resolution on a registry and a git remote on disk, are the driver's --selftest.
 [land.merge.derived]
 paths  = [
+    "Cargo.lock",
     "configs/zenoh-c_defconfig",
     "configs/zenoh-pico_defconfig",
     "configs/zenoh_defconfig",
@@ -1618,7 +1621,6 @@ paths  = [
     "conformance/differential/Cargo.lock",
     "conformance/patch-control/Cargo.lock",
     "conformance/patch-scenario/Cargo.lock",
-    "crates/Cargo.lock",
     "crates/wz-conformance-build/src/items_generated.rs",
     "crates/wz-conformance-build/statement_vectors.json",
     "crates/wz-fuzz/Cargo.lock",

@@ -2444,10 +2444,12 @@ impl LinkSubject {
 
     /// Whether this subject is governed by a rule narrowed to `protocols`.
     ///
-    /// FAIL-CLOSED: an indeterminate protocol MATCHES, so a rule still applies to
-    /// a link that cannot identify itself. All three §5.16 interceptors are
-    /// RESTRICTIVE when they apply — a deny, a rate limit, a size cap — so
-    /// "apply when unsure" is the conservative direction for every one of them.
+    /// An indeterminate protocol MATCHES, so a rule still applies to a link that
+    /// cannot identify itself. That is the conservative direction for a rule that
+    /// RESTRICTS when it applies — a deny, a rate limit, a size cap — and the open
+    /// one for a rule that grants, so an access rule asks
+    /// [`protocol_listed`](Self::protocol_listed) and answers the unknown by its
+    /// own permission.
     ///
     /// This is a DELIBERATE divergence, and it fixes an upstream inconsistency
     /// rather than inventing a policy: zenoh's two subject axes disagree with
@@ -2457,15 +2459,12 @@ impl LinkSubject {
     /// `transport.get_auth_ids()` fails, installing NOTHING (permissive)
     /// — `downsampling.rs:90-116`. wz applies one policy to both.
     pub fn matches_protocols(&self, protocols: &[InterceptorLink]) -> bool {
-        match self.protocol() {
-            Some(p) => protocols.contains(&p),
-            None => true,
-        }
+        self.protocol().is_none_or(|p| protocols.contains(&p))
     }
 
     /// Whether this subject is governed by a rule narrowed to `interfaces`.
     ///
-    /// Fail-closed on an indeterminate set, exactly as
+    /// An indeterminate set matches, exactly as in
     /// [`matches_protocols`](Self::matches_protocols); a RESOLVED-but-empty set
     /// is a definite negative and does not match.
     ///
@@ -2493,14 +2492,36 @@ impl LinkSubject {
     /// `opt_matches_interfaces`. That is what
     /// makes both axes OPT-IN, as zenoh's `Option<NEVec<_>>` config fields are.
     pub fn opt_matches_protocols(subject: Option<&Self>, protocols: &[InterceptorLink]) -> bool {
-        protocols.is_empty() || subject.is_none_or(|s| s.matches_protocols(protocols))
+        Self::protocol_listed(subject, protocols).unwrap_or(true)
+    }
+
+    /// Whether `protocols` lists the protocol `subject` is known to speak; `None`
+    /// where it is not known, which the caller answers. An empty list narrows
+    /// nothing and lists every link.
+    pub fn protocol_listed(subject: Option<&Self>, protocols: &[InterceptorLink]) -> Option<bool> {
+        if protocols.is_empty() {
+            return Some(true);
+        }
+        Some(protocols.contains(&subject?.protocol()?))
+    }
+
+    /// [`protocol_listed`](Self::protocol_listed) of the NICs `subject` sits on:
+    /// whether `interfaces` lists any of them, `None` where the set is
+    /// indeterminate.
+    #[cfg(feature = "alloc")]
+    pub fn interface_listed(subject: Option<&Self>, interfaces: &[String]) -> Option<bool> {
+        if interfaces.is_empty() {
+            return Some(true);
+        }
+        let names = subject?.interfaces.as_ref()?;
+        Some(names.iter().any(|n| interfaces.iter().any(|i| i == n)))
     }
 
     /// [`matches_interfaces`](Self::matches_interfaces) over an OPTIONAL subject.
     /// See [`opt_matches_protocols`](Self::opt_matches_protocols).
     #[cfg(feature = "alloc")]
     pub fn opt_matches_interfaces(subject: Option<&Self>, interfaces: &[String]) -> bool {
-        interfaces.is_empty() || subject.is_none_or(|s| s.matches_interfaces(interfaces))
+        Self::interface_listed(subject, interfaces).unwrap_or(true)
     }
 }
 

@@ -421,7 +421,7 @@ jobs:
       # else. THIS JOB HAS NO OTHER DISK HEADROOM: it builds the whole
       # workspace, then ~20 more feature-subset lanes (C1b..C1i, C4, C4b),
       # each of which is a DISTINCT feature set and so a DISTINCT set of
-      # artifacts in `crates/target` — plus zenoh-pico's CLI binaries and
+      # artifacts in `target` — plus zenoh-pico's CLI binaries and
       # wz-ap-demo for the Layer E interop lanes. Debug artifacts dominate,
       # and the total grows monotonically as atoms land.
       #
@@ -639,13 +639,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           cache-on-failure: true
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # Layers A/A2/A3/A4 + B/B2 and their two heavy tool installs
       # (mnemosyne-cli ~88s, sce-codegen build ~121s) were SPLIT into the
       # parallel `validate-codegen` job (R311y385) — none of them compiles
-      # crates/target, so the C/E test lanes below lose no warm-target reuse
+      # target, so the C/E test lanes below lose no warm-target reuse
       # and this job's critical path sheds ~349s plus both installs. Same
       # rationale as this file's interop and footprint splits.
       #
@@ -987,7 +987,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -1017,7 +1017,7 @@ jobs:
   # first ~349s of the `ci` job, GATED behind its two heaviest provisioning
   # steps: Install mnemosyne-cli (~88s, used ONLY by Layer A/A3/A4) and
   # Build sce-codegen (~121s, used ONLY by Layer B/B2). Neither tool, and
-  # none of these layers, compiles crates/target — A3/A4 text-parse
+  # none of these layers, compiles target — A3/A4 text-parse
   # Cargo.toml + cfg sites, Layer B runs the vendor/sce binary, B2 builds
   # xtask into its own target — so peeling them here costs the reduced `ci`
   # job ZERO warm-target reuse across its C/E test lanes while removing both
@@ -1124,7 +1124,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Save apt archives
@@ -1454,7 +1454,7 @@ jobs:
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Build sce-codegen (vendor/sce)
@@ -1649,7 +1649,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -1834,7 +1834,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -2022,7 +2022,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -2154,7 +2154,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Restore the pinned mnemosyne-cli build
@@ -2385,7 +2385,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -2599,7 +2599,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -2709,7 +2709,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -2839,7 +2839,7 @@ jobs:
   #
   # A SECOND CEILING MOVES WITH IT, unasked: each lane builds a full
   # wz-footprint-probe into its own `target/measure-codec-footprint/<lane>` — a path
-  # rust-cache's `crates -> target` does not cover, so none of it is cached
+  # rust-cache's `. -> target` does not cover, so none of it is cached
   # and all of it is disk. That load now leaves the job that overflowed on
   # y296.
   footprint:
@@ -2961,8 +2961,8 @@ jobs:
       - name: Cache Cargo registry (NOT this job's build tree — see below)
         # The REGISTRY half is what this buys: Layer F's lanes resolve the same
         # dependency graph every run. The build half it does not, and the name
-        # says so deliberately — `workspaces: crates -> target` covers
-        # `crates/target`, while every Layer F lane builds into
+        # says so deliberately — `workspaces: . -> target` covers
+        # `target`, while every Layer F lane builds into
         # `target/measure-codec-footprint/<lane>`. So each shard's wall-clock is
         # a COLD number and stays one; the R311y388 shard split, not a cache, is
         # what bought the headroom. Caching that tree is a separate question with
@@ -2977,7 +2977,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && matrix.shard == 0 }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
-          workspaces: crates -> target
+          workspaces: . -> target
 
       - name: Prerequisites ready
         id: ready
@@ -3160,7 +3160,7 @@ jobs:
       - name: Cache Cargo registry + build artifacts
         # R2625 — `oracles -> target` joins the list, and it is a REPAIR rather
         # than an addition. R2624 gave Layer E8t a wz-authored oracle that links
-        # the pinned zenoh; with only `crates -> target` declared here its build
+        # the pinned zenoh; with only `. -> target` declared here its build
         # tree sat outside the cache, so the lane would have rebuilt the WHOLE of
         # zenoh from source on every hosted run — against a job whose own comment
         # promises "the steady state is cached and fast". It never showed locally,
@@ -3177,7 +3177,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            crates -> target
+            . -> target
             oracles -> target
           key: interop
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
@@ -4955,7 +4955,7 @@ jobs:
     # not move this rationale.
     # What survives is the DISK half: that job's own comment above declares
     # "THIS JOB HAS NO OTHER DISK HEADROOM", and every extra feature-subset
-    # lane is a DISTINCT feature set and so a DISTINCT set of `crates/target`
+    # lane is a DISTINCT feature set and so a DISTINCT set of `target`
     # artifacts — the 15 lanes below add 15 such subsets between them (count
     # them in the step list; R311y415 replaced "roughly a dozen", which was
     # an approximation of something exactly countable). That half is NOT
@@ -5124,7 +5124,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # R311y309 — these two lanes existed from R311y307/y308 but ran ONLY in a
@@ -5575,7 +5575,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -5695,7 +5695,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -5861,7 +5861,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Reuse the RocksDB native engine across feature sets
@@ -5983,7 +5983,7 @@ jobs:
   #
   # BUDGET 45, not 30, and the reason is the cache: this job's key is new, so
   # its FIRST run builds every one of these off-default feature sets cold, and
-  # each is a distinct set of `crates/target` artifacts. 856s is the warm
+  # each is a distinct set of `target` artifacts. 856s is the warm
   # number. The margin step below is what will report where it actually lands
   # rather than leaving the guess standing — which is the whole point of having
   # built it.
@@ -6097,7 +6097,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -6212,7 +6212,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -6255,7 +6255,7 @@ jobs:
     runs-on: ubuntu-22.04
     # Its OWN runner, for the reason the feature-gates job states above: every
     # lane below is a DISTINCT off-default feature set, hence a distinct set of
-    # `crates/target` artifacts, and the `ci` job declares it has no disk
+    # `target` artifacts, and the `ci` job declares it has no disk
     # headroom left.
     #
     # R311y413 closed the transport-link-KIND axis — all 10 `transport-link-*`
@@ -6462,7 +6462,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # ─── the single-mode lanes ───────────────────────────────────────────
@@ -6554,7 +6554,7 @@ jobs:
     runs-on: ubuntu-22.04
     # Its OWN runner, for the reason the two sibling genre jobs state: every
     # lane here is a DISTINCT feature set and so a distinct set of
-    # `crates/target` artifacts, and the `ci` job declares it has no disk
+    # `target` artifacts, and the `ci` job declares it has no disk
     # headroom left. Measured for these three specifically: a fresh
     # CARGO_TARGET_DIR carrying exactly C3 + C1m + C1n reaches 1.7G.
     #
@@ -6725,7 +6725,7 @@ jobs:
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -6860,7 +6860,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -6939,7 +6939,7 @@ jobs:
 
       - name: Free runner disk space (headroom for the feature sets)
         # Every configuration is a distinct feature set, so a distinct set of checked
-        # dependencies in `crates/target`: the reason the `nondefault` job prunes.
+        # dependencies in `target`: the reason the `nondefault` job prunes.
         run: |
           echo "=== free space BEFORE prune ==="
           df -h /
@@ -7004,7 +7004,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Reuse the RocksDB native engine across feature sets
@@ -7118,7 +7118,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -7269,7 +7269,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready

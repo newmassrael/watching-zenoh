@@ -68,9 +68,9 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
-/// The workspace, by its manifest's directory: cargo reads the graph there, where it finds the
-/// workspace's cargo configuration.
-const WORKSPACE: &str = "crates";
+/// The workspace, by its manifest's directory, the root: cargo reads the graph there, where it
+/// finds the workspace's cargo configuration.
+const WORKSPACE: &str = "";
 /// The most trees started at once: cargo serializes much of each run, and more gained under a
 /// tenth.
 const MOST_AT_ONCE: usize = 16;

@@ -1,0 +1,100 @@
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// zenoh/tests/regions/gossip.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one: what is here are this crate's own tests of the gossip of a node whose regions are named
+// on the cooperative engine, over the cases of upstream's file.
+
+//! Nodes a gateway places by their region's name, on the cooperative engine: each learns the others
+//! of its own region from the gateway's gossip and dials them, and none of another region. The nodes
+//! meet in the simulated world (`crate::api::sim_world`).
+
+use zenoh_core::Wait;
+
+use crate::api::sim_world::{Node, World};
+
+/// The zids of the nodes `session` holds a transport to, in order.
+fn reached_by(session: &crate::Session) -> Vec<String> {
+    let mut zids: Vec<String> = session
+        .info()
+        .transports()
+        .wait()
+        .map(|transport| transport.zid().to_string())
+        .collect();
+    zids.sort();
+    zids
+}
+
+/// The zids of `sessions`, in order.
+fn zids_of<const N: usize>(sessions: [&crate::Session; N]) -> Vec<String> {
+    let mut zids = sessions.map(|session| session.zid().to_string()).to_vec();
+    zids.sort();
+    zids
+}
+
+/// The peers of two regions under one router and of one under another each hold a transport to
+/// their router and to the peer of their region, and to no other node. Turned red by a peer that
+/// does not announce the region its document names, or a gossip that names a node to a region it is
+/// not of.
+#[test]
+fn the_peers_of_a_region_reach_each_other_and_none_of_another() {
+    let south = |names: &[&str]| {
+        let regions: Vec<String> = names
+            .iter()
+            .map(|name| format!(r#"{{ filters: [{{ region_names: ["{name}"] }}] }}"#))
+            .collect();
+        format!(
+            r#"mode: "router", gateway: {{ south: [{}] }}"#,
+            regions.join(",")
+        )
+    };
+    let peer = |region: &str| format!(r#"mode: "peer", region_name: "{region}""#);
+    let world = World::new();
+    // Each node listens on a locator of its own, the `n`th of the world.
+    let opened = |named: &str, node: &str, n: u16, dials: Option<u16>| -> Node {
+        let dials = dials.map(|n| format!("{:?}", World::locator(n)));
+        world.opened(
+            &format!(
+                r#"{{ listen: {{ endpoints: [{:?}] }}, connect: {{ endpoints: [{}] }}, {node} }}"#,
+                World::locator(n),
+                dials.unwrap_or_default()
+            ),
+            named,
+        )
+    };
+    let one = opened("the first router", &south(&["region1", "region2"]), 0, None);
+    let two = opened("the second router", &south(&["region3"]), 1, Some(0));
+    let peers = [
+        ("region1", 0, 2),
+        ("region1", 0, 3),
+        ("region2", 0, 4),
+        ("region2", 0, 5),
+        ("region3", 1, 6),
+        ("region3", 1, 7),
+    ]
+    .map(|(region, router, n)| opened(region, &peer(region), n, Some(router)));
+    world.turns_to_rest();
+    let [a, b, c, d, e, f] = &peers;
+    for (peer, reaches) in [
+        (a, zids_of([&one, b])),
+        (b, zids_of([&one, a])),
+        (c, zids_of([&one, d])),
+        (d, zids_of([&one, c])),
+        (e, zids_of([&two, f])),
+        (f, zids_of([&two, e])),
+    ] {
+        assert_eq!(reached_by(peer), reaches);
+    }
+}

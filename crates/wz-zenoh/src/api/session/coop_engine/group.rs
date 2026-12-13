@@ -299,6 +299,51 @@ mod tests {
             }
         }
 
+        /// A put of one datagram and one of many each reach the other member of a group joined on
+        /// port 0, whose listener says the port it was given. The members hold each other as
+        /// transports before either puts, so each put is made once. Turned red by a listener that
+        /// says port 0, by a put whose fragments the other end does not put together, or by a
+        /// member that reads a datagram into less than the group's batch.
+        #[test]
+        fn a_put_of_a_datagram_and_one_of_many_each_cross_a_group_of_a_given_port() {
+            // The CONTROL alone: this host delivers on its loopback.
+            let _ = delivering_group();
+            let first = opened(&["udp/224.0.0.233:0#iface=127.0.0.1"], &[]);
+            let given = first
+                .info()
+                .locators()
+                .wait()
+                .into_iter()
+                .map(|locator| locator.to_string())
+                .find(|locator| locator.starts_with("udp/224.0.0.233:"))
+                .expect("the group it joined");
+            let second = opened(&[&format!("{given}#iface=127.0.0.1")], &[]);
+            assert!(
+                within(WAIT, || transports_to(&first, &second) == [true]
+                    && transports_to(&second, &first) == [true]),
+                "the members hear each other on {given}"
+            );
+            for size in [1_024, 100_000] {
+                let (sender, received) = mpsc::channel();
+                let subscriber = first
+                    .declare_subscriber("lab/group/sizes")
+                    .callback(move |sample| {
+                        let _ = sender.send(sample.payload().len());
+                    })
+                    .wait()
+                    .expect("declares");
+                second
+                    .put("lab/group/sizes", vec![0u8; size])
+                    .congestion_control(crate::qos::CongestionControl::Block)
+                    .wait()
+                    .expect("puts");
+                assert_eq!(received.recv_timeout(WAIT).ok(), Some(size));
+                subscriber.undeclare().wait().expect("undeclares");
+            }
+            second.close().wait().expect("closes");
+            first.close().wait().expect("closes");
+        }
+
         /// Each member of a group is a transport of the other, a multicast one, from when it has
         /// heard the other's beacon, and a member that closes is gone at once by the Close it
         /// sends on the group, as zenoh's members are

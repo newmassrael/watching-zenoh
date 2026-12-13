@@ -12,9 +12,9 @@
 #       --target x86_64-unknown-linux-gnu
 #
 # The script moves where functions lie and not what they are, so the bytes are the same and a size
-# reading moves by alignment alone. The script's path is from `crates/`, the directory cargo runs the
-# linker in for a member of this workspace; the library's build script reruns when the script
+# reading moves by alignment alone. The script's path is from the repository's root, the directory
+# cargo runs the linker in for a member of this workspace; the library's build script reruns when the script
 # changes, so a new list relinks the library (`wz-capi-pico-lib/build.rs`). The order is wz's own,
 # so the zenoh-pico reference of a ratio is not linked with it (`capability_cost_gate.reference_build`).
 [target.'cfg(target_os = "linux")']
-rustflags = ["-C", "link-arg=-Wl,-T,wz-capi-pico/link/run-text.ld"]
+rustflags = ["-C", "link-arg=-Wl,-T,crates/wz-capi-pico/link/run-text.ld"]

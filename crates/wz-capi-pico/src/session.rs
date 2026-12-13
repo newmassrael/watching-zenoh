@@ -381,7 +381,7 @@ pub(crate) fn session_group_joins(
 /// `Interest(3, .., 1:)`). Both engines' opens read it. A build without the capability holds
 /// the policy off.
 #[cfg(feature = "multicast-transport")]
-fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::GroupDeclarations {
+const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::GroupDeclarations {
     if cfg!(feature = "multicast-declarations") && policy.multicast_declarations() {
         wz_capi_port::group::GroupDeclarations::Mapped
     } else {
@@ -3643,17 +3643,54 @@ const fn udp_listener_shape(
 
 /// The shape of a session that joins the group its listen endpoint names, as `open_on_coop` makes
 /// its config: no endpoint dialled or listened on, no face besides the group's, and the group's
-/// batch pico's Join advertises (`pico_multicast_batch`), under `policy`.
+/// batch pico's Join advertises (`pico_multicast_batch`), under `policy`, telling the group
+/// `declarations`, the policy's ([`group_declarations`]) or another its config may select.
 #[cfg(all(any(wz_preset_regions, test), feature = "multicast-transport"))]
 const fn group_shape(
     limits: &SessionLimits,
+    declarations: wz_capi_port::group::GroupDeclarations,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
     Ok(as_built(wz_capi_coop::arena::PlanShape::joining(
         pico_unicast_batch(limits),
         pico_multicast_batch(limits) as usize,
+        declarations,
         policy,
     )))
+}
+
+/// How many shapes the build holds besides for a group's member whose config selects the other
+/// value of `multicast-declarations`: one where a config may select it, the build allows both and
+/// every session opens by a region, since a member that keeps its group's keyexprs holds rows for
+/// them that one that keeps none does not (`PlanShape::member_keyexprs`).
+#[cfg(all(any(wz_preset_regions, test), feature = "multicast-transport"))]
+const OTHER_GROUP_SHAPES: usize = if cfg!(all(
+    wz_preset_regions,
+    feature = "config-policy",
+    feature = "multicast-declarations"
+)) && <wz_session_core::policy::MulticastDeclarations as wz_session_core::policy_binding::PolicyValue>::DOMAIN.len() > 1
+{
+    1
+} else {
+    0
+};
+
+/// The shape of a group's member that tells its group as the other value of
+/// `multicast-declarations` does ([`OTHER_GROUP_SHAPES`]).
+#[cfg(all(any(wz_preset_regions, test), feature = "multicast-transport"))]
+const fn other_group_shape(
+    limits: &SessionLimits,
+    policy: &SessionPolicy,
+) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
+    use wz_capi_port::group::GroupDeclarations;
+    if OTHER_GROUP_SHAPES == 0 {
+        return None;
+    }
+    let other = match group_declarations(policy) {
+        GroupDeclarations::Mapped => GroupDeclarations::Entities,
+        _ => GroupDeclarations::Mapped,
+    };
+    Some(group_shape(limits, other, policy))
 }
 
 /// The shapes of every session this build opens on the cooperative engine under `limits` and
@@ -3662,7 +3699,8 @@ const fn group_shape(
 /// dials several endpoints each a peer of its own where its region dials several
 /// ([`DIALLED_PEER_SHAPES`]), a stream listener that dials and one that does
 /// not; with `udp-listen`, the same two on `udp/`; with
-/// `multicast-transport`, a group's member. A client build opens the dial role's alone, and the
+/// `multicast-transport`, a group's member, and last one whose config selects the other
+/// `multicast-declarations` ([`OTHER_GROUP_SHAPES`]). A client build opens the dial role's alone, and the
 /// one that looks up where it scouts.
 #[cfg(all(any(wz_preset_regions, test), not(feature = "peer")))]
 const fn preset_shapes(
@@ -3730,7 +3768,7 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       4 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
+       4 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES + OTHER_GROUP_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
@@ -3738,7 +3776,8 @@ const fn preset_shapes(
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
-            Some(group_shape(limits, policy)),
+            Some(group_shape(limits, group_declarations(policy), policy)),
+            other_group_shape(limits, policy),
         ],
     )
 }
@@ -3752,7 +3791,7 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       6 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
+       6 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES + OTHER_GROUP_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
@@ -3762,7 +3801,8 @@ const fn preset_shapes(
             Some(listener_shape(limits, false, policy)),
             Some(udp_listener_shape(limits, true, policy)),
             Some(udp_listener_shape(limits, false, policy)),
-            Some(group_shape(limits, policy)),
+            Some(group_shape(limits, group_declarations(policy), policy)),
+            other_group_shape(limits, policy),
         ],
     )
 }
@@ -3858,8 +3898,22 @@ pub(crate) const PLANNED_STACKS: &[&wz_capi_coop::arena::OpenRegions] = &[
 ];
 
 /// How many of each stack's regions are of the policy the build opens by, the first of them
-/// ([`preset_layouts`]): the plan the build states of itself gives those.
-#[cfg(all(wz_preset_regions, feature = "config-plan", any(wz_plan_record, test)))]
+/// ([`preset_layouts`]): the plan the build states of itself gives those. The last of the build's
+/// shapes is another policy's where it holds one ([`OTHER_GROUP_SHAPES`]).
+#[cfg(all(
+    wz_preset_regions,
+    feature = "config-plan",
+    feature = "multicast-transport",
+    any(wz_plan_record, test)
+))]
+pub(crate) const PLANNED_SHAPES: usize = BUILD_SHAPES.saturating_sub(OTHER_GROUP_SHAPES);
+/// See the twin of a build that joins groups.
+#[cfg(all(
+    wz_preset_regions,
+    feature = "config-plan",
+    not(feature = "multicast-transport"),
+    any(wz_plan_record, test)
+))]
 pub(crate) const PLANNED_SHAPES: usize = BUILD_SHAPES;
 
 // A build that opens by its regions alone and whose limits lay a shape out no arena is refused
@@ -5125,6 +5179,8 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                 // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
                 lease_beside_read: None,
                 pubkey: None,
+                // zenoh-pico names no region.
+                region: None,
                 handshake_offer: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
@@ -7257,7 +7313,8 @@ mod build_numbers {
     #[test]
     fn a_groups_receive_buffer_is_laid_out_at_the_sessions_batch() {
         let policy = opening_policy();
-        let Ok(opened) = group_shape(&SessionLimits::BUILD, &policy) else {
+        let told = group_declarations(&policy);
+        let Ok(opened) = group_shape(&SessionLimits::BUILD, told, &policy) else {
             panic!("a session that joins a group has a shape");
         };
         assert_eq!(
@@ -7267,12 +7324,48 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_multicast_batch_bytes(caps::PICO_MULTICAST_BATCH_BYTES),
             |limits| {
-                let Ok(raised) = group_shape(&limits, &policy) else {
+                let Ok(raised) = group_shape(&limits, told, &policy) else {
                     panic!("a session that joins a group has a shape");
                 };
                 assert_eq!(raised.group_batch, caps::PICO_MULTICAST_BATCH_BYTES);
             },
         );
+    }
+
+    /// A group's session is laid out by what its policy tells the group: a build that opens by its
+    /// regions alone and whose config may select `multicast-declarations` holds the shape of the
+    /// group's member under each value the build allows, each once, and any other build the
+    /// opening policy's alone. Turned red by a build whose session that selects the other value
+    /// finds no region, or by one that holds rows for the members' keyexprs whatever the policy.
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    fn the_build_holds_a_groups_shape_for_each_multicast_declarations_a_config_selects() {
+        use wz_capi_port::group::GroupDeclarations;
+        use wz_session_core::policy::MulticastDeclarations;
+        use wz_session_core::policy_binding::PolicyValue;
+        let (limits, policy) = (opening_limits(), opening_policy());
+        let shapes = preset_shapes(&limits, &policy);
+        let held = |told| {
+            let shape = group_shape(&limits, told, &policy);
+            shapes.iter().filter(|held| **held == shape).count()
+        };
+        let opening = group_declarations(&policy);
+        let other = match opening {
+            GroupDeclarations::Mapped => GroupDeclarations::Entities,
+            _ => GroupDeclarations::Mapped,
+        };
+        assert_eq!(held(opening), 1, "the opening policy's");
+        if cfg!(feature = "multicast-declarations") {
+            let selectable = cfg!(all(wz_preset_regions, feature = "config-policy"))
+                && <MulticastDeclarations as PolicyValue>::DOMAIN.len() > 1;
+            assert_eq!(held(other), usize::from(selectable), "the other value's");
+        } else {
+            assert_eq!(
+                held(other),
+                1,
+                "CONTROL: one shape whatever the group is told"
+            );
+        }
     }
 
     /// `PICO_MULTICAST_BATCH_BYTES` stated: a group's Join states the stated batch size, and the
