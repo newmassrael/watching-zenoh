@@ -8619,6 +8619,112 @@ mod unicast_transport {
         );
     }
 
+    /// The application layer's wake lies in the link's one due word, which a wait reads alone:
+    /// stating a wake, moving it or withdrawing it has the word read anew at the next step, and
+    /// that step holds the earliest of the transport's deadlines and the wake; a wake stated while
+    /// the timers read the deadlines leaves the word to be read anew rather than held at what they
+    /// read; a wake stated again unchanged leaves the word as held; and a wake spent at its due
+    /// leaves the transport's own due held. Turned red by a wake that leaves the word as it was
+    /// held, a read of the deadlines that leaves the wake out of what it holds, or a hold that
+    /// writes over a wake stated during the read.
+    #[test]
+    fn the_application_wake_lies_in_the_links_due_word() {
+        use crate::due_word::DUE_READ_ANEW;
+
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        let mut wakes = 0usize;
+        let mut time = |transport: &mut UnicastTransport<()>, now_ms: u64| {
+            transport.on_time(
+                &mut engine,
+                &*actions,
+                now_ms,
+                &mut |event: IterationEvent<'_, '_>| {
+                    if matches!(event, IterationEvent::AppWake) {
+                        wakes += 1;
+                    }
+                },
+            );
+        };
+        time(transport, 0);
+        let held = actions.link.wait_due_ms();
+        assert!(
+            held != DUE_READ_ANEW && held > 20,
+            "CONTROL: the step held a due of the transport's past 20 ms, and held {held}"
+        );
+
+        actions.set_app_wake_deadline_ms(Some(9));
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            DUE_READ_ANEW,
+            "a wake stated has the word read anew"
+        );
+        time(transport, 0);
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            9,
+            "the read holds the nearer wake"
+        );
+        actions.set_app_wake_deadline_ms(Some(9));
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            9,
+            "a wake stated again unchanged leaves the word as held"
+        );
+
+        actions.set_app_wake_deadline_ms(Some(20));
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            DUE_READ_ANEW,
+            "a wake moved later has the word read anew"
+        );
+        time(transport, 0);
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            20,
+            "the read holds the moved wake"
+        );
+
+        actions.set_app_wake_deadline_ms(None);
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            DUE_READ_ANEW,
+            "a wake withdrawn has the word read anew"
+        );
+        time(transport, 0);
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            held,
+            "the read holds the transport's own due again"
+        );
+
+        actions.link.begin_due_read();
+        actions.set_app_wake_deadline_ms(Some(9));
+        actions.link.hold_due(held);
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            DUE_READ_ANEW,
+            "a wake stated during the read is not written over by its hold"
+        );
+        time(transport, 0);
+        assert_eq!(actions.link.wait_due_ms(), 9);
+
+        time(transport, 9);
+        assert_eq!(wakes, 1, "the wake is raised at its due");
+        assert_eq!(actions.app_wake_deadline_ms(), None, "and spent");
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            held,
+            "a wake spent at its due leaves the transport's own due held"
+        );
+    }
+
     /// A datagram handed to the transport is read after the application layer's deadline is raised,
     /// and the receive counts the path it took. Turned red by an `on_datagram` that reads the
     /// datagram first, leaves the deadline out, or dispatches past the receive's count.
