@@ -787,12 +787,14 @@ mod tests {
             ("thr-a", "thr.b"),
             ("thr/a", "thr-a"),
             ("thr/*", "demo/**"),
+            // A chunk of any text is a chunk all the same: only `/**` matches no chunk.
+            ("thr", "thr/$*"),
         ];
         let open = [
             ("thr", "thr/**"),
             ("thr/done", "thr/*"),
             ("three", "thr$*"),
-            ("thr", "thr/$*"),
+            ("thr/a", "thr/$*"),
         ];
         // The relations by their codes: the last is named only where its feature is on.
         for relation in [MATCHES, INTERSECTS, 2] {
