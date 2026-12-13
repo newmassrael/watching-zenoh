@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Test that a lent map holds offsets by what it answers from another block.
+'''
+changes = '''
+- docs(session-core): Say when a session answers that a link has no room.
+- test(session-core): Ask a lent slot map for another block's rows.
+'''
+verification = '''
+- 8 named tests green, two red controls; tests and comments only.
+'''
+carry = '''
+- none
+'''
