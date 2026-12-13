@@ -70,12 +70,69 @@ static WINDOW_BYTES: AtomicU64 = AtomicU64::new(0);
 /// The part of those the calling thread made (`mark_calling_thread`), and its bytes.
 static WINDOW_CALLING_SEEN: AtomicU64 = AtomicU64::new(0);
 static WINDOW_CALLING_BYTES: AtomicU64 = AtomicU64::new(0);
-/// The allocation of the window that fails, counted from 1; 0 fails none.
-static FAIL_AT: AtomicU64 = AtomicU64::new(0);
+/// The allocation of the window that fails: the name of the thread that makes it, as
+/// `name_words` holds one, and its count among that thread's allocations, from 1; 0 for none.
+static FAIL_NAME: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static FAIL_NTH: AtomicU64 = AtomicU64::new(0);
+/// How many threads a window tells apart by name: a thread that first allocates past them stands
+/// at no place (`NO_PLACE`), which no point names.
+const PLACES: usize = 128;
+/// No place of the window's table of names.
+const NO_PLACE: u32 = u32::MAX;
+
+/// One thread of a window, by the name it held as it first allocated there.
+struct NamePlace {
+    /// The name, as `name_words` holds one.
+    name: [AtomicU64; 2],
+    /// Set once `name` and `thread` are written.
+    written: AtomicBool,
+    /// Set where another thread of the window took a place under the same name.
+    shared: AtomicBool,
+    /// The allocations the thread made in the window.
+    seen: AtomicU64,
+}
+
+impl NamePlace {
+    const fn new() -> Self {
+        Self {
+            name: [const { AtomicU64::new(0) }; 2],
+            written: AtomicBool::new(false),
+            shared: AtomicBool::new(false),
+            seen: AtomicU64::new(0),
+        }
+    }
+
+    fn holds(&self, name: [u64; 2]) -> bool {
+        self.name[0].load(Ordering::SeqCst) == name[0]
+            && self.name[1].load(Ordering::SeqCst) == name[1]
+    }
+
+    fn name(&self) -> String {
+        name_text([
+            self.name[0].load(Ordering::SeqCst),
+            self.name[1].load(Ordering::SeqCst),
+        ])
+    }
+}
+
+/// The window's threads, a place for each in the order they first allocated in it.
+static NAMES: [NamePlace; PLACES] = [const { NamePlace::new() }; PLACES];
+/// How many places of `NAMES` the window gave out, past its length too.
+static NAMES_TAKEN: AtomicUsize = AtomicUsize::new(0);
+/// The window's number, so a thread tells its first allocation of a window from the rest.
+static WINDOW_NUMBER: AtomicU64 = AtomicU64::new(0);
 /// Whether the window's failing allocation was reached.
 static FIRED: AtomicBool = AtomicBool::new(false);
 /// Whether the failing allocation writes the stack that asked for it (`name_failed_allocation`).
 static NAME_FAILED: AtomicBool = AtomicBool::new(false);
+/// How many of a window's allocations its trace keeps (`trace_window`).
+const TRACE_SLOTS: usize = 256;
+/// Whether the window keeps a trace of the allocations it counts.
+static TRACING: AtomicBool = AtomicBool::new(false);
+/// Each allocation a traced window counted, in the order it counted them, as
+/// `TracedAllocation::word` writes it; 0 past the last. Atomics only, so the trace allocates
+/// nothing inside the allocator.
+static TRACE: [AtomicU64; TRACE_SLOTS] = [const { AtomicU64::new(0) }; TRACE_SLOTS];
 
 thread_local! {
     /// Whether this thread is the calling thread, whose allocations a window counts apart. A
@@ -85,6 +142,10 @@ thread_local! {
     /// Whether this thread is the process's main thread: 0 not read yet, 1 it is, 2 it is not.
     /// A `const` initialisation with no destructor, as `CALLING`.
     static PROCESS_MAIN: Cell<u8> = const { Cell::new(0) };
+    /// The window this thread last allocated in (`WINDOW_NUMBER`), its place in the window's table
+    /// of names and how many allocations it made there. A `const` initialisation with no
+    /// destructor, as `CALLING`.
+    static PLACED: Cell<(u64, u32, u64)> = const { Cell::new((0, 0, 0)) };
 }
 
 /// Whether the allocating thread is the process's main thread, which in a test executable is the
@@ -130,11 +191,44 @@ fn count_one(size: usize) -> Counted {
     }
     let n = WINDOW_SEEN.fetch_add(1, Ordering::SeqCst) + 1;
     WINDOW_BYTES.fetch_add(size as u64, Ordering::SeqCst);
-    if CALLING.with(Cell::get) {
+    // A point is named by the thread's name and its own count, never by the window's count:
+    // threads allocate side by side, and the window's n-th allocation is whichever came n-th.
+    let (place, nth) = PLACED.with(|placed| {
+        let window = WINDOW_NUMBER.load(Ordering::SeqCst);
+        let (last, place, nth) = placed.get();
+        let (place, nth) = if last == window {
+            (place, nth + 1)
+        } else {
+            (take_name_place(), 1)
+        };
+        placed.set((window, place, nth));
+        (place, nth)
+    });
+    let named = usize::try_from(place).ok().and_then(|at| NAMES.get(at));
+    if let Some(named) = named {
+        named.seen.fetch_add(1, Ordering::SeqCst);
+    }
+    let calling = CALLING.with(Cell::get);
+    if calling {
         WINDOW_CALLING_SEEN.fetch_add(1, Ordering::SeqCst);
         WINDOW_CALLING_BYTES.fetch_add(size as u64, Ordering::SeqCst);
     }
-    if n == FAIL_AT.load(Ordering::SeqCst) {
+    if TRACING.load(Ordering::SeqCst) {
+        if let Some(slot) = usize::try_from(n - 1).ok().and_then(|at| TRACE.get(at)) {
+            let traced = TracedAllocation {
+                thread: allocating_thread(),
+                place,
+                calling,
+                bytes: u32::try_from(size).unwrap_or(u32::MAX >> 1),
+            };
+            slot.store(traced.word(), Ordering::SeqCst);
+        }
+    }
+    let failing = [
+        FAIL_NAME[0].load(Ordering::SeqCst),
+        FAIL_NAME[1].load(Ordering::SeqCst),
+    ];
+    if nth == FAIL_NTH.load(Ordering::SeqCst) && named.is_some_and(|named| named.holds(failing)) {
         FIRED.store(true, Ordering::SeqCst);
         if NAME_FAILED.load(Ordering::SeqCst) {
             write_failed_site(size);
@@ -148,6 +242,172 @@ fn count_one(size: usize) -> Counted {
 /// call a point's failure fell in, read one run at a time.
 pub(crate) fn name_failed_allocation(on: bool) {
     NAME_FAILED.store(on, Ordering::SeqCst);
+}
+
+/// One allocation of a window: the name of the thread that makes it, which a thread of the
+/// library takes from its role (`wz_host_sync::ThreadRole`), and its count among that thread's
+/// allocations in the window, from 1.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Point {
+    pub(crate) thread: String,
+    pub(crate) nth: u64,
+}
+
+impl std::fmt::Display for Point {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.thread, self.nth)
+    }
+}
+
+/// One allocation a traced window counted: the thread that made it (its id with the operating
+/// system, 0 where none is read), its place in the window's table of names (`place_name`),
+/// whether it is the calling thread, and the bytes it asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TracedAllocation {
+    pub(crate) thread: u32,
+    pub(crate) place: u32,
+    pub(crate) calling: bool,
+    pub(crate) bytes: u32,
+}
+
+impl TracedAllocation {
+    /// The allocation in one word, never 0 as no allocation asks for no bytes: the thread's id in
+    /// the top 22 bits (the most a thread id on Linux takes), its place in the 10 below, the
+    /// calling mark at bit 31 and the bytes under it.
+    fn word(self) -> u64 {
+        (u64::from(self.thread & 0x3f_ffff) << 42)
+            | (u64::from(self.place & 0x3ff) << 32)
+            | (u64::from(self.calling) << 31)
+            | u64::from(self.bytes & (u32::MAX >> 1))
+    }
+
+    fn of_word(word: u64) -> Self {
+        Self {
+            thread: u32::try_from(word >> 42).unwrap_or(u32::MAX),
+            place: u32::try_from((word >> 32) & 0x3ff).unwrap_or(u32::MAX),
+            calling: word & (1 << 31) != 0,
+            bytes: u32::try_from(word & u64::from(u32::MAX >> 1)).unwrap_or(0),
+        }
+    }
+}
+
+/// Take the allocating thread's place in the window's table of names, read with no allocation:
+/// its name written before the place is marked written, then every other written place
+/// read for the same name. Of two threads of one name that take their places at once, the one
+/// whose mark comes last in the order of every thread's reads the other's, so each such name is
+/// marked shared, and `Seen::shared` names it.
+fn take_name_place() -> u32 {
+    let name = own_name();
+    let at = NAMES_TAKEN.fetch_add(1, Ordering::SeqCst);
+    let Some(place) = NAMES.get(at) else {
+        return NO_PLACE;
+    };
+    place.name[0].store(name[0], Ordering::SeqCst);
+    place.name[1].store(name[1], Ordering::SeqCst);
+    place.written.store(true, Ordering::SeqCst);
+    let taken = NAMES_TAKEN.load(Ordering::SeqCst).min(PLACES);
+    for (other_at, other) in NAMES[..taken].iter().enumerate() {
+        if other_at != at && other.written.load(Ordering::SeqCst) && other.holds(name) {
+            other.shared.store(true, Ordering::SeqCst);
+            place.shared.store(true, Ordering::SeqCst);
+        }
+    }
+    u32::try_from(at).unwrap_or(NO_PLACE)
+}
+
+/// The allocating thread's name as the operating system holds it, read with no allocation. None
+/// where it cannot be read, so every thread there holds one name, which the window marks shared.
+fn own_name() -> [u64; 2] {
+    let mut name = [0u8; 16];
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the call writes at most 16 bytes, NUL-ended, into the buffer.
+        unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+    }
+    let len = name
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(name.len());
+    name_words(&name[..len])
+}
+
+/// `name`, its first 15 bytes as a thread's name holds at most, in two words, the bytes past it
+/// zero.
+fn name_words(name: &[u8]) -> [u64; 2] {
+    let mut bytes = [0u8; 16];
+    let len = name.len().min(15);
+    bytes[..len].copy_from_slice(&name[..len]);
+    let (low, high) = bytes.split_at(8);
+    [
+        u64::from_ne_bytes(low.try_into().expect("eight bytes")),
+        u64::from_ne_bytes(high.try_into().expect("eight bytes")),
+    ]
+}
+
+/// The name `name_words` wrote `words` from.
+fn name_text(words: [u64; 2]) -> String {
+    let mut bytes = Vec::with_capacity(16);
+    bytes.extend_from_slice(&words[0].to_ne_bytes());
+    bytes.extend_from_slice(&words[1].to_ne_bytes());
+    let len = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..len]).into_owned()
+}
+
+/// Give the calling thread `name` with the operating system, at most 15 bytes of it: what a test
+/// names the thread it calls the library on by, so the points of that thread are named apart from
+/// every thread of the library's.
+pub(crate) fn name_this_thread(name: &str) {
+    let mut ended = [0u8; 16];
+    let len = name.len().min(15);
+    ended[..len].copy_from_slice(&name.as_bytes()[..len]);
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: a NUL-ended text of at most 16 bytes, which the call copies.
+        unsafe { libc::prctl(libc::PR_SET_NAME, ended.as_ptr()) };
+    }
+}
+
+/// The name the thread at `place` of the window that is open or last was held, read outside any
+/// window: the read allocates.
+pub(crate) fn place_name(place: u32) -> String {
+    usize::try_from(place)
+        .ok()
+        .and_then(|at| NAMES.get(at))
+        .filter(|named| named.written.load(Ordering::SeqCst))
+        .map_or_else(|| "(no place)".to_owned(), NamePlace::name)
+}
+
+/// The allocating thread's id with the operating system, read with no allocation.
+fn allocating_thread() -> u32 {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: a system call that reads the calling thread's id.
+        u32::try_from(unsafe { libc::syscall(libc::SYS_gettid) }).unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+}
+
+/// Keep a trace of the allocations each window counts from now on, or not
+/// (`window_trace`): what tells which thread's allocation a point fell on, run by run.
+pub(crate) fn trace_window(on: bool) {
+    TRACING.store(on, Ordering::SeqCst);
+}
+
+/// The allocations the last traced window counted, in the order it counted them, up to
+/// `TRACE_SLOTS`.
+pub(crate) fn window_trace() -> Vec<TracedAllocation> {
+    TRACE
+        .iter()
+        .map(|slot| slot.load(Ordering::SeqCst))
+        .take_while(|&word| word != 0)
+        .map(TracedAllocation::of_word)
+        .collect()
 }
 
 /// Write the stack of the failing allocation of `size` bytes, with the window shut while it is
@@ -299,14 +559,28 @@ pub(crate) fn mark_calling_thread() {
     CALLING.with(|calling| calling.set(true));
 }
 
-/// Open the window, failing its `fail_at`-th allocation (none for 0), with no block followed yet.
-pub(crate) fn open_window(fail_at: u64) {
+/// Open a window: count from now on every allocation but the harness thread's, each thread's by
+/// its name, with no block followed yet, and fail the one at `fail`, if any.
+pub(crate) fn open_window(fail: Option<&Point>) {
+    for place in &NAMES {
+        place.written.store(false, Ordering::SeqCst);
+        place.shared.store(false, Ordering::SeqCst);
+        place.seen.store(0, Ordering::SeqCst);
+    }
+    NAMES_TAKEN.store(0, Ordering::SeqCst);
+    WINDOW_NUMBER.fetch_add(1, Ordering::SeqCst);
     FIRED.store(false, Ordering::SeqCst);
     WINDOW_SEEN.store(0, Ordering::SeqCst);
     WINDOW_BYTES.store(0, Ordering::SeqCst);
     WINDOW_CALLING_SEEN.store(0, Ordering::SeqCst);
     WINDOW_CALLING_BYTES.store(0, Ordering::SeqCst);
-    FAIL_AT.store(fail_at, Ordering::SeqCst);
+    for slot in &TRACE {
+        slot.store(0, Ordering::SeqCst);
+    }
+    let failing = fail.map_or([0; 2], |point| name_words(point.thread.as_bytes()));
+    FAIL_NAME[0].store(failing[0], Ordering::SeqCst);
+    FAIL_NAME[1].store(failing[1], Ordering::SeqCst);
+    FAIL_NTH.store(fail.map_or(0, |point| point.nth), Ordering::SeqCst);
     for slot in &BORN {
         slot.store(EMPTY, Ordering::SeqCst);
     }
@@ -324,6 +598,11 @@ pub(crate) struct Seen {
     pub(crate) calling_bytes: u64,
     /// Whether the allocation the window was to fail was reached.
     pub(crate) fired: bool,
+    /// The allocations of each thread that made any, by its name, in the order of the names.
+    pub(crate) places: Vec<(String, u64)>,
+    /// The names two threads or more that allocated held, in their order: a point of such a name
+    /// fails whichever of them reaches its count first.
+    pub(crate) shared: Vec<String>,
 }
 
 /// Stop counting, the window's counts kept, until `resume_window` is handed what this returns:
@@ -341,13 +620,31 @@ pub(crate) fn resume_window(was_open: bool) {
 
 pub(crate) fn close_window() -> Seen {
     WINDOW_OPEN.store(false, Ordering::SeqCst);
-    FAIL_AT.store(0, Ordering::SeqCst);
+    FAIL_NTH.store(0, Ordering::SeqCst);
+    let taken = &NAMES[..NAMES_TAKEN.load(Ordering::SeqCst).min(PLACES)];
+    let written = || {
+        taken
+            .iter()
+            .filter(|place| place.written.load(Ordering::SeqCst))
+    };
+    let mut places: Vec<(String, u64)> = written()
+        .map(|place| (place.name(), place.seen.load(Ordering::SeqCst)))
+        .collect();
+    places.sort();
+    let mut shared: Vec<String> = written()
+        .filter(|place| place.shared.load(Ordering::SeqCst))
+        .map(NamePlace::name)
+        .collect();
+    shared.sort();
+    shared.dedup();
     Seen {
         allocations: WINDOW_SEEN.load(Ordering::SeqCst),
         bytes: WINDOW_BYTES.load(Ordering::SeqCst),
         calling_allocations: WINDOW_CALLING_SEEN.load(Ordering::SeqCst),
         calling_bytes: WINDOW_CALLING_BYTES.load(Ordering::SeqCst),
         fired: FIRED.load(Ordering::SeqCst),
+        places,
+        shared,
     }
 }
 
@@ -439,6 +736,25 @@ pub(crate) struct Pipe {
     drops: AtomicUsize,
     /// What the listening side did with the link it accepted, and where its stream stands.
     listening: Mutex<(ListeningAnswer, StreamReading)>,
+    /// The listening links the listening side let go that were neither its listener nor its end
+    /// of the pair, read under one lock with the pairing a dial makes (`on_open`).
+    pairing: Mutex<Pairing>,
+    /// A dialled link whose connection is reported lost right after it is reported made: the
+    /// listening side let its end go before the two were paired (`on_open`).
+    lost_at_connect: AtomicU64,
+}
+
+/// What the listening side let go outside the pair, kept until it is known whose it was.
+#[derive(Default)]
+struct Pairing {
+    /// Whether a dial is between handing the listening side its link and pairing the two ends.
+    dialling: bool,
+    /// The links let go while a dial was: its own accepted link, let go before it was paired, or
+    /// one accepted beside the pair.
+    let_go_while_dialling: Vec<zext_link_t>,
+    /// The listening ends the dialling side let go of first (`Pipe::unpair`), whose close by the
+    /// listening side comes after and is no link beside the pair.
+    released: Vec<zext_link_t>,
 }
 
 /// What the listening side did with the link it accepted, read as the dialling end reads it: what
@@ -509,18 +825,38 @@ impl Pipe {
             if self.stopping.load(Ordering::SeqCst) {
                 return;
             }
-            let link = std::mem::take(&mut *connecting);
-            if link == 0 {
+            if *connecting == 0 {
                 connecting = self.connect_wake.wait(connecting).unwrap();
                 continue;
             }
+            // The link stays named while the report waits, so a loss of the pair that comes first
+            // (`Pipe::unpair`) finds it unreported and reports it made before it reports it lost.
             drop(connecting);
             std::thread::sleep(Duration::from_millis(1));
-            // A link closed since is refused by name; the report is then moot.
+            connecting = self.connecting.lock().unwrap();
+            self.report_connected(&mut connecting);
+        }
+    }
+
+    /// Report connected the dialled link that waits for its report, under the lock that names it,
+    /// so the report and the link's loss reach the dialling session in the order a stack reports
+    /// them: the connection made, then lost. A link closed since is refused by name; the report is
+    /// then moot.
+    fn report_connected(&self, connecting: &mut u64) {
+        let link = std::mem::take(connecting);
+        if link != 0 {
             let _ = self.through(Side::Dialling, |transport| unsafe {
                 zext_transport_event(transport, link, ZEXT_LINK_EVENT_CONNECTED)
             });
-            connecting = self.connecting.lock().unwrap();
+            if self
+                .lost_at_connect
+                .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                let _ = self.through(Side::Dialling, |transport| unsafe {
+                    zext_transport_event(transport, link, ZEXT_LINK_EVENT_CLOSED)
+                });
+            }
         }
     }
 
@@ -621,7 +957,18 @@ impl Pipe {
         self.waiting[side.index()].store(0, Ordering::SeqCst);
         let peer = self.ends[side.other().index()].swap(0, Ordering::SeqCst);
         self.waiting[side.other().index()].store(0, Ordering::SeqCst);
+        if side == Side::Dialling && peer != 0 {
+            self.pairing.lock().unwrap().released.push(peer);
+        }
         if peer != 0 {
+            // The dial's connection was made when the listening program accepted it (`on_open`):
+            // a loss that comes before the pipe's thread reported it is told after that report,
+            // as a stack tells a connection the other end let go of at once, and not as a dial
+            // that was refused.
+            let mut connecting = self.connecting.lock().unwrap();
+            if side.other() == Side::Dialling && *connecting == peer {
+                self.report_connected(&mut connecting);
+            }
             let _ = self.through(side.other(), |transport| unsafe {
                 zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
             });
@@ -667,20 +1014,50 @@ unsafe extern "C" fn on_open(
         (Side::Dialling, ZEXT_LINK_STREAM_DIAL) => {
             // The listening program accepts the dial, and the two ends are paired before the
             // dial is answered, so neither side sends into nothing.
+            {
+                let mut pairing = pipe.pairing.lock().unwrap();
+                pairing.dialling = true;
+                pairing.let_go_while_dialling.clear();
+            }
             let mut accepted: zext_link_t = 0;
-            if pipe.through(Side::Listening, |transport| {
+            let rc = pipe.through(Side::Listening, |transport| {
                 zext_transport_accepted(
                     transport,
                     pipe.listener.load(Ordering::SeqCst),
                     ACCEPTED_REMOTE.as_ptr(),
                     &mut accepted,
                 )
-            }) != Z_OK
-            {
-                return ZEXT_LINK_CLOSED;
+            });
+            // The listening side may act on its link as soon as it is handed it, so whether it
+            // let it go first is read under the lock its close is recorded under.
+            let mut pairing = pipe.pairing.lock().unwrap();
+            pairing.dialling = false;
+            let mut let_go_first = false;
+            for closed in std::mem::take(&mut pairing.let_go_while_dialling) {
+                if rc == Z_OK && closed == accepted {
+                    let_go_first = true;
+                } else {
+                    pipe.beside_closed.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            if rc != Z_OK || let_go_first {
+                drop(pairing);
+                // The listening side refused the connection or let it go at once: the fact its
+                // end of a pair records when it lets that go, read the same.
+                pipe.listening.lock().unwrap().0.let_go = true;
+                if rc != Z_OK {
+                    return ZEXT_LINK_CLOSED;
+                }
+                // Made, then lost, as a stack reports a connection reset as soon as it was made.
+                let mut connecting = pipe.connecting.lock().unwrap();
+                pipe.lost_at_connect.store(link, Ordering::SeqCst);
+                *connecting = link;
+                pipe.connect_wake.notify_all();
+                return ZEXT_LINK_WOULD_BLOCK;
             }
             pipe.ends[Side::Listening.index()].store(accepted, Ordering::SeqCst);
             pipe.ends[Side::Dialling.index()].store(link, Ordering::SeqCst);
+            drop(pairing);
             *pipe.connecting.lock().unwrap() = link;
             pipe.connect_wake.notify_all();
             ZEXT_LINK_WOULD_BLOCK
@@ -764,17 +1141,23 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
     let ctx = ctx(context);
     let pipe = &ctx.pipe;
     if ctx.side == Side::Listening {
-        if pipe.listener.load(Ordering::SeqCst) != link
-            && pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) != link
-        {
-            pipe.beside_closed.fetch_add(1, Ordering::SeqCst);
-        }
-        let _ = pipe
+        let mut pairing = pipe.pairing.lock().unwrap();
+        let was_listener = pipe
             .listener
-            .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
-        // Still paired, so the dialling end had not let it go first.
-        if pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) == link {
-            pipe.listening.lock().unwrap().0.let_go = true;
+            .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+        if !was_listener {
+            if pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) == link {
+                // Still paired, so the dialling end had not let it go first.
+                pipe.listening.lock().unwrap().0.let_go = true;
+            } else if let Some(at) = pairing.released.iter().position(|&end| end == link) {
+                pairing.released.swap_remove(at);
+            } else if pairing.dialling {
+                // Whose it was is known once the dial has its accepted link (`on_open`).
+                pairing.let_go_while_dialling.push(link);
+            } else {
+                pipe.beside_closed.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
     pipe.unpair(ctx.side, link);

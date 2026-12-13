@@ -68,8 +68,6 @@ pub(in crate::engine) fn lend_session<
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
         #[cfg(any(feature = "runtime-plan", test))]
-        crate::arena::PlanShape::of(config).over::<L>(),
-        #[cfg(any(feature = "runtime-plan", test))]
         config,
         #[cfg(any(feature = "runtime-plan", test))]
         &mut laid_out,
@@ -111,8 +109,8 @@ pub(in crate::engine) fn lend_session<
     // none of them in the state.
     #[cfg(feature = "queryable")]
     let tables = PlacedTables::counted(plan.session());
-    // A row for each set the plan counts, each face's place made at its first hold of a wait
-    // (`LinkRooms::hold`).
+    // A row for each set the plan counts, each face's place made as its first link that names a
+    // wait is placed (`LinkRooms::make`).
     let room_places = RoomPlaces::counted(plan.peers().sets())?;
     // The Requests the reader keeps take a place of their own too, held by their store.
     #[cfg(feature = "queryable")]
@@ -257,16 +255,6 @@ pub(in crate::engine) fn lend_session<
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     OpenHold<L, C, Abi>
 {
-    /// The table of chain buffers the faces' Routers stage their chains in.
-    #[cfg(any(
-        feature = "group",
-        all(feature = "listen", feature = "reassembly-router")
-    ))]
-    fn chains(&self) -> &ChainSource {
-        // SAFETY: as `Self::endpoints`.
-        unsafe { &(*self.state_at()).engine.face_chains }
-    }
-
     /// A place for one `T` the session keeps for its life, nothing written in it yet: an
     /// allocation of its own, reserved while what the open would write the value from is still
     /// whole and filled once nothing after it refuses; given back unwritten by a refusal before the

@@ -4399,6 +4399,35 @@ impl fmt::Display for LendRefused {
 
 impl core::error::Error for LendRefused {}
 
+/// The rows of a table a lender lent ([`TableLender::unmade`]) with no table made over them yet:
+/// it holds no value and drops none, so whoever holds it until the table is made owes nothing on a
+/// refusal between. The one table over the rows is made by consuming it ([`Self::table`]).
+pub struct UnmadeTable<T, const N: usize> {
+    at: NonNull<T>,
+    room: u32,
+}
+
+impl<T, const N: usize> UnmadeTable<T, N> {
+    /// The table over the rows, none of them holding a value.
+    pub fn table(self) -> BoundedVec<T, N, Lent> {
+        // SAFETY: `TableLender::unmade` lent a span of `room` rows of `T` to nothing before, or a
+        // span of no rows, starting on `ARENA_ALIGN`, which is at least `T`'s alignment (asserted
+        // there); consumed here, so no other table is made over it. Or the dangling rows of none
+        // of `Default`, which reach no memory.
+        unsafe { BoundedVec::lent_over(self.at, self.room) }
+    }
+}
+
+/// Rows of none: what is left once the table is made over the rows a holder kept.
+impl<T, const N: usize> Default for UnmadeTable<T, N> {
+    fn default() -> Self {
+        Self {
+            at: NonNull::dangling(),
+            room: 0,
+        }
+    }
+}
+
 /// Lends the tables of a set from an [`Arena`] in the order they are asked, keeping the first
 /// refusal: every table asked after it is lent no rows, as a table made without an arena is, and
 /// [`Self::finish`] hands the refusal back. The set is built whole either way and given up whole,
@@ -4485,6 +4514,13 @@ impl<'a> TableLender<'a> {
     /// A table of `rows` rows of `T`, at most the build's ceiling `N`, as [`Arena::lend`] lends
     /// one; a table of no rows, which takes no value, once a table is refused, this one among them.
     pub fn table<T, const N: usize>(&mut self, rows: usize) -> BoundedVec<T, N, Lent> {
+        self.unmade(rows).table()
+    }
+
+    /// The rows of a table of `rows` rows of `T`, at most the build's ceiling `N`, lent as
+    /// [`Self::table`] lends them with no table made over them yet ([`UnmadeTable`]); rows of none
+    /// once a table is refused, this one among them.
+    pub fn unmade<T, const N: usize>(&mut self, rows: usize) -> UnmadeTable<T, N> {
         const {
             assert!(
                 core::mem::align_of::<T>() <= ARENA_ALIGN,
@@ -4492,10 +4528,10 @@ impl<'a> TableLender<'a> {
             )
         };
         let (at, room) = self.lend_stride(rows, N, core::mem::size_of::<T>());
-        // SAFETY: `lend_stride` handed out a span of `room` rows of `T` lent to nothing before,
-        // or a span of no rows, starting on `ARENA_ALIGN`, which is at least `T`'s alignment
-        // (asserted above).
-        unsafe { BoundedVec::lent_over(at.cast::<T>(), room) }
+        UnmadeTable {
+            at: at.cast::<T>(),
+            room,
+        }
     }
 
     /// A table of `count` buffers of `size` bytes, as [`Arena::lend_byte_cells`] lends one; a
@@ -4571,6 +4607,190 @@ impl<'a> TableLender<'a> {
 
     /// The first refusal, if a table was refused.
     pub fn finish(self) -> Result<(), LendRefused> {
+        match self.refused {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Places the tables of a set in an [`Arena`] whose plan counted each of them: each table the next
+/// span, as [`TableLender`] lends it, where the plan the arena was reserved by asked every limit
+/// and sized the arena to the sum of the spans before the arena was taken. One test is left, of
+/// the span against what the arena has left, in the one body every table is placed through, which
+/// costs no reason made apart ([`TableLender`]'s `Arena::refusal`): a plan that counted less than
+/// its tables take is a defect the placer answers by placing nothing more and writing nothing past
+/// the arena, and its maker by refusing the whole set ([`Self::whole`]), never by memory it was not
+/// given.
+pub struct Placer<'a> {
+    arena: &'a mut Arena,
+    /// Why the first table that was short was: every table placed after it is a table of none.
+    refused: Option<LendRefused>,
+}
+
+impl<'a> Placer<'a> {
+    /// A placer of the tables of one set in `arena`, which the set's plan sized to hold each of
+    /// them: a table past what it has left, or past the build's ceiling, is placed as a table of
+    /// none, and the set is not whole.
+    pub fn over(arena: &'a mut Arena) -> Self {
+        Self {
+            arena,
+            refused: None,
+        }
+    }
+
+    /// The next span of `bytes` (`None` past the address space), as [`Arena::span`] rounds it,
+    /// every byte zero where `zero` asks for it and the arena is not zeroed already; `None`, taking
+    /// nothing, once a span was past what the arena has left, this one among them. Out of line:
+    /// every table is placed through this one body.
+    #[inline(never)]
+    pub(crate) fn place(&mut self, bytes: Option<usize>, zero: bool) -> Option<NonNull<u8>> {
+        // `lent` never passes `bytes`.
+        let left = self.arena.bytes.wrapping_sub(self.arena.lent);
+        let span = bytes.and_then(Arena::span);
+        let span = match span {
+            Some(span) if self.refused.is_none() && span <= left => span,
+            asked => {
+                self.short(LendRefused::Exhausted { asked, left });
+                return None;
+            }
+        };
+        // SAFETY: the span starts `lent` bytes into the arena, a multiple of `ARENA_ALIGN` from a
+        // base aligned to it; it lies inside the arena, tested above, and nothing was lent it
+        // before, as `lent` only grows.
+        let at = unsafe { NonNull::new_unchecked(self.arena.base.as_ptr().add(self.arena.lent)) };
+        self.arena.lent = self.arena.lent.wrapping_add(span);
+        if zero && !self.arena.zeroed {
+            // SAFETY: the `span` bytes from `at` were placed above, to this call alone.
+            unsafe { at.as_ptr().write_bytes(0, span) };
+        }
+        Some(at)
+    }
+
+    /// The rows of a table of `rows` rows of `T` with no table made over them yet, as
+    /// [`TableLender::unmade`] lends them; rows of none once a table was short.
+    pub fn unmade<T, const N: usize>(&mut self, rows: usize) -> UnmadeTable<T, N> {
+        const {
+            assert!(
+                core::mem::align_of::<T>() <= ARENA_ALIGN,
+                "a row of a placed table asks for more alignment than an arena's spans start on"
+            )
+        };
+        let (at, room) = self.place_rows(rows, N, core::mem::size_of::<T>());
+        UnmadeTable {
+            at: at.cast::<T>(),
+            room,
+        }
+    }
+
+    /// The span of `rows` rows of `stride` bytes, at most `ceiling`, and the rows it holds,
+    /// counted in 32 bits as a table counts them (`LentSeq`): a span of no rows where the arena
+    /// has got to, aligned as every span is, once a table was short, this one among them. Untyped
+    /// and out of line, so every table of rows is placed through this one body and its caller
+    /// carries no test of its own.
+    #[inline(never)]
+    fn place_rows(&mut self, rows: usize, ceiling: usize, stride: usize) -> (NonNull<u8>, u32) {
+        match u32::try_from(rows).ok().filter(|_| rows <= ceiling) {
+            Some(room) => {
+                if let Some(at) = self.place(Arena::stride_bytes(rows, stride), false) {
+                    return (at, room);
+                }
+            }
+            None => self.short(LendRefused::OverCeiling { rows, ceiling }),
+        }
+        (self.arena.next_span(), 0)
+    }
+
+    /// A table of `rows` rows of `T`, as [`TableLender::table`] lends one; of no rows once a
+    /// table was short.
+    pub fn table<T, const N: usize>(&mut self, rows: usize) -> BoundedVec<T, N, Lent> {
+        self.unmade(rows).table()
+    }
+
+    /// A table of `count` buffers of `size` bytes with the hold of the form `F`, as
+    /// [`TableLender::byte_cells_of`] lends one; of no buffer once a table was short.
+    pub fn byte_cells_of<F: CellFlag>(&mut self, size: usize, count: usize) -> LentByteCells<F> {
+        // SAFETY: `cells_record` answers a record laid in the arena, whose memory outlives every
+        // copy of the table and every buffer it lends, or the record of no cell.
+        unsafe { LentByteCells::at_record(self.cells_record(size, count)) }
+    }
+
+    /// [`Self::byte_cells_of`] with the hold of one thread.
+    pub fn byte_cells(&mut self, size: usize, count: usize) -> LentByteCells {
+        self.byte_cells_of(size, count)
+    }
+
+    /// The record of a table of `count` cells of `size` bytes placed here, laid; the record of no
+    /// cell for a table of none, or once a table was short. Untyped and out of line, as
+    /// [`TableLender`]'s is.
+    #[inline(never)]
+    fn cells_record(&mut self, size: usize, count: usize) -> NonNull<u8> {
+        if count == 0 {
+            return byte_cells::no_cells();
+        }
+        match self.place(Arena::byte_cells_bytes(size, count), true) {
+            Some(at) => {
+                // SAFETY: the span was placed here to this table alone, aligned to `ARENA_ALIGN`
+                // and zero, of a record, `count` flags and `count` cells of `size` bytes
+                // (`Arena::byte_cells_bytes`, which refuses a size or a count no record holds).
+                unsafe { byte_cells::lay_record(at, size, count) };
+                at
+            }
+            None => byte_cells::no_cells(),
+        }
+    }
+
+    /// A counted table of `count` buffers of `size` bytes, as
+    /// [`TableLender::counted_cells_of`] lends one; of no buffer once a table was short.
+    pub fn counted_cells_of<F: CellFlag>(
+        &mut self,
+        size: usize,
+        count: usize,
+    ) -> CountedByteCells<F> {
+        self.place(Arena::counted_cells_bytes(size, count), true)
+            .and_then(|at| {
+                // SAFETY: the span was placed here to the counted table alone, zero, aligned to
+                // `ARENA_ALIGN`, and holds `count` cells of their stride; its memory is the
+                // arena's, held as long as any copy of the table and any buffer of it.
+                unsafe { CountedByteCells::within(at, count, size) }
+            })
+            .unwrap_or(CountedByteCells::none())
+    }
+
+    /// A span of `bytes` placed whole for the caller, written by nothing, as
+    /// [`TableLender::span`] lends it; none once a table was short.
+    pub fn span(&mut self, bytes: usize) -> Option<NonNull<u8>> {
+        self.place(Some(bytes), false)
+    }
+
+    /// Keep `why` as the reason the set is short unless it holds an earlier one.
+    #[cold]
+    #[inline(never)]
+    fn short(&mut self, why: LendRefused) {
+        if self.refused.is_none() {
+            self.refused = Some(why);
+        }
+    }
+
+    /// A span of `bytes` (`None` past the address space), every byte zero, as
+    /// [`Arena::lend_zeroed_span`] lends it; none once a table was short, this one among them.
+    pub fn zeroed_span(&mut self, bytes: Option<usize>) -> Option<NonNull<u8>> {
+        self.place(bytes, true)
+    }
+
+    /// Why the set is short: the first table that was, past what the arena had left or past its
+    /// build's ceiling; past what is left, naming no size, where no table was.
+    pub(crate) fn shortfall(&self) -> LendRefused {
+        self.refused.unwrap_or(LendRefused::Exhausted {
+            asked: None,
+            left: self.arena.bytes.wrapping_sub(self.arena.lent),
+        })
+    }
+
+    /// Every table asked of the placer placed, or why the first that was not was: past what the
+    /// arena had left or past its build's ceiling, a plan that counted less than its set takes,
+    /// which the set's maker answers by refusing the set whole.
+    pub fn whole(self) -> Result<(), LendRefused> {
         match self.refused {
             Some(why) => Err(why),
             None => Ok(()),
@@ -5478,6 +5698,117 @@ mod tests {
         assert!(split.zeroed, "a split of zeroed memory lies over zero");
     }
 
+    /// A placer places the tables of a set where a lender lends them: each the arena's next span of
+    /// the bytes the arena counts for it (`Arena::stride_bytes`, `Arena::byte_cells_bytes`,
+    /// `Arena::counted_cells_bytes`), a table of buffers its record laid and its cells zero over
+    /// memory that held other bytes, and a set the arena holds is whole. Turned red by a placement
+    /// that takes other bytes than the arena counts, or a table of buffers whose record or cells
+    /// are not written.
+    #[test]
+    fn a_placer_places_each_table_where_a_lender_lends_it() {
+        let rows = Arena::stride_bytes(3, 4).expect("within the address space");
+        let cells = Arena::byte_cells_bytes(8, 2).expect("within the address space");
+        let counted = Arena::counted_cells_bytes(8, 2).expect("within the address space");
+        let mut arena = arena_of(rows + cells + counted + ARENA_ALIGN);
+        let base = arena.base.as_ptr() as usize;
+        // SAFETY: the arena's own bytes, none of them placed yet.
+        unsafe { core::ptr::write_bytes(arena.base.as_ptr(), 0xA5, arena.bytes()) };
+        let mut place = Placer::over(&mut arena);
+        let table: BoundedVec<u32, 4, Lent> = place.table(3);
+        let buffers = place.byte_cells(8, 2);
+        let pool: CountedByteCells = place.counted_cells_of(8, 2);
+        let span = place.span(1).expect("a span is left");
+        assert_eq!(place.whole(), Ok(()));
+        assert_eq!(table.free_slots(), 3);
+        assert_eq!((buffers.size(), buffers.capacity()), (8, 2));
+        let claims: std::vec::Vec<_> = core::iter::from_fn(|| buffers.claim()).collect();
+        assert_eq!(
+            claims.len(),
+            2,
+            "every cell is free, and none past the count"
+        );
+        assert!(claims
+            .iter()
+            .all(|cell| cell.as_slice().iter().all(|&b| b == 0)));
+        let shares: std::vec::Vec<_> = core::iter::from_fn(|| pool.claim()).collect();
+        assert_eq!(
+            shares.len(),
+            2,
+            "every counted cell is free, and none past the count"
+        );
+        assert_eq!(span.as_ptr() as usize, base + rows + cells + counted);
+        assert_eq!(arena.high_water(), rows + cells + counted + ARENA_ALIGN);
+    }
+
+    /// A placer whose arena is short of a table places it as a table of none, places nothing after
+    /// it and writes no byte past the arena, and answers the set as not whole with the bytes it
+    /// asked and those left; a table past its ceiling is placed as none too, named by it. The
+    /// CONTROL is the table before, which fits and is placed. Turned red by a placement past what
+    /// is left, a table placed after the first that was short, or a record laid past the arena.
+    #[test]
+    fn a_placer_short_of_a_table_places_nothing_more_and_writes_nothing_past_its_arena() {
+        let backing = arena_of(4 * ARENA_ALIGN);
+        // SAFETY: the backing's own bytes, none of them lent.
+        unsafe { core::ptr::write_bytes(backing.base.as_ptr(), 0xA5, backing.bytes()) };
+        // SAFETY: the backing's first span, aligned to `ARENA_ALIGN` and leaked by `arena_of`;
+        // nothing else lends from the backing while this arena lives.
+        let mut arena = unsafe { Arena::over(backing.base, ARENA_ALIGN) };
+        let mut place = Placer::over(&mut arena);
+        let row: BoundedVec<u8, 1, Lent> = place.table(1);
+        let cells = place.byte_cells(8, 2);
+        let after: BoundedVec<u8, 1, Lent> = place.table(1);
+        let vacant = place.vacant::<u8>();
+        let span = place.span(0);
+        assert_eq!(
+            place.whole(),
+            Err(LendRefused::Exhausted {
+                asked: Arena::byte_cells_bytes(8, 2),
+                left: 0
+            })
+        );
+        assert_eq!(
+            row.free_slots(),
+            1,
+            "CONTROL: the table that fits is placed"
+        );
+        assert_eq!((cells.capacity(), after.free_slots()), (0, 0));
+        assert!(span.is_none(), "nothing placed after");
+        assert_eq!(
+            vacant.err(),
+            Some(LendRefused::Exhausted {
+                asked: Arena::byte_cells_bytes(8, 2),
+                left: 0
+            }),
+            "a value placed after the short table is refused by the first short reason"
+        );
+        assert_eq!(arena.high_water(), ARENA_ALIGN);
+        // SAFETY: the backing's bytes past the arena, which nothing lent.
+        let past = unsafe {
+            core::slice::from_raw_parts(backing.base.as_ptr().add(ARENA_ALIGN), 3 * ARENA_ALIGN)
+        };
+        assert!(
+            past.iter().all(|&b| b == 0xA5),
+            "nothing written past the arena"
+        );
+
+        let mut arena = arena_of(1 << 8);
+        let mut place = Placer::over(&mut arena);
+        let past: BoundedVec<u32, 4, Lent> = place.table(5);
+        assert_eq!(
+            place.whole(),
+            Err(LendRefused::OverCeiling {
+                rows: 5,
+                ceiling: 4
+            })
+        );
+        assert_eq!(past.free_slots(), 0);
+        assert_eq!(
+            arena.high_water(),
+            0,
+            "a table past its ceiling takes nothing"
+        );
+    }
+
     /// A lender keeps its first refusal for every kind of table it lends: after it a table of
     /// rows and a table of buffers are each lent nothing, the arena lends no byte more, and
     /// `finish` hands the first refusal back. The CONTROL is the same two lent with nothing
@@ -5508,6 +5839,30 @@ mod tests {
         assert_eq!(short.high_water(), 0);
         assert_eq!((past.free_slots(), rows.free_slots()), (0, 0));
         assert!(cells.claim().is_none());
+    }
+
+    /// The rows a lender lent with no table made take their bytes at the lend, and the table made
+    /// over them later holds each of them; rows a refused lend lent, and rows of none
+    /// (`Default`), make a table of no row. Turned red by an unmade lend that takes no bytes, or
+    /// a table over it whose room is not the rows lent.
+    #[test]
+    fn a_table_made_over_rows_lent_before_holds_each_of_them() {
+        let mut arena = arena_of(1 << 10);
+        let mut lend = TableLender::new(&mut arena);
+        let rows: UnmadeTable<u32, 4> = lend.unmade(3);
+        assert!(lend.finish().is_ok());
+        assert!(arena.high_water() > 0, "the rows are taken at the lend");
+        let mut table = rows.table();
+        assert_eq!(table.free_slots(), 3);
+        assert!((0..3).all(|at| table.push(at).is_ok()));
+        assert!(table.push(3).is_err(), "no row past the rows lent");
+
+        let mut short = arena_of(1 << 10);
+        let mut lend = TableLender::new(&mut short);
+        let past: UnmadeTable<u32, 4> = lend.unmade(5);
+        assert!(lend.finish().is_err());
+        assert_eq!(past.table().free_slots(), 0);
+        assert_eq!(UnmadeTable::<u32, 4>::default().table().free_slots(), 0);
     }
 
     /// A table of byte buffers lent over memory that held other bytes, for each form of hold: its

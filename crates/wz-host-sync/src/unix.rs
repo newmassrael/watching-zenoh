@@ -493,6 +493,24 @@ pub(crate) fn current_thread() -> usize {
     unsafe { libc::pthread_self() as usize }
 }
 
+/// Give the calling thread `name`, NUL-ended: the system's own call where it has one that names
+/// the calling thread, and nothing on a host without one.
+#[cfg(feature = "thread-names")]
+pub(crate) fn name_this_thread(name: &[u8; 16]) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: a NUL-ended text of 16 bytes, which the call copies.
+        unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        // SAFETY: a NUL-ended text, which the call copies.
+        unsafe { libc::pthread_setname_np(name.as_ptr().cast()) };
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    let _ = name;
+}
+
 pub(crate) fn env_var<R>(name: &core::ffi::CStr, read: impl FnOnce(Option<&[u8]>) -> R) -> R {
     // SAFETY: `name` ends with its NUL; a value the C library answers is a string of the
     // environment's, which ends with its NUL and is read before this returns.

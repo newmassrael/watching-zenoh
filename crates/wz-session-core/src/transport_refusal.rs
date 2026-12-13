@@ -95,8 +95,8 @@ pub enum Refusal {
     Link(LinkOpenError),
     /// The handshake ended with a close reason.
     HandshakeClosed(CloseReason),
-    /// The handshake ended with no close reason.
-    HandshakeEnded,
+    /// The handshake ended with no close reason of this end's, in the way `.0` names.
+    HandshakeEnded(HandshakeLoss),
     /// Nothing answered by the deadline.
     NoAnswerInTime,
     /// The endpoints to dial were to be those of the node a lookup finds, and no node answered
@@ -134,6 +134,18 @@ pub enum Refusal {
     GroupCapBeyondTable,
 }
 
+/// How a handshake ended that this end did not close ([`Refusal::HandshakeEnded`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeLoss {
+    /// Its link ended before the far end answered, on a cause its session was told.
+    LinkLost,
+    /// The far end closed the link with its Close: a node that refuses the link.
+    ClosedByPeer,
+    /// It was given up at its deadline, nothing having ended it: the far end held the link and
+    /// did not answer.
+    Unanswered,
+}
+
 impl Refusal {
     /// The refusal as its cause, one word a log names it with and no text written: the word of
     /// the cause a refusal carries where it carries one. A refusal's text is written once, by the
@@ -143,7 +155,7 @@ impl Refusal {
             Refusal::Locator(why) => why.as_str(),
             Refusal::Link(why) => why.as_str(),
             Refusal::HandshakeClosed(reason) => reason.as_str(),
-            Refusal::HandshakeEnded => "handshake_ended",
+            Refusal::HandshakeEnded(_) => "handshake_ended",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
             Refusal::LinkLost => "link_lost",
@@ -158,6 +170,19 @@ impl Refusal {
             Refusal::GroupEndpoint(why) => why.as_str(),
             Refusal::GroupCapBeyondTable => "group_cap_beyond_table",
         }
+    }
+}
+
+impl Refusal {
+    /// Whether an endpoint refused so is dialled again while the open's retry lasts. Only a link
+    /// the memory had no room for is not, as zenoh-pico's open marks a locator whose open ran out
+    /// of memory failed and tries it no more, and answers with that error over any later one
+    /// (`vendor/zenoh-pico/src/transport/manager.c:261-272` @
+    /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`,
+    /// `vendor/zenoh-pico/src/net/session.c:237-238` @ `last_non_retryable_ret = ret;`, and
+    /// `:261-262` @ `return last_non_retryable_ret;`).
+    pub const fn retries(self) -> bool {
+        !matches!(self, Refusal::Link(LinkOpenError::NoMemory))
     }
 }
 
@@ -210,7 +235,13 @@ impl core::fmt::Display for Refusal {
             Refusal::Locator(why) => write!(f, "{why:?}"),
             Refusal::Link(why) => write!(f, "{why:?}"),
             Refusal::HandshakeClosed(reason) => write!(f, "the handshake ended: {reason:?}"),
-            Refusal::HandshakeEnded => f.write_str("the handshake ended"),
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => f.write_str("the handshake ended"),
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => {
+                f.write_str("the peer closed the handshake")
+            }
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => {
+                f.write_str("the handshake had no answer in time")
+            }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
             Refusal::LinkLost => f.write_str("the link was lost"),
@@ -334,6 +365,9 @@ pub enum LinkOpenError {
     /// group's link would be handed the other's datagrams. Permanent for the
     /// session: the other group is the session's for as long as it is open.
     GroupPortShared,
+    /// The memory had no room for the link's buffers or its parts. Unlike a stack out of sockets
+    /// ([`Self::Exhausted`]), not tried again within the open ([`Refusal::retries`]).
+    NoMemory,
 }
 
 impl LinkOpenError {
@@ -345,6 +379,7 @@ impl LinkOpenError {
             LinkOpenError::Refused => "link_refused",
             LinkOpenError::AddressInUse => "address_in_use",
             LinkOpenError::GroupPortShared => "group_port_shared",
+            LinkOpenError::NoMemory => "link_no_memory",
         }
     }
 }
@@ -430,6 +465,52 @@ mod tests {
             EndpointRefusal::new(EndpointAt::Dial(0), Refusal::NoNodeFound).to_string(),
             "endpoint 0 to dial: no node answered the scouting in time"
         );
+        assert_eq!(
+            EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
+            )
+            .to_string(),
+            "endpoint 0 to dial: the handshake had no answer in time"
+        );
+        assert_eq!(
+            EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer)
+            )
+            .to_string(),
+            "endpoint 0 to dial: the peer closed the handshake"
+        );
+        assert_eq!(
+            EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::LinkLost)
+            )
+            .to_string(),
+            "endpoint 0 to dial: the handshake ended"
+        );
+    }
+
+    /// Only a link the memory had no room for is not dialled again, as zenoh-pico's open tries
+    /// no locator again whose open ran out of memory
+    /// (`vendor/zenoh-pico/src/transport/manager.c:261-272`); every other refusal of a link, a
+    /// stack out of sockets among them, is. Turned red by `Refusal::retries` answering
+    /// otherwise for any of them.
+    #[test]
+    fn only_a_link_the_memory_had_no_room_for_is_not_dialled_again() {
+        assert!(!Refusal::Link(LinkOpenError::NoMemory).retries());
+        for why in [
+            Refusal::Link(LinkOpenError::Exhausted),
+            Refusal::Link(LinkOpenError::Refused),
+            Refusal::Link(LinkOpenError::Unsupported),
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer),
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
+            Refusal::NoAnswerInTime,
+            Refusal::LinkLost,
+        ] {
+            assert!(why.retries(), "{why:?}");
+        }
     }
 
     /// A refusal is told by its cause in one word, the word of the cause it carries where it
@@ -439,7 +520,7 @@ mod tests {
     #[test]
     fn a_refusal_is_told_by_its_cause_in_one_word() {
         let mut causes = std::vec![
-            Refusal::HandshakeEnded,
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::LinkLost,
@@ -479,6 +560,7 @@ mod tests {
                 LinkOpenError::Refused,
                 LinkOpenError::AddressInUse,
                 LinkOpenError::GroupPortShared,
+                LinkOpenError::NoMemory,
             ]
             .map(Refusal::Link),
         );

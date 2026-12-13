@@ -648,6 +648,10 @@ target), so the file is made from the committed list's lines and the Windows bui
    lld-link puts back itself, so it is taken off. A map that holds no name of the list is refused.
 3. The second link is given `/ORDER:@<that file>`.
 
+Cargo knows neither the map nor the second link's DLL, so a build repeated in one target directory is answered
+from the link cargo holds and writes neither again. Each is kept under the content of the link that wrote it and
+read from there, and a link whose copy is gone is made again (`linked_with`).
+
 `pico_windows_package.py --build` runs the two: the one library is linked twice in any event, again under
 the name it ships as (`named_link`), so the layout costs no link. `--run-text LIST` names the list, wz's
 committed one when it is not given; a repository whose library has other features names its own. The order
