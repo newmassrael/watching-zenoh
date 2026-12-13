@@ -1111,7 +1111,7 @@
  * revision 72: its `mapping` is bit 6 of the Interest's options byte (the byte
  * after `interest_id`, which holds `restricted` and `n` -- not the Interest
  * header, whose bit 6 is `future`), the bit upstream names
- * `InterestOptions::MAPPING`. Until revision 72 it read `1` whatever that bit
+ * `MAPPING`. Until revision 72 it read `1` whatever that bit
  * held, and the key was resolved in the sender's table even when the bit named
  * the receiver's, so a `keyexpr` the capture reported for such an Interest
  * (a `carried` entry's, the census's) could be `null` or another key's. An
@@ -2241,7 +2241,7 @@
  * RECORD OF WHY — because an exception nobody wrote down is read by the next
  * person as a precedent, and this one is not.
  *
- * The struct was called wz_dissect_record_v1 for one day. ABI revision 12 renamed it to
+ * The struct's name ended in _v1 for one day. ABI revision 12 renamed it to
  * wz_dissect_record and widened it in place rather than adding a _v2 beside
  * it. The conditions that permitted that, all measured on 2026-08-25 rather
  * than assumed:
@@ -2249,7 +2249,7 @@
  *   - this repository has ZERO tags and ZERO releases, and its latest-release
  *     endpoint answers 404, so no layout here has ever been published as a
  *     release artifact;
- *   - wz_dissect_record_v1 reached origin at 15:46 that same day;
+ *   - the struct under its first name reached origin at 15:46 that same day;
  *   - the only known downstream consumer's own report predates that push and
  *     says its integration begins by moving its pin AFTER a push, so it had
  *     not taken the struct.
@@ -2298,7 +2298,7 @@
  *
  *     @unknown-sentinel <FAMILY> <MEMBER>
  *
- * `scripts/lib/capi_unknown_value_policy.py` holds every family to a marker
+ * The library's own checks hold every family to a marker
  * and every marker to its consequence -- contiguity, powers of two, a named
  * refusal code -- so a family added later cannot arrive unclassified.
  *
@@ -2431,8 +2431,8 @@ extern "C" {
  *
  * Adding the macro does NOT move the revision. A define is compiled in, not
  * linked, and the revision moves for a SYMBOL or for the memory rule. It moves
- * WITH the function and never on its own: capi_abi_pin.py reads this define,
- * calls the function, and refuses when the two disagree.
+ * WITH the function and never on its own: a check of the library's reads this
+ * define, calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
 #define WZ_DISSECT_ABI_REVISION 72
@@ -2740,8 +2740,8 @@ int wz_dissect_pcap_summary_keyed(const unsigned char *bytes, size_t len,
  * cardinal that stood here: ask the document, whose envelope carries the
  * plane list under `planes`.
  *
- * They were never missing from the library — wz-capture is this library's
- * own dependency, so every one was compiled in and had no symbol. What was
+ * They were never missing from the library — every one was compiled in and
+ * had no symbol. What was
  * missing is the function, and a capability a consumer cannot call is one it
  * does not have.
  *
@@ -3157,8 +3157,9 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * above rather than a way to get nothing.
  *
  * THREE planes narrow and the NODE plane does not -- a node is not a record
- * the selector's terms describe, which is the same choice `wz-analyze
- * --select` makes. Read `narrowed_by_selector` off each plane rather than
+ * the selector's terms describe, which is the same choice the command-line
+ * analyzer's selector makes. Read `narrowed_by_selector` off each plane rather
+ * than
  * inferring it from surviving rows; that inference is the one way to get
  * this wrong.
  *
@@ -3669,7 +3670,8 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * attribute by its dotted OID), its validity as `YYYY-MM-DDTHH:MM:SSZ`; `null`
  * when it was not read. Under TLS 1.2 these are all in the clear. TLS 1.3
  * encrypts its certificate and every alert after the ServerHello: they are
- * read only out of the records a key log opened (`wz_dissect_set_keylog`), so
+ * read only out of the records a key log opened (a keyed function's, or one
+ * wz_dissect_live_add_keylog added), so
  * without one a TLS 1.3 refusal reads `completed` `undecided` and no alert.
  *
  * WebSocket: `halves`, one per direction, `a` then `b`, each with
@@ -3968,14 +3970,15 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * recovered by a decryption pass), `unknown` (nothing was understood and nothing
  * says the flow is encrypted: it may be zenoh this reader could not read, or
  * something else) or `mixed` (the row's flows differ). The detection is the
- * report's (`wz-analyze --summary`'s `encrypted` group), not a second one.
+ * summary document's (its `encrypted` group), not a second one.
  *
  * (ABI 57) THE DECRYPTION PASS. Every function of this library that dissects a
  * capture runs it before it walks what it read, with the keys the capture
  * carries in its pcapng Decryption Secrets Blocks; wz_dissect_pcap_summary_keyed
  * and wz_dissect_pcap_session_table_keyed add an NSS key log a caller hands in,
  * and wz_dissect_live_add_keylog adds one to an open handle. It is the pass
- * `wz-analyze --keylog` runs, from one implementation. With no key anywhere it
+ * the command-line analyzer runs over a key log, from one implementation. With
+ * no key anywhere it
  * does not run for TLS, and every TLS flow stays `encrypted_unreadable`.
  *
  *   TLS 1.3   A flow is matched to its keys by its ClientHello's random; every
@@ -5092,7 +5095,7 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  *
  * It is reported whether or not the reader declared any format. The fact does
  * not depend on the rules, so it is not gated behind them: a consumer that
- * passed no `--payload` mapping still gets this state, where every other
+ * declared no payload mapping still gets this state, where every other
  * non-`decoded` state above presupposes a rule.
  *
  * @values fields state
@@ -5787,8 +5790,8 @@ int wz_dissect_keyexpr_relate(const char *a, const char *b, char **out);
 /* A node's answer about its sessions, read back. 104 bytes on a 64-bit
  * target, 8-aligned: member for member the struct wz_capi_c.h names
  * wz_capi_c_lifecycle_read_t, because both libraries fill it with the one
- * reader. `the_lifecycle_answer_layout_is_pinned` in the Rust crate and an
- * offsetof block in tests/c_abi_consumer.c hold the layout.
+ * reader. The library's own tests, one of them an offsetof block compiled
+ * from this header, hold the layout.
  *
  * Every `const char *` is a STATIC WORD (the memory rule's ABI 54 paragraph),
  * or NULL where the kind does not carry it: `verdict` the verdict word
@@ -5848,8 +5851,8 @@ int wz_dissect_lifecycle_read(const uint8_t *bytes, size_t len,
 /* One file of the schema wz_dissect_declarations_from_proto reads. 24 bytes on
  * a 64-bit target, 8-aligned, and like wz_dissect_record it is raw memory a
  * consumer fills by OFFSET, so a change to it is a new struct and a new function,
- * never a new meaning for this one. `the_proto_file_layout_is_pinned` in the
- * Rust crate and an offsetof block in tests/c_abi_consumer.c hold the layout. */
+ * never a new meaning for this one. The library's own tests, one of
+ * them an offsetof block compiled from this header, hold the layout. */
 typedef struct wz_dissect_proto_file {
     /* NUL-terminated UTF-8: the name the other files import this one by, and
      * the name a diagnostic carries. Unique within the list. */
@@ -7015,7 +7018,7 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  * name the ring they live on, as `sn_resolution` (the same four words), and then
  * a sequence number outside it is refused with the largest value the ring
  * holds, and the report names that value and the widest the VLE can become. The
- * rings are the library's own (`sn::mask_from_res`, zenoh-pico `_z_sn_max`):
+ * rings are zenoh's own (zenoh-pico's `_z_sn_max`):
  * 8bit holds 0 to 127 (a one-byte VLE at most), 16bit 0 to 16383 (two bytes),
  * 32bit 0 to 268435455 (four) and 64bit 0 to 9223372036854775807 (nine).
  * Upstream spells the same four masks
@@ -7501,8 +7504,8 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  * can SAY there is a word you do not know, instead of meeting it as a
  * fallthrough. See "EVERY DOCUMENT SAYS ITS OWN REVISION" at the top.
  *
- * Two questions `wz-analyze --help` has answered for a while and this surface
- * could not. Both matter for the same reason: an unread capture reports
+ * Two questions the command-line analyzer's help has answered for a while and
+ * this surface could not. Both matter for the same reason: an unread capture reports
  * `messages decoded: 0`, and so does a capture with no zenoh traffic in it, so
  * a consumer that cannot ask which link types this build decodes cannot tell
  * its operator to re-capture. Likewise an extension body this build does not
@@ -7559,7 +7562,7 @@ typedef struct wz_dissect_live wz_dissect_live;
 #define WZ_DISSECT_NO_TIMESTAMP UINT64_MAX
 
 /* wz_dissect_record.kind — the message kinds. Derived from the decoder's
- * own variants (`InboundFrame::kind_code`), so a kind this build gained
+ * own variants, so a kind this build gained
  * appears here and in that match on the same commit.
  *
  * 0 and 255 sit at the ends deliberately. UNDECODABLE is not a message kind
@@ -7676,8 +7679,8 @@ typedef struct wz_dissect_live wz_dissect_live;
 /* ONE decoded transport message.
  *
  * 56 bytes, 8-aligned, with every field explicitly sized. Both sides assert
- * that -- `the_record_layout_is_the_one_the_header_declares` in the Rust
- * crate and a sizeof/offsetof block in tests/c_abi_consumer.c -- because
+ * that -- the library in its own tests, and a sizeof/offsetof block compiled
+ * from this header -- because
  * this is the one output of this library that is raw memory rather than
  * text: a field inserted or widened gives a consumer plausible garbage (an
  * anchor that is half a timestamp) with no error anywhere.
