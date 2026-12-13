@@ -515,6 +515,19 @@ what that run read of its row's commit. `opcount-ratchet.sh` is one lane: `get`,
 read at the commit of the row before it (`reread`), so the higher number of another machine is no raise and a raise
 hidden behind one is found.
 
+How wide the tolerance is beside a pair's own noise, read on 2026-12-13 from one source at two commits (`40868c0eee`
+and `33a29f80fb`, whose libraries have the same sources): a pair on a shared host read the get at 15,127.2 and
+15,137.3 and its queryable at 13,737.6 and 13,741.3, and another machine read the first commit at 15,134.1 and 13,740.5.
+The get moved by 10.1 Ir of the 15.1 the tolerance allows, so the tolerance holds it by half as much again and no more;
+the 580 Ir the get went up between 2026-12-10 and 2026-12-13 (14,584 to 15,164, 4%) is 38 times the tolerance.
+
+The 10.1 is not the get's. The 200-get run of one arm waited on its link 300 times and the other's 274 times, a wait of
+the idle session costs about 500 Ir, and the cell divides that by the operations between its two counts. So what a
+cell can take is a number of waits: some 360 of a declaration, 55 of the put, 29 of the get, 10 of the open and
+the paced loop, and less than one of `declare-recv`, which has 64 operations between its counts. No pair of one source has
+been read for the cells other than the get, so for the open and `declare-recv` the tolerance is not shown to be wider
+than the noise of a shared host.
+
 The three are Layers Irg, Irs and Ird of `scripts/run-ci.sh`. They gate no landing: the change run of
 `nightly.yml` (job `pico-opcount`) asks them at each commit of main whose key moved, and keeps the runs and the
 receipts.
