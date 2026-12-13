@@ -395,6 +395,33 @@ in `pico-api-coop-nostd` on 2026-12-13. The target is 6,000 B or less, the eight
 reads a group's datagrams as it reads a link's. The group's arms of the look (4,414 B) are counted
 apart, in `docs/design/d6-one-lock.md` 14.1.
 
+Recounted on 2026-12-14 at `9e87b15e86`: 7,130 B, so the 6,000 is not met. The bodies the 10,619 named
+are 5,856 of it (`Session::group_step` 4,493 with `begin` and `await_input` inside it, `LendTx`'s calls
+1,060, `LinkRx::leave_group` 303); the step also calls four bodies now out of line, 1,274
+(`read_socket` 528, `GroupStep::stop` 317, `perform_link_duties` 237, `GroupPlace::stop` 192), which
+were inside the bodies named when they were counted or are called by them, and a count that left them
+out would take a move for a saving. Seven of the eight types and functions are gone. `GroupHand` stays:
+it is the hand of the wait in the group's receive, which lets the session's lock go for the wait.
+
+What `Session::group_step` is made of, read from the image of `729f2e63e2`, where it was 4,572 B; the 79
+since came off the due and the members' walk and were not read apart:
+
+| part | B |
+|---|---:|
+| the step over its reads (`GroupPlace::step`, the reads' loop) | 1,389 |
+| the row's place, the place's check and what the step came to (`Session::group_step`, `step_group`) | 840 |
+| `begin`: the carrier, the beacon and the tick (682), the sends held back (181) | 863 |
+| the walk of the members' leases, at the first lapse alone | 454 |
+| the due's end and whether a send is owed (`settle`, `owes_sends`) | 469 |
+| the wait in the group's receive | 257 |
+| the send place held and let go of | 185 |
+| the rest of a member's answer | 115 |
+
+A step that finds nothing due walks no member and judges no chain: the table holds its members' first
+lapse and the chains their first deadline, and the step's end states the due as the first of those and
+of its sends. One writer of every declaration the group is told was built and withdrawn
+(`group-declare-writer`): it grew both images.
+
 A member's owed answer goes on from where it stopped as a link's does, so the two share the
 rule of section 4.1 and the one scan (`replay::answer_interest`), and differ only in what a row is
 told as and where the reply is written. Its progress is taken at the Interest's reading
