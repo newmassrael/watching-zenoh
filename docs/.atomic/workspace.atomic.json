@@ -8279,6 +8279,37 @@
       "carry_forward_bullets": [
         "absolute sizes differ by 216 to 219 KB between the two systems, so the row judges a change and not a size"
       ]
+    },
+    "Round 5707": {
+      "decision_summary": "Send the kept group puts of two tests as puts that wait, so their result does not hang on the time.",
+      "changes_bullets": [
+        "test(capi-coop): Send the kept group puts as puts that wait."
+      ],
+      "verification_bullets": [
+        "21,520 of 200,000 droppable puts dropped with a JOIN each millisecond and none of the blocking ones; both tests passed 30 times over at that interval; clippy in four forms; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5708": {
+      "decision_summary": "Answer a configuration or certificate file with an error where the heap has no room for it, through one door that opens files.",
+      "changes_bullets": [
+        "fix(platform): Answer a full heap when a file is read, not abort.",
+        "test(capi-c): Refuse a config file of a long path on a full heap."
+      ],
+      "verification_bullets": [
+        "the abort seen before the fix on Linux; 1, 3, 1 and 12 named tests; clippy of four crates, one for Windows too; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "sizes were not read, and the two tests are run on Windows after this landing"
+      ]
     }
   },
   "inventory_entries": {

@@ -270,9 +270,9 @@ fn source<'a>(keys: &Keys<'a>, path_key: u8, base64_key: u8) -> Option<Source<'a
         .or_else(|| keys.get(path_key).map(Source::File))
 }
 
-/// The PEM bytes of `source`: the file read by the host layer (`crate::os::read_file`, the C
-/// library's own reading, so a library without `std` reads it too) or the value base64-decoded,
-/// both through `wz-tls-pem`. A value that is given but cannot be read or decoded is an error,
+/// The PEM bytes of `source`: the file its path names to the C library's `fopen`, which is how
+/// Mbed TLS opens it for zenoh-pico (`mbedtls_pk_load_file`, `mbedtls_x509_crt_parse_file`), or
+/// the value base64-decoded, both through `wz-tls-pem`. A value that is given but cannot be read or decoded is an error,
 /// never `None`: `None` means the config gave no such material, and a corrupt one taken for that
 /// would open a session with less protection than was asked for.
 #[cfg(any(
@@ -284,7 +284,15 @@ fn pem_of(source: Option<Source<'_>>) -> Result<Option<Vec<u8>>, crate::result::
     match source {
         None => Ok(None),
         Some(Source::File(path)) => {
-            let bytes = crate::os::read_file(path).ok_or(crate::result::Z_EINVAL)?;
+            let bytes =
+                wz_platform::file::read_as_fopen(path, usize::MAX).map_err(
+                    |refused| match refused {
+                        wz_platform::file::ReadRefused::NoMemory => {
+                            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+                        }
+                        _ => crate::result::Z_EINVAL,
+                    },
+                )?;
             wz_tls_pem::pem_of_file(bytes)
                 .map(Some)
                 .map_err(|_| crate::result::Z_EINVAL)

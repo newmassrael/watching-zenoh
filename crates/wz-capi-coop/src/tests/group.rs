@@ -1274,7 +1274,8 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
-    use wz_capi_port::FilteredPut;
+    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+    use wz_session_core::qos::CongestionControl;
 
     let network = Arc::new(Network::default());
     let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
@@ -1316,9 +1317,13 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     eventually("the announcement to open the first's filter", || {
         !first.write_filter_active(filter)
     });
+    // The puts wait for the send lock, which a step of the first's read task holds as it beacons:
+    // one that may be dropped is dropped behind it.
     let params = PublishOptions::put()
+        .with_congestion_control(CongestionControl::Block)
         .plain_put_params()
         .expect("a plain put");
+    let bare = || FilteredWrite::Bare(BareWrite::of_plain(&params));
     assert_eq!(
         first.put_plain_filtered(filter, b"control", &params),
         FilteredPut::Sent(Ok(0)),
@@ -1326,7 +1331,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     );
     first.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
     let prepared = || first.takes.prepared.load(Ordering::SeqCst);
-    let bare_put = || first.publish_filtered(filter, b"v", super::bare());
+    let bare_put = || first.publish_filtered(filter, b"v", bare());
     let kept_now = |what: &str| {
         for _ in 0..3 {
             assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "{what}");
