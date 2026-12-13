@@ -7112,6 +7112,22 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
 }
 
+/// A link's read hands a publisher's Pushes as a run (`wz_push_runs`) in exactly the `threads`
+/// builds with the face's locks that take faces past the dial role's, whichever place their faces
+/// send under, without a read team or faces that join a second link. Turned red by a script that
+/// keeps runs to the builds whose faces each keep a send place (`face-send-places`), which leaves
+/// the send-lock form reading each Push under a take of its own.
+#[test]
+fn runs_of_pushes_are_handed_in_every_threads_build_with_the_face_locks() {
+    let takes_faces = cfg!(any(feature = "listen", feature = "group"));
+    let threads_with_face_locks = cfg!(all(feature = "threads", not(wz_one_lock)));
+    let joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
+    assert_eq!(
+        cfg!(wz_push_runs),
+        threads_with_face_locks && takes_faces && !joins && !cfg!(feature = "read-team")
+    );
+}
+
 /// How many threads step the faces at once is asked of every build: a build whose read task makes
 /// no team that leads and follows or owns faces answers one. Turned red by a width answered for a
 /// team the build does not make.

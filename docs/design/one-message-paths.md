@@ -50,7 +50,9 @@ The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`)
 records asks its host what it knows of the bytes it stands at before it reads a record
 (`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; the walk of
 every other host is the one beside it, which asks nothing. Built where a read task beside the
-program's calls reads a host's faces, each with a place of its own, with no second link to join.
+program's calls reads a host's faces under the face's locks, whatever place they send under (each
+face's own, or the session's send lock of the zenoh-pico preset), with no read team and no second
+link to join: a run is the read's, and no send place is held by it.
 
 Kept is a Put that says nothing but its key, its QoS and its payload, on a key its peer names, that
 reached exactly one subscriber; nothing is kept while an interceptor, a sample's judge or the
@@ -70,7 +72,8 @@ A frame whose records hit none of the four learns at most four of them and reads
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
 images (`size_verdict`) says. P1 is the common code's and is weighed there; P2 and P3 are the
-form's whose faces each keep a place to send under, and R1 and R2 are gated by `wz_push_runs`.
+form's whose faces each keep a place to send under, and R1 and R2 are gated by `wz_push_runs`, which
+an image without the host's locks never builds: it needs `threads` and those locks.
 
 ## What is not this document's
 
