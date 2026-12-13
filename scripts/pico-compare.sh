@@ -572,7 +572,7 @@ package_arm_refusal() {
     elif [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ]; then
         echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile $1 states its own"
     elif [ "$shipped_first" = 1 ]; then
-        echo "PICO_CMP_FIRST_LINK names a link of the shipped arm, and the profile $1's package is laid out as its entry lays it out"
+        echo "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile $1's package"
     fi
 }
 # build_package_arm: the pico library and the package arm in $package_dir: the package in package/, its first link
@@ -4417,7 +4417,7 @@ time.sleep(30)' "$port" &
     printf 'flags\t\t: fpu sse2 pni\n' >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: sse3 without cx16 is the baseline" "$(opprofile_cpuid "$dir/cpuinfo")" baseline
     selftest_check "package_arm_refusal: a registered profile names the package arm" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; package_arm_refusal host-peer-ext-admin)" ""
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=0; package_arm_refusal host-peer-ext-admin)" ""
     selftest_check "package_arm_refusal: a profile with no file is refused" \
         "$(package_arm_refusal no-such-profile)" \
         "PICO_CMP_PACKAGE_PROFILE=no-such-profile names no registered profile (configs/profiles/<id>.conf)"
@@ -4434,6 +4434,9 @@ time.sleep(30)' "$port" &
     selftest_check "shipped_turn_on_refusal: an arm built with what is asked stands; another, or none recorded, is refused" \
         "$(PICO_CMP_WZ_TURN_ON=prepared-group-puts shipped_turn_on_refusal "$dir")/$(unset PICO_CMP_WZ_TURN_ON; shipped_turn_on_refusal "$dir")/$(rm -f "$dir/turned-on"; shipped_turn_on_refusal "$dir")" \
         "/PICO_CMP_WZ_TURN_ON='', and the shipped wz arm under $dir was built with 'prepared-group-puts' turned on/the shipped wz arm under $dir records no capability it turned on"
+    selftest_check "package_arm_refusal: the shipped arm's first link beside it is refused" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=1; package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile host-peer-ext-admin's package"
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"
