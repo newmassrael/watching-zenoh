@@ -103,7 +103,7 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
 /// end, with no read after it. The get keeps the latest reply of each key, so its reply is held to
 /// its end and reaches the callback only as the end is handed out. The CONTROL is each read before
 /// the Final: the leg is open and handed nothing. Turned red by a Final whose arm does not hand out
-/// the get its hold ended (`end_gets` after `dispatch_reply` in `direct`'s `on_record`), which
+/// the get its hold ended (`end_held` after `dispatch_reply` in `direct`'s `on_record`), which
 /// leaves the end to a later read's sweep.
 #[cfg(feature = "query")]
 #[test]

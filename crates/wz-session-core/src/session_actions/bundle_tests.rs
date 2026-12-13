@@ -1104,6 +1104,7 @@ impl BoxedLinkDriver for TcpLink {
 /// leaves the widest batch less the IPv6 headers, and zenoh-pico's rule keeps the widest batch. A
 /// link over no TCP connection keeps the configured batch (CONTROL). Turned red by
 /// `own_batch_advertisement` reading the link's receive bound alone.
+#[cfg(feature = "tcp-mss-batch")]
 #[test]
 fn a_tcp_link_bounds_the_advertised_batch_by_the_sessions_rule() {
     use crate::session_init_params::{TcpConnection, TcpLinkMtu, TcpMss};
@@ -1140,6 +1141,48 @@ fn a_tcp_link_bounds_the_advertised_batch_by_the_sessions_rule() {
         u16::MAX,
         "zenoh-pico's rule"
     );
+}
+
+/// A build that carries no rule over the connection advertises the configured batch on a link whose
+/// connection would have bounded it under zenoh's (49,152), as zenoh-pico does, and bounds it by
+/// what the link receives all the same (CONTROL: the link's bound is read). Turned red by a default
+/// rule, or an advertisement, that reads the connection in such a build.
+#[cfg(not(feature = "tcp-mss-batch"))]
+#[test]
+fn a_tcp_link_bounds_no_batch_in_a_build_without_the_rule() {
+    use crate::session_init_params::{TcpConnection, TcpMss};
+    let advertised = |sink: Arc<dyn BoxedLinkDriver + Send + Sync>| {
+        let mut params = params();
+        params.batch_size = u16::MAX;
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room")
+            .own_batch_advertisement()
+    };
+    let loopback = TcpLink(Some(TcpConnection {
+        v6: false,
+        mss: TcpMss::Read(32_768),
+    }));
+    assert_eq!(advertised(Arc::new(loopback)), u16::MAX);
+    assert_eq!(advertised(Arc::new(NarrowLink)), 256, "CONTROL");
+}
+
+/// A link that receives at most 256 bytes a batch.
+#[cfg(not(feature = "tcp-mss-batch"))]
+struct NarrowLink;
+
+#[cfg(not(feature = "tcp-mss-batch"))]
+impl BoxedLinkDriver for NarrowLink {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        LinkSendOutcome::Sent
+    }
+
+    fn open_blocking(&self) {}
+
+    fn close_blocking(&self) {}
+
+    fn link_rx_capacity(&self) -> usize {
+        256
+    }
 }
 
 /// The source end of `actions`' link, as the session holds it.
