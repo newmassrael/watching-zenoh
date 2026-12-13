@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read an array of the layers' script once, not at every line that expands it, so the plan job ends under its limit.
+'''
+changes = '''
+- fix(lane-digest): Read an array of a shell text once, not a line.
+'''
+verification = '''
+- lane_digest --selftest passes; the analysis of 94 lanes hashes alike and took 79.3 s of CPU against 197.7 s; sixteen static gates
+'''
+carry = '''
+- the plan job's wall time on the hosted runner is read from the first run after the landing
+'''
