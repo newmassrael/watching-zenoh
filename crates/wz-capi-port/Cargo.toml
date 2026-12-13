@@ -55,10 +55,6 @@ key-wire-forms = ["wz-session-core/key-wire-forms"]
 # the port carries to the engine: the provided answers of `SessionApi` refuse one by name, and an
 # engine that reads rules overrides them.
 entity-link-rules = ["wz-session-core/entity-link-rules"]
-# A publisher gated on each unicast link by a history queryable of its own session
-# (`SessionApi::gate_write_filter`, `GateReport`): the provided answers refuse the gate by name and
-# report none, and an engine that keeps gates overrides them.
-publisher-link-gate = []
 # The platform's lock, mutex and condition variable made of the host's own calls (`wz-platform`'s
 # `os-sys`: pthreads, or Win32's slim lock) in place of `std`'s and of the critical section an image
 # links, for a host library built without `std`, which runs threads and must export nothing but its

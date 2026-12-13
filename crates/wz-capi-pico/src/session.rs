@@ -1743,8 +1743,6 @@ unsafe fn open_request(
     let dial_whatami = open.dial_whatami;
     #[cfg(feature = "entity-link-table")]
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
-    #[cfg(feature = "publisher-link-gate")]
-    let link_gate_ms = cfg.policies.document_link_gate_ms();
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
     #[cfg(feature = "peer-slots")]
@@ -1790,8 +1788,6 @@ unsafe fn open_request(
         entropy,
         #[cfg(feature = "entity-link-table")]
         entity_links,
-        #[cfg(feature = "publisher-link-gate")]
-        link_gate_ms,
         #[cfg(feature = "key-set-closed")]
         key_set,
         #[cfg(feature = "peer-slots")]
@@ -3039,10 +3035,6 @@ pub(crate) struct OpenRequest {
     /// with its handle.
     #[cfg(feature = "entity-link-table")]
     entity_links: crate::link_table::LinkTable,
-    /// The wait the config states (`zext/publisher-link-gate-ms`) after which a link's gates of
-    /// the session's publishers open by time; none gates no publisher.
-    #[cfg(feature = "publisher-link-gate")]
-    link_gate_ms: Option<core::num::NonZeroU32>,
     /// What the session runs of the `zext/e2e` its config's document states, made from the
     /// config's statement before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
@@ -5118,14 +5110,6 @@ unsafe fn open_on_coop(
                 sample_judge: None,
                 // zenoh-pico keeps no transport counters.
                 stats: None,
-                // zenoh-pico gates no publisher: a session gates one only where its config states
-                // the wait.
-                #[cfg(feature = "publisher-link-gate")]
-                link_gate_wait: request
-                    .link_gate_ms
-                    .map(|ms| wz_capi_coop::LinkGateWait { ms }),
-                #[cfg(not(feature = "publisher-link-gate"))]
-                link_gate_wait: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text),
             // What each link states apart from the session's, which the session holds and reads

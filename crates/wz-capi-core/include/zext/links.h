@@ -155,60 +155,6 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
 #define ZEXT_LINK_RULE_REGISTERED_ONLY ((uint8_t)2u)
 #define ZEXT_LINK_RULE_HEAR_ALL ((uint8_t)4u)
 
-/* ================================================ a publisher gated by its history
- *
- * zext_publisher_options_t::history_gate names a queryable of the same
- * session, the publisher's history: on each unicast link the publisher's
- * gate comes up closed as the link does, and a put or delete of it is not
- * sent on a link whose gate is closed, which counts it (held_back below);
- * the other links, its groups and the session's own subscribers are not
- * gated. A gate opens, for as long as the link stands, as the history's
- * callback returns for a query that came over that link, or once the wait
- * the config's document states (zext/publisher-link-gate-ms, whole
- * milliseconds from 1) has passed since the link's first declarations were
- * over both ways while no such callback runs. A link that comes again comes
- * up closed again.
- *
- * history_gate is BORROWED for the call: the declaration names the
- * queryable, not the pointer, and the program may undeclare the queryable
- * while the publisher stands. From then no answer opens a gate: a link whose
- * gate is open stays open, and one that is closed, or comes up afterwards,
- * opens by the wait alone; the report says so (history_gone).
- *
- * A NULL history_gate is no gate. ZEXT_ERR_UNSUPPORTED for a gate in a build
- * without publisher-link-gate, on a session whose config states no wait, or
- * on an engine that keeps no gate; Z_EINVAL for a queryable of another
- * session or one no longer declared; ZEXT_ERR_NULL for a NULL session; the
- * publisher's own refusals otherwise. A refused gate leaves publisher null. */
-
-/* What zext_publisher_get_link_gate writes. gated: the publisher was
- * declared with a gate; held_back: the puts and deletes it kept off a link
- * whose gate was closed, one for each link, since its declaration;
- * history_gone: its history queryable was undeclared while it stands.
- * Sized: the whole struct is its base. */
-typedef struct zext_link_gate_t {
-  size_t struct_size;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t held_back;
-  bool gated;
-  bool history_gone;
-  uint8_t reserved_tail[6]; /* zero */
-} zext_link_gate_t;
-
-/* Z_OK, a publisher declared with no gate answering gated false and nothing
- * held back; ZEXT_ERR_NULL for a NULL publisher or out; Z_EINVAL for a
- * struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED once the
- * publisher's session is closed. A refusal writes nothing.
- * Requires: publisher-link-gate. Experimental. */
-#if defined(ZEXT_FEATURE_PUBLISHER_LINK_GATE) && \
-    ZEXT_FEATURE_PUBLISHER_LINK_GATE == 1
-ZEXT_API z_result_t ZEXT_CALL
-zext_publisher_get_link_gate(const z_loaned_publisher_t *publisher,
-                             zext_link_gate_t *out);
-#endif
-
 /* ================================================ a write filter answered link by link
  *
  * A publisher's or a querier's write filter answered link by link, as

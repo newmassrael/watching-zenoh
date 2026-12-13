@@ -245,7 +245,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/lease_task.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_turn.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ledger.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/link_gates.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/link_report.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/link_sets.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/liveliness.rs` | S7 | |
@@ -319,7 +318,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/declared_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-coop/src/tests/link_gate.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/stats_registry.rs` | excluded: test | Test-only file by its name. |
@@ -544,7 +542,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/lib.rs` | S7, S12 | |
 | `crates/wz-capi-pico/src/link_cause.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_facts.rs` | S7 | |
-| `crates/wz-capi-pico/src/link_gate.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_peer.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_properties.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_reads.rs` | S7 | |
@@ -1296,7 +1293,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/handshake_axes.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_bound.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_sieve.rs` | S1 | |
-| `crates/wz-session-core/src/publisher_link_gate.rs` | S1 | |
 | `crates/wz-session-core/src/send_place.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |
 | `crates/wz-session-core/src/group_view.rs` | S1 | |

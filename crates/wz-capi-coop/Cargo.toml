@@ -548,19 +548,6 @@ entity-link-rules = [
     "wz-session-core/entity-link-rules",
     "wz-capi-port/entity-link-rules",
 ]
-# `publisher-link-gate`: a publisher gated on each link by a history queryable of the session
-# (`wz_capi_port::SessionApi::gate_write_filter`, `wz-session-core`'s `publisher-link-gate`): a
-# link comes up with the gate closed, and it opens for good as that queryable's callback returns
-# for a query of the link, or once the session's wait (`CoopConfig::link_gate_wait`) passes after
-# both ends' first declarations, while no such callback runs; a put is dropped on a link whose
-# gate is closed and counted (`wz_capi_port::GateReport`), and no group is gated. Without it the
-# engine refuses a gate by name, and its faces and rows keep no byte of one. Off by default, as
-# zenoh-pico gates no publisher.
-publisher-link-gate = [
-    "queryable",
-    "wz-session-core/publisher-link-gate",
-    "wz-capi-port/publisher-link-gate",
-]
 # `filter-links`: a write filter answered link by link (`wz_capi_port::SessionApi::write_filter_links`): on
 # which faces and groups that are up a peer declared what the filter counts, and to which a write of
 # its entity goes now, each by the slot `link-sets` numbers it with. Without it the engine answers

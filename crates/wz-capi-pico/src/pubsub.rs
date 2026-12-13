@@ -5322,15 +5322,6 @@ unsafe fn declare_publisher_into(
         publisher.retract(session.engine);
         return Err(code);
     }
-    // The gate its door named, kept by the engine on the publisher's filter; refused, the publisher
-    // goes as it came.
-    #[cfg(feature = "publisher-link-gate")]
-    if let Some(history) = stated.history {
-        if let Err(code) = crate::link_gate::gate(publisher.filter_on(session.engine), history) {
-            publisher.retract(session.engine);
-            return Err(code);
-        }
-    }
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size assertion of
     // `PublisherHandle`).
     unsafe {

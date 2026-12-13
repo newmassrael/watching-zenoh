@@ -1941,15 +1941,6 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// ([`SessionTables::address_write_filter`]); `None` for every node.
     #[cfg(feature = "publish-statements")]
     node: Cell<Option<SessionZid>>,
-    /// The engine's number of the history its entity's writes are gated by on each unicast link
-    /// (`publisher-link-gate`, [`SessionTables::gate_write_filter`]): `None` for an entity no
-    /// gate holds.
-    #[cfg(feature = "publisher-link-gate")]
-    gate: Cell<Option<u8>>,
-    /// The sends of its entity's writes the gate kept off a link, one for each link a write was
-    /// kept off, saturating ([`WriteFilterRow::count_gated`]).
-    #[cfg(feature = "publisher-link-gate")]
-    gated: Cell<u64>,
     /// Whether the filter holds none of its entity's writes back
     /// ([`SessionTables::lift_write_filter`]).
     #[cfg(feature = "alloc")]
@@ -2267,26 +2258,6 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         }
     }
 
-    /// The engine's number of the history every write of its entity is gated by on each unicast
-    /// link ([`SessionTables::gate_write_filter`]): `None` for an entity no gate holds.
-    #[cfg(feature = "publisher-link-gate")]
-    pub fn gate(&self) -> Option<u8> {
-        self.gate.get()
-    }
-
-    /// Count `sends` more sends of its entity's writes the gate kept off a link.
-    #[cfg(feature = "publisher-link-gate")]
-    pub fn count_gated(&self, sends: u64) {
-        self.gated.set(self.gated.get().saturating_add(sends));
-    }
-
-    /// The sends of its entity's writes the gate kept off a link since it was declared,
-    /// saturating.
-    #[cfg(feature = "publisher-link-gate")]
-    pub fn gated(&self) -> u64 {
-        self.gated.get()
-    }
-
     /// How a write that brings nothing of its own is sent the plain way, when its entity said.
     #[cfg(feature = "alloc")]
     pub fn plain(&self) -> Option<PlainWay> {
@@ -2358,11 +2329,6 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     pub fn keep_plan(&self, named: crate::named_key::NamedKey<'_>) -> bool {
         if named.text() != self.key.as_str() {
-            return false;
-        }
-        // A plan sends to every link, and a gate keeps a write off the links it holds closed.
-        #[cfg(feature = "publisher-link-gate")]
-        if self.gate.get().is_some() {
             return false;
         }
         let holds = self
@@ -6532,10 +6498,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             links: Cell::new(links),
             #[cfg(feature = "publish-statements")]
             node: Cell::new(None),
-            #[cfg(feature = "publisher-link-gate")]
-            gate: Cell::new(None),
-            #[cfg(feature = "publisher-link-gate")]
-            gated: Cell::new(0),
             #[cfg(feature = "alloc")]
             lifted: Cell::new(false),
             #[cfg(feature = "alloc")]
@@ -7097,24 +7059,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.verdict.set(None);
         #[cfg(feature = "alloc")]
         row.plain.set(None);
-        #[cfg(all(feature = "alloc", feature = "codec-push"))]
-        row.planned.set(false);
-        true
-    }
-
-    /// Gate every write of write filter `filter`'s entity (a publisher) by the history the
-    /// engine numbers `gate` (`publisher-link-gate`, [`crate::publisher_link_gate`]): the row keeps the
-    /// number and no plan from then on, since a plan sends to every link. Whether the tables hold
-    /// the filter.
-    #[cfg(feature = "publisher-link-gate")]
-    pub fn gate_write_filter(&self, filter: WriteFilterHandle, gate: u8) -> bool {
-        let Some(row) = self
-            .kept_write_filters()
-            .and_then(|filters| filters.get(filter))
-        else {
-            return false;
-        };
-        row.gate.set(Some(gate));
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
         row.planned.set(false);
         true

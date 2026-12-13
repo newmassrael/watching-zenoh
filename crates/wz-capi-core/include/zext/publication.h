@@ -440,12 +440,6 @@ typedef struct zext_publisher_options_t {
   /* Past the base, since revision @abi-revision(entity-link-rules): */
   uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
-  /* Past the base, since revision @abi-revision(publisher-link-gate): */
-  const z_loaned_queryable_t *history_gate; /* borrowed for the call; NULL for
-                                               no gate (zext/links.h) */
-#if UINTPTR_MAX == 0xFFFFFFFFu
-  uint32_t reserved_gate; /* zero; the struct ends on 8 bytes everywhere */
-#endif
 } zext_publisher_options_t;
 
 /* The writes. Each function is its upstream twin when ext is NULL or states

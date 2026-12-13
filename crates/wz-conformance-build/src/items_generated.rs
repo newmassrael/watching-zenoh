@@ -139,7 +139,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-set-reads", &["core", "pico"]),
     ("entity-link-table", &["core", "pico"]),
     ("entity-link-rules", &["core", "pico"]),
-    ("publisher-link-gate", &["core", "pico"]),
     ("peer-slots", &["core", "pico"]),
     ("token-state", &["core", "pico"]),
     ("key-set-closed", &["core", "pico"]),

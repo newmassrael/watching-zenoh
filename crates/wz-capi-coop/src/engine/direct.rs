@@ -12315,10 +12315,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
             hand.control().dispatch_declare_record(face, record);
         });
-        // A peer's Final of its first declarations may be the second of the two ends the link's
-        // gates wait for.
-        #[cfg(feature = "publisher-link-gate")]
-        super::link_gates::settle(&mut held.0, records.face.at());
         self.ended_gets(&held.0)
     }
 

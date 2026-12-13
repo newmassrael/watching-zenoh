@@ -139,12 +139,6 @@ impl PolicyStatements {
         None
     }
 
-    /// No wait of a publisher's gate: a config handed no document states none.
-    #[cfg(feature = "publisher-link-gate")]
-    pub(crate) fn document_link_gate_ms(&self) -> Option<core::num::NonZeroU32> {
-        None
-    }
-
     /// No transport: a config handed no document states none.
     #[cfg(feature = "app-transport")]
     pub(crate) fn document_transport(
@@ -342,21 +336,6 @@ impl PolicyStatements {
         None
     }
 
-    /// The wait `zext/publisher-link-gate-ms` of the document `zext_config_apply_document` was
-    /// handed states, after which a link's gates of the session's publishers open by time, or none
-    /// when the config was handed no document or one without it.
-    #[cfg(all(feature = "publisher-link-gate", feature = "config-document"))]
-    pub(crate) fn document_link_gate_ms(&self) -> Option<core::num::NonZeroU32> {
-        self.document.link_gate_ms
-    }
-
-    /// See the twin with the document door: a build without it hands no document, so it states
-    /// no wait.
-    #[cfg(all(feature = "publisher-link-gate", not(feature = "config-document")))]
-    pub(crate) fn document_link_gate_ms(&self) -> Option<core::num::NonZeroU32> {
-        None
-    }
-
     /// The keys the `scouting/gossip` of the document `zext_config_apply_document` was handed
     /// states, which its door read, or none when the config was handed no document.
     #[cfg(all(feature = "gossip", feature = "config-document"))]
@@ -497,10 +476,6 @@ struct DocumentRows {
     /// clones share.
     #[cfg(feature = "config-e2e")]
     e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
-    /// What `zext/publisher-link-gate-ms` states: the wait after a link's first declarations
-    /// past which the gates of the session's publishers on it open by time.
-    #[cfg(feature = "publisher-link-gate")]
-    link_gate_ms: Option<core::num::NonZeroU32>,
 }
 
 /// A document the reader refuses: `Z_ERR_CONFIG_INVALID_VALUE` at the door.
@@ -593,7 +568,6 @@ struct Seen {
     entity_links: bool,
     groups: bool,
     e2e: bool,
-    link_gate: bool,
 }
 
 /// The longest text an IPv4 address is written in, `255.255.255.255`.
@@ -658,20 +632,6 @@ fn read_version(lex: &mut Lexer<'_>) -> Result<(), Refused> {
         return Err(Refused);
     }
     Ok(())
-}
-
-/// `zext/publisher-link-gate-ms`: a whole number of milliseconds from one to the most a `u32`
-/// holds. A wait of none would open every gate as the link's first declarations are over, which is
-/// a session that states no gate, so zero is refused with the rest.
-#[cfg(all(feature = "config-document", feature = "publisher-link-gate"))]
-fn read_link_gate_ms(lex: &mut Lexer<'_>) -> Result<core::num::NonZeroU32, Refused> {
-    if !lex.at_number() {
-        return Err(Refused);
-    }
-    number_as_u64(lex.number()?)
-        .and_then(|ms| u32::try_from(ms).ok())
-        .and_then(core::num::NonZeroU32::new)
-        .ok_or(Refused)
 }
 
 /// The first reading of a member: a second one is refused, as the document's resolution refuses
@@ -1255,8 +1215,6 @@ impl DocumentRows {
         let stated = stated || !self.groups.is_empty();
         #[cfg(feature = "config-e2e")]
         let stated = stated || self.e2e.is_some();
-        #[cfg(feature = "publisher-link-gate")]
-        let stated = stated || self.link_gate_ms.is_some();
         !stated
     }
 
@@ -1330,10 +1288,6 @@ impl DocumentRows {
         #[cfg(feature = "entity-link-table")]
         {
             self.entity_links = alloc::vec::Vec::new();
-        }
-        #[cfg(feature = "publisher-link-gate")]
-        {
-            self.link_gate_ms = None;
         }
         #[cfg(feature = "gossip")]
         {
@@ -1489,20 +1443,6 @@ impl DocumentRows {
                     self.read_e2e(lex)?;
                     // A build without the capability refuses it by name.
                     #[cfg(not(feature = "config-e2e"))]
-                    return Err(Refused);
-                }
-                b"publisher-link-gate-ms" => {
-                    first(&mut seen.link_gate)?;
-                    // A session's statement, which a runtime's document does not make.
-                    if runtime.is_some() {
-                        return Err(Refused);
-                    }
-                    #[cfg(feature = "publisher-link-gate")]
-                    {
-                        self.link_gate_ms = Some(read_link_gate_ms(lex)?);
-                    }
-                    // A build that gates no publisher refuses it by name.
-                    #[cfg(not(feature = "publisher-link-gate"))]
                     return Err(Refused);
                 }
                 _ => return Err(Refused),
@@ -2942,74 +2882,6 @@ mod tests {
                 .err(),
             Some(Z_ERR_CONFIG_INVALID_VALUE),
             "a runtime's document states no row of a session"
-        );
-    }
-
-    /// `zext/publisher-link-gate-ms` states the wait of the session's publishers' gates, which
-    /// the config keeps and the open hands the engine; it states no policy. Zero, a number past a
-    /// `u32`, a fraction, a text and a second statement refuse the document with the config left as
-    /// it was, and a runtime's document states no wait of a session. Turned red by a door that
-    /// drops the member, takes zero (`read_link_gate_ms`), or keeps what a refused document
-    /// stated.
-    #[cfg(all(feature = "config-document", feature = "publisher-link-gate"))]
-    #[test]
-    fn the_document_door_reads_the_wait_of_a_publishers_link_gate() {
-        let mut config = Config::new();
-        assert_eq!(config.state().policies.document_link_gate_ms(), None);
-        assert_eq!(
-            config.document(r#"{ mode: "peer", zext: { "publisher-link-gate-ms": 250 } }"#),
-            Z_OK
-        );
-        assert_eq!(
-            config.state().policies.document_link_gate_ms(),
-            core::num::NonZeroU32::new(250)
-        );
-        assert_eq!(
-            config.resolved(),
-            stating_nothing(),
-            "the wait states no policy"
-        );
-        for refused in [
-            r#"{ zext: { "publisher-link-gate-ms": 0 } }"#,
-            r#"{ zext: { "publisher-link-gate-ms": 4294967296 } }"#,
-            r#"{ zext: { "publisher-link-gate-ms": -1 } }"#,
-            r#"{ zext: { "publisher-link-gate-ms": 1.5 } }"#,
-            r#"{ zext: { "publisher-link-gate-ms": "250" } }"#,
-            r#"{ zext: { "publisher-link-gate-ms": 1, "publisher-link-gate-ms": 2 } }"#,
-        ] {
-            assert_eq!(
-                config.document(refused),
-                Z_ERR_CONFIG_INVALID_VALUE,
-                "{refused}"
-            );
-            assert_eq!(
-                config.state().policies.document_link_gate_ms(),
-                core::num::NonZeroU32::new(250),
-                "a refused document keeps the wait the config held: {refused}"
-            );
-        }
-        assert_eq!(config.document(r#"{ zext: { } }"#), Z_OK);
-        assert_eq!(
-            config.state().policies.document_link_gate_ms(),
-            None,
-            "a document without it states none, in place of the one before"
-        );
-        assert_eq!(
-            runtime_limits_of(r#"{ zext: { "publisher-link-gate-ms": 250 } }"#).err(),
-            Some(Z_ERR_CONFIG_INVALID_VALUE),
-            "a runtime's document states no wait of a session"
-        );
-    }
-
-    /// A build that gates no publisher refuses a document that states the wait, by name. Turned
-    /// red by a reader that steps over the member.
-    #[cfg(all(feature = "config-document", not(feature = "publisher-link-gate")))]
-    #[test]
-    fn a_build_without_the_gate_refuses_its_wait_by_name() {
-        let mut config = Config::new();
-        assert_eq!(
-            config.document(r#"{ zext: { "publisher-link-gate-ms": 250 } }"#),
-            Z_ERR_CONFIG_INVALID_VALUE
         );
     }
 

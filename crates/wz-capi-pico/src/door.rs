@@ -127,10 +127,6 @@ pub(crate) struct Stated {
     /// The matching listeners reserved for a publisher; none from every door but a publisher's.
     #[cfg(feature = "publisher-metadata")]
     pub(crate) matching_listeners: u32,
-    /// The declaration of the queryable that gates a publisher on each link
-    /// (`crate::link_gate::history_on`); none from every door but a publisher's.
-    #[cfg(feature = "publisher-link-gate")]
-    pub(crate) history: Option<EntityRow>,
 }
 
 impl Stated {
@@ -142,8 +138,6 @@ impl Stated {
         metadata: crate::publisher_record::MetadataRoom::NONE,
         #[cfg(feature = "publisher-metadata")]
         matching_listeners: 0,
-        #[cfg(feature = "publisher-link-gate")]
-        history: None,
     };
 
     /// A set of links and no node: what every door on a set but a publisher's states.

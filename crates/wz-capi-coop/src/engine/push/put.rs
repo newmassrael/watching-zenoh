@@ -102,17 +102,7 @@ pub(in crate::engine) struct PutKey<'p> {
     /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
     /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     pub(in crate::engine) node: Option<SessionZid>,
-    /// The gate its publisher is held to on each link, as the filter's row names its history and
-    /// read at the time the put is decided (`link_gates`): `None` for a publisher no gate holds,
-    /// and for a put no filter names.
-    #[cfg(feature = "publisher-link-gate")]
-    pub(in crate::engine) gate: Option<link_gates::GatedBy>,
 }
-
-/// A write filter's row as the session's tables keep it.
-pub(in crate::engine) type FilterRowOf = wz_session_core::session_tables::WriteFilterRow<
-    <RowPolicy as wz_session_core::bounded::Storage>::Key,
->;
 
 /// A put's wire form: the caller's, or made of the declaration its filter's row holds.
 pub(in crate::engine) enum PutWire<'p> {
@@ -227,22 +217,11 @@ impl<'a> PutOn<'a> {
         // a filter addressed to a node or limited to a set keeping no plan.
         let reach = match planned {
             Some(_) => self.reach(self.links(), None, None),
-            None => {
-                let reach = self.reach(
-                    link_sets::of_put(self.links(), key.links),
-                    key.matching,
-                    key.node,
-                );
-                // A gated publisher keeps no plan, so its put is decided here alone.
-                #[cfg(feature = "publisher-link-gate")]
-                {
-                    reach.gated(key.gate)
-                }
-                #[cfg(not(feature = "publisher-link-gate"))]
-                {
-                    reach
-                }
-            }
+            None => self.reach(
+                link_sets::of_put(self.links(), key.links),
+                key.matching,
+                key.node,
+            ),
         };
         Decided {
             put: Publication {
@@ -396,21 +375,6 @@ pub(in crate::engine) struct Decided<'r> {
     /// keeps for the bare puts after it (`Session::put_on_faces`); `None` for a put by options.
     #[cfg(all(wz_face_places, feature = "group"))]
     pub(in crate::engine) plain: Option<PlainPutParams>,
-}
-
-impl<'r> Decided<'r> {
-    /// The faces and groups the put goes to, wherever the decision keeps them.
-    #[cfg(feature = "publisher-link-gate")]
-    pub(in crate::engine) fn reach(&self) -> Reach<'r> {
-        #[cfg(wz_face_places)]
-        {
-            self.reach
-        }
-        #[cfg(not(wz_face_places))]
-        {
-            self.put.body.reach
-        }
-    }
 }
 
 /// What a decided put's record is made from (`PutOn::decided`): the facts of a plain Put, its
@@ -1432,8 +1396,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: None,
                 links: RowLinks::ANY,
                 node: None,
-                #[cfg(feature = "publisher-link-gate")]
-                gate: None,
             }),
             // SAFETY: the filter stands across its entity's put: its entity's owner, the one that
             // retracts it, cannot while the put runs (`Self::row_key`).
@@ -1474,11 +1436,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             matching: Self::row_match(core, row, keyexpr),
             links: row.links(),
             node: row.node(),
-            #[cfg(feature = "publisher-link-gate")]
-            gate: row.gate().map(|at| link_gates::GatedBy {
-                at,
-                now_us: core.engine.now_us(),
-            }),
         }
     }
 
@@ -4322,8 +4279,6 @@ mod put_record_tests {
             matching: None,
             links: RowLinks::ANY,
             node: None,
-            #[cfg(feature = "publisher-link-gate")]
-            gate: None,
         }
     }
 

@@ -1502,21 +1502,6 @@ pub enum StatementNotHonoured {
     /// one link's send from another's would leave it empty, which reads as a query that reached
     /// no link.
     LinkReport,
-    /// A publisher gated on each link by a history queryable (`publisher-link-gate`).
-    #[cfg(feature = "publisher-link-gate")]
-    HistoryGate,
-}
-
-/// What a publisher's gate did ([`SessionApi::gate_write_filter`]): the sends of its writes it kept
-/// off a link, and whether the queryable it names was undeclared before the publisher, so its gates
-/// open by the session's wait alone from then on.
-#[cfg(feature = "publisher-link-gate")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GateReport {
-    /// The sends kept off a link, one for each link a write was kept off, saturating.
-    pub held_back: u64,
-    /// Whether the history queryable went before the publisher.
-    pub history_gone: bool,
 }
 
 impl StatementNotHonoured {
@@ -1603,11 +1588,6 @@ impl core::fmt::Display for StatementNotHonoured {
                  so it was sent to none"
             }
             Self::LinkReport => "this engine does not report a query's sends link by link",
-            #[cfg(feature = "publisher-link-gate")]
-            Self::HistoryGate => {
-                "this engine does not gate a publisher's links by a history queryable \
-                 (publisher-link-gate)"
-            }
         })
     }
 }
@@ -3693,24 +3673,6 @@ mod tests {
                 Err(LinksNotHonoured)
             );
         }
-    }
-
-    /// An engine that keeps no gate refuses one by its own name, which says the policy it lacks.
-    /// Turned red by a gate refused under another statement's name, or its text losing the name.
-    #[cfg(feature = "publisher-link-gate")]
-    #[test]
-    fn an_engine_that_keeps_no_gate_refuses_it_by_name() {
-        let refused = Refusal::from(StatementNotHonoured::HistoryGate);
-        assert_eq!(
-            refused,
-            Refusal::NotHonoured(StatementNotHonoured::HistoryGate)
-        );
-        assert!(
-            alloc::format!("{refused}").contains("publisher-link-gate"),
-            "{refused}"
-        );
-        assert_eq!(GateReport::default().held_back, 0);
-        assert!(!GateReport::default().history_gone);
     }
 
     /// Each statement of a publish and of a query is refused by its own name, the defaults are

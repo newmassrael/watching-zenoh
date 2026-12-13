@@ -173,7 +173,7 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   code change.
 - The policy's help text loses "Only the tokio engine reads this policy".
 
-### 4.5 How a set is read, and a publisher gated by its history
+### 4.5 How a set is read
 
 - **A rule per entity** (`entity-link-rules`). With no rule a face is on an entity's set where the
   link it came through, or the slot the table of peers (3.1) gives its node, is named: either name
@@ -185,15 +185,11 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   past the base of the options of the subscriber's, queryable's, querier's and publisher's
   declaring doors, so a program built before the member states none; a reserved byte set, a bit
   no rule names, and any rule in a build without the capability are refused by name.
-- **A publisher gated by its history** (`publisher-link-gate`). A publisher names a queryable of
-  its session (`history_gate`, borrowed for the call). Each unicast link's gate of it comes up
-  closed; a put is not sent on a closed link and is counted; the gate opens for the link's life as
-  the queryable's callback returns for a query of that link, or once the session's wait
-  (`zext/publisher-link-gate-ms`, `CoopConfig::link_gate_wait`) has passed since the link's first
-  declarations both ways while no such callback runs. A queryable undeclared before its publisher
-  opens no gate from then: open gates stay open, the others open by the wait alone, and the
-  publisher's report says so (`zext_publisher_get_link_gate`'s `history_gone`). Groups and the
-  session's own subscribers are not gated. A session that states no wait refuses a gate.
+- **Not here: a publisher held back on a link until that link has its history.** That is the
+  publisher's end of the gate `link-history-gate` keeps (`wz_session_core::link_gate`), whose
+  subscriber's end the advanced subscriber holds: one gate per link, closed as the link comes up
+  and opened once the history the link owes the entity is in. Both ends are one rule, so the
+  publisher's end is built on that gate and that name, not as a gate of its own.
 
 ## 5. B: a write filter per link
 

@@ -1593,12 +1593,6 @@ pub struct zext_publisher_options_t {
     pub link_rule: u8,
     /// Zero.
     pub reserved_rule: [u8; 7],
-    /// The queryable, a `z_loaned_queryable_t` of the same session, whose answers open the
-    /// publisher's gate on each link (`publisher-link-gate`), BORROWED for the call: the gate
-    /// names the queryable's declaration, which the program may undeclare later. Null for no gate.
-    pub history_gate: *const core::ffi::c_void,
-    /// Zero; the struct ends on an 8-byte boundary on every target.
-    pub reserved_gate: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 #[cfg(any(
@@ -1621,14 +1615,12 @@ impl Default for zext_publisher_options_t {
             reserved_end: 0,
             link_rule: 0,
             reserved_rule: [0; 7],
-            history_gate: core::ptr::null(),
-            reserved_gate: [0; 8 - core::mem::size_of::<usize>()],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: no slot,
-// a null destination, no room for metadata, no listener reserved, no rule and no gate. The members
+// a null destination, no room for metadata, no listener reserved and no rule. The members
 // from `schema_capacity` on were added past the struct as it was made.
 #[cfg(any(
     feature = "publication-options",
@@ -1731,12 +1723,10 @@ unsafe fn declared_on(
         .iter()
         .chain(&read.reserved_tail)
         .chain(&read.reserved_rule)
-        .chain(&read.reserved_gate)
         .any(|byte| *byte != 0)
         || read.reserved_end != 0;
     let lacking = (cfg!(not(feature = "switch-doors"))
         && (read.links.slots != 0 || read.link_rule != 0))
-        || (cfg!(not(feature = "publisher-link-gate")) && !read.history_gate.is_null())
         || (cfg!(not(feature = "publication-options")) && !read.destination.is_null())
         || (cfg!(not(feature = "publisher-metadata"))
             && (
@@ -1747,19 +1737,11 @@ unsafe fn declared_on(
     if reserved || lacking {
         return refused(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
-    // SAFETY: the caller's: the gate is null or a live loaned queryable.
-    #[cfg(feature = "publisher-link-gate")]
-    let history = match unsafe { crate::link_gate::history_on(zs, read.history_gate) } {
-        Ok(history) => history,
-        Err(code) => return refused(code),
-    };
     // SAFETY: the caller's.
     unsafe {
         Stated {
             links: stated_links(zs, read.links, read.link_rule),
             node: DoorNode::of(node_on(zs, read.destination)),
-            #[cfg(feature = "publisher-link-gate")]
-            history,
             #[cfg(feature = "publisher-metadata")]
             metadata: crate::publisher_record::MetadataRoom {
                 schema: read.schema_capacity,
@@ -1951,7 +1933,6 @@ mod publisher_options {
                     && (a.matching_listeners, a.reserved_end)
                         == (b.matching_listeners, b.reserved_end)
                     && (a.link_rule, a.reserved_rule) == (b.link_rule, b.reserved_rule)
-                    && (a.history_gate, a.reserved_gate) == (b.history_gate, b.reserved_gate)
             },
             |at| {
                 // SAFETY: the check's buffers hold their `struct_size` bytes.
@@ -2018,18 +1999,15 @@ mod publisher_options {
         }
     }
 
-    /// A program built before `link_rule` and `history_gate` hands a struct of 40 bytes and is
-    /// read with no rule and no gate, whatever lies past its `struct_size`; a reserved byte of the
-    /// members is refused by name; a rule or a gate is refused by name in a build without its
-    /// capability and read on the session where it has it, which a null one is not. Turned red by
-    /// a gate or a rule read past `struct_size`, a `reserved_rule` or `reserved_gate` read as
-    /// nothing, or a gate a build without `publisher-link-gate` steps over.
+    /// A program built before `link_rule` hands a struct of 40 bytes and is read with no rule,
+    /// whatever lies past its `struct_size`; a reserved byte of the member is refused by name; a
+    /// rule is refused by name in a build without its capability and read on the session where it
+    /// has it, which a null one is not. Turned red by a rule read past `struct_size`, or a
+    /// `reserved_rule` read as nothing.
     #[test]
-    fn an_old_publisher_struct_reads_no_rule_and_no_gate() {
-        let somewhere = 0x40usize as *const core::ffi::c_void;
+    fn an_old_publisher_struct_reads_no_rule() {
         let full = zext_publisher_options_t {
             link_rule: 0xFF,
-            history_gate: somewhere,
             ..zext_publisher_options_t::default()
         };
         let older = zext_publisher_options_t {
@@ -2043,30 +2021,11 @@ mod publisher_options {
             Ok(wz_session_core::link_restriction::LinkRestriction::Any)
         );
         assert_eq!(stated.node.admitted(), Ok(None));
-        #[cfg(feature = "publisher-link-gate")]
-        assert_eq!(stated.history, None, "no gate read past the struct");
         let reserved = zext_publisher_options_t {
             reserved_rule: [0, 0, 0, 0, 0, 0, 1],
             ..zext_publisher_options_t::default()
         };
         assert_eq!(declared(&reserved), crate::result::ZEXT_ERR_UNSUPPORTED);
-        let mut reserved = zext_publisher_options_t::default();
-        if let Some(byte) = reserved.reserved_gate.first_mut() {
-            *byte = 1;
-            assert_eq!(declared(&reserved), crate::result::ZEXT_ERR_UNSUPPORTED);
-        }
-        let gated = zext_publisher_options_t {
-            history_gate: somewhere,
-            ..zext_publisher_options_t::default()
-        };
-        assert_eq!(
-            declared(&gated),
-            where_built(
-                cfg!(feature = "publisher-link-gate"),
-                crate::result::Z_ERR_NULL
-            ),
-            "a gate is read on its session"
-        );
         let ruled = zext_publisher_options_t {
             // `ZEXT_LINK_RULE_PATH_AND_PEERS`, spelled so a build without rules reads it too.
             link_rule: 1,
@@ -2098,8 +2057,7 @@ mod publisher_options {
         assert_eq!(offset_of!(zext_publisher_options_t, matching_listeners), 32);
         assert_eq!(offset_of!(zext_publisher_options_t, link_rule), 40);
         assert_eq!(offset_of!(zext_publisher_options_t, reserved_rule), 41);
-        assert_eq!(offset_of!(zext_publisher_options_t, history_gate), 48);
-        assert_eq!(size_of::<zext_publisher_options_t>(), 56);
+        assert_eq!(size_of::<zext_publisher_options_t>(), 48);
         assert_eq!(
             <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,
             24

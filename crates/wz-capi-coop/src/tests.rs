@@ -2039,7 +2039,6 @@ fn client_config() -> CoopConfig {
         scout_answer: None,
         sample_judge: None,
         stats: None,
-        link_gate_wait: None,
     }
 }
 
@@ -6873,9 +6872,6 @@ mod link_interest;
 #[cfg(feature = "listen")]
 mod declared_put;
 mod link_sets;
-// A publisher gated on each link by a history queryable of its session.
-#[cfg(feature = "publisher-link-gate")]
-mod link_gate;
 // A publish to all of its faces or none, on a build that carries it out.
 #[cfg(wz_atomic_tx)]
 mod atomic_tx;

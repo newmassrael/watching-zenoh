@@ -8921,58 +8921,6 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
     );
 }
 
-/// A write filter gated by a history keeps the engine's number of it, counts the sends the gate
-/// kept off a link, and keeps no plan, one standing when the gate is stated and one asked for
-/// after, as a plan sends to every link; a filter that went is gated by nothing. The CONTROL is
-/// the same filter planned before its gate. Turned red by `SessionTables::gate_write_filter` that
-/// leaves a plan standing, `WriteFilterRow::keep_plan` that plans a gated row, or a count that
-/// is not kept.
-#[cfg(all(
-    feature = "publisher-link-gate",
-    feature = "alloc",
-    feature = "codec-push"
-))]
-#[test]
-fn a_write_filter_under_a_link_gate_keeps_its_gate_and_no_plan() {
-    use crate::publish_options::PlainPutParams;
-    let mut tables = of_build::<Calls>();
-    let declared = tables.declare_keyexpr("demo/gate").unwrap();
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "demo/gate", false)
-        .unwrap()
-        .handle;
-    let params = PlainPutParams {
-        destination: Locality::Any,
-        qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
-    };
-    let at = KeyexprRef::by_id(declared.id);
-    tables.keep_write_filter_plain(filter, Some((params, at)));
-    let named = tables.named_at("demo/gate", at).expect("a key");
-    let row = tables.write_filters().get(filter).unwrap();
-    assert_eq!(row.gate(), None);
-    assert!(row.keep_plan(named), "CONTROL: planned before its gate");
-    assert!(tables.gate_write_filter(filter, 3));
-    let row = tables.write_filters().get(filter).unwrap();
-    assert_eq!(row.gate(), Some(3));
-    assert!(
-        row.planned_put("demo/gate").is_none(),
-        "the plan standing is dropped"
-    );
-    assert!(!row.keep_plan(named), "and none is kept after");
-    assert_eq!(row.gated(), 0);
-    row.count_gated(2);
-    row.count_gated(u64::MAX);
-    assert_eq!(row.gated(), u64::MAX, "the count saturates");
-    tables.undeclare_write_filter(filter, |_, _| {}).unwrap();
-    assert!(
-        !tables.gate_write_filter(filter, 3),
-        "a filter that went keeps nothing"
-    );
-}
-
 /// A key is named at the row of the declaration its holder names as by the declaration's id; a row
 /// that no longer holds the id is passed over for the search by id, and a retracted declaration
 /// names nothing. A plain way is kept whatever declaration its holder gives, which the way keeps
