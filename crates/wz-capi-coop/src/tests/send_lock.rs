@@ -722,3 +722,122 @@ mod request_room {
         });
     }
 }
+
+/// A peer's Pushes of one publisher handed as a run in the send-lock form (`engine::push::repeats`),
+/// read by the listener's read task beside its program's calls.
+#[cfg(all(
+    feature = "listen",
+    not(feature = "read-team"),
+    not(feature = "transport-multilink")
+))]
+mod runs {
+    use std::sync::atomic::Ordering;
+
+    use wz_capi_port::{BatchStep, SessionDrive, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::WhatAmI;
+
+    use super::super::{client_config, config_zid, open_with, Engine};
+    use super::listener::counting;
+    use super::{arrives, eventually, within};
+    use crate::{CoopConfig, EngineHold};
+
+    /// How many puts the client writes in one batch window: many frames of the test's links
+    /// (`client_config`'s `batch_size`).
+    const PUTS: usize = 600;
+
+    /// One put of eight bytes on `key` to the links' peers alone, waiting for room.
+    fn put(engine: &Engine, key: &str) {
+        let _ = engine.publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            b"12345678",
+            &PublishOptions::put()
+                .with_congestion_control(CongestionControl::Block)
+                .with_locality(Locality::Remote),
+        );
+    }
+
+    /// How many times `engine`'s session lock was taken since the open.
+    fn takes(engine: &Engine) -> usize {
+        engine.takes.core.load(Ordering::SeqCst)
+    }
+
+    /// A peer that listens on TCP loopback, its read task not yet started.
+    fn listener() -> EngineHold<Engine> {
+        open_with(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xd1),
+            listen: vec!["tcp/127.0.0.1:0".to_owned()],
+            ..client_config()
+        })
+    }
+
+    /// A client that dials `listener`, both read by their read tasks, once a put of the client's
+    /// reached the listener: the declarations the listener made before are the client's by then.
+    fn client_of(listener: &Engine) -> EngineHold<Engine> {
+        let endpoint = listener.listening().pop().expect("one port is bound");
+        let ready = counting(listener, "demo/ready");
+        SessionDrive::start_read_task(listener).expect("the listener's read task");
+        let client = open_with(CoopConfig {
+            endpoints: vec![endpoint],
+            zid: config_zid(0xd2),
+            ..client_config()
+        });
+        SessionDrive::start_read_task(&*client).expect("the client's read task");
+        eventually(
+            "CONTROL: a put of the client's to reach the listener",
+            || {
+                put(&client, "demo/ready");
+                ready.load(Ordering::SeqCst) > 0
+            },
+        );
+        client
+    }
+
+    /// `puts` puts on `key` written in one batch window of `client`'s one link.
+    fn batch(client: &Engine, key: &str, puts: usize) {
+        assert_eq!(
+            client.batch_all(BatchStep::Start),
+            1,
+            "CONTROL: the client's link opens a window"
+        );
+        for _ in 0..puts {
+            put(client, key);
+        }
+        assert_eq!(
+            client.batch_all(BatchStep::Stop),
+            1,
+            "CONTROL: the window is written as it closes"
+        );
+    }
+
+    /// The puts of one publisher written in one batch window reach the listener's one subscriber
+    /// with its read taking the session's lock about once a frame, not once a put: each frame's
+    /// Pushes after the first are the run of the one its read kept, begun once under that lock
+    /// (`Session::begin_repeat`). The CONTROL is every put heard once. Turned red by a send-lock
+    /// build that hands no run (the build script's `wz_push_runs`), whose read takes the lock for
+    /// each Push.
+    #[test]
+    fn a_batch_of_one_publishers_puts_takes_the_readers_session_lock_once_a_run() {
+        within("a batch of one publisher's puts", || {
+            let listener = listener();
+            let heard = counting(&listener, "demo/run");
+            let client = client_of(&listener);
+            let (before, took) = (heard.load(Ordering::SeqCst), takes(&listener));
+            batch(&client, "demo/run", PUTS);
+            arrives("every put of the batch", before + PUTS, || {
+                heard.load(Ordering::SeqCst)
+            });
+            let took = takes(&listener) - took;
+            assert!(
+                took < PUTS / 4,
+                "the listener's read took the session's lock {took} times for {PUTS} puts"
+            );
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+}
