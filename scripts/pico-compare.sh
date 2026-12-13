@@ -2036,7 +2036,9 @@ subprofile_c() {
 # not counted. [ops] is a comma list (all of them), [size] the payload of a put and of a reply (8). The counts:
 # PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and
 # 1200), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and _DECL_COUNT (16 and
-# 80). Each run's span begins at one instant every counted
+# 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW (16) puts, is
+# measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span begins at one
+# instant every counted
 # process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
 # time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
 # the run and cannot make it miss its instant (opprofile_trial). The peer is ready once its entity is declared,
@@ -2119,6 +2121,10 @@ subprofile_c() {
 # its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
 
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
+
+# The operations opprofile measures only where [ops] names them, so that the default run, which the perf
+# matrix's rows are read from, keeps its operations: a put in the batch window (op_probe.c put-batched).
+OPPROF_NAMED_OPS=put-batched
 
 # The operations opprofile measures over multicast (PICO_CMP_TRANSPORT): the put the multicast cells of the
 # performance matrix carry, and the paced loop its net is taken from; [ops] unset there means these.
@@ -2292,11 +2298,12 @@ opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
     local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate overrun
-    local send_end=() threads=() peer_args=()
+    local send_end=() threads=() peer_args=() op_args=()
     opprofile_separate && threads=(--separate-threads=yes)
     case "$op" in
         open) peer_args=(-N 0) ;;
         declare-recv) peer_args=(-N 0 -D "$count") ;;
+        put-batched) op_args=(-b "${PICO_CMP_OPPROF_WINDOW:-16}") ;;
     esac
     # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
     life=$((2 * ready + seconds + (start_ms + 3 * guard) / 1000 + 150))
@@ -2333,7 +2340,8 @@ opprofile_trial() {
         if [ -z "$why" ]; then
             compose "$variant" "$pub_cpus" timeout "$life" valgrind --tool=callgrind "${threads[@]}" \
                 "--callgrind-out-file=$stem.callgrind" "$out/bin/op_probe_$variant" -o "$op" -m peer \
-                "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size"
+                "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size" \
+                ${op_args[@]+"${op_args[@]}"}
             bench_launch_ready op_probe "$stem.op" $((ready + 30)) || why="$BENCH_WHY"
             probe="$BENCH_PID"
             probe_gate="$BENCH_GATE_FD"
@@ -2705,9 +2713,9 @@ PY
 
 opprofile() {
     local ops="${1:-$OPPROF_OPS}" size="${2:-8}" seconds="${PICO_CMP_OPPROF_SECONDS:-20}"
-    local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}"
+    local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}" window="${PICO_CMP_OPPROF_WINDOW:-16}"
     local run op variant n base count status=0 list=() counts=() bin last
-    for n in "$size" "$seconds" "$guard" "${PICO_CMP_OPPROF_TRIES:-3}" \
+    for n in "$size" "$seconds" "$guard" "$window" "${PICO_CMP_OPPROF_TRIES:-3}" \
         "${PICO_CMP_OPPROF_READY_S:-60}" "${PICO_CMP_OPPROF_START_MS:-2000}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
     done
@@ -2721,9 +2729,9 @@ opprofile() {
     [ -n "${1:-}" ] || [ "$bench_transport" != multicast ] || ops="$OPPROF_GROUP_OPS"
     IFS=, read -r -a list <<<"$ops"
     for op in "${list[@]}"; do
-        case ",$OPPROF_OPS," in
+        case ",$OPPROF_OPS,$OPPROF_NAMED_OPS," in
             *",$op,"*) ;;
-            *) echo "pico-compare: NOT-MEASURED, $op is not one of $OPPROF_OPS"; exit 2 ;;
+            *) echo "pico-compare: NOT-MEASURED, $op is not one of $OPPROF_OPS,$OPPROF_NAMED_OPS"; exit 2 ;;
         esac
         case ",$OPPROF_GROUP_OPS," in
             *",$op,"*) ;;
@@ -2735,6 +2743,12 @@ opprofile() {
         read -r base count <<<"$(opprofile_counts "$op")"
         [[ "$base" =~ ^[0-9]+$ ]] && [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -gt "$base" ] \
             || { echo "pico-compare: NOT-MEASURED, the counts of $op ($base, $count) are not two whole numbers, the second larger"; exit 2; }
+        # Whole windows in both runs, so that what the larger run does past the smaller is whole windows too.
+        if [ "$op" = put-batched ] \
+            && { [ "$window" -eq 0 ] || [ $((base % window)) -ne 0 ] || [ $((count % window)) -ne 0 ]; }; then
+            echo "pico-compare: NOT-MEASURED, the counts of put-batched ($base, $count) are not whole windows of PICO_CMP_OPPROF_WINDOW ($window) puts"
+            exit 2
+        fi
         if [ "$op" = get ] && [ "$base" -eq 0 ]; then
             echo "pico-compare: NOT-MEASURED, PICO_CMP_OPPROF_GET_BASE is 0, the count of the idle run"
             exit 2
@@ -2768,7 +2782,7 @@ opprofile() {
             "$wz_bench_lib/libwz_capi_pico.so"; do
             echo "sha256 ${bin##*/}=$(sha256sum "$bin" 2>/dev/null | cut -d ' ' -f 1)"
         done
-        echo "ops=$ops size=$size seconds=$seconds guard_ms=$guard"
+        echo "ops=$ops size=$size seconds=$seconds guard_ms=$guard window=$window"
         echo "ready_s=${PICO_CMP_OPPROF_READY_S:-60} start_ms=${PICO_CMP_OPPROF_START_MS:-2000} start=on readiness (op_probe -a -)"
         echo "transport=$bench_transport"
         echo "separate_threads=${PICO_CMP_SEPARATE_THREADS:-0}"
