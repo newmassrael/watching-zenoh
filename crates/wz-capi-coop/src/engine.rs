@@ -870,7 +870,9 @@ pub struct CoopConfig<E = Vec<String>> {
     pub reply_keys: ReplyKeyDialect,
     /// The wire the session writes where zenoh and zenoh-pico write the same act apart (a
     /// query's Final, among them): the dialect of the API the session is opened through, which
-    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`].
+    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`]. The session's
+    /// queue is built in it ([`TxQueueConf::spoken_in`], [`CoopConfig::spoken_in`]), so a link's
+    /// end tells its peer with a Close where the dialect's close does.
     pub wire_dialect: WireDialect,
     /// Whether the session's own tokens are told to its own liveliness subscribers, as they are
     /// declared and retracted and in a history, and answer its own liveliness gets, where a
@@ -1100,10 +1102,12 @@ pub(crate) fn dialled_for(
 }
 
 impl CoopConfig {
-    /// This config as a session that speaks `dialect` is opened with.
+    /// This config as a session that speaks `dialect` is opened with: its wire and its queue's
+    /// tell at a link's end both the dialect's ([`TxQueueConf::spoken_in`]).
     pub fn spoken_in(self, dialect: WireDialect) -> Self {
         Self {
             wire_dialect: dialect,
+            tx_queue: self.tx_queue.spoken_in(dialect),
             ..self
         }
     }
@@ -12798,9 +12802,10 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// End every face's link, whatever it is doing: each writes what it holds before its stream
     /// ends, its close drained side by side with the others' on the session's clock and its
-    /// stack's waits, and an established peer is told with a Close in either dialect
-    /// (`SessionLinkActions::tell_link_end`). Each face's life is closed after, by the close of
-    /// its row, once the session's lock is let go of (`Session::close_row`).
+    /// stack's waits, and an established peer is told with a Close where the session's dialect
+    /// says so ([`WireDialect::tells_peers_of_a_close`], kept in each link's queue from the
+    /// open). Each face's life is closed after, by the close of its row, once the session's lock
+    /// is let go of (`Session::close_row`).
     fn end_links(&mut self)
     where
         C: Clone;
@@ -13946,6 +13951,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
         } = input;
+        // A link's end tells its peer with a Close where the session's dialect does: its builder
+        // built the queue in the dialect (`TxQueueConf::spoken_in`).
+        debug_assert_eq!(
+            config.tx_queue.tells_its_end,
+            config.wire_dialect.tells_peers_of_a_close(),
+            "the session's queue is built in its wire dialect"
+        );
         // What goes to the transport and the judge apart from the config the engine keeps.
         #[cfg(any(
             feature = "auth-usrpwd",

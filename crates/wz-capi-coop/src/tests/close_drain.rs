@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a session's close does with the reliable puts it accepted and its link has not written:
-//! each link writes what it holds before its stream ends, in either wire dialect, its Close behind
-//! it (`SessionLinkActions::tell_link_end`). The
+//! each link writes what it holds before its stream ends, in either wire dialect, the dialect
+//! deciding only whether a Close goes behind it (`WireDialect::tells_peers_of_a_close`). The
 //! close waits for the stream's room within the link's close window, the keep-alive interval,
 //! given again each turn the stream takes bytes, so a peer that reads slowly still has it all and
 //! one that reads nothing holds the close no longer than that window. The tests run in the

@@ -385,7 +385,10 @@ impl PlannedOpen {
             keep_alive: plan.keep_alive,
             sn_resolution: plan.sn_resolution,
             link_rx: plan.link_rx,
-            tx_queue: plan.tx_queue.over(choices.tx_queue),
+            tx_queue: plan
+                .tx_queue
+                .over(choices.tx_queue)
+                .spoken_in(choices.wire_dialect),
             timeouts: SessionTimeouts {
                 accepting_inactivity_ms: plan.accept.timeout_ms,
                 ..SessionTimeouts::from_build().with_open_timeout(plan.dial.open_timeout)
@@ -1241,17 +1244,18 @@ mod tests {
         }
     }
 
-    /// The ABI's wire dialect reaches the config, and nothing of the queue moves with it: a
-    /// session's close tells the peer of each link with a Close in either dialect. The CONTROL is
-    /// the ABI of zenoh's dialect. Turned red by a factory that drops the ABI's dialect, or one
-    /// that builds the queue apart by it.
+    /// The ABI's wire dialect reaches the config with the queue built in it: a session opened in
+    /// zenoh-pico's dialect says nothing at a link's end, one in zenoh's tells it with a Close
+    /// (the CONTROL). Turned red by a factory that leaves the queue as the ABI made it whatever its
+    /// dialect (`TxQueueConf::spoken_in`).
     #[test]
-    fn the_abis_dialect_reaches_the_config() {
-        let zenohs = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
-        assert_eq!(zenohs.config.wire_dialect, WireDialect::Zenoh, "CONTROL");
+    fn the_abis_dialect_reaches_the_config_with_its_queue_built_in_it() {
+        let told = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert_eq!(told.config.wire_dialect, WireDialect::Zenoh);
+        assert!(told.config.tx_queue.tells_its_end, "CONTROL: zenoh's tells");
         let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
             .expect("a document this engine reads");
-        let picos = PlannedOpen::of(
+        let untold = PlannedOpen::of(
             plan,
             CoopChoices {
                 wire_dialect: WireDialect::Pico,
@@ -1259,11 +1263,8 @@ mod tests {
             },
         )
         .expect("a plan this engine opens");
-        assert_eq!(picos.config.wire_dialect, WireDialect::Pico);
-        assert_eq!(
-            picos.config.tx_queue, zenohs.config.tx_queue,
-            "the queue is not the dialect's"
-        );
+        assert_eq!(untold.config.wire_dialect, WireDialect::Pico);
+        assert!(!untold.config.tx_queue.tells_its_end, "pico's says nothing");
     }
 
     #[test]
