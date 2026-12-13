@@ -7637,6 +7637,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5671": {
+      "decision_summary": "Take the group's lock again only where the step uses it, so a waited read of N datagrams takes it N+1 times and not 2N+1, and let the one-lock form build with a group.",
+      "changes_bullets": [
+        "feat(capi-coop): Take a group's lock where its walk next needs it.",
+        "fix(capi-coop): Build the one-lock form's kept publishes again."
+      ],
+      "verification_bullets": [
+        "session-core 135 and 107 in two forms, capi-coop group 44, 44 with a router, 52 in the one-lock form, mcu group_drive 3; clippy in ten forms; size-verdict 0/-184/-280, RAM 0; on the merge, every target of wz-capi-coop with a group and of wz-session-mcu checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the instruction count after it is still to be read"
+      ]
     }
   },
   "inventory_entries": {
