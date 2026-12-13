@@ -2345,7 +2345,7 @@ mod stalled_link {
     /// CONTROL: the second get waited, and was given room inside its wait. Turned red by a get
     /// with room sent through the wait (`Session::own_after_take` calling `Session::until_room`
     /// before its first pass), by a walk of the faces owed nothing (`Session::tell_faces_owed`),
-    /// by a second walk of the faces for one past the only one (`FaceWires::next_face_on`),
+    /// by a second walk of the faces to find whom it is asked of (`Session::faces_reached`),
     /// and by passes after the first that answer or write the request otherwise than it does.
     #[cfg(all(feature = "query", wz_send_lock))]
     #[test]

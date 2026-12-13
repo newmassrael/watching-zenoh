@@ -3306,7 +3306,8 @@ pub(crate) struct Takes {
     #[cfg(feature = "query")]
     pub(crate) hands_out_mid_issue: core::sync::atomic::AtomicBool,
     /// The walks of the faces a get's decision made for the next face to ask
-    /// (`FaceWires::next_face_on`).
+    /// (`FaceWires::next_face_on`), or where the faces share the send lock the one that reads them
+    /// all (`Session::faces_reached`).
     #[cfg(feature = "query")]
     pub(crate) get_face_walks: core::sync::atomic::AtomicUsize,
     /// The sends that waited for their links' room (`Session::until_room`).
@@ -11622,10 +11623,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// The link of `face` while it is up, which a send to that face's peer goes over: read at the
     /// face's place, and `None` once that place holds another face. In the send-lock form a get's
     /// decision writes no face, so it reads its links' state off its walk alone.
-    #[cfg(all(
-        feature = "query",
-        any(all(test, feature = "std"), not(wz_send_lock), feature = "link-report")
-    ))]
+    #[cfg(all(feature = "query", any(all(test, feature = "std"), not(wz_send_lock))))]
     fn up_wire(&self, face: HeldFace) -> Option<FaceLink<'_, C, L, Abi>>;
 
     /// The head of the receive buffer `payload` lies in, for a subscriber that keeps the payload to
@@ -11743,10 +11741,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // Out of line: each look is a copy of the place's lookup inlined.
-    #[cfg(all(
-        feature = "query",
-        any(all(test, feature = "std"), not(wz_send_lock), feature = "link-report")
-    ))]
+    #[cfg(all(feature = "query", any(all(test, feature = "std"), not(wz_send_lock))))]
     #[inline(never)]
     fn up_wire(&self, face: HeldFace) -> Option<FaceLink<'_, C, L, Abi>> {
         let place = self
@@ -19214,8 +19209,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         callback: Abi::Reply,
         ended: &core::cell::Cell<Option<EndedGets>>,
     ) -> Result<usize, Declined> {
-        let mut begun = None;
-        let get = &mut begun;
         // One leg for each face whose link is up, when the destination admits a peer, and for a
         // query one to the session's own queryables, when it admits the session, the build has
         // them and the session's `local-queryable` policy is on (zenoh-pico's default build asks
