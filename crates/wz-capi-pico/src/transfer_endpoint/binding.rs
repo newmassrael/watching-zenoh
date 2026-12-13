@@ -454,9 +454,9 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
         };
         let mut views = Vec::with_capacity(count);
         // A C string holds no NUL, so the text falls into the keys as they were named.
-        for key in text.split_inclusive(|byte| *byte == 0) {
+        for key in text.split(|byte| *byte == 0).take(count) {
             let mut view: z_view_keyexpr_t = core::mem::zeroed();
-            let made = z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len() - 1);
+            let made = z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len());
             if made != Z_OK {
                 write_refusal(refusal, "a key is not a key expression");
                 return Z_EINVAL;
