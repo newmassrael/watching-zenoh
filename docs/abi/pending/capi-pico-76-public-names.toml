@@ -1,0 +1,14 @@
+summary = '''
+The capability static-key-ids (ZEXT_CAP_STATIC_KEY_IDS): a library built with a table of key ids,
+the key expressions and their ids every node of the deployment is built with, sends a key the table
+lists whole by its id with nothing declared, and reads a received id of the table with no
+allocation. No function, type or value of the ABI changes; a library built without it is as before.
+'''
+change = "correction"
+family = "capi-pico"
+corrects = 76
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"

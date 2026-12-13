@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+State the public ABI record in public names alone, and refuse an internal one.
+'''
+changes = '''
+- feat(abi-register): Refuse an internal name in what a revision says.
+- docs(abi): Say the filed revisions in public names.
+'''
+verification = '''
+- abi_register --check red with 52 before and green now, --selftest 232; static gates
+'''
+carry = '''
+- two comments of the shipped C header carry internal names too; the next item repays them
+'''

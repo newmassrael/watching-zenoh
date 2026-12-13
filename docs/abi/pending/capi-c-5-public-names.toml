@@ -1,0 +1,12 @@
+summary = '''
+It moved to 5 for the sender of an end-to-end protected message (`wz_capi_c_e2e_sender_*`), eight
+new symbols.
+'''
+change = "correction"
+family = "capi-c"
+corrects = 5
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"

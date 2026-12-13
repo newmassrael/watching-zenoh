@@ -1,0 +1,13 @@
+summary = '''
+It moved to 19 for a time base the program supplies: eight new symbols (`wz_capi_c_time_base_new`,
+`_advanced`, `_loan`, `_move`, `_drop`, `wz_capi_c_config_time_base` and the two internal doors) and
+the structs they take, in a build with `time-base` (off by default).
+'''
+change = "correction"
+family = "capi-c"
+corrects = 19
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"

@@ -1,0 +1,20 @@
+summary = '''
+It moved to 5 when the structs a door reads from or writes into the program's memory took their own
+size: `struct_size` is now the first field of `zext_object_pool_counts_t`,
+`zext_object_pool_class_t`, `zext_session_memory_t`, `zext_session_memory_row_t`,
+`zext_replay_publisher_counts_t`, `zext_replay_subscriber_counts_t`, `zext_e2e_verdict_t` (and so of
+the verdict a `zext_replay_sample_t` carries), `zext_instance_key_t`, `zext_message_entry_t`,
+`zext_event_t` and `zext_segment_result_t`, so a program built against 4 hands structs whose first
+field the library reads as their size. The reading a program's resource source writes
+(`zext_resource_reading_t`) took one too, which the library sets before it calls the source. From 5
+on a field is added at the end, read or written only in a struct whose `struct_size` holds it, so
+adding one does not move the revision.
+'''
+change = "correction"
+family = "capi-pico"
+corrects = 5
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
