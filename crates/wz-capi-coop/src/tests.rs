@@ -7249,6 +7249,10 @@ mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "push")]
 mod tx_expiry;
+// A peer's frame its stream takes in part is finished before the next, and the puts made meanwhile
+// wait for the room or are dropped whole.
+#[cfg(feature = "push")]
+mod short_writes;
 // What a datagram link loses is what its receiver's socket had no room for, read from the host's
 // count of that socket's drops.
 #[cfg(all(feature = "push", target_os = "linux"))]

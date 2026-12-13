@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The walk of a group member's datagram, its transport messages one after the other where the
-//! datagram lies, and the read of each message's head (`multicast_rx`): the walk and the head read
-//! a link's receive makes (`drive`), whose own copy stays in its dispatch, where a call out of it
-//! cost more than the copy.
+//! The walk of a datagram's transport messages one after the other where the datagram lies, and
+//! the read of each message's head: one source for a link's receive (`drive`) and a group
+//! member's (`multicast_rx`).
+//!
+//! The walk is generic over the receive's read of a message and inlined into each receive, so a
+//! build that reads only a link's datagrams compiles the walk and the head read as if written in
+//! its dispatch. Where a build reads both kinds (`wz_group_walk`) the head read is out of line,
+//! one body for both.
 
 use wz_codecs::wire_const;
 
@@ -12,40 +16,66 @@ use crate::driver_loop::EventSink;
 use crate::ext_admit::ExtAdmission;
 use crate::inbound::{FrameHead, InPlaceExtChain};
 
+/// Why a receive refused a `Frame` or a `Fragment` whole (`drive::DatagramPath::Refused`): a
+/// link's session takes the machine's `framing.error` arm, as both reference implementations end
+/// a batch they cannot read; a group member has no session to tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A `Frame` whose head does not decode: the error its decode gave is reported.
+    FrameHead,
+    /// A `Frame` whose own extension chain a participant must refuse.
+    FrameExt,
+    /// A `Fragment` whose head does not decode: the error its decode gave is reported.
+    FragmentHead,
+    /// A `Fragment` whose own extension chain a participant must refuse.
+    FragmentExt,
+}
+
 /// The head of the transport message at the front of a unit ([`read_head`]).
 pub(crate) enum Head {
     /// An admissible `Frame`: its head, and where in the unit its payload starts.
     Frame(FrameHead<InPlaceExtChain>, usize),
-    /// An admissible `Fragment`: its head, and where in the unit its payload starts.
+    /// An admissible `Fragment`: its head, and where in the unit its payload starts. A build
+    /// that reassembles none reads a `Fragment` by the control arm, as one more message it reads
+    /// no data from.
+    #[cfg(feature = "reassembly")]
     Fragment(crate::inbound::FragmentHead<InPlaceExtChain>, usize),
+    /// A lean lowlatency unit, the whole of it a batch: what a link's receive reads a unit of an
+    /// established lean session as, ahead of its head ([`read_head`] answers none).
+    #[cfg(all(feature = "transport-lowlatency", feature = "session-unicast"))]
+    Lean,
     /// Any other message, which carries no data: the receive's control arm reads it.
     Control,
-    /// A `Frame` or a `Fragment` refused whole: its head does not decode, or its own extension
-    /// chain must be refused. A member has no session to tell which.
-    Refused,
+    /// A `Frame` or a `Fragment` refused whole, with the error its head's decode gave, or none
+    /// for a head that decoded and whose own extension chain must be refused.
+    Refused(Refused, Option<crate::parse_error::InboundParseError>),
 }
 
 /// The head of the message at `unit`'s front, by the id its header names, read once where the
-/// unit lies: a `Frame`'s or a `Fragment`'s, judged by its own
+/// unit lies: a `Frame`'s, and a `Fragment`'s in a build that reassembles, judged by its own
 /// extension chain under `rules`, as zenoh's decode of either refuses a chain with a mandatory
 /// entry it does not know; every other id is the control arm's.
-// Out of line: the link's receive and a member's each read a head here, and the read inlined
-// into the link's dispatch of a datagram grew it by more than the call costs.
-#[inline(never)]
+// Out of line where a link's receive and a member's both read a head here; where only a link's
+// does, inlined into its read of a unit as if written there.
+#[cfg_attr(wz_group_walk, inline(never))]
+#[cfg_attr(not(wz_group_walk), inline)]
 pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     match unit.first().map(|header| header & 0x1F) {
         Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {
-            Ok((head, payload_at)) if head.ext_admission() == ExtAdmission::Admissible => {
-                Head::Frame(head, payload_at)
-            }
-            _ => Head::Refused,
+            Err(error) => Head::Refused(Refused::FrameHead, Some(error)),
+            Ok((head, payload_at)) => match head.ext_admission() {
+                ExtAdmission::Admissible => Head::Frame(head, payload_at),
+                _ => Head::Refused(Refused::FrameExt, None),
+            },
         },
+        #[cfg(feature = "reassembly")]
         Some(wire_const::T_MID_FRAGMENT) => {
             match crate::inbound::fragment_head_in_place(rules, unit) {
-                Ok((head, payload_at)) if head.ext_admission() == ExtAdmission::Admissible => {
-                    Head::Fragment(head, payload_at)
-                }
-                _ => Head::Refused,
+                Err(error) => Head::Refused(Refused::FragmentHead, Some(error)),
+                Ok((head, payload_at)) => match head.ext_admission() {
+                    ExtAdmission::Admissible => Head::Fragment(head, payload_at),
+                    _ => Head::Refused(Refused::FragmentExt, None),
+                },
             }
         }
         _ => Head::Control,
@@ -68,8 +98,11 @@ pub(crate) type UnitsStop<P> = (usize, Option<usize>, Option<P>);
 /// `from` is where an earlier walk of the same datagram stopped. With `may_stop` (a receive that
 /// keeps its datagram) the host is asked before each message after the first whether it takes
 /// another, and a datagram read to its end has nothing left; without it the first message is read
-/// whatever the datagram holds. Answers what the first message read came to and where the walk
-/// stopped, `None` where it went to the end.
+/// whatever the datagram holds, an empty one too. Answers what the first message read came to and
+/// where the walk stopped, `None` where it went to the end.
+// Inlined into each receive, so a message is read by a direct call and a link's walk is the loop
+// its dispatch wrote before the group shared it.
+#[inline]
 pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
     datagram: &[u8],
     from: Option<(usize, Option<usize>)>,
