@@ -1116,6 +1116,14 @@ mod tests {
         );
     }
 
+    /// Why a `?metadata` span with no key before its `=` is refused: its form, in a build that reads
+    /// one, and the span itself in one that does not.
+    const MALFORMED_METADATA: DialRefused = if cfg!(feature = "endpoint-metadata") {
+        DialRefused::BadAddress
+    } else {
+        DialRefused::Unsupported
+    };
+
     /// Under the `dial-address-reader` policy off, as in a build without it, a dial over a network
     /// that resolves hands every host its text names to the resolver as written, an address as a
     /// name is, out of the brackets an IPv6 address is written in, with its port read as every
@@ -1148,7 +1156,7 @@ mod tests {
             ("tcp/:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
             ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
-            ("tcp/127.0.0.1:7447?=eth0", DialRefused::BadAddress),
+            ("tcp/127.0.0.1:7447?=eth0", MALFORMED_METADATA),
             ("tcp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
         ] {
@@ -1258,7 +1266,7 @@ mod tests {
             ("tcp/[::1]:0", DialRefused::BadAddress),
             ("tcp/[fe80::1%eth0]:7447", DialRefused::BadAddress),
             ("tcp/[127.0.0.1]:7447", DialRefused::BadAddress),
-            ("tcp/[::1]:7447?=eth0", DialRefused::BadAddress),
+            ("tcp/[::1]:7447?=eth0", MALFORMED_METADATA),
             ("udp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
@@ -1275,11 +1283,11 @@ mod tests {
         for (text, why) in [
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
             ("tlsx/127.0.0.1:7447", DialRefused::Unsupported),
-            ("tls/127.0.0.1:7447?=eth0", DialRefused::BadAddress),
+            ("tls/127.0.0.1:7447?=eth0", MALFORMED_METADATA),
             ("tcp/127.0.0.1:7447#iface=eth0", DialRefused::Unsupported),
             ("tcp/router.local:7447", DialRefused::BadAddress),
             ("udp/127.0.0.1:7447#iface=eth0", DialRefused::Unsupported),
-            ("udp/127.0.0.1:7447?;", DialRefused::BadAddress),
+            ("udp/127.0.0.1:7447?;", MALFORMED_METADATA),
             ("udp/router.local:7447", DialRefused::BadAddress),
             ("udp/127.0.0.1", DialRefused::BadAddress),
             ("udp/127.0.0.1:0", DialRefused::BadAddress),
