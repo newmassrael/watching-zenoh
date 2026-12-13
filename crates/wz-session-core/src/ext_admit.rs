@@ -871,13 +871,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     all(
         feature = "codec-frame",
         feature = "storage-profile",
-        feature = "session-unicast",
-        any(
-            feature = "codec-init-body",
-            feature = "codec-open-body",
-            feature = "codec-close",
-            feature = "codec-keep-alive"
-        )
+        feature = "session-unicast"
     ),
     all(
         feature = "codec-frame",
@@ -1226,13 +1220,7 @@ mod body_chain {
     all(
         feature = "codec-frame",
         feature = "storage-profile",
-        feature = "session-unicast",
-        any(
-            feature = "codec-init-body",
-            feature = "codec-open-body",
-            feature = "codec-close",
-            feature = "codec-keep-alive"
-        )
+        feature = "session-unicast"
     ),
     all(
         feature = "codec-frame",
@@ -2236,13 +2224,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     all(
         feature = "codec-frame",
         feature = "storage-profile",
-        feature = "session-unicast",
-        any(
-            feature = "codec-init-body",
-            feature = "codec-open-body",
-            feature = "codec-close",
-            feature = "codec-keep-alive"
-        )
+        feature = "session-unicast"
     ),
     all(
         feature = "codec-frame",
@@ -2360,13 +2342,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
         all(
             feature = "codec-frame",
             feature = "storage-profile",
-            feature = "session-unicast",
-            any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            )
+            feature = "session-unicast"
         ),
         all(
             feature = "codec-frame",
@@ -2432,20 +2408,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
     ),
     any(
         feature = "codec-join",
-        all(feature = "storage-profile", feature = "alloc"),
-        // `read_control`'s OAM arm in a build that reads no handshake message, which has no hook
-        // of its own to show the chain to: `inbound`, where it lies, is the storage profile's.
-        all(
-            feature = "storage-profile",
-            feature = "codec-frame",
-            feature = "session-unicast",
-            not(any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            ))
-        )
+        all(feature = "storage-profile", feature = "alloc")
     )
 ))]
 pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmission<'a, 'a> {
@@ -2459,13 +2422,7 @@ pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmiss
         all(
             feature = "codec-frame",
             feature = "storage-profile",
-            feature = "session-unicast",
-            any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            )
+            feature = "session-unicast"
         ),
         all(
             feature = "codec-frame",
@@ -2562,13 +2519,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
         all(
             feature = "codec-frame",
             feature = "storage-profile",
-            feature = "session-unicast",
-            any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            )
+            feature = "session-unicast"
         ),
         all(
             feature = "codec-frame",
@@ -2634,20 +2585,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
     )),
     any(
         feature = "codec-join",
-        all(feature = "storage-profile", feature = "alloc"),
-        // `read_control`'s OAM arm in a build that reads no handshake message, which has no hook
-        // of its own to show the chain to: `inbound`, where it lies, is the storage profile's.
-        all(
-            feature = "storage-profile",
-            feature = "codec-frame",
-            feature = "session-unicast",
-            not(any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            ))
-        )
+        all(feature = "storage-profile", feature = "alloc")
     )
 ))]
 pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
@@ -2658,13 +2596,7 @@ pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
         all(
             feature = "codec-frame",
             feature = "storage-profile",
-            feature = "session-unicast",
-            any(
-                feature = "codec-init-body",
-                feature = "codec-open-body",
-                feature = "codec-close",
-                feature = "codec-keep-alive"
-            )
+            feature = "session-unicast"
         ),
         all(
             feature = "codec-frame",

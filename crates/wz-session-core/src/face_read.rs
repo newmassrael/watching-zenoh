@@ -50,18 +50,19 @@ impl RowKind {
         }
     }
 
-    /// The kind the marks word `word` holds.
+    /// The kind the marks word `word` holds, a bit a kind ([`Self::bits`]): a caller that asks
+    /// after one kind tests that bit alone.
     const fn of_bits(word: u64) -> Self {
-        match word & KIND_BITS {
-            1 => Self::Face,
-            2 => Self::Group,
-            _ => Self::Free,
+        if word & Self::Group.bits() != 0 {
+            Self::Group
+        } else if word & Self::Face.bits() != 0 {
+            Self::Face
+        } else {
+            Self::Free
         }
     }
 }
 
-/// The bits of the marks word the row's kind lies in.
-const KIND_BITS: u64 = 0b11;
 /// The bit of the marks word set while the face rests.
 const RESTS_BIT: u64 = 0b100;
 
@@ -120,8 +121,13 @@ impl<W: WordCell> FaceMarks<W> {
     /// Mark whether the row's face rests, its kind kept. Under the session's lock.
     #[inline(always)]
     pub fn set_rests(&self, rests: bool) {
-        let kind = self.kind();
-        self.marks.store(Self::word(kind, rests), Ordering::Release);
+        let word = self.marks.load(Ordering::Acquire);
+        let word = if rests {
+            word | RESTS_BIT
+        } else {
+            word & !RESTS_BIT
+        };
+        self.marks.store(word, Ordering::Release);
     }
 }
 

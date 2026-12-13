@@ -137,6 +137,13 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// walk of the places that owe, which reads the column's words and none of its width.
     fn next_owed(&self, from: usize) -> Option<usize>;
 
+    /// How many places' faces owe the get a Final.
+    fn places_owing(&self) -> usize;
+
+    /// The links' legs of the column whose places `other` does not owe at: what a get's issue
+    /// takes back of the legs it planned once `other` names those their links took.
+    fn less(&self, other: &Self) -> Self;
+
     /// The Finals the members of the group at place `at` still owe the get, `0` for a place that
     /// is no group's the get was asked of.
     fn group_finals(&self, at: usize) -> u16;
@@ -169,6 +176,24 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
 
     fn next_owed(&self, from: usize) -> Option<usize> {
         first_bit_from(rows_of(&self.owed), from)
+    }
+
+    fn places_owing(&self) -> usize {
+        rows_of(&self.owed)
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .fold(0, usize::saturating_add)
+    }
+
+    fn less(&self, other: &Self) -> Self {
+        let mut left = *self;
+        for (word, taken) in rows_of_mut(&mut left.owed)
+            .iter_mut()
+            .zip(rows_of(&other.owed))
+        {
+            *word &= !taken;
+        }
+        left
     }
 
     fn group_finals(&self, at: usize) -> u16 {

@@ -471,10 +471,20 @@ never a path: a combination wz's own lanes build, versioned with the tree.
 `--profile-file PATH` takes a profile kept outside this tree (`<ID>.conf`), because which
 extensions a library turns on is the input of the repository that ships it. One module reads
 both for every tool that builds a library or judges one (`scripts/lib/profile_input.py`:
-`pico_windows_package.py --build`, `wz_package.py`, `ship_image.py build` and the package
-arm of `pico-compare.sh`), and refuses a file whose name is a registered profile's, which
+`pico_windows_package.py --build`, `wz_package.py`, `ship_image.py build`, the package
+arm of `pico-compare.sh`, and the run of zenoh-pico's own programs on a library built here,
+`pico_upstream_programs.py --host-library`, whose one value is a registered profile's name or
+the path of a file), and the C ABI baselines of a profile file are written and held where its
+keeper says (`capi_abi_baseline_gate.py --profile-file`, docs/design/capi-abi-baseline.md
+section 12). The module refuses a file whose name is a registered profile's, which
 would make one name two builds, and a pico library that links `std` or carries wz's test
-doors. The package carries a profile file (`profile/<ID>.conf`, the manifest's `inputs`
+doors. A tool that adds fragments to either profile (`pico_windows_package.resolve_profile`,
+`resolve_profile_file`) merges the base original's defconfig, the profile, then each fragment in
+the order given, all naming one base. Where several state one symbol the last one's value
+stands; what one alone states stands wherever it is among them. The values that stand must
+then all hold together: a fragment that turns off what an earlier statement needs is refused
+until that statement is withdrawn too, and the test of what may ship is made on the merged
+build. The package carries a profile file (`profile/<ID>.conf`, the manifest's `inputs`
 with its digest), so `--verify` resolves it from the package's own bytes; a registered
 profile's content is the one `built_from` names. The entry resolves a profile strictly with the pinned Kconfig interpreter, an unknown symbol or an
 out-of-range value being an error:

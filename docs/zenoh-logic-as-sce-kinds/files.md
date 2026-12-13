@@ -128,6 +128,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/proto_schema.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_types.rs` | S11 | |
 | `crates/wz-app-schema/src/segment_profile.rs` | S10 | |
+| `crates/wz-app-schema/src/transfer_options.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_protocol.rs` | S11 | |
 | `crates/wz-auth/src/lib.rs` | S6 | |
@@ -1385,6 +1386,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/locator_grammar.rs` | S1 | |
 | `crates/wz-session-core/src/machine_class_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/match_set.rs` | S2 | |
+| `crates/wz-session-core/src/member_row.rs` | S1 | |
 | `crates/wz-session-core/src/metadata.rs` | S3 | |
 | `crates/wz-session-core/src/multicast_dispatch.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_join.rs` | S1 | |

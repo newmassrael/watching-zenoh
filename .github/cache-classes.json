@@ -61,6 +61,7 @@
       "kind": "actions-cache",
       "prefixes": ["zenohd-", "zenoh-c-", "capi-c-opaque-", "formal-tlc-"],
       "owners": ["ci.yml:interop", "nightly.yml:capi-c-arms", "nightly.yml:python-determinism"],
+      "readers": ["nightly.yml:pico-upstream-linux"],
       "budget_mb": 100,
       "measured_mb": 77.5,
       "measured_on": "2026-10-09",
@@ -231,6 +232,7 @@
         "nightly.yml:reduced-docs",
         "nightly.yml:z8-upstream",
         "nightly.yml:z8-examples",
+        "nightly.yml:z8c-upstream",
         "nightly.yml:each-feature"
       ],
       "budget_mb": 700,

@@ -247,6 +247,10 @@ the host's compiler:
   prototype and a removed macro are breaks; a baseline of format 1, another format, a kind missing,
   a spelling that is no string and a reading of another target are refused.
 
+- a profile kept outside this tree (section 12): the words the mode takes and refuses, where its
+  baselines may lie, the targets it is held on, a change judged by its keeper's reason, and the
+  whole door on a profile file, from no baseline to one written, broken, refused and written again.
+
 The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.
 
 ## 7. C++ linkage
@@ -472,3 +476,45 @@ the name's spelling in each input, `a` and `b` (`null` where it is absent). `cla
 break. A changed one is an addition only when it grew a sized struct, or added a value to an enum
 `open_enums` names, or raised a raise-only macro, or turned a capability macro from 0 to 1. `--check` and `--write` sort a baseline's
 change by the same function (`differences`), so the command and the gate cannot disagree.
+
+## 12. A profile kept outside this tree
+
+Section 3's arms are wz's own: the presets and the profiles registered in `configs/profiles/`. A
+repository that ships a library of a profile of its own (`--profile-file`,
+docs/target-build-contract.md T13) holds that library's surface with the same probe:
+
+- **`--write --profile-file PATH --baselines DIR [--target T]... [--reason R]`** writes
+  `DIR/<ID>--<target>.json`, a baseline of format 2 as the core's are (its `stamp`, the core's default
+  build's, is `null`);
+- **`--check --profile-file PATH --baselines DIR [--target T]...`** compares the headers with them.
+
+**Where they live is the caller's to say.** The profile and its baselines belong to the repository that
+ships the library. `DIR` may lie in this checkout only where git ignores it, so a commit of the core
+cannot take them.
+
+**Which targets.** `--target` is given once for each target held: `x86_64-windows` and `x86-windows` are
+the Windows package's x64 and x86. Without it the profile is held on every target its capabilities can be
+had on (section 3), and one it is not held on is named. A baseline of the profile in `DIR` whose target
+was not asked is named as not judged, so a narrower question is not read as a whole one.
+
+**Who answers for a change.** Section 4's classes hold, and section 10's rules do not: they ask for a
+move of the core's revision or major, or a record in its register, none of which the profile's keeper
+makes. A profile that turns a capability on changes its library's surface at the same revision of the
+core. So:
+
+| Change since the baseline | `--check` | `--write` |
+|---|---|---|
+| none | passes | writes the same bytes |
+| an addition | fails, naming it | writes it |
+| a break | fails, naming it | writes it with `--reason` alone, kept in `changes` with the core's major and revision |
+| an older core than the baseline records | fails | the same |
+| a newer core, with nothing else | fails | writes the new numbers |
+
+What a break asks of the library's own version is its keeper's rule, as its version is
+(`--product-version`, docs/design/capi-library-shipping.md section 4). The gate reads nothing of the
+keeper's history: that a baseline was not edited by hand is for the repository that holds it.
+
+`--check` also holds the arm to the header rules (section 9) and to C++ linkage (section 7), since a
+profile no lane here builds may turn on a combination no arm here has; such a finding is the core's to
+fix. A run that cannot judge is refused and never deferred: the caller asked about one library, and has
+no other reading of it.

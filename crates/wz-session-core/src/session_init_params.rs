@@ -365,7 +365,7 @@ impl Default for LinkRxConf {
         Self {
             buffer_size: RX_BUFFER_SIZE,
             max_message_size: RX_MAX_MESSAGE_SIZE,
-            tcp_mtu: TcpLinkMtu::HalfMssMultiple,
+            tcp_mtu: TcpLinkMtu::BUILD,
             wider_init_ack_batch: WiderInitAckBatch::Adopt,
             handshake_regions: true,
             chain_rules: crate::ext_admit::ChainRules::BUILD,
@@ -386,7 +386,9 @@ pub enum TcpLinkMtu {
     /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`; the TLS link reads
     /// the same of its TCP socket). A number of the host and the connection:
     /// on a Linux loopback the accepting socket reads an MSS of 32,768 before
-    /// any data, which gives 49,152.
+    /// any data, which gives 49,152. In a build that carries it alone
+    /// (`tcp-mss-batch`).
+    #[cfg(feature = "tcp-mss-batch")]
     HalfMssMultiple,
     /// zenoh-pico's: the widest batch, whatever the connection
     /// (`vendor/zenoh-pico/src/link/unicast/tcp.c` @ `// Maximum MTU for TCP`).
@@ -417,11 +419,30 @@ pub struct TcpConnection {
 }
 
 impl TcpLinkMtu {
+    /// Whether the build carries a rule that reads the connection. A build that
+    /// carries none asks no link for it, so a stack of sockets need not be able
+    /// to answer.
+    pub const READS_CONNECTION: bool = cfg!(feature = "tcp-mss-batch");
+
+    /// The rule a session keeps whose ABI states none: zenoh's where the build
+    /// carries it, else zenoh-pico's.
+    pub const BUILD: Self = {
+        #[cfg(feature = "tcp-mss-batch")]
+        {
+            Self::HalfMssMultiple
+        }
+        #[cfg(not(feature = "tcp-mss-batch"))]
+        {
+            Self::Widest
+        }
+    };
+
     /// The MTU of a connection whose local address is IPv6 when `v6`, and
     /// whose MSS read gave `mss`.
     ///
     /// One divergence: an MSS of 0 or 1 halves to 0, on which zenoh's search
     /// for the multiple never ends; here it leaves the MTU at the header rule.
+    #[cfg(feature = "tcp-mss-batch")]
     pub fn mtu(self, v6: bool, mss: TcpMss) -> usize {
         const WIDEST: u32 = u16::MAX as u32;
         match self {
@@ -1066,6 +1087,21 @@ mod cookie_tests {
 }
 
 #[cfg(test)]
+mod tcp_rule_tests {
+    use super::{LinkRxConf, TcpLinkMtu};
+
+    /// A session whose ABI states no rule keeps zenoh's where the build carries it, and
+    /// zenoh-pico's, which asks no link for its connection, where it does not. Turned red by a
+    /// default that names one rule in both builds.
+    #[test]
+    fn a_session_of_no_stated_rule_keeps_the_one_its_build_carries() {
+        let rule = LinkRxConf::default().tcp_mtu;
+        assert_eq!(rule, TcpLinkMtu::BUILD);
+        assert_eq!(rule != TcpLinkMtu::Widest, TcpLinkMtu::READS_CONNECTION);
+    }
+}
+
+#[cfg(all(test, feature = "tcp-mss-batch"))]
 mod tcp_mtu_tests {
     use super::{TcpLinkMtu, TcpMss};
 
