@@ -133,11 +133,12 @@ const char *wz_capi_c_layout_name(size_t index);
  * The honoured config keys — which keys wz's JSON5 reader applies.
  *
  * TWO FUNCTIONS, AND THE FIRST IS NOT A COMPLETE ANSWER. The list below
- * is the exactly-named FINITE part of the surface. The honoured set
- * itself is INFINITE:
- * `plugins/storage_manager/storages/<name>/key_expr` is honoured for
- * every <name> an operator writes, and no list holds every name.
- * Walking the list therefore yields `plugins` and nothing beneath it.
+ * is the exactly-named part of the surface, and a key absent from it has
+ * more than one reason to be: `zext/limits/MAX_SUBSCRIPTIONS` is
+ * honoured and unlisted,
+ * `plugins/storage_manager/storages/<name>/key_expr` is read and not
+ * acted on for every <name> an operator writes, and a misspelt key is
+ * neither. Walking the list tells none of them apart.
  *
  * To classify a key — which is what a tool reading somebody's config
  * document is doing — ASK wz_capi_c_config_disposition. Use the list

@@ -17,12 +17,12 @@
 ///
 /// Walking this list to the end does NOT tell a caller which keys wz honours.
 /// `HONOURED_CONFIG_KEYS` is one of five organs
-/// [`wz_open_plan::zenoh_config::honours_config_key`] ORs together, and the
-/// honoured set it describes is INFINITE — `plugins/storage_manager/storages/
-/// <any name the operator chose>/key_expr` is honoured, and no finite list
-/// holds every name. A consumer classifying an upstream document with this
-/// list alone gets `plugins` and nothing below it, which is the position a
-/// consumer of this door reported arriving in.
+/// [`wz_open_plan::zenoh_config::honours_config_key`] ORs together, and a path
+/// the open reads out of the document's own `zext` member
+/// (`zext/limits/MAX_SUBSCRIPTIONS`) is honoured and on no list of keys. A key
+/// missing here may also be one this library reads and does not act on (a
+/// storage's, `plugins/storage_manager/storages/<any name>/key_expr`), one out
+/// of its build, or a typo, and the list tells none of them apart.
 ///
 /// [`wz_capi_c_config_disposition`] is the door that answers; this one stays
 /// because a finite list is still the right shape for the flat surface and
@@ -157,12 +157,12 @@ pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 /// # Why a predicate and not a longer list
 ///
 /// [`wz_capi_c_config_honoured`] enumerates, and an enumeration cannot answer
-/// this question — not because the list is short but because the honoured set
-/// is INFINITE. `plugins/storage_manager/storages/<name>/key_expr` is honoured
-/// for every `<name>` an operator writes, so a consumer walking that list to
-/// NULL sees `plugins` and has to guess at everything below it. The report that
-/// produced this round is that guess being refused, correctly, on the
-/// consumer's side.
+/// this question — not because the list is short but because a key absent from
+/// it has more than one reason to be. `zext/limits/MAX_SUBSCRIPTIONS` is
+/// honoured and unlisted, `plugins/storage_manager/storages/<name>/key_expr` is
+/// read and not acted on for every `<name>` an operator writes, and a misspelt
+/// key is neither, so a consumer walking that list to NULL would have to guess
+/// which of them it holds.
 ///
 /// So this door CALLS
 /// [`wz_open_plan::zenoh_config::config_key_disposition`] rather than
@@ -253,34 +253,38 @@ mod config_disposition_tests {
         (rc, out)
     }
 
-    /// The door must agree with the predicate it calls, over a corpus that
-    /// reaches every organ — including the one no index of
-    /// `wz_capi_c_config_honoured` can reach.
+    /// Two paths no index of `wz_capi_c_config_honoured` reaches are answered apart: one the
+    /// open reads out of the document's `zext` member, honoured, and one of a storage the library's
+    /// sessions do not host, declared and not acted on. Turned red by the door answering from the
+    /// enumeration, which says the same of both.
     #[test]
-    fn the_door_answers_for_a_plugins_leaf_no_index_of_the_enumeration_reaches() {
-        let leaf = "plugins/storage_manager/storages/demo/key_expr";
-        // The library's sessions host no plugins, so their leaves are declared and not acted on.
-        assert_eq!(ask(leaf), (Z_OK, WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED));
-
-        // Red-first, kept: the enumeration door cannot produce this string at
-        // any index, which is why the predicate door exists.
-        let mut found = false;
-        for index in 0.. {
-            // SAFETY: the door is documented to return NULL past the end.
-            let p = unsafe { wz_capi_c_config_honoured(index) };
-            if p.is_null() {
-                break;
+    fn the_door_tells_apart_paths_no_index_of_the_enumeration_reaches() {
+        for (path, want) in [
+            ("zext/limits/MAX_SUBSCRIPTIONS", WZ_CAPI_C_CONFIG_HONOURED),
+            (
+                "plugins/storage_manager/storages/demo/key_expr",
+                WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
+            ),
+        ] {
+            assert_eq!(ask(path), (Z_OK, want), "{path}");
+            let mut found = false;
+            for index in 0.. {
+                // SAFETY: the door is documented to return NULL past the end.
+                let p = unsafe { wz_capi_c_config_honoured(index) };
+                if p.is_null() {
+                    break;
+                }
+                // SAFETY: a non-NULL return is a 'static NUL-terminated string.
+                if unsafe { std::ffi::CStr::from_ptr(p) }.to_str() == Ok(path) {
+                    found = true;
+                    break;
+                }
             }
-            // SAFETY: a non-NULL return is a 'static NUL-terminated string.
-            if unsafe { std::ffi::CStr::from_ptr(p) }.to_str() == Ok(leaf) {
-                found = true;
-                break;
-            }
+            assert!(
+                !found,
+                "the enumeration now carries {path}, so this witness proves nothing"
+            );
         }
-        assert!(
-            !found,
-            "the enumeration now carries {leaf}, so this witness proves nothing"
-        );
     }
 
     /// A key only a session applies is answered for THIS library's session: the per-key
