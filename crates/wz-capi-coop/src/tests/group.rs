@@ -4697,6 +4697,93 @@ mod cut {
         SessionDrive::close(&*first.engine);
     }
 
+    /// What a group's session sends of its own keeps its order on the wire: the open's JOIN before
+    /// any frame, a frame the full socket refused before the JOIN that fell due behind it, whose
+    /// numbers that JOIN advertises, and at the close what an open batch window holds, then the
+    /// Close, last. No read task runs, so each step is one this thread makes. CONTROL: the refused
+    /// frame and the window's are on no wire before the step that owes them. Turned red by a step
+    /// that beacons before it offers what the socket refused (`group_step::GroupStep::begin`), or
+    /// by a stop whose Close leaves before the window is flushed (`group_step::GroupStep::stop`).
+    #[test]
+    fn a_groups_own_sends_keep_their_order_at_the_open_behind_a_full_socket_and_at_the_close() {
+        use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
+
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open(&network, 1, MulticastSendHold::On);
+        let engine: &Engine = &first.engine;
+        // Where the first datagram `of` names left, in the order the socket took them.
+        let at = |from: usize, of: &dyn Fn(&[u8]) -> bool| {
+            first
+                .wire
+                .lock()
+                .unwrap()
+                .iter()
+                .skip(from)
+                .position(|datagram| of(datagram))
+                .map(|at| at + from)
+        };
+        let of_kind = |mid: u8| {
+            move |datagram: &[u8]| datagram.first().is_some_and(|head| head & 0x1f == mid)
+        };
+        let holding = |payload: &'static [u8]| {
+            move |datagram: &[u8]| datagram.windows(payload.len()).any(|at| at == payload)
+        };
+        let blocking_put = |payload: &[u8]| {
+            let sent = engine.publish_on_wire_all(
+                "demo/group/ordered",
+                &WireKey::literal(),
+                payload,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            assert!(sent.is_ok(), "the put is taken: {sent:?}");
+        };
+        assert_eq!(
+            at(0, &of_kind(T_MID_JOIN)),
+            Some(0),
+            "the open's JOIN is the first datagram of the session"
+        );
+
+        first.full.store(true, Ordering::SeqCst);
+        blocking_put(b"refused-first");
+        assert_eq!(
+            at(0, &holding(b"refused-first")),
+            None,
+            "CONTROL: the full socket took no frame"
+        );
+        let before = first.wire.lock().unwrap().len();
+        // Past the member's beacon interval (`member_config`), so the next step owes a JOIN too.
+        std::thread::sleep(Duration::from_millis(150));
+        first.writable();
+        eventually("the JOIN that fell due behind the refused frame", || {
+            SessionDrive::read(engine, false).expect("the session reads");
+            at(before, &of_kind(T_MID_JOIN)).is_some()
+        });
+        let frame = at(before, &holding(b"refused-first")).expect("the refused frame left");
+        assert!(
+            Some(frame) < at(before, &of_kind(T_MID_JOIN)),
+            "the refused frame left before the JOIN that advertises its number"
+        );
+
+        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the group's window");
+        blocking_put(b"in-the-window");
+        assert_eq!(
+            at(0, &holding(b"in-the-window")),
+            None,
+            "CONTROL: the window holds the put"
+        );
+        SessionDrive::close(engine);
+        let window = at(0, &holding(b"in-the-window")).expect("the window was flushed");
+        let close = at(0, &of_kind(T_MID_CLOSE)).expect("the Close left");
+        assert!(window < close, "what the window held left before the Close");
+        assert_eq!(
+            close + 1,
+            first.wire.lock().unwrap().len(),
+            "the Close is the last datagram of the session"
+        );
+    }
+
     /// Under the policy off, upstream's, a blocking put on a full socket returns only once the
     /// socket takes its frame, as zenoh-pico's group send blocks on its socket: the frame is
     /// neither held nor dropped. Another thread frees the socket, as a program's stack says it is
