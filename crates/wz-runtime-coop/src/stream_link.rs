@@ -86,6 +86,8 @@ use wz_session_core::handshake_sieve::HandshakeSieve;
 use wz_session_core::serial_link::FrameThrough;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::tx_ring::Clear;
+#[cfg(any(test, feature = "close-tells-peers"))]
+use wz_session_core::tx_ring::RING_RECORDS;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -1913,6 +1915,10 @@ use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
+    #[cfg(feature = "close-tells-peers")]
+    use super::CLOSE_BYTES;
+    #[cfg(feature = "close-tells-peers")]
+    use crate::atomic::AtomicU16;
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
@@ -1945,6 +1951,11 @@ mod tx_half {
         /// Whether the close has ended the stream's sending direction, so it is ended once
         /// however many turns wait for its delivery. Read and written under a hold.
         shut: C,
+        /// The Close the link keeps for its ring of one record until the frame in it is written
+        /// ([`TxHold::keep_close`]), its header first: none at zero, which no Close's header is.
+        /// Read and written under a hold.
+        #[cfg(feature = "close-tells-peers")]
+        kept_close: AtomicU16,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
         /// of the row that holds the link, lent as the link is placed, counted up under a hold and
         /// down by a permit's drop, which may be on any thread and after the link went
@@ -1969,6 +1980,8 @@ mod tx_half {
                 closing: C::new(false),
                 close_due_us: WordCell::new(CLOSE_UNTIMED),
                 shut: C::new(false),
+                #[cfg(feature = "close-tells-peers")]
+                kept_close: AtomicU16::new(0),
                 #[cfg(wz_room_promises)]
                 promises: wz_session_core::promise_word::PromiseSeat::empty(),
             }
@@ -2057,6 +2070,35 @@ mod tx_half {
             !self.half.shut.load(Ordering::Relaxed) && {
                 self.half.shut.store(true, Ordering::Relaxed);
                 true
+            }
+        }
+
+        /// Keep `close`, the link's last write, until its ring has room for it.
+        #[cfg(feature = "close-tells-peers")]
+        pub(super) fn keep_close(&self, close: [u8; CLOSE_BYTES]) {
+            self.half
+                .kept_close
+                .store(u16::from_be_bytes(close), Ordering::Relaxed);
+        }
+
+        /// The Close the link kept ([`Self::keep_close`]), kept no more.
+        #[cfg(feature = "close-tells-peers")]
+        pub(super) fn take_close(&self) -> Option<[u8; CLOSE_BYTES]> {
+            let kept = self.half.kept_close.load(Ordering::Relaxed);
+            self.half.kept_close.store(0, Ordering::Relaxed);
+            (kept != 0).then_some(kept.to_be_bytes())
+        }
+
+        /// Whether the link keeps its Close ([`Self::keep_close`]).
+        #[inline(always)]
+        pub(super) fn keeps_close(&self) -> bool {
+            #[cfg(feature = "close-tells-peers")]
+            {
+                self.half.kept_close.load(Ordering::Relaxed) != 0
+            }
+            #[cfg(not(feature = "close-tells-peers"))]
+            {
+                false
             }
         }
 
@@ -3362,12 +3404,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // nothing: the Close is not written, as upstream writes none on a link it takes down as
     // unresponsive (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     // `// Do not enqueue a Close frame on an unresponsive pipeline:`), and the peer reads the
-    // stream's end.
+    // stream's end. A ring of one record has no room behind a frame the stream took part of,
+    // however well the stream is read: where the build's sessions tell their end
+    // (`close-tells-peers`) the link keeps the Close, and its close writes it once that frame is
+    // written (`Self::write_kept_close`).
     pub(crate) fn tx_last(&self, close: &[u8]) -> LinkSendOutcome {
         if close.len() != CLOSE_BYTES {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
         let Some(lent) = self.lend_in(CLOSE_BYTES, TxLane::LAST) else {
+            #[cfg(feature = "close-tells-peers")]
+            if let (1, &[header, reason]) = (RING_RECORDS, close) {
+                self.tx.hold().keep_close([header, reason]);
+                return LinkSendOutcome::Sent;
+            }
             return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
         };
         let start = lent.grant.headroom;
@@ -3575,10 +3625,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if due_us == CLOSE_ENDED {
             return CloseTurn::Ended;
         }
-        if tx.begin_close() {
+        // The unit of the framing's own that ends the stream goes behind the Close.
+        if !tx.keeps_close() && tx.begin_close() {
             self.framing.closing();
         }
         let wrote = self.write_owed(&tx);
+        #[cfg(feature = "close-tells-peers")]
+        let (tx, wrote) = self.write_kept_close(tx, wrote);
         // A link shaped by no session waits for nothing, and gives up on nothing. The linger runs
         // from the turn that takes the last byte, or from the first on a closer's clock.
         let wait_us = self.tx.close_wait_us();
@@ -3622,6 +3675,30 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         tx.region().discard();
         tx.set_close_due_us(CLOSE_ENDED);
         CloseTurn::Ended
+    }
+
+    /// The close's turn once `wrote` says what the link owed was written: the Close the link kept
+    /// for its ring of one record (`Self::tx_last`), where it kept one, published in the record the
+    /// last frame left and written as far as the stream takes it. One the ring has no room for then,
+    /// since the session still writes in it, is let go of, and the stream ends without it.
+    #[cfg(feature = "close-tells-peers")]
+    fn write_kept_close<'a>(&'a self, tx: TxHold<'a, C>, wrote: Wrote) -> (TxHold<'a, C>, Wrote) {
+        if !wrote.done {
+            return (tx, wrote);
+        }
+        let Some(close) = tx.take_close() else {
+            return (tx, wrote);
+        };
+        // The send takes a hold of its own.
+        drop(tx);
+        let _ = self.tx_last(&close);
+        let tx = self.tx.hold();
+        let _ = tx.take_close();
+        if tx.begin_close() {
+            self.framing.closing();
+        }
+        let done = self.write_owed(&tx).done;
+        (tx, Wrote { done, took: true })
     }
 
     // Read and let go of what the peer still sends once the link's sending half has ended, as far
@@ -8058,6 +8135,43 @@ mod tests {
         let clear = trying();
         assert_eq!(clear.tx_last(&close), LinkSendOutcome::Sent);
         assert_eq!(clear.pipe().writes.borrow().concat(), batch(&close));
+    }
+
+    /// A Close sent while the stream holds part of a frame leaves behind it, whole, once the stream
+    /// takes the rest within the close's wait, in a ring with room for it (`RING_RECORDS`) and in
+    /// one of one record whose build tells each session's end (`close-tells-peers`). One record
+    /// without it has no place for the Close, which is refused, and the stream ends behind the
+    /// frame. CONTROL: the stream took the frame's first bytes alone before the close. Turned red
+    /// by a link that keeps no Close its ring has no room for (`StreamFlow::tx_last`), or ends its
+    /// stream with the Close still kept (`StreamFlow::write_kept_close`).
+    #[test]
+    fn a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is() {
+        let told = RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
+        let link = trying();
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+        let sent = if told {
+            LinkSendOutcome::Sent
+        } else {
+            LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
+        };
+        assert_eq!(link.tx_last(&close), sent);
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(b"first")[..3],
+            "CONTROL: the frame's first bytes alone"
+        );
+        link.pipe().takes.set(None);
+        link.close_blocking(0);
+        let mut written = batch(b"first");
+        if told {
+            written.extend(batch(&close));
+        }
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            written,
+            "the rest of the frame, then the Close where the link has a place for it"
+        );
     }
 
     /// A link closed while a frame waits behind the owed one writes both as far as the stream
