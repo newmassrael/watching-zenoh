@@ -5875,6 +5875,51 @@ def _unit_narrow(ctx: Ctx, lane: str, part: str,
             frozenset(), models)
 
 
+def _verify_narrow(ctx: Ctx, lane: str, part: str,
+                   whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
+    """(the analysis, the sources its builds' scans read, none) of a part of a lane of
+    `runci_plan.VERIFY_PARTED`: `<unit>.<crate>`, a run of one crate's tests, or a leg that builds
+    the C library and runs programs against it, whose name holds no `runci_plan.FEATURE_PART_SEP`.
+    Of the files of local packages the part keeps what a test build of its crate reads
+    (`_leg_reach`), or of each package the lane's entry declares for a leg: every file of those
+    builds, whichever the whole lane lists, since a part names its crate and the lane's reading of
+    its scripts does not. No source a feature gates is left out: a unit's features are resolved
+    when the lane runs (`verify_plan.py`), from the profile and the manifests, so every file cargo
+    reads a package graph from stays in every part, whatever package it is in. Everything else of
+    the lane's key is the whole lane's. DigestError for a part whose crate is no one member of
+    `crates/`, or a leg of a lane that declares no package."""
+    unit, plus, crate = part.partition(runci_plan.FEATURE_PART_SEP)
+    if plus:
+        found = lane_graph.product_package(ctx.spaces, crate) if unit and crate else []
+        if len(found) != 1:
+            raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no <unit>.<crate> "
+                              "of one member of crates/")
+    else:
+        entry = ctx.decls.get(lane)
+        found = sorted({node for spec in (entry.packages if entry is not None else ())
+                        for node in lane_graph.resolve(ctx.spaces, spec)})
+        if not found:
+            raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} reads the packages the lane's "
+                              "entry declares, and it declares none")
+    reaches = [_leg_reach(ctx, root, key, lane_graph.EVERY_FEATURE)[0] for root, key in found]
+    local = _locally(ctx)
+    files = {p for p in whole.files if lane_graph.graph_file(p) or not local(p)}
+    views = {p: v for p, v in whole.views.items() if p in files}
+    links = dict(whole.links)
+    commits = ctx.tree.gitlinks()
+    for reach in reaches:
+        files |= reach.files
+        links.update({p: commits[p] for p in reach.links if p in commits})
+    for p in files - views.keys():
+        # A file one build reads whole is listed whole, whatever another one's view of it.
+        held = [reach.views.get(p) for reach in reaches if p in reach.files]
+        if held and None not in held:
+            views[p] = held[0]
+    return (Analysis(whole.runci, whole.scripts, files, links, sorted({e for reach in reaches for e in reach.lock}),
+                     whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes),
+            frozenset().union(*(reach.reads for reach in reaches)), frozenset())
+
+
 def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
             whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
     """(the analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane, the paths whose
@@ -5889,6 +5934,8 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
         return _leg_narrow(ctx, lane, part, whole)
     if lane in runci_plan.PRODUCT_PARTED:
         return _unit_narrow(ctx, lane, part, whole)
+    if lane in runci_plan.VERIFY_PARTED:
+        return _verify_narrow(ctx, lane, part, whole)
     crate, feature = _crate_reach(ctx, lane, canon, part, whole)
     left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
                 else crate.sources - doc_part_sources.selected(crate.facts, feature))
@@ -10668,6 +10715,59 @@ def selftest() -> int:
             except DigestError:
                 refused = True
             expect(f"a part that is no <crate> of a member has no digest ({bad})", refused)
+    # Red if a unit of a lane parted by its builds (`runci_plan.VERIFY_PARTED`) stops reading what a
+    # test build of its crate reads or the manifests its features are resolved from, or reads
+    # another unit's crate or a dependency's tests (a change there would take every unit's
+    # verdict); or if a leg of programs stops reading the packages the lane declares. The
+    # fixture's lane W becomes Vasan, declaring `core`.
+    verify_files = {**parted_files,
+                    RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer Vasan layer_w_workspace"),
+                    lane_decl.DECL_PATH: _DECL_FIXTURE.replace(
+                        'id = "W"\n', 'id = "Vasan"\npackages = ["crates:core"]\n'),
+                    WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer Vasan"),
+                    "crates/core/tests/t.rs": "#[test]\nfn t() {}\n"}
+    expect("the verification fixture renames lane W, declares core and Vasan is parted by its builds",
+           "run_layer Vasan layer_w_workspace" in verify_files[RUNCI]
+           and 'packages = ["crates:core"]' in verify_files[lane_decl.DECL_PATH]
+           and "Vasan" in runci_plan.VERIFY_PARTED and "Vasan" in runci_plan.INPUT_PARTED)
+    with Fixture() as fx5b:
+        start = fx5b.commit(verify_files, lane_graph.FIXTURE_LINKS)
+        core = fx5b.commit({"crates/core/src/b.rs": "pub fn plain() { 1; }\n"}, None)
+        tests = fx5b.commit({"crates/core/tests/t.rs": "#[test]\nfn t() { 1; }\n"}, None)
+        app = fx5b.commit({"crates/app/src/main.rs": "fn main() { 2; }\n"}, None)
+        manifest = fx5b.commit({"crates/app/Cargo.toml": verify_files["crates/app/Cargo.toml"] + "\n[features]\nx = []\n"},
+                               None)
+
+        def dv(rev: str, unit: str) -> str:
+            return digest(fx5b.root, rev, f"Vasan:{unit}", env_reader=reader)
+
+        got = {
+            "a source of the crate moves its unit": dv(start, "u.core") != dv(core, "u.core"),
+            "a dependency's source moves the unit of the crate over it": dv(start, "u.app") != dv(core, "u.app"),
+            "a declared package's source moves a leg": dv(start, "programs") != dv(core, "programs"),
+            "a test of the crate moves its unit": dv(core, "u.core") != dv(tests, "u.core"),
+            "a dependency's test does not move the unit over it": dv(core, "u.app") == dv(tests, "u.app"),
+            "a source of another unit's crate moves neither": dv(tests, "u.core") == dv(app, "u.core")
+            and dv(tests, "programs") == dv(app, "programs"),
+            "and it moves its own": dv(tests, "u.app") != dv(app, "u.app"),
+            "a manifest moves every part": all(dv(app, p) != dv(manifest, p) for p in ("u.core", "u.app", "programs")),
+        }
+        expect("a unit reads a test build of its crate and the manifests, a leg the declared packages",
+               all(got.values()), [name for name, held in got.items() if not held])
+        for bad in ("u.nope", ".core", "u."):
+            try:
+                dv(start, bad)
+                refused = False
+            except DigestError:
+                refused = True
+            expect(f"a part whose crate is no member has no digest ({bad})", refused)
+        bare = fx5b.commit({lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "Vasan"')}, None)
+        try:
+            dv(bare, "programs")
+            refused = False
+        except DigestError:
+            refused = True
+        expect("a leg of a lane that declares no package has no digest", refused)
     # Red if a unit of a lane parted by a product (`runci_plan.PRODUCT_PARTED`) reads a model its
     # judge does not say it reads (every unit would run on any model's change), stops reading one
     # it does, or holds still when its own line of the product moves; or if the lane is not listed

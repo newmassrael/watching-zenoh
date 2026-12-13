@@ -1610,6 +1610,141 @@ fn digest_an_input_part_reads_what_its_feature_can_break() {
     }
 }
 
+/// Red if a unit of a lane parted by its builds (`runci_plan::VERIFY_PARTED`) stops reading what a
+/// test build of its crate reads or the manifests its features are resolved from, or reads another
+/// unit's crate or a dependency's tests (a change there would take every unit's verdict); or if a
+/// leg of programs stops reading the packages the lane declares.
+#[test]
+fn digest_a_verification_part_reads_the_build_it_tests() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W becomes Vasan, declaring `core`.
+    assert!(runci_plan::VERIFY_PARTED.contains(&"Vasan"));
+    assert!(runci_plan::INPUT_PARTED.contains(&"Vasan"));
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer W layer_w_workspace",
+        "run_layer Vasan layer_w_workspace",
+    );
+    assert!(runci.contains("run_layer Vasan layer_w_workspace"));
+    let decl = DECL_FIXTURE.replace(
+        "id = \"W\"\n",
+        "id = \"Vasan\"\npackages = [\"crates:core\"]\n",
+    );
+    assert!(decl.contains("packages = [\"crates:core\"]"));
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (lane_decl::DECL_PATH, decl),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer Vasan")),
+        ("crates/core/src/lib.rs", "pub mod b;\n".to_string()),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+        ("crates/core/tests/t.rs", "#[test]\nfn t() {}\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let app_manifest = lookup(&files, "crates/app/Cargo.toml") + "\n[features]\nx = []\n";
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let core = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 1; }\n"))],
+        &[],
+    );
+    let tests = fx.commit(
+        &[("crates/core/tests/t.rs", Some("#[test]\nfn t() { 1; }\n"))],
+        &[],
+    );
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 2; }\n"))],
+        &[],
+    );
+    let manifest = fx.commit(
+        &[("crates/app/Cargo.toml", Some(app_manifest.as_str()))],
+        &[],
+    );
+    let bare = fx.commit(
+        &[(
+            lane_decl::DECL_PATH,
+            Some(
+                DECL_FIXTURE
+                    .replace("id = \"W\"", "id = \"Vasan\"")
+                    .as_str(),
+            ),
+        )],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut moved = |from: &str, to: &str, part: &str| -> bool {
+        let unit = format!("Vasan:{part}");
+        let mut at = |rev: &str| dg.digest(rev, &unit, Some(reader), None).expect("a digest");
+        at(from) != at(to)
+    };
+    assert!(
+        moved(&start, &core, "u.core"),
+        "a source of the crate moves its unit"
+    );
+    assert!(
+        moved(&start, &core, "u.app"),
+        "a dependency's source moves the unit of the crate over it"
+    );
+    assert!(
+        moved(&start, &core, "programs"),
+        "a declared package's source moves a leg"
+    );
+    assert!(
+        moved(&core, &tests, "u.core"),
+        "a test of the crate moves its unit"
+    );
+    assert!(
+        !moved(&core, &tests, "u.app"),
+        "a dependency's test does not move the unit over it"
+    );
+    assert!(
+        !moved(&tests, &app, "u.core") && !moved(&tests, &app, "programs"),
+        "a source of another unit's crate moves neither"
+    );
+    assert!(moved(&tests, &app, "u.app"), "and it moves its own");
+    for part in ["u.core", "u.app", "programs"] {
+        assert!(
+            moved(&app, &manifest, part),
+            "a manifest moves every part: {part}"
+        );
+    }
+    let mut dg = Digester::new(fx.root());
+    for (rev, bad) in [
+        (&start, "Vasan:u.nope"),
+        (&start, "Vasan:.core"),
+        (&start, "Vasan:u."),
+        (&bare, "Vasan:programs"),
+    ] {
+        assert!(
+            matches!(
+                dg.digest(rev, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part whose crate is no member, or a leg of a lane that declares no package, has no digest: {bad}"
+        );
+    }
+}
+
 /// Red if a part of a lane parted by member (`runci_plan::CRATE_PARTED`) stops reading a source of
 /// its crate (a link written there would land unjudged), or reads a package outside the crate's
 /// closure (every member would run on any change).
