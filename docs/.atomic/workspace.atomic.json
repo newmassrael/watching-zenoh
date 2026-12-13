@@ -9125,6 +9125,38 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5756": {
+      "decision_summary": "Hand a run's repeats in one delivery and carry window-joins in the release library.",
+      "changes_bullets": [
+        "feat(pico): Carry window-joins in the release library.",
+        "feat(capi-coop): Hand a run's repeats in one delivery."
+      ],
+      "verification_bullets": [
+        "push-run and window-join tests 46 and 84; clippy in three forms; static gates; ship +1444 flash, 0 RAM over the three switches"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows; the instruction count on this base is owed"
+      ]
+    },
+    "Round 5757": {
+      "decision_summary": "Name the workspace root of a lane declaration where the workspace now is.",
+      "changes_bullets": [
+        "fix(perf): Read the run-text script from the root in the bench test.",
+        "fix(lanes): Name the packages of the workspace at the root."
+      ],
+      "verification_bullets": [
+        "lane_graph selftest 177, lane_decl selftest 73; all 130 declarations resolve, 42 lanes did not"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check and the perf_matrix selftest are run beside the landing"
+      ]
     }
   },
   "inventory_entries": {
