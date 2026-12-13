@@ -167,10 +167,11 @@ pub extern "C" fn z_internal_congestion_control_default_push() -> z_congestion_c
 /// zenoh's default congestion control for REQUEST messages — a get (zenoh-c
 /// `z_internal_congestion_control_default_request`).
 ///
-/// `Z_CONGESTION_CONTROL_BLOCK` (0), measured.
+/// `Z_CONGESTION_CONTROL_BLOCK` (0), measured: the zenoh preset's request default
+/// (`WireDialect::request_congestion`), which the get and querier option defaults write.
 #[no_mangle]
 pub extern "C" fn z_internal_congestion_control_default_request() -> z_congestion_control_t {
-    Z_CONGESTION_CONTROL_BLOCK
+    congestion_to_c(wz_session_core::wire_dialect::WireDialect::Zenoh.request_congestion())
 }
 
 // R2239 — `z_internal_congestion_control_default_response` used to be here.
