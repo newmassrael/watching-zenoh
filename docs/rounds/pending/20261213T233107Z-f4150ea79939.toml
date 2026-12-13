@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a Windows size row apart from the table over its switches, and build the table in parallel.
+'''
+changes = '''
+- refactor(size): Read a Windows size row apart from the table over it.
+'''
+verification = '''
+- selftests of the Windows runner 42/42 and of the packager green, nine of them red without the change; 14 gates green; python, bx.toml and docs only.
+'''
+carry = '''
+- The first run on Windows reads its time, its memory a build and its disk.
+'''
