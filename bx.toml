@@ -1012,14 +1012,24 @@ capabilities = ["userns-netns"]
 needs = ["bwrap"]
 
 # Layer FM, the pinned judge of every manifest under docs/formal: `bx --command formal-models`. The
-# judge gives TLC and Apalache the memory of the cgroup it runs in (`formal models --memory auto`),
-# so it sizes itself to what bx grants and states its need as a range, not as a learned peak: the
-# floor is this repository's peak of one task, which the build of the pinned sce-codegen the run
-# starts with needs (a grant of 2498MB ended it there), and the want is what the judge took on its
-# own on a 32GB machine: a heap of 10815MB and 5408MB off it.
+# judge gives TLC and Apalache the memory each unit says (docs/formal/unit-memory.json,
+# scripts/lib/formal_units.py), one unit at a time, and 8 GB where nothing measured the unit, so the
+# lane needs no more than its largest unit whatever the machine has. The floor is also this
+# repository's peak of one task, which the build of the pinned sce-codegen the run starts with needs
+# (a grant of 2498MB ended it there).
 [commands.formal-models]
 run = "env WZ_SCE_ORACLE_REQUIRE=1 bash scripts/run-ci.sh --layer FM"
-memory = { floor_mb = 8192, want_mb = 16384 }
+memory = { floor_mb = 8192, want_mb = 8192 }
+
+# What each unit of Layer FM holds, measured (scripts/formal/unit_memory.py): the units the tree's
+# record does not hold a measurement of; the script's `--all` runs every one again and joins the
+# samples. The artifact is the record to commit as docs/formal/unit-memory.json. A unit is run at 8 GB first, and one that holds more is
+# run again at more, so the want is above the floor. TLC is given the workers the lane's entry of
+# lanes.toml declares, whatever the run is granted: what it holds grows with them.
+[commands.formal-unit-memory]
+run = "bash scripts/formal/unit-memory.sh --out target/formal-unit-memory/unit-memory.json"
+memory = { floor_mb = 10240, want_mb = 12288 }
+artifacts = ["target/formal-unit-memory/unit-memory.json"]
 
 # The TLAPS proofs of docs/formal/app-transport/proof, by the pinned prover
 # (`[platform.linux.tools.tlaps]`): `bx --command tlaps-proofs`. The runner proves two modules at
