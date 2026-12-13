@@ -2849,6 +2849,12 @@ pub struct SendAs {
     pub priority: Priority,
 }
 
+/// Whether the links of this build take a put at rest in one step
+/// ([`SessionLinkActions::send_push_at_rest`]): where each lends its one ring record. Every other
+/// build's send answers `false`.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+pub const PUSHES_AT_REST: bool = cfg!(wz_ring_place);
+
 /// What a send that does not wait for a slot did
 /// ([`SessionLinkActions::try_send_push_qos`], [`SessionLinkActions::offer_push_qos`]).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]

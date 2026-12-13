@@ -2642,6 +2642,18 @@
 "wz-capi-coop:tests::plain_put:::55c6bd9c threads" = ""
 "wz-capi-coop:tests::plain_put:::55c6bd9c window-joins" = ""
 
+# A put on a link at rest written and handed over in one step (`PUSHES_AT_REST`), which only links
+# that lend their one ring record take: `tx-lend-only` where each face has its own send place, as
+# the C library ships it, its puts counted by the network's counters too (`transport-stats`).
+"wz-capi-coop:tests::plain_put:::963089d9" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::963089d9 connectivity" = ""
+"wz-capi-coop:tests::plain_put:::963089d9 listen" = ""
+"wz-capi-coop:tests::plain_put:::963089d9 liveliness" = ""
+"wz-capi-coop:tests::plain_put:::963089d9 query" = ""
+"wz-capi-coop:tests::plain_put:::963089d9 queryable" = ""
+"wz-capi-coop:tests::plain_put:::963089d9 transport-stats" = ""
+"wz-capi-coop:tests::plain_put:::963089d9 tx-lend-only" = ""
+
 # A put of a batch window that states a report (`link-report` with `window-joins`), in the
 # send-lock form: the put the window's open frame takes settles its entry as its send would.
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504" = "wz-capi-coop|hook|tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent|"

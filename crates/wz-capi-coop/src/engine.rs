@@ -3388,6 +3388,11 @@ pub(crate) struct Takes {
     /// (`LinkLeg::joins`), which a build that does not name `window-joins` makes none of.
     #[cfg(wz_prepared_puts)]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
+    /// Of those, the sends written and handed over in one step on a link at rest
+    /// (`LinkLeg::sends_at_rest`), which only the form of each face's own place makes, over links
+    /// that lend their one ring record.
+    #[cfg(wz_prepared_puts)]
+    pub(crate) at_rest: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     #[cfg(feature = "push")]
     pub(crate) plans: core::sync::atomic::AtomicUsize,

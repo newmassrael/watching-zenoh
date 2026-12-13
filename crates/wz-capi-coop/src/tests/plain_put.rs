@@ -1129,7 +1129,7 @@ fn joined(engine: &IpEngine) -> usize {
 /// a put that asks the link as any send does while a frame is open (`LinkLeg::joins`), by one
 /// that joins a frame outside a window or in a build without the switch, by a build whose counters
 /// keep a put from joining, or by a joined put the counters miss
-/// (`SessionLinkActions::count_joined_push`), in each form that sends a prepared put, each face's
+/// (`SessionLinkActions::count_one_step_push`), in each form that sends a prepared put, each face's
 /// own place's and the session's send lock's.
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -1172,6 +1172,62 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it()
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 11
         });
+    });
+}
+
+/// A publisher's puts on a link at rest are each written and handed over in one step where each
+/// face's place is its own and its link lends its one ring record, and reach the router in the order they were made, those before a batch
+/// window and after it alike; a put of the window is not, as the window decides how it rides, and
+/// no put is in any other form. Each is counted once by a build that counts
+/// the network's messages. CONTROL: every put is written from its publisher's head. Turned red by
+/// a put at rest sent as any send is (`LinkLeg::sends_at_rest`), by one of a window sent beside
+/// the window's frame, by one whose number is not the next of its channel, which the router's
+/// order of numbers then drops, or by one the counters miss.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_put_on_a_link_at_rest_is_sent_in_one_step() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let at_rest = || engine.takes.at_rest.load(Ordering::SeqCst);
+        let heads = planned(&engine);
+        #[cfg(feature = "transport-stats")]
+        let counted = engine.transport_stats().tx.n_msgs_total();
+        let mut sent = 0;
+        let mut puts = |count: usize, one_step: usize| {
+            let before = at_rest();
+            for _ in 0..count {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::bare()),
+                    FilteredPut::Sent(Ok(0))
+                );
+            }
+            let takes = cfg!(wz_rest_puts) && wz_session_core::session_actions::PUSHES_AT_REST;
+            let one_step = if takes { one_step } else { 0 };
+            assert_eq!(at_rest() - before, one_step, "of {count} puts");
+            sent += count;
+            assert_eq!(planned(&engine) - heads, sent, "CONTROL: from the head");
+            sent
+        };
+        let made = puts(5, 5);
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == made
+        });
+        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
+        puts(3, 0);
+        assert_eq!(engine.batch_all(BatchStep::Stop), 1);
+        let made = puts(2, 2);
+        sim.reads_until(&engine, "the router to receive the rest", || {
+            router.seen(|s| s.pushes) == made
+        });
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            engine.transport_stats().tx.n_msgs_total() - counted,
+            made,
+            "each put is counted once"
+        );
     });
 }
 
