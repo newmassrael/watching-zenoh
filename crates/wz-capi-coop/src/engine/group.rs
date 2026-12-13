@@ -143,31 +143,41 @@ pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
 /// members it admitted. One table for both forms of the session, so a holder reads either alike. What the session's watchers of its faces are told of the members is
 /// the face table's: each member is a peer row of the group's face there.
-#[cfg(any(feature = "query", feature = "publish-fallback", test))]
-type MemberTable =
-    wz_session_core::multicast_dispatch::MulticastDispatcher<GROUP_MEMBERS, crate::PeerGrowth>;
+type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
+    GROUP_MEMBERS,
+    crate::PeerGrowth,
+    MemberColumns,
+>;
+
+/// What each row of a group's member table holds past the table's own columns: its member's gates
+/// in a cell, and the buffers its member's fragments rejoin in where they do not rejoin in the
+/// Router of the group's face (`reassembly-router` off, or its policy off): two for each member,
+/// one for each reliability, claimed of the session's chain buffers at a message's first fragment
+/// ([`MemberRejoin`]), as each of zenoh-pico's member entries holds its own.
+type MemberColumns = wz_runtime_coop::reassembly_rx::SessionMemberRow<
+    Cell<u64>,
+    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
+>;
 
 /// Where a group's member table lies for as long as the session does: in the group's row of the
 /// session's table of groups ([`GroupSlot`]), built there once and renewed for each session after
 /// (`TablePlace`), so no session of the group takes its kilobytes of the heap.
-type MemberPlace =
-    wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS, crate::PeerGrowth>;
+type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<
+    GROUP_MEMBERS,
+    crate::PeerGrowth,
+    MemberColumns,
+>;
 
 /// What a group's index of its members hashes the addresses they send from under: the keys the
 /// session draws once from its entropy source at its open (`crate::PeerGrowth`'s, nothing where
 /// the table keeps no index), which every group's member table of the session is made with.
 pub(super) type MemberKeys = <crate::PeerGrowth as TableGrowth>::IndexKeys;
 
-/// The buffers a group's members' fragments rejoin in where they do not rejoin in the Router of
-/// the group's face (`reassembly-router` off, or its policy off): two for each row of the member
-/// table, one for each reliability, claimed of the session's chain buffers at a message's first
-/// fragment, as each of zenoh-pico's member entries holds its own. They lie in the group's row of
-/// the session's table of groups beside its member table, whose rows they follow, across the
-/// group's joins.
+/// What a group's members claim the buffers in their rows of ([`MemberColumns`]): the session's
+/// chain buffers, and how many of them this group holds. It lies in the group's row of the
+/// session's table of groups beside its member table, across the group's joins.
 type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
-    GROUP_MEMBERS,
     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
-    crate::PeerGrowth,
 >;
 
 /// The most chain buffers one group claims of the session's pool at once, `None` where that grows:
@@ -175,11 +185,11 @@ type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
 /// (`reassembly-router`), the larger of the two, as the session chooses one at its open.
 #[cfg(not(feature = "reassembly-router"))]
 pub(crate) const GROUP_CHAINS: Option<usize> =
-    <MemberRejoin as wz_session_core::chain_staging::ChainClaims>::AT_ONCE;
+    <MemberTable as wz_session_core::chain_staging::ChainClaims>::AT_ONCE;
 /// See the claims of a build without the Router.
 #[cfg(feature = "reassembly-router")]
 pub(crate) const GROUP_CHAINS: Option<usize> = wz_session_core::chain_staging::larger_claims(
-    <MemberRejoin as wz_session_core::chain_staging::ChainClaims>::AT_ONCE,
+    <MemberTable as wz_session_core::chain_staging::ChainClaims>::AT_ONCE,
     <SessionReassembly as wz_session_core::chain_staging::ChainClaims>::AT_ONCE,
 );
 
@@ -204,8 +214,8 @@ pub(super) struct GroupSlot<
     place: core::cell::UnsafeCell<GroupPlace<SessionLink<G>>>,
     row: GroupRow<K, C, G>,
     members: MemberPlace,
-    /// The buffers the members' fragments rejoin in, which the group's read slot alone reaches,
-    /// as it does the place.
+    /// What the members' buffers are claimed of, which the group's read slot alone reaches, as it
+    /// does the place.
     rejoin: core::cell::UnsafeCell<MemberRejoin>,
     /// The send place of the group's row in the face table, which the read's turn that seats a
     /// join names (`Session::group_after`): what a step's own sends are tried through
@@ -232,8 +242,8 @@ impl<
 {
     /// A row that holds no join, made in `slot`, where it stays: the member table's room is left
     /// as it is, so a row of kilobytes is made with no copy of them in a frame. Its members'
-    /// buffers are claimed of `chains`, made where they lie too, and its member table's index
-    /// hashes under `member_keys`, the session's.
+    /// buffers are claimed of `chains`, and its member table's index hashes under `member_keys`,
+    /// the session's.
     fn init_in(
         slot: &mut core::mem::MaybeUninit<Self>,
         chains: &super::ChainSource,
@@ -254,12 +264,13 @@ impl<
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
                 member_keys,
             );
-            // An `UnsafeCell` lies as the value it holds.
-            MemberRejoin::init_in(
-                &mut *core::ptr::addr_of_mut!((*at).rejoin)
-                    .cast::<core::mem::MaybeUninit<MemberRejoin>>(),
-                <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::chains(chains),
-            );
+            core::ptr::addr_of_mut!((*at).rejoin).write(core::cell::UnsafeCell::new(
+                MemberRejoin::new(
+                    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::chains(
+                        chains,
+                    ),
+                ),
+            ));
         }
     }
 }
@@ -345,7 +356,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
         unsafe { core::ptr::NonNull::new_unchecked(self.slot().place.get()) }
     }
 
-    /// The buffers the members' fragments rejoin in, which the group's read slot alone reaches.
+    /// What the members' buffers are claimed of, which the group's read slot alone reaches.
     fn member_rejoin(&self) -> core::ptr::NonNull<MemberRejoin> {
         // SAFETY: an `UnsafeCell`'s pointer is never null.
         unsafe { core::ptr::NonNull::new_unchecked(self.slot().rejoin.get()) }
@@ -3489,12 +3500,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         reader: &mut D,
     ) -> Option<MulticastOutcome>
     where
-        X: GroupChains<
-            GROUP_MEMBERS,
-            crate::PeerGrowth,
-            core::cell::Cell<u64>,
-            Resume = GroupResume,
-        >,
+        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
         D: StepReader + ?Sized,
     {
@@ -6115,7 +6121,7 @@ mod place_tests {
             events: &mut dyn EventSink,
         ) -> Option<MulticastOutcome>
         where
-            X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, Cell<u64>, Resume = GroupResume>,
+            X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         {
             place.step(
                 &self.clock,
@@ -6550,21 +6556,62 @@ mod place_tests {
         );
     }
 
-    /// Where the members' fragments rejoin in their own buffers (`MemberRejoin`), a session's
-    /// first step gives back every buffer the members of a session before it held, and a
-    /// session's end gives back its own, as the Router's chains are ended: the next session's
-    /// member, given the same row, continues no message of the last. The CONTROL is a step of a
-    /// session that runs on, which keeps its member's buffer. Turned red by a first step or an end
-    /// that leaves a member's buffer (`GroupChains::let_go_every` in `GroupPlace::step`).
+    /// A session's chain buffers, one of 16 bytes, left to the heap for as long as the tests run.
+    fn one_chain() -> super::super::ChainSource {
+        #[cfg(not(any(wz_on_use, feature = "grow-with-peers")))]
+        {
+            use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+            #[repr(C, align(16))]
+            #[derive(Clone)]
+            struct Block([u8; ARENA_ALIGN]);
+            const { assert!(core::mem::align_of::<Block>() >= ARENA_ALIGN) };
+            let region: &'static mut [Block] =
+                alloc::vec![Block([0; ARENA_ALIGN]); 256usize.div_ceil(ARENA_ALIGN)].leak();
+            let bytes = core::mem::size_of_val(region);
+            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds `bytes` bytes, and is leaked,
+            // so nothing else uses it and it outlives the table lent from it.
+            let mut arena =
+                unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+            wz_runtime_coop::reassembly_rx::LentChainTable::over(
+                arena
+                    .lend_byte_cells(16, 1)
+                    .expect("the arena holds the chain table"),
+                1,
+            )
+        }
+        #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
+        wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
+            .expect("the allocator has the chain table's count")
+    }
+
+    /// What `f` answers of the buffers the first row of `members` holds.
+    fn first_row<R>(
+        members: &MemberPlace,
+        f: impl FnOnce(&mut <MemberColumns as wz_session_core::member_row::MemberRow>::Chains) -> R,
+    ) -> R {
+        // SAFETY: the table is reached on this thread alone, while no step of it is under way.
+        let mut table = unsafe { members.handle() }.expect("a session built the table");
+        // SAFETY: as above, so nothing of the table is handed out.
+        let table = table.exclusive(unsafe { Hold::assume() });
+        f(table.member_chains_mut(0).expect("the member's row"))
+    }
+
+    /// Where the members' fragments rejoin in the buffers of their rows, a session built over the
+    /// table of the one before it finds each row emptied, its first step gives back every buffer
+    /// those rows held, and a session's end gives back its own, as the Router's chains are ended:
+    /// the next session's member, given the same row, continues no message of the last. The
+    /// CONTROL is a step of a session that runs on, which keeps its member's buffer. Turned red by
+    /// a renewal that leaves a row's buffers (`PeerSlot::leave`), or by a first step or an end that
+    /// leaves one claimed (`GroupChains::let_go_every` in `GroupPlace::step`).
     #[test]
     fn a_sessions_first_step_and_its_end_give_back_every_members_buffer() {
-        use wz_session_core::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use wz_session_core::face_rejoin::{FaceFragment, MemberRejoin, Rejoin};
+        use wz_runtime_coop::reassembly_rx::ChainStore;
+        use wz_session_core::chain_staging::ChainStaging;
+        use wz_session_core::face_rejoin::{FaceFragment, Rejoin};
 
-        type Rows = MemberRejoin<GROUP_MEMBERS, 4, 64, HeapStaging<4, 64>, crate::PeerGrowth>;
-
-        /// The first fragment of a message of the member at row 0, which claims its buffer.
-        fn open(rows: &mut Rows) {
+        /// The first fragment of a message of the member in the first row, which claims the one
+        /// buffer there is.
+        fn open(members: &MemberPlace, chains: &mut MemberRejoin) {
             let first = FaceFragment {
                 reliable: true,
                 follows: true,
@@ -6573,40 +6620,73 @@ mod place_tests {
                 markers: None,
                 payload: b"part",
             };
-            let staged = rows.fragment(0, first, |_| {});
+            let staged = first_row(members, |row| chains.fragment(row, first, |_| {}));
             assert_eq!(staged.rejoin, Rejoin::Staged);
+            assert_eq!(chains.staging().available(), 0, "the one buffer is claimed");
         }
+        let holds = |members: &MemberPlace| first_row(members, |row| row.holds(true));
 
         let shell = Shell::new();
+        let beacon = member_beacon(&shell);
+        let from = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let members = member_place();
         let wire = Rc::new(RefCell::new(Wire::default()));
         let shared = join_cells();
-        let mut rows = Rows::new(HeapStaging::new());
+        let over_members = || Seed {
+            table: core::ptr::NonNull::from(members),
+            ..seed(&wire, &shared)
+        };
+        let mut chains =
+            MemberRejoin::new(<crate::ChainPolicy as ChainStore>::chains(&one_chain()));
         let mut place = GroupPlace::empty();
-        build(&mut place, seed(&wire, &shared));
-        assert!(shell.step_over(&mut place, &mut rows, &mut Quiet).is_none());
-        open(&mut rows);
-        assert!(shell.step_over(&mut place, &mut rows, &mut Quiet).is_none());
+
+        build(&mut place, over_members());
+        wire.borrow_mut().inbound.push_back((beacon.clone(), from));
+        assert!(shell
+            .step_over(&mut place, &mut chains, &mut Quiet)
+            .is_none());
+        assert_eq!(table_of(members).members().count(), 1);
+        open(members, &mut chains);
+        assert!(shell
+            .step_over(&mut place, &mut chains, &mut Quiet)
+            .is_none());
         assert!(
-            rows.holds(0, true),
+            holds(members),
             "CONTROL: a session that runs on keeps its member's buffer"
         );
 
         place.leave();
-        build(&mut place, seed(&wire, &shared));
-        assert!(rows.holds(0, true), "a build reaches no buffer");
-        assert!(shell.step_over(&mut place, &mut rows, &mut Quiet).is_none());
-        assert!(
-            !rows.holds(0, true),
+        build(&mut place, over_members());
+        assert!(!holds(members), "the renewed table's rows hold none");
+        assert_eq!(
+            chains.staging().available(),
+            0,
+            "CONTROL: a build reaches nothing of what they are claimed of"
+        );
+        wire.borrow_mut().inbound.push_back((beacon, from));
+        assert!(shell
+            .step_over(&mut place, &mut chains, &mut Quiet)
+            .is_none());
+        assert_eq!(
+            chains.staging().available(),
+            1,
             "the new session's first step gave back the former session's buffer"
         );
 
-        open(&mut rows);
+        open(members, &mut chains);
         shared.stop.set(true);
         assert!(
-            shell.step_over(&mut place, &mut rows, &mut Quiet).is_some(),
+            shell
+                .step_over(&mut place, &mut chains, &mut Quiet)
+                .is_some(),
             "the stopped session ends"
         );
-        assert!(!rows.holds(0, true), "the session's end gave back its own");
+        assert!(!holds(members));
+        assert_eq!(
+            chains.staging().available(),
+            1,
+            "the session's end gave back its own"
+        );
     }
 
     /// A chain a member began between two steps is in the session's due: one that comes before
@@ -7074,10 +7154,10 @@ mod on_use_row_tests {
     use super::*;
 
     /// Where the tables take their memory on use, a group's row holds none of its members' rows
-    /// before a member comes: the member table and the members' rejoin buffers take their rows
-    /// at the member's first use, as every other on-use table does, so a group of one member holds
-    /// one member's row and not the build's bound of them. Turned red by a member table or a
-    /// rejoin table that lays out every row of the bound inside the group's row.
+    /// before a member comes: the member table, whose rows hold the members' rejoin buffers, takes
+    /// a row at the member's first use, as every other on-use table does, so a group of one member
+    /// holds one member's row and not the build's bound of them. Turned red by a member table that
+    /// lays out every row of the bound inside the group's row.
     #[test]
     fn an_on_use_group_row_holds_no_member_row_before_a_member() {
         let table = core::mem::size_of::<MemberPlace>();
