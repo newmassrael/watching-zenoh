@@ -192,6 +192,9 @@ mod group_endpoint_tests {
 /// group of its own. The open passes over a unicast locator pico's reading refuses ([`opens`]), so a
 /// group after one is the session's transport, as pico's walk goes on to it
 /// (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
+// Out of line, as the questions it asks are: the open reads it at each step that tells a group from
+// the endpoints dialled, and each reading inlined carried the walk of its own.
+#[inline(never)]
 pub(crate) fn opened_group<'a>(
     listen: Option<&'a str>,
     connect: crate::config::KeyValues<'a>,
