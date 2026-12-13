@@ -6497,6 +6497,108 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5606": {
+      "decision_summary": "Keep a kept get answer in a cell at its row's own place.",
+      "changes_bullets": [
+        "refactor(session-core): Keep a kept answer in a cell at its row's place."
+      ],
+      "verification_bullets": [
+        "session-core and coop named tests; clippy four forms; flash 0/-448/-224 by symbols; size-verdict at 4f627ad606: pdef and api below 0, nostd +8 of rodata padding with no symbol moved, the same +8 a script-only control read there, and +0 on a147508152"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5607": {
+      "decision_summary": "Gate an advanced publisher's new links on its cache's history, as a build-chosen gate in both hosts.",
+      "changes_bullets": [
+        "test(legs): Run the publisher link gate tests of the two hosts.",
+        "fix(fuzz): Build the publisher's options from their default.",
+        "feat(zenoh-ext): Open the publisher's link gate in the Rust API.",
+        "feat(ext-pubsub): Gate a hosted publisher's new links on its cache.",
+        "test(capi-pico): Keep the publisher gate test beside the subscriber's.",
+        "refactor(capi-coop): Size the publishers' gate table by its limits.",
+        "build(config): Write what the gated publisher and link limits derive.",
+        "build(config): Declare the bounds of the publishers' link gates.",
+        "test(capi-pico): Build the size rule's options from their default.",
+        "feat(capi-pico): Gate an advanced publisher's new links on its cache.",
+        "test(capi-coop): Count a put made while the world turns for an answer.",
+        "feat(capi-coop): Gate a publisher on each link by its history."
+      ],
+      "verification_bullets": [
+        "link-history-gate named tests in their own legs; coop cargo check of both forms, all targets; flash 0/-16/-16 by symbols; size-verdict at 4f627ad606: pdef and api below 0, nostd +8 of rodata padding with no symbol moved, the same +8 a script-only control read there, and +0 on a147508152"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5608": {
+      "decision_summary": "Read the refused open the limits tests judge as the option begin_open answers now.",
+      "changes_bullets": [
+        "test(session-core): Take the link a bound test opens as one it got."
+      ],
+      "verification_bullets": [
+        "session-core limits::enforcement 38 passed; clippy of both forms; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5609": {
+      "decision_summary": "Hold the AP matrix selftest to the live table's own unread marks.",
+      "changes_bullets": [
+        "fix(ap-matrix): Make the unread cell the swap selftest fills."
+      ],
+      "verification_bullets": [
+        "ap_matrix selftest 121/121; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5610": {
+      "decision_summary": "End the no-heap program's roles on events, not on a wall-clock bound three sessions shared.",
+      "changes_bullets": [
+        "test(capi-pico): End the no-heap program's roles on events."
+      ],
+      "verification_bullets": [
+        "the program parses with no warning in both thread arms; a turn waits up to 200 ms by the engine's own bounds, as zenoh-pico's does, so three sessions of 100 turns could spend the 60 s bound"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the C1nh legs and the Windows single-threaded run of the program are read after the landing"
+      ]
+    },
+    "Round 5611": {
+      "decision_summary": "Join, leave and tell a cancellation token by one body each.",
+      "changes_bullets": [
+        "refactor(capi-port): Join, leave and tell a token by one body each.",
+        "test(capi-port): Hold a refused registration and a cancel inside one."
+      ],
+      "verification_bullets": [
+        "port cancellation tests 14/14, coop token and cancel tests 12/12 and the racing cancel 1/1; two mutations fail the new tests and a third hangs the wait it removes; size-verdict on the lane base 0/-56/-88, RAM 0; clippy of three port forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
