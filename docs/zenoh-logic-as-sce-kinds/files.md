@@ -316,6 +316,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/scout_port.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout_port/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/secure_material.rs` | S7 | |
+| `crates/wz-capi-coop/src/start_window.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules_host.rs` | excluded: test | Test-only file by its name. |
