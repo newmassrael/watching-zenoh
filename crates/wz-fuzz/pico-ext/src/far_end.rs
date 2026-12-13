@@ -423,6 +423,13 @@ impl FarEnd {
         self.closed
     }
 
+    /// Whether a link the session dialled has ended, closed by it or by the program: a later send
+    /// may then find no link, or one whose handshake has not ended.
+    pub fn link_ended(&self) -> bool {
+        let links = self.far.ledger();
+        links.opened.iter().any(|link| links.ended(*link))
+    }
+
     /// The program's time, in milliseconds.
     pub fn now_ms(&self) -> u64 {
         self.time.load(Ordering::SeqCst) / 1_000_000

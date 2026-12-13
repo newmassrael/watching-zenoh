@@ -40,10 +40,11 @@
 //! Held beside not crashing and the harness's own promises: a set made of slots is the slots named,
 //! and one that names none or one past 63 is refused with `out` untouched; a set that names no
 //! slot states none; an entity declared on a set reads that set back, and one declared on none
-//! reads none; a struct short of its own is refused with nothing written; a write filter's
-//! links are the one link the session dials; a retry out of its range, or a struct short of its
-//! own, is refused before anything is sent; a table with a row of no key or no slot is refused; a
-//! link event's cause is a kind the header names, unstated for a link that came, and a copy of the
+//! reads none, and one is refused as a failed send only once a link has ended; a struct short of
+//! its first version is refused with nothing written; a write filter's links are the one link the
+//! session dials; a retry out of its range, or a struct short of its first version, is refused
+//! before anything is sent; a table with a row of no key or no slot is refused; a link event's
+//! cause is a kind the header names, unstated for a link that came, and a copy of the
 //! event reads the same cause; a listener's `drop(context)` runs once; a get's closure is dropped
 //! once, before the door returns on a refusal; a channel holds no more than its capacity, answers
 //! a code its documentation states, and gives its storage back once its callback and its handle
@@ -99,7 +100,8 @@ use wz_capi_pico::publication::{
 };
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK, Z_RES_CHANNEL_CLOSED, Z_RES_CHANNEL_NODATA,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED, Z_OK, Z_RES_CHANNEL_CLOSED,
+    Z_RES_CHANNEL_NODATA,
 };
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_move, z_closure_query, z_closure_query_move, z_closure_reply,
@@ -230,7 +232,8 @@ macro_rules! declared_on {
 }
 
 /// Options of a write made by its default door in `$slot`, stating a retry, cut short of their
-/// struct when the input says so; null for no options. Expanded as [`declared_on`] is.
+/// first version when the input says so, which ends where `targets` begins (a program built before
+/// it hands a shorter struct, which is taken); null for no options. Expanded as [`declared_on`] is.
 macro_rules! with_retry {
     ($retry:expr, $ty:ty, $default:path, $slot:expr) => {{
         match $retry {
@@ -241,7 +244,7 @@ macro_rules! with_retry {
                 $default(slot);
                 slot.retry = retry;
                 if cut {
-                    slot.struct_size -= 1;
+                    slot.struct_size = core::mem::offset_of!($ty, targets) - 1;
                 }
                 slot as *const $ty
             }
@@ -266,15 +269,28 @@ struct Entity {
 }
 
 /// The codes a declaration on a set answers: the set's and the policy's refusals before the
-/// declaration's own.
-const DECLARED: [ZResult; 6] = [
+/// declaration's own, and the failed send of a declaration the session's one link did not take.
+const DECLARED: [ZResult; 7] = [
     Z_OK,
     Z_EINVAL,
     ZEXT_ERR_POLICY_OFF,
     ZEXT_ERR_UNSUPPORTED,
     Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_ERR_TRANSPORT_TX_FAILED,
 ];
+
+/// Hold `rc`, the answer of the declaring door named `door`, to [`DECLARED`]. The far end takes
+/// every byte it is sent, so a send fails only once a link has ended.
+fn declared(far: &FarEnd, door: &str, rc: ZResult) {
+    stated(door, rc, &DECLARED);
+    if rc == Z_ERR_TRANSPORT_TX_FAILED {
+        assert!(
+            far.link_ended(),
+            "{door}: answered {rc} and no link the session dialled has ended"
+        );
+    }
+}
 
 fn declare(far: &FarEnd, seen: &Seen, held: &mut Vec<Entity>, a: &mut Reader) {
     let kind = a.u8() % 7;
@@ -423,7 +439,7 @@ fn declare(far: &FarEnd, seen: &Seen, held: &mut Vec<Entity>, a: &mut Reader) {
             }
         }
     };
-    stated("declare on links", rc, &DECLARED);
+    declared(far, "declare on links", rc);
     if rc != Z_OK {
         return;
     }
@@ -1002,7 +1018,7 @@ fn channels(far: &FarEnd, fed: &mut Vec<Fed>, a: &mut Reader) {
                         ),
                     )
                 };
-                stated("declare a channel's subscriber", rc, &DECLARED);
+                declared(far, "declare a channel's subscriber", rc);
                 fed.push(Fed::Samples(channel, (rc == Z_OK).then_some(subscriber)));
             } else {
                 let Some((channel, mut callback)) = Channel::<Queries>::place(a) else {
@@ -1027,7 +1043,7 @@ fn channels(far: &FarEnd, fed: &mut Vec<Fed>, a: &mut Reader) {
                         ),
                     )
                 };
-                stated("declare a channel's queryable", rc, &DECLARED);
+                declared(far, "declare a channel's queryable", rc);
                 fed.push(Fed::Queries(channel, (rc == Z_OK).then_some(queryable)));
             }
         }
@@ -1134,7 +1150,7 @@ fn write_or_get(far: &FarEnd, gets: &mut Vec<Get>, a: &mut Reader) {
 }
 
 /// The retry the next bytes state, the code with which a door must refuse it, and whether the
-/// options it is stated in are cut short of their own struct; none for no options at all.
+/// options it is stated in are cut short of their first version; none for no options at all.
 fn retry(a: &mut Reader) -> (Option<(zext_retry_t, bool)>, Option<ZResult>) {
     let shape = a.u8();
     if shape.is_multiple_of(3) {
@@ -1511,8 +1527,8 @@ fn sized(
 
 /// Storage for a history of the shape the next bytes state, sized by `size_of`: the bytes, the
 /// storage, the samples it was sized for, whether a door must refuse it with `Z_EINVAL`, and
-/// whether the options it is lent in are cut short of their struct, so the size rule refuses
-/// them unread and the bytes are not released.
+/// whether the options it is lent in are cut short of their first version, so the size rule
+/// refuses them unread and the bytes are not released.
 fn lend(
     a: &mut Reader,
     size_of: unsafe extern "C" fn(usize, usize, *mut usize) -> ZResult,
@@ -1683,7 +1699,9 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                 ..zext_advanced_publisher_options_t::DEFAULT
             };
             if cut {
-                ext.struct_size -= 1;
+                // The first version ends where the member a program built before it lacks begins.
+                ext.struct_size =
+                    core::mem::offset_of!(zext_advanced_publisher_options_t, link_history_ms) - 1;
             }
             let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
             // SAFETY: writable options.
@@ -1745,7 +1763,9 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                 ..zext_advanced_subscriber_options_t::DEFAULT
             };
             if cut {
-                ext.struct_size -= 1;
+                // As the publisher's options.
+                ext.struct_size =
+                    core::mem::offset_of!(zext_advanced_subscriber_options_t, link_history) - 1;
             }
             let mut options: ze_advanced_subscriber_options_t = unsafe { core::mem::zeroed() };
             // SAFETY: writable options.
