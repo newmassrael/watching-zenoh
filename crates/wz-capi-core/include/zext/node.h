@@ -369,8 +369,9 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * without it formats no record.
  *
  * A record at the level or a more serious one is formatted where it is
- * written into a ring of the process (LOG_RECORDS_HELD records of
- * LOG_MESSAGE_BYTES, build limits), with no heap; a record below the level
+ * written into a ring of the library's context, the head of the block its
+ * object pools lie in (LOG_RECORDS_HELD records of LOG_MESSAGE_BYTES, build
+ * limits), with no heap; a record below the level
  * costs one comparison and is not formatted, and with no sink set none is.
  * The level starts at ZEXT_LOG_LEVEL_WARN. A full ring drops the newest
  * record and counts it: the next delivery hands on first one record of module
@@ -397,12 +398,17 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * replaces is handed nothing more, and its drop runs once before this
  * returns; records the ring holds go to the new sink. A call made while
  * another thread is in the sink's write waits for that write to return, so
- * a write must not wait for a thread that sets the sink. Z_OK; ZEXT_ERR_NULL
- * for a NULL write; Z_EINVAL for a struct_size short of the end of write;
- * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose bytes
- * past it are not all zero, or when another logger of the process took the
- * library's log first; ZEXT_ERR_LOG_REENTERED from inside the sink's write or
- * drop. Nothing changed on an error. Since revision
+ * a write must not wait for a thread that sets the sink. A sink reserves the
+ * library's context when no object has, so a program that hands its block
+ * over (zext_object_pool_place) does so before it sets a sink, and
+ * zext_object_pool_release keeps the context while a sink is set. Z_OK;
+ * ZEXT_ERR_NULL for a NULL write; Z_EINVAL for a struct_size short of the end
+ * of write; ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
+ * whose bytes past it are not all zero, or when another logger of the process
+ * took the library's log first; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when no context
+ * is reserved and the build's memory has none to give for one;
+ * ZEXT_ERR_LOG_REENTERED from inside the sink's write or drop. Nothing changed
+ * on an error but the context's reservation. Since revision
  * @abi-revision(zextlog-1207). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_log_set_callback(const zext_log_sink_t *sink);

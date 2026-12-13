@@ -396,21 +396,27 @@ NIC does not (`tests::access_rules_host`,
 tests over `wz-zenoh` with its default features, which is the tokio engine. An engine arm reads
 the same files on the cooperative one:
 
-- `Z8_ENGINE=coop`, read where `Z8_STOCK` is. The generated manifest names `zenoh` without its
-  default features and with `engine-coop` and the two transports the default gives
-  (`transport_tcp`, `transport_udp`).
+- `--engine coop`, an argument of `measure` as it is of the host comparison's examples, so one
+  script has one switch for its engine. The generated manifest names `zenoh` without its default
+  features and with `engine-coop` and the two transports the default gives (`transport_tcp`,
+  `transport_udp`). The control of upstream's own crates (`Z8_STOCK`) has no such arm.
 - A build that selects both engines runs the tokio one (`wz-zenoh`'s `build.rs`), and one
   dependency on `zenoh` with its default features anywhere in the graph selects it. So every
-  member that names `zenoh` states the arm's features (the helper `zenoh-test`, the ecosystem
-  workspace), and the bridge refuses to measure a graph whose `zenoh` resolves with
-  `engine-tokio`: a report of the arm is never the tokio engine's.
+  member that names `zenoh` states the arm's features or none (the ecosystem crate's rows, the
+  helper `zenoh-test`, which upstream's workspace gives none). On either arm the bridge reads the
+  graph of every row (`cargo tree`, the package and features the row is built with) before it
+  compiles the first, and one whose `zenoh` does not resolve with the arm's engine alone stops
+  the measurement with no report: a report of one engine is never a reading of the other.
 - The arm writes under a directory of its own (`target/z8-suite-coop`) and is graded against a
-  table of its own, `docs/z8-expected-coop.tsv`, by `z8_expectation_gate.py --check` with the
-  engine named. The table has the rows of `docs/z8-expected.tsv`, each `unmeasured`: the gate
+  table of its own, `docs/z8-expected-coop.tsv`, by `z8_expectation_gate.py --engine coop --check`.
+  The report names its engine in its first line, and the gate grades none of a report that names
+  another, or none. The table has the rows of `docs/z8-expected.tsv`, each `unmeasured`: the gate
   reads a measurement of such a row as a note that says what to set, never a failure, so the
   first run of the lane is the reading and the rows are set from it.
-- The lane is Layer Z8's, as a second pair of legs (`measure-coop`, `expectation-coop`) after the
-  first, under the same opt-in; a part of the fleet's plan runs both arms of its rows.
+- The lane is its own, Layer Z8c, under Layer Z8's opt-in and dealt into the same shards
+  (`WZ_Z8C_PART`; hosted, the job `z8c-upstream` of `nightly.yml`). As legs of Layer Z8 the arm
+  would have shared that lane's key, verdict and time: a row set here would run the tokio arm again,
+  and a red here would read as a red of the arm the swap is compared with.
 
 The rows that open a router are the reading the swap waits for; the rest are row 13 of T7's table
 (the cooperative variants before the default moves), read by the same arm.

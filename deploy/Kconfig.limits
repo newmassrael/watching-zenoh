@@ -288,20 +288,6 @@ config WZ_LIMIT_ENGINE_ROWS
 	  is vacant, and the table keeps the row for the next open, as zenoh-pico
 	  allocates each session it opens.
 
-config WZ_LIMIT_HOST_THREADS
-	int "HOST_THREADS"
-	default 64
-	help
-	  The threads a host process runs at once through the library: the records of
-	  the one pool a host's threads are started from, which lie in static memory, a
-	  read task of each open session among them (two each for a library whose read
-	  task is a team). A thread past them is refused as a system that gives no
-	  thread refuses it, and the open that asked for it fails. A task a program
-	  starts through the zenoh-c ABI (z_task_init) is a thread of the same pool, so
-	  the z_task a program runs at once are bound by HOST_THREADS, and one past them
-	  is refused with Z_EINVAL. An MCU image sizes its own kernel's threads in its
-	  own Kconfig and holds no such pool.
-
 config WZ_LIMIT_HELD_SAMPLES
 	int "HELD_SAMPLES"
 	default 18
@@ -671,6 +657,26 @@ config WZ_LIMIT_MAX_TICKERS
 	  (an advanced publisher's heartbeat is one): the rows of the table the
 	  session reserves when it opens. Starting one more is refused, as an engine
 	  with no periodic jobs refuses it.
+
+config WZ_LIMIT_MAX_GATED_PUBLISHERS
+	int "MAX_GATED_PUBLISHERS"
+	default 4
+	help
+	  The publishers of a session of the C ABI's cooperative engine gated on each
+	  link by their history at once (link-history-gate): the rows of the table the
+	  session keeps beside its write filters'. Gating one more is refused, as the
+	  table being full. A build without link-history-gate keeps no row.
+
+config WZ_LIMIT_MAX_GATED_LINKS
+	int "MAX_GATED_LINKS"
+	default 8
+	help
+	  The links each gated publisher of a session of the C ABI's cooperative
+	  engine holds closed at once (link-history-gate): the links that came up after
+	  the gate and whose history has neither answered nor lapsed. The rows of each
+	  publisher's table are the fewer of this and the face sets the session holds. A
+	  link that comes up past them is not gated, and takes the publisher's puts at
+	  once.
 
 config WZ_LIMIT_GROUP_READS_PER_MOVE
 	int "GROUP_READS_PER_MOVE"

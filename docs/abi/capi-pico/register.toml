@@ -1291,6 +1291,19 @@ summary = '''
 The receive key plans (rx-key-plans, off by default): a Push that names a key its peer declared reaches the subscribers the plan in the alias's row names, compiled again only after a subscriber came or went, which reaches the same subscribers in the same order as a build without it.
 '''
 
+[[revision]]
+revision = 80
+major = 1
+records = ["publisher-link-history"]
+summary = '''
+Each new link gated on the cache at an advanced publisher (the link-history-gate capability):
+zext_advanced_publisher_options_t gains link_history_ms, after which each link that comes up after
+the declaration takes none of the publisher's puts until the publisher's cache queryable has
+answered a query that came over that link, or that many milliseconds have passed since it came up.
+The options' base ends where link_history_ms begins, so a program built before it gates no link.
+Off, as in the zenoh-pico preset, link_history_ms set is ZEXT_ERR_UNSUPPORTED.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

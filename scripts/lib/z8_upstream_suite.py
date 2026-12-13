@@ -40,13 +40,23 @@ runs on both arms, and a scenario is `same` when the wz arm shows what the stock
 lines each observation counts, their shape, and how each program ended. The verdicts are graded by
 `z8_expectation_gate.py --check-examples`.
 
-    z8_upstream_suite.py generate                 provision the tree and write the packages
-    z8_upstream_suite.py measure [names...]       generate, then compile and run each file (all, or the named)
+The COOPERATIVE ARM (`--engine coop` of `generate`, `measure`, `parts` and `part-rows`) reads the
+same files with the family's `zenoh` on the cooperative engine (docs/design/t5-router-on-coop.md,
+R9): its default features with the tokio engine moved to the cooperative one (`coop_default`), in a
+package under `target/z8-suite-coop`, graded against `docs/z8-expected-coop.tsv` by Layer Z8c. A
+build that selects both engines runs the tokio one (`crates/wz-zenoh/build.rs`), so on either arm the
+graph of every row is read before any row compiles (`graph_engine_findings`), and a `zenoh` that does
+not resolve with its arm's engine alone stops the measurement with no report. The report names its
+engine, and the gate grades a report only against the table of that engine.
+
+    z8_upstream_suite.py generate [--engine coop] provision the tree and write the packages
+    z8_upstream_suite.py measure [--engine coop] [names...]
+                                                  generate, then compile and run each file (all, or the named)
     z8_upstream_suite.py examples-run [names...]  build both arms of the examples, run each scenario
     z8_upstream_suite.py examples-features --arm wz [--engine coop]
                                                   the features of the family's zenoh that arm builds
-    z8_upstream_suite.py parts                    the lane's parts, one a line, for the fleet's planner
-    z8_upstream_suite.py part-rows --part P [--examples] [names...]
+    z8_upstream_suite.py parts [--engine coop]    the lane's parts, one a line, for the fleet's planner
+    z8_upstream_suite.py part-rows --part P [--engine coop] [--examples] [names...]
                                                   of the rows (or scenarios) named, those part P runs
     z8_upstream_suite.py --selftest               the parsers and the verdicts, on text
 
@@ -59,7 +69,8 @@ runs the rows of the tests' table that `census_shard_plan.plan` deals to shard K
 of `z8_row_weights.tsv`, and `examples` runs the scenarios of the examples' table. Every part
 computes the same plan from the same tree, so the parts partition the rows whatever the weights
 say: the weights decide the balance, never which row runs. Each part compiles the family once;
-the ecosystem crate's graph only in the part that holds one of its rows.
+the ecosystem crate's graph only in the part that holds one of its rows. The cooperative arm's lane
+(Layer Z8c, `WZ_Z8C_PART`) is the same shards of the same rows, with no part for the examples.
 
 FLEET_SHARDS is the fewest shards whose heaviest is the heaviest row alone: `regions` (543 s) is
 one file whose tests share a process-global subscriber per scenario module, so no part can hold
@@ -80,6 +91,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from typing import NamedTuple
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -98,21 +110,24 @@ EXAMPLES_PART = "examples"
 SHARD_PART = re.compile(r"shard-(0|[1-9][0-9]*)-of-([1-9][0-9]*)")
 
 
-def fleet_parts(shards: int = FLEET_SHARDS) -> list[str]:
-    """The names of the lane's parts: what `parts` prints for the planner."""
-    return [f"shard-{k}-of-{shards}" for k in range(shards)] + [EXAMPLES_PART]
+def fleet_parts(shards: int = FLEET_SHARDS, bridge: bool = True) -> list[str]:
+    """The names of the lane's parts: what `parts` prints for the planner. A lane with no examples
+    bridge (`bridge` false, the cooperative arm's) is its shards alone."""
+    return [f"shard-{k}-of-{shards}" for k in range(shards)] + ([EXAMPLES_PART] if bridge else [])
 
 
 def part_rows(part: str, names: list[str], examples: bool, weights: dict[str, int],
-              notes: list[str]) -> list[str]:
+              notes: list[str], bridge: bool = True) -> list[str]:
     """Of `names` (rows of the tests' table, or with `examples` scenarios of the examples'
-    table), the ones part `part` runs, in their order; a ValueError for a name that is no part."""
-    if part == EXAMPLES_PART:
+    table), the ones part `part` runs, in their order; a ValueError for a name that is no part of
+    the lane, which has the part `examples` only with the examples bridge (`bridge`)."""
+    if part == EXAMPLES_PART and bridge:
         return list(names) if examples else []
     found = SHARD_PART.fullmatch(part)
     if found is None or int(found.group(1)) >= int(found.group(2)):
-        raise ValueError(f"{part!r} is no part of Layer Z8: a part is shard-K-of-N with K under N "
-                         f"or {EXAMPLES_PART}, as `parts` lists them ({', '.join(fleet_parts())})")
+        kinds = f"shard-K-of-N with K under N{f' or {EXAMPLES_PART}' if bridge else ''}"
+        raise ValueError(f"{part!r} is no part of Layer {'Z8' if bridge else 'Z8c'}: a part is {kinds}, "
+                         f"as `parts` lists them ({', '.join(fleet_parts(bridge=bridge))})")
     if examples:
         return []
     shards, shard = int(found.group(2)), int(found.group(1))
@@ -357,13 +372,15 @@ def without_link_local(text: str) -> str:
     return text.replace(LOCATORS_ANCHOR, LOCATORS_WITHOUT_LINK_LOCAL)
 
 
-def manifest(deps: dict[str, str], member: dict[str, list[str]], out: pathlib.Path) -> str:
-    """The generated package's manifest."""
-    top = (
-        f'zenoh = {{ version = "={TAG}", features = ["unstable", "internal"] }}'
-        if stock()
-        else f'zenoh = {{ path = "{ROOT.as_posix()}/crates/wz-zenoh", features = ["unstable", "internal"] }}'
-    )
+def manifest(deps: dict[str, str], member: dict[str, list[str]], out: pathlib.Path,
+             coop_features: list[str] | None = None) -> str:
+    """The generated package's manifest. With `coop_features` the family's `zenoh` is built with
+    them in place of its default: the cooperative arm (`coop_default`)."""
+    family = f'zenoh = {{ path = "{ROOT.as_posix()}/crates/wz-zenoh", '
+    if coop_features is not None:
+        family += "default-features = false, "
+    family += f"features = {toml_list(['unstable', 'internal', *(coop_features or [])])} }}"
+    top = f'zenoh = {{ version = "={TAG}", features = ["unstable", "internal"] }}' if stock() else family
     lines = [
         "# GENERATED by scripts/lib/z8_upstream_suite.py -- never committed.",
         "[workspace]",
@@ -655,13 +672,19 @@ def generate_ext(src: pathlib.Path, ws: pathlib.Path, deps: dict[str, str]) -> l
     return [*(EXT_PREFIX + arm for arm in EXT_LIB_ARMS), *(EXT_PREFIX + test for test in tests)]
 
 
-def ext_command(name: str) -> list[str]:
-    """The `cargo test` of one row of the ecosystem crate (`zenoh-ext.<target>`), run in its workspace."""
+def ext_command(name: str, coop_features: list[str] | None = None) -> list[str]:
+    """The `cargo test` of one row of the ecosystem crate (`zenoh-ext.<target>`), run in its workspace.
+
+    The crate's own default is `zenoh/default`, which selects the tokio engine: on the cooperative
+    arm (`coop_features`) the crate is built without it and hands `zenoh` those features instead."""
     target = name[len(EXT_PREFIX):]
     if target in EXT_LIB_ARMS:
         selection, features = ["--lib"], EXT_LIB_ARMS[target]
     else:
         selection, features = ["--test", target], EXT_FEATURES
+    if coop_features is not None:
+        handed = ",".join([*filter(None, [features]), *(f"zenoh/{f}" for f in coop_features)])
+        return ["cargo", "test", "-p", EXT_PACKAGE, *selection, "--no-default-features", "--features", handed]
     return ["cargo", "test", "-p", EXT_PACKAGE, *selection, *(["--features", features] if features else [])]
 
 
@@ -673,17 +696,7 @@ def ext_env(out: pathlib.Path) -> dict[str, str]:
     return env
 
 
-def helper_manifest(text: str) -> str:
-    """Upstream's `zenoh-test` manifest with its workspace inheritance resolved to the patched graph."""
-    text = re.sub(r"\n\[package\.metadata[^\n]*\n[^\[]*", "\n", text)
-    text = re.sub(r"(?m)^edition\s*=.*$", 'edition = "2021"', text)
-    text = re.sub(r"(?m)^version\s*=.*$", 'version = "0.0.0"', text)
-    # A dependency inherited from upstream's workspace is any version of the package, which the
-    # `[patch.crates-io]` of the generated manifest resolves for a family crate.
-    return re.sub(r"workspace\s*=\s*true", 'version = "*"', text)
-
-
-def generate(src: pathlib.Path, out: pathlib.Path) -> list[str]:
+def generate(src: pathlib.Path, out: pathlib.Path, coop_features: list[str] | None = None) -> list[str]:
     provision(src)
     deps = workspace_dependencies((src / "Cargo.toml").read_text(encoding="utf-8"))
     if out.exists():
@@ -695,12 +708,14 @@ def generate(src: pathlib.Path, out: pathlib.Path) -> list[str]:
         entry.write_bytes(without_link_local(entry.read_bytes().decode("utf-8")).encode("utf-8"))
     helper = out / "zenoh-test"
     shutil.copytree(src / "commons" / "zenoh-test", helper)
+    # Resolved as Cargo resolves it in upstream's workspace, which takes `zenoh` without its default
+    # features: a helper that took them would select the tokio engine in every graph it joins.
     (helper / "Cargo.toml").write_text(
-        helper_manifest((src / "commons" / "zenoh-test" / "Cargo.toml").read_text(encoding="utf-8")),
+        resolved_manifest((src / "commons" / "zenoh-test" / "Cargo.toml").read_text(encoding="utf-8"), deps, {}),
         encoding="utf-8",
     )
     member = member_third_party((src / "zenoh" / "Cargo.toml").read_text(encoding="utf-8"))
-    (out / "Cargo.toml").write_text(manifest(deps, member, out), encoding="utf-8")
+    (out / "Cargo.toml").write_text(manifest(deps, member, out, coop_features), encoding="utf-8")
     start_lock(src, out)
     # The compiler the repository pins. The package is generated under `target/` of the clone on
     # a build host, where cargo finds the repository's own file by walking up, and anywhere else
@@ -1719,48 +1734,159 @@ def isolated_run(
     return status
 
 
-def measure(names: list[str], out: pathlib.Path) -> int:
-    report = out / "report"
-    report.mkdir(exist_ok=True)
-    features = os.environ.get("Z8_FEATURES", DEFAULT_FEATURES)
-    rows: list[str] = [
+class Build(NamedTuple):
+    """What one row of the report builds and runs: its `cargo test`, where, and in which environment."""
+
+    base: list[str]
+    cwd: pathlib.Path
+    env: dict[str, str] | None
+
+
+def row_build(name: str, out: pathlib.Path, features: str, coop_features: list[str] | None) -> Build:
+    if name.startswith(EXT_PREFIX):
+        # `Z8_FEATURES` are features of the suite's package; the crate's rows take their own.
+        return Build(ext_command(name, coop_features), out / EXT_WORKSPACE, ext_env(out))
+    wanted = [f for f in FILE_FEATURES.get(name, ()) if f not in features.split(",")]
+    flags = ["--features", ",".join([*filter(None, [features]), *wanted])] if features or wanted else []
+    return Build(["cargo", "test", "--test", name, *flags], out, None)
+
+
+#: The line `cargo tree` prints of a package: its name and version, a tab, the features it resolved with.
+TREE_FORMAT = "{p}\t{f}"
+#: The engines of the family's `zenoh`, each with the feature that selects it.
+ENGINE_FEATURES = {"tokio": TOKIO_ENGINE_FEATURE, "coop": COOP_ENGINE_FEATURE}
+
+
+def tree_command(base: list[str]) -> list[str]:
+    """The `cargo tree` of the graph a row's `cargo test` builds: the same package and features. Its
+    target selection is left out, which `cargo tree` does not take and which selects no feature."""
+    kept = list(base[2:])
+    if "--lib" in kept:
+        kept.remove("--lib")
+    if "--test" in kept:
+        at = kept.index("--test")
+        del kept[at:at + 2]
+    return ["cargo", "tree", *kept, "--prefix", "none", "--format", TREE_FORMAT]
+
+
+def graph_engine_findings(tree: str, engine: str) -> list[str]:
+    """Why a graph (what `tree_command` prints of it) is no measurement of `engine`: a `zenoh` in it
+    that does not resolve with that engine's feature, or that resolves with another's, or no
+    `zenoh` at all, which a reader that lost the format would see in every graph."""
+    found: list[str] = []
+    seen = 0
+    for line in tree.splitlines():
+        package, _, features = line.partition("\t")
+        if not package.startswith("zenoh v"):
+            continue
+        seen += 1
+        held = set(features.removesuffix(" (*)").split(","))
+        selected = sorted(name for name, feature in ENGINE_FEATURES.items() if feature in held)
+        if selected != [engine]:
+            found.append(f"{package} selects {' and '.join(selected) or 'no engine'}, not {engine} alone")
+    if not seen:
+        found.append("the graph holds no zenoh")
+    return sorted(set(found))
+
+
+class Graph(NamedTuple):
+    """What `cargo tree` said of a row's graph: the packages, or why the graph does not resolve."""
+
+    resolved: bool
+    text: str
+
+
+class MixedEngine(Exception):
+    """The graph of a row is not the arm's engine: nothing of the arm is measured."""
+
+
+def measured_rows(builds: dict[str, Build], engine: str | None, graph_of: Callable[[Build], Graph],
+                  row_of: Callable[[str, Build], str]) -> list[str]:
+    """The report's rows of `builds`, each measured by `row_of`. First the graph of every row is
+    read (`graph_of`, once for the rows that share one) and held to `engine`, so no row is
+    compiled of an arm one of whose rows would measure the other engine (`MixedEngine`). A graph that
+    does not resolve is its row's outcome and the row is not built: its engine was not read. With no
+    `engine` (upstream's own crates) there is nothing to hold."""
+    graphs: dict[tuple[str, ...], Graph] = {}
+    broken: dict[str, str] = {}
+    mixed: list[str] = []
+    for name, build in builds.items():
+        if engine is None:
+            continue
+        key = (str(build.cwd), *tree_command(build.base))
+        if key not in graphs:
+            graphs[key] = graph_of(build)
+        graph = graphs[key]
+        if not graph.resolved:
+            errors = [line.strip() for line in graph.text.splitlines() if line.startswith("error")]
+            broken[name] = " | ".join(errors[:3]) or "the graph does not resolve"
+            continue
+        mixed += [f"{name}: {finding}" for finding in graph_engine_findings(graph.text, engine)]
+    if mixed:
+        raise MixedEngine("\n".join(mixed))
+    return [f"{name}\tno-compile\t{broken[name]}" if name in broken else row_of(name, build)
+            for name, build in builds.items()]
+
+
+def read_graph(build: Build) -> Graph:
+    made = subprocess.run(
+        tree_command(build.base), cwd=build.cwd, env=build.env, capture_output=True, text=True,
+        timeout=COMPILE_BOUND_S,
+    )
+    return Graph(made.returncode == 0, made.stdout if made.returncode == 0 else made.stderr)
+
+
+def measure_row(name: str, build: Build, report: pathlib.Path) -> str:
+    """The report's row of `name`: its test target compiled, then run."""
+    base, cwd, env = build
+    clog, rlog = report / f"{name}.compile.log", report / f"{name}.run.log"
+    rc = run([*base, "--no-run"], cwd, clog, COMPILE_BOUND_S, env)
+    if rc != 0:
+        return f"{name}\tno-compile\t{' | '.join(first_errors(clog))}"
+    if name in isolated_files():
+        rc = isolated_run(base, cwd, rlog, run_bound(name), env)
+    else:
+        rc = run([*base, "--", "--test-threads=1"], cwd, rlog, run_bound(name), env)
+    text = rlog.read_text(encoding="utf-8", errors="replace")
+    passed, failed, ignored = counts(text)
+    ran = f"ran={passed + failed} passed={passed} ignored={ignored}"
+    if rc is None:
+        return f"{name}\ttimeout\t{ran}"
+    if rc == 0 and passed + failed == 0:
+        return f"{name}\tempty\t{ran}"
+    if rc == 0:
+        return f"{name}\tpass\t{ran}"
+    reasons = " || ".join(panic_reasons(text, place=bool(os.environ.get("Z8_PLACES"))))
+    return f"{name}\tfail\t{ran} [{', '.join(failed_tests(rlog))[:200]}] {reasons}"
+
+
+def report_head(features: str, engine: str | None) -> list[str]:
+    """The report's comment lines, the engine it measured first: what the gate holds a report to its
+    table by (`z8_expectation_gate.engine_findings`). The control's is `upstream`, which no table grades."""
+    return [
+        f"{gate.ENGINE_LINE}{engine or 'upstream'}",
         f"# features: {features or '(none)'}",
         f"# {EXT_PACKAGE}: features {EXT_FEATURES}, and none for {EXT_PREFIX}lib-stable",
     ]
-    for name in names:
-        env: dict[str, str] | None = None
-        if name.startswith(EXT_PREFIX):
-            # `Z8_FEATURES` are features of the suite's package; the crate's rows take their own.
-            base, cwd, env = ext_command(name), out / EXT_WORKSPACE, ext_env(out)
-        else:
-            wanted = [f for f in FILE_FEATURES.get(name, ()) if f not in features.split(",")]
-            flags = ["--features", ",".join([*filter(None, [features]), *wanted])] if features or wanted else []
-            base, cwd = ["cargo", "test", "--test", name, *flags], out
-        clog, rlog = report / f"{name}.compile.log", report / f"{name}.run.log"
-        rc = run([*base, "--no-run"], cwd, clog, COMPILE_BOUND_S, env)
-        if rc != 0:
-            rows.append(f"{name}\tno-compile\t{' | '.join(first_errors(clog))}")
-            continue
-        if name in isolated_files():
-            rc = isolated_run(base, cwd, rlog, run_bound(name), env)
-        else:
-            rc = run([*base, "--", "--test-threads=1"], cwd, rlog, run_bound(name), env)
-        passed, failed, ignored = counts(rlog.read_text(encoding="utf-8", errors="replace"))
-        ran = f"ran={passed + failed} passed={passed} ignored={ignored}"
-        if rc is None:
-            rows.append(f"{name}\ttimeout\t{ran}")
-        elif rc == 0 and passed + failed == 0:
-            rows.append(f"{name}\tempty\t{ran}")
-        elif rc == 0:
-            rows.append(f"{name}\tpass\t{ran}")
-        else:
-            text = rlog.read_text(encoding="utf-8", errors="replace")
-            rows.append(
-                f"{name}\tfail\t{ran} [{', '.join(failed_tests(rlog))[:200]}] {' || '.join(panic_reasons(text, place=bool(os.environ.get('Z8_PLACES'))))}"
-            )
-    (out / "report.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    print("\n".join(rows))
+
+
+def measure(names: list[str], out: pathlib.Path, engine: str | None, coop_features: list[str] | None) -> int:
+    report = out / "report"
+    report.mkdir(exist_ok=True)
+    features = os.environ.get("Z8_FEATURES", DEFAULT_FEATURES)
+    builds = {name: row_build(name, out, features, coop_features) for name in names}
+    try:
+        rows = measured_rows(builds, engine, read_graph, lambda name, build: measure_row(name, build, report))
+    except MixedEngine as mixed:
+        for line in str(mixed).splitlines():
+            print(f"z8: engine guard: {line}", file=sys.stderr)
+        print(f"z8: FAIL: the graph is not the {engine} arm's, so no row was measured", file=sys.stderr)
+        return 1
+    text = "\n".join([*report_head(features, engine), *rows])
+    (out / "report.tsv").write_text(text + "\n", encoding="utf-8")
+    print(text)
     return 0
+
 
 
 def selftest_parts() -> None:
@@ -1787,6 +1913,16 @@ def selftest_parts() -> None:
             continue
         raise AssertionError(f"{bad!r} was taken for a part")
     assert fleet_parts()[-1] == EXAMPLES_PART and len(fleet_parts()) == FLEET_SHARDS + 1
+    # The cooperative arm's lane is the same shards of the same rows and has no part for the
+    # examples: a unit of it that named that part would run nothing and pass.
+    assert fleet_parts(bridge=False) == fleet_parts()[:-1], fleet_parts(bridge=False)
+    assert part_rows("shard-1-of-3", names, False, weights, [], bridge=False) == dealt[1]
+    try:
+        part_rows(EXAMPLES_PART, names, False, weights, [], bridge=False)
+    except ValueError as refused:
+        assert "Layer Z8c" in str(refused) and "or examples" not in str(refused), refused
+    else:
+        raise AssertionError("a part of the examples bridge was taken by the arm that has none")
 
 
 def selftest_argv() -> None:
@@ -1813,6 +1949,17 @@ def selftest_argv() -> None:
     assert (args.command, args.arm, args.engine, args.names) == ("examples-features", "wz", "coop", []), args
     args = read(["engine-pair"])
     assert (args.command, args.names) == ("engine-pair", []), args
+    for argv in (["measure", "--engine", "coop", "acl", "qos"], ["parts", "--engine", "coop"],
+                 ["part-rows", "--engine", "coop", "--part", "shard-0-of-6", "acl"], ["generate", "--engine", "coop"]):
+        args = read(argv)
+        assert (args.command, args.engine) == (argv[0], "coop"), args
+        assert args.names == [a for a in argv if a in ("acl", "qos")], args
+    assert read(["measure", "acl"]).engine == "tokio", "the arm of a measurement that names none is the default's"
+    for argv in (["examples-run", "--engine", "coop"], ["engine-pair", "--engine", "coop"]):
+        assert engine_refusal(read(argv), False), argv
+    assert engine_refusal(read(["measure", "--engine", "coop"]), True), "the control has no cooperative arm"
+    assert engine_refusal(read(["measure", "--engine", "coop"]), False) is None
+    assert engine_refusal(read(["measure"]), True) is None
     args = read(["--selftest"])
     assert args.selftest and args.command is None, args
 
@@ -1868,13 +2015,6 @@ def selftest() -> int:
         "zenoh-core = { workspace = true }\nzenoh-shm = { workspace = true, optional = true }\n"
         "gone = { workspace = true, optional = true }\n[dev-dependencies]\nregex = { workspace = true }\n[features]\nx = []\n"
     ) == {"flume": [], "rand": ["default"], "regex": []}
-    inherited = helper_manifest(
-        '[package]\nedition = { workspace = true }\nname = "zenoh-test"\nversion = { workspace = true }\n\n'
-        '[dependencies]\ntokio = { workspace = true, features = ["rt"] }\nzenoh-core = { workspace = true }\n'
-    )
-    assert 'edition = "2021"' in inherited and 'version = "0.0.0"' in inherited, inherited
-    assert 'tokio = { version = "*", features = ["rt"] }' in inherited, inherited
-    assert 'zenoh-core = { version = "*" }' in inherited, inherited
     read = "    ($session:expr) => {\r\n        " + LOCATORS_ANCHOR + "\r\n            .into_iter()\r\n"
     skipped = without_link_local(read)
     # A locator is `tcp/169.254.1.2:7447`: one slash after the protocol, not two.
@@ -1951,6 +2091,7 @@ def selftest() -> int:
                               and isinstance(n.func, ast.Name)}, "the starting lock is not raised to the repository's"
     selftest_lock_overlay()
     selftest_ecosystem()
+    selftest_engine_arms()
     selftest_examples_bridge()
     print("z8-upstream-suite selftest: OK")
     return 0
@@ -2066,6 +2207,104 @@ def selftest_ecosystem() -> None:
     # The suite's workspace leaves the crate's out, so a manifest of the crate that does not resolve
     # cannot stop the files of `zenoh/tests`.
     assert f'exclude = ["{EXT_WORKSPACE}"]' in manifest({}, {}, pathlib.Path(".")), "the suite must exclude the crate"
+
+
+def selftest_engine_arms() -> None:
+    """The cooperative arm's package and the guard that keeps an arm's report its own engine's.
+    Turned red by a row compiled before every graph is read, by a graph of two engines or of the
+    other one taken for the arm's, by a graph whose `zenoh` the reader no longer finds, and by a
+    report that does not name its engine."""
+    coop = ["engine-coop", "transport_tcp", "transport_udp"]
+    tokio_top = manifest({}, {}, pathlib.Path(".")).splitlines()
+    coop_top = manifest({}, {}, pathlib.Path("."), coop).splitlines()
+    path = f'path = "{ROOT.as_posix()}/crates/wz-zenoh"'
+    changed = [(a, b) for a, b in zip(tokio_top, coop_top) if a != b]
+    assert len(tokio_top) == len(coop_top) and changed == [
+        (f'zenoh = {{ {path}, features = ["unstable", "internal"] }}',
+         f"zenoh = {{ {path}, default-features = false, "
+         'features = ["unstable", "internal", "engine-coop", "transport_tcp", "transport_udp"] }')], changed
+    assert ext_command("zenoh-ext.lib-stable", coop) == [
+        "cargo", "test", "-p", "zenoh-ext", "--lib", "--no-default-features",
+        "--features", "zenoh/engine-coop,zenoh/transport_tcp,zenoh/transport_udp"]
+    assert ext_command("zenoh-ext.advanced", coop)[-1] == (
+        "unstable,internal,zenoh/engine-coop,zenoh/transport_tcp,zenoh/transport_udp")
+    # The graph that is read is the one that is built: the same package, the same features.
+    assert tree_command(ext_command("zenoh-ext.advanced", coop)) == [
+        "cargo", "tree", "-p", "zenoh-ext", "--no-default-features", "--features",
+        "unstable,internal,zenoh/engine-coop,zenoh/transport_tcp,zenoh/transport_udp",
+        "--prefix", "none", "--format", TREE_FORMAT]
+    assert tree_command(ext_command("zenoh-ext.lib-stable")) == [
+        "cargo", "tree", "-p", "zenoh-ext", "--prefix", "none", "--format", TREE_FORMAT]
+    out = pathlib.Path("/suite")
+    assert tree_command(row_build("acl", out, "unstable", coop).base) == [
+        "cargo", "tree", "--features", "unstable", "--prefix", "none", "--format", TREE_FORMAT]
+
+    def tree(*zenohs: str) -> str:
+        return "\n".join(["suite v0.0.0 (/suite)\t", *(f"zenoh v{TAG} (/wz-zenoh)\t{f}" for f in zenohs),
+                          f"zenoh-core v{TAG} (/wz-zenoh-core)\tengine-tokio", ""])
+
+    own = {"tokio": tree("default,engine-tokio,transport_tcp"), "coop": tree("engine-coop,transport_tcp")}
+    assert graph_engine_findings(own["coop"], "coop") == [] and graph_engine_findings(own["tokio"], "tokio") == []
+    # `cargo tree` marks a package it has already shown.
+    assert graph_engine_findings(tree("engine-coop", "engine-coop (*)"), "coop") == []
+    for text, engine, says in (
+        (own["tokio"], "coop", "selects tokio, not coop alone"),
+        (own["coop"], "tokio", "selects coop, not tokio alone"),
+        (tree("engine-coop,engine-tokio"), "coop", "selects coop and tokio, not coop alone"),
+        (tree("engine-coop,engine-tokio"), "tokio", "selects coop and tokio, not tokio alone"),
+        (tree("engine-coop", "engine-coop,engine-tokio"), "coop", "selects coop and tokio, not coop alone"),
+        (tree("transport_tcp"), "coop", "selects no engine, not coop alone"),
+        (tree(), "coop", "the graph holds no zenoh"),
+        ("", "tokio", "the graph holds no zenoh"),
+    ):
+        found = graph_engine_findings(text, engine)
+        assert len(found) == 1 and found[0].endswith(says), (text, engine, found)
+
+    # The whole order of a measurement: every graph is read before the first row is built, and one
+    # row's graph of the other engine stops them all.
+    def measured(graphs: dict[str, Graph], engine: str | None) -> tuple[list[str], list[str], str]:
+        done: list[str] = []
+        builds = {n: row_build(n, out, "unstable", coop if engine == "coop" else None)
+                  for n in ("acl", "qos", "session", "zenoh-ext.advanced")}
+
+        def graph_of(build: Build) -> Graph:
+            where = "ext" if build.cwd.name == EXT_WORKSPACE else "suite"
+            done.append(f"graph {where}")
+            return graphs[where]
+
+        def row_of(name: str, build: Build) -> str:
+            done.append(f"row {name}")
+            return f"{name}\tpass\tran=1 passed=1 ignored=0"
+
+        try:
+            return measured_rows(builds, engine, graph_of, row_of), done, ""
+        except MixedEngine as mixed:
+            return [], done, str(mixed)
+
+    rows_done = ["row acl", "row qos", "row session", "row zenoh-ext.advanced"]
+    # `session` is built with `internal`, a graph of its own.
+    reads = ["graph suite", "graph suite", "graph ext"]
+    for engine in ("tokio", "coop"):
+        good = Graph(True, own[engine])
+        rows, done, refused = measured({"suite": good, "ext": good}, engine)
+        assert len(rows) == 4 and done == reads + rows_done and not refused, (engine, done, refused)
+        for masked in (own["coop" if engine == "tokio" else "tokio"], tree("engine-coop,engine-tokio"), tree()):
+            rows, done, refused = measured({"suite": good, "ext": Graph(True, masked)}, engine)
+            assert rows == [] and done == reads, f"a row was built of a mixed arm: {done}"
+            assert refused.startswith("zenoh-ext.advanced: ") and "\n" not in refused, refused
+    # A graph that does not resolve was not read, so its rows are not built, and stop no other's.
+    rows, done, refused = measured(
+        {"suite": Graph(True, own["coop"]), "ext": Graph(False, "error: failed to select a version\n")}, "coop")
+    assert rows[-1] == "zenoh-ext.advanced\tno-compile\terror: failed to select a version" and not refused, rows
+    assert done == reads + rows_done[:-1], done
+    # Upstream's own crates have no such features: the control reads no graph.
+    _, done, refused = measured({}, None)
+    assert done == rows_done and not refused, (done, refused)
+    # The report names its engine, in the words the gate reads.
+    for engine, named in (("tokio", "tokio"), ("coop", "coop"), (None, "upstream")):
+        head = "\n".join(report_head("unstable", engine))
+        assert gate.report_engines(head) == [named], head
+        assert (gate.engine_findings(head, "coop") == []) == (named == "coop"), head
 
 
 def selftest_examples_bridge() -> None:
@@ -2245,10 +2484,23 @@ def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, a
     ap.add_argument("--core-features", default="",
                     help="examples, arm wz: the features of wz-capi-core, comma separated (the preset's)")
     ap.add_argument("--engine", choices=("tokio", "coop"), default="tokio",
-                    help="examples, arm wz: the family on its default engine, or on the cooperative one")
+                    help="the family on its default engine, or on the cooperative one: the arm of generate, "
+                         "measure, parts and part-rows, and of examples and examples-features with --arm wz")
     # Intermixed: the lane writes an option between the command and its names, and `parse_args`
     # binds both positionals at the first one, leaving the names after the option unrecognized.
     return ap, ap.parse_intermixed_args(argv)
+
+
+def engine_refusal(args: argparse.Namespace, control: bool) -> str | None:
+    """Why `--engine coop` is no arm of the command, or nothing: an option a command ignored would give
+    the default engine's answer under the other's name. `control` is `Z8_STOCK`, upstream's own crates."""
+    if args.engine != "coop":
+        return None
+    if args.command in ("examples-run", "engine-pair"):
+        return f"{args.command} has no cooperative arm: the test bridge has (measure --engine coop)"
+    if args.command in ("generate", "measure") and control:
+        return "Z8_STOCK builds upstream's own crates, which have no cooperative engine"
+    return None
 
 
 def main() -> int:
@@ -2257,8 +2509,13 @@ def main() -> int:
         return selftest()
     if not args.command:
         ap.error("a command, or --selftest")
+    refused = engine_refusal(args, stock())
+    if refused:
+        ap.error(refused)
+    # The examples bridge is the default arm's alone, in the lane and so in its parts.
+    bridge = args.engine != "coop"
     if args.command == "parts":
-        print("\n".join(fleet_parts()))
+        print("\n".join(fleet_parts(bridge=bridge)))
         return 0
     if args.command == "part-rows":
         if not args.part:
@@ -2270,7 +2527,7 @@ def main() -> int:
             print(f"z8: {ROW_WEIGHTS.name}: {exc}; the rows are dealt at one weight", file=sys.stderr)
             weights = {}
         try:
-            rows = part_rows(args.part, args.names, args.examples, weights, notes)
+            rows = part_rows(args.part, args.names, args.examples, weights, notes, bridge)
         except ValueError as exc:
             print(f"z8: {exc}", file=sys.stderr)
             return 2
@@ -2313,12 +2570,14 @@ def main() -> int:
         # The examples bridge of Z8: both arms are built and run, so `--arm` and `Z8_STOCK` do not apply.
         root = pathlib.Path(os.environ.get("Z8_EXAMPLES_OUT", artifact("target/z8-examples")))
         return examples_run(args.names, src, root)
-    out = pathlib.Path(os.environ.get("Z8_OUT", artifact("target/z8-suite")))
-    found = generate(src, out)
+    coop_features = coop_default(ZENOH_MANIFEST.read_text(encoding="utf-8")) if args.engine == "coop" else None
+    suite = "target/z8-suite" if coop_features is None else "target/z8-suite-coop"
+    out = pathlib.Path(os.environ.get("Z8_OUT", artifact(suite)))
+    found = generate(src, out, coop_features)
     if args.command == "generate":
         print("\n".join(found))
         return 0
-    return measure(args.names or found, out)
+    return measure(args.names or found, out, None if stock() else args.engine, coop_features)
 
 
 if __name__ == "__main__":

@@ -35,6 +35,14 @@
 # bx places it, and then the other side on the machine it chose. No machine able to build a pair is
 # exit 2, with each fingerprint looked for and why.
 #
+# A landing that moves the toolchain (its rust-toolchain.toml names another channel than the base's)
+# is judged against the base built by the head's toolchain: every base of the verdict is built with
+# the head's rust-toolchain.toml, written into the base worktree for the build and taken back after
+# it. That build is one more receipt of the base's tree, under the fingerprint its compiler gives it
+# (the fingerprint's rustc lines), so it needs no key of its own. The base built by its own
+# toolchain gives the toolchain's share, one line per image, which is said and not judged; a share
+# that cannot be read is said so, and the verdict goes on (scripts/lib/size_verdict.py share).
+#
 # HEAD must be committed (a dirty tree has no tree id to key a receipt by) with its submodules at
 # the commit's pointers (`bx-wt submodules .` puts them there). The merge base is measured in the
 # machine's base worktree, $WZ_SIZE_BASE_WT, moved to each base under a lock; the caller's checkout
@@ -68,7 +76,16 @@ die() { echo "size-verdict: $*" >&2; exit 2; }
 # bx's word on each machine's tools and on the machines that take a run of an image, each asked once
 # in a verdict when a plan needs it.
 versions="" candidates=""
-trap 'rm -f "$versions" "$candidates"' EXIT
+# Whether the base worktree holds the head's rust-toolchain.toml now (build_side), so an exit takes
+# it back.
+toolchain_written=0
+restore_toolchain() {
+    if [ "$toolchain_written" -eq 1 ]; then
+        git -C "$BASE_WT" checkout -q -- rust-toolchain.toml
+        toolchain_written=0
+    fi
+}
+trap 'restore_toolchain; rm -f "$versions" "$candidates"' EXIT
 
 base_rev="" head_rev=""
 cases=()
@@ -205,11 +222,21 @@ fi
 base_tree="$(git rev-parse "$base^{tree}")"
 head_tree="$(git rev-parse "$head^{tree}")"
 
-# build_side <side> <image> <host> <why>: build the base's or the head's <image> (build_receipt). HEAD
-# is built where it is checked out; a base, and a head given by --head, in the base worktree, moved to
-# it under that worktree's lock, so two base worktrees are read side by side.
+# channel <commit>: the toolchain channel <commit>'s rust-toolchain.toml names.
+channel() { { git show "$1:rust-toolchain.toml" 2>/dev/null || true; } | sed -nE 's/^channel *= *"([^"]+)".*/\1/p'; }
+base_channel="$(channel "$base")"
+head_channel="$(channel "$head")"
+[ -n "$base_channel" ] && [ -n "$head_channel" ] \
+    || die "rust-toolchain.toml names no channel at the base or the head"
+toolchain_moved=0
+[ "$base_channel" = "$head_channel" ] || toolchain_moved=1
+
+# build_side <side> <image> <host> <why> [own]: build the base's or the head's <image> (build_receipt).
+# HEAD is built where it is checked out; a base, and a head given by --head, in the base worktree,
+# moved to it under that worktree's lock, so two base worktrees are read side by side. When the
+# toolchain moved, a base is built with the head's rust-toolchain.toml, unless [own] asks for its own.
 build_side() {
-    local side="$1" c="$2" host="$3" why="$4" rev rc=0
+    local side="$1" c="$2" host="$3" why="$4" toolchain="${5:-head}" rev rc=0
     if [ "$side" = head ] && [ -z "$head_rev" ]; then
         build_receipt "$ROOT" "$c" "$host" "$why" || return $?
         return 0
@@ -222,7 +249,12 @@ build_side() {
     git -C "$BASE_WT" checkout -q --detach "$rev" || die "could not move $BASE_WT to $rev"
     (cd "$MAIN_CHECKOUT" && bx-wt submodules "$BASE_WT" >/dev/null) \
         || die "could not put $BASE_WT's submodules at $rev's pointers"
+    if [ "$side" = base ] && [ "$toolchain_moved" -eq 1 ] && [ "$toolchain" = head ]; then
+        toolchain_written=1
+        git show "$head:rust-toolchain.toml" >"$BASE_WT/rust-toolchain.toml"
+    fi
     build_receipt "$BASE_WT" "$c" "$host" "$why" || rc=$?
+    restore_toolchain
     flock -u 9
     return "$rc"
 }
@@ -233,13 +265,14 @@ build_side() {
 # plan runs out of choices by itself; the bound only stops a plan that would not.
 PAIR_STEPS=24
 pair() {
-    local c="$1" step verb a b d rc n=0 tried=()
+    local c="$1" step verb a b d rc n=0 tried=() moved=()
+    [ "$toolchain_moved" -eq 0 ] || moved=(--toolchain-moved)
     while :; do
         n=$((n + 1))
         [ "$n" -le "$PAIR_STEPS" ] || die "the $c image found no pair of one fingerprint in $PAIR_STEPS steps"
         step="$(python3 "$ROOT/scripts/lib/size_verdict.py" plan --receipts "$RECEIPTS" --image "$c" \
             ${versions:+--versions "$versions"} ${candidates:+--candidates "$candidates"} "${tried[@]}" \
-            "$base_tree" "$head_tree")" || exit 2
+            "${moved[@]}" "$base_tree" "$head_tree")" || exit 2
         IFS=$'\t' read -r verb a b d <<<"$step"
         case "$verb" in
             compare) base_sym="$a"; head_sym="$b"; return 0 ;;
@@ -271,11 +304,44 @@ pair() {
     done
 }
 
+# share <image> <judged base receipt>: print the toolchain's share of <image>, building the base by its
+# own toolchain once when size_verdict.py share asks for it; a share that cannot be read is said so,
+# and the verdict goes on.
+share() {
+    local c="$1" judged="$2" built=() step verb a b rc
+    while :; do
+        step="$(python3 "$ROOT/scripts/lib/size_verdict.py" share --receipts "$RECEIPTS" --image "$c" \
+            ${candidates:+--candidates "$candidates"} "${built[@]}" "$base_tree" "$judged")" || {
+            echo "  $c toolchain share: not read: a receipt could not be read"
+            return 0
+        }
+        IFS=$'\t' read -r verb a b <<<"$step"
+        case "$verb" in
+            share) printf '  %-6s %s\n' "$c" "$a"; return 0 ;;
+            none) echo "  $c toolchain share: not read: $a"; return 0 ;;
+            build)
+                echo "size-verdict: $c: building $b"
+                rc=0
+                build_side base "$c" "$a" "$b" own || rc=$?
+                case "$rc" in
+                    0) built=(--built) ;;
+                    3) echo "  $c toolchain share: not read: bx placed nothing: $not_placed"; return 0 ;;
+                    *) echo "  $c toolchain share: not read: the base by $base_channel failed to build"; return 0 ;;
+                esac
+                ;;
+            *) echo "  $c toolchain share: not read: size_verdict.py share said '$step'"; return 0 ;;
+        esac
+    done
+}
+
 mkdir -p "$RECEIPTS/diff"
 grew=0
+[ "$toolchain_moved" -eq 0 ] \
+    || echo "size-verdict: the toolchain moves ($base_channel -> $head_channel): the base is judged built by $head_channel"
 echo "size-verdict: ${head_rev:-HEAD} $(git rev-parse --short=10 "$head") against ${base_rev:+base}${base_rev:-merge base} $(git rev-parse --short=10 "$base")"
 for c in "${cases[@]}"; do
     pair "$c"
+    [ "$toolchain_moved" -eq 0 ] || share "$c" "$base_sym"
     diff_file="$RECEIPTS/diff/${base_tree:0:12}-${head_tree:0:12}-$c.txt"
     rc=0
     python3 "$ROOT/scripts/lib/size_verdict.py" compare --label "$c" --diff "$diff_file" \

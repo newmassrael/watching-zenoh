@@ -6,8 +6,8 @@
 //!
 //! Its owner dials or accepts the link, ends it and holds the wait, and hands this value what
 //! happened: a datagram the link lent (`UnicastTransport::on_datagram`, with `rx-in-place`) and
-//! the time ([`UnicastTransport::on_time`]), and reads when to look again in the link's due word
-//! ([`crate::transport_timers::due_ms`]). Every order that matters (what is raised before a
+//! the time ([`UnicastTransport::on_time`]), and reads when to look again in the link's due word,
+//! the deadlines read first where it is to be read anew (`UnicastTransport::due_ms`). Every order that matters (what is raised before a
 //! datagram is read, and that the lease is judged after it) is written once, here,
 //! so two owners of a transport cannot keep it in two orders. An owner whose link lends a datagram
 //! only inside a call of its own reads it through a turn ([`UnicastTransport::begin_input`],
@@ -92,6 +92,17 @@ impl<Router> UnicastTransport<Router> {
     /// The receive of the session the link carries.
     pub fn rx(&self) -> &UnicastRx<Router> {
         &self.rx
+    }
+
+    /// When the link is next due at `now_ms`, its due read where it is to be read anew
+    /// ([`TransportTimers::due_ms`]): how long an owner about to wait for input may wait.
+    pub fn due_ms<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        engine: &mut SessionEngine<R, T>,
+        actions: &SessionLinkActions<R, T>,
+        now_ms: u64,
+    ) -> Option<u64> {
+        self.timers.due_ms(engine, actions, now_ms)
     }
 }
 

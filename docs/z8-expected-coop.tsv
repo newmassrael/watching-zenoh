@@ -1,0 +1,42 @@
+# Z8c: what each file of upstream's zenoh/tests must still do against the patched graph on the cooperative engine.
+# Graded by scripts/lib/z8_expectation_gate.py --engine coop against the report of scripts/lib/z8_upstream_suite.py measure --engine coop.
+# Columns: name <TAB> status <TAB> min_passed <TAB> lane <TAB> reason, as in docs/z8-expected.tsv, whose files these are, each in the same lane.
+# No measurement has set these rows: each is `unmeasured`, of which the gate notes what to set and fails nothing, and its
+# reason is what is expected of the first reading. A row is set from a reading, with what the reading showed as its reason.
+acl	unmeasured	0	yes	expected as on the tokio engine
+adminspace	unmeasured	0	yes	expected as on the tokio engine; the rows a reading of the code is least sure of are the successors a node answers from its tables and the metrics
+atexit	unmeasured	0	yes	expected as on the tokio engine
+attachments	unmeasured	0	yes	expected as on the tokio engine
+authentication	unmeasured	0	yes	expected as on the tokio engine
+bytes	unmeasured	0	yes	expected as on the tokio engine
+callback_drop_on_undeclare	unmeasured	0	yes	expected as on the tokio engine; it waits inside callbacks, which this engine allows where the build gives its faces owner threads
+cancellation	unmeasured	0	yes	expected as on the tokio engine
+connection_retry	unmeasured	0	yes	expected as on the tokio engine
+connectivity	unmeasured	0	yes	expected as on the tokio engine
+events	unmeasured	0	yes	expected as on the tokio engine
+formatters	unmeasured	0	yes	expected as on the tokio engine
+handler	unmeasured	0	yes	expected as on the tokio engine
+interceptors	unmeasured	0	yes	expected as on the tokio engine
+interest_undeclare	unmeasured	0	yes	expected as on the tokio engine
+keyexpr	unmeasured	0	yes	expected as on the tokio engine
+liveliness	unmeasured	0	yes	expected as on the tokio engine
+low_pass	unmeasured	0	yes	expected as on the tokio engine
+matching	unmeasured	0	yes	expected as on the tokio engine
+namespace	unmeasured	0	yes	expected as on the tokio engine
+open_time	unmeasured	0	yes	expected to run no test: its tests are ignored upstream
+qos	unmeasured	0	yes	expected as on the tokio engine
+qos_overwrite	unmeasured	0	yes	expected as on the tokio engine
+queryable	unmeasured	0	yes	expected as on the tokio engine
+regions	unmeasured	0	yes	a reading of the code expects its scenarios 1 to 7 (105 of 126 tests) to fail: each counts the registrations inside a span of the routing demultiplexer (`demux{zid}`), and nothing on this engine opens those spans, where the tokio engine's build turns on the router core's
+routing	unmeasured	0	yes	expected as on the tokio engine; the link state a peer answers comes from its gossip here
+scouting	unmeasured	0	yes	expected as on the tokio engine
+session	unmeasured	0	yes	expected as on the tokio engine
+shm	unmeasured	0	yes	expected as on the tokio engine
+source_info	unmeasured	0	yes	expected as on the tokio engine
+tcp_buffers	unmeasured	0	yes	expected as on the tokio engine
+timestamp_instrumentation	unmeasured	0	yes	expected as on the tokio engine
+unicity	unmeasured	0	yes	expected as on the tokio engine
+zenoh-ext.lib	unmeasured	0	yes	expected as on the tokio engine; built without the crate's default features, which select that engine
+zenoh-ext.lib-stable	unmeasured	0	yes	expected as on the tokio engine; built without the crate's default features, which select that engine
+zenoh-ext.advanced	unmeasured	0	yes	expected as on the tokio engine; built without the crate's default features, which select that engine
+zenoh-ext.liveliness	unmeasured	0	yes	expected as on the tokio engine; built without the crate's default features, which select that engine
