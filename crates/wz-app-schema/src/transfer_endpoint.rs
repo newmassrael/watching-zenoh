@@ -97,7 +97,7 @@ use core::ptr::addr_of_mut;
 use wz_session_core::transfer_procedure::PeerState;
 
 use crate::transfer_message::{
-    self, AbortReason, Class, Message, NoMessage, Numbers, OfferResult, Role, To, TransferPlan,
+    self, AbortReason, Class, Message, NoMessage, OfferResult, Role, To, TransferPlan,
 };
 use crate::transfer_options::{fit, Fit};
 
@@ -497,10 +497,6 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         receivers.fill_with(|| None);
         places.fill_with(PlaceSlot::default);
         let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
-        let quiet = match options.continues || options.lease_ms == 0 {
-            true => Quiet::Over,
-            false => Quiet::Unbegun,
-        };
         // Every field named, so a field added to the endpoint and not written here does not compile.
         let _every_field = |endpoint: &Self| {
             let Self {
@@ -527,6 +523,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         unsafe {
             addr_of_mut!((*at).plan).write(plan);
             addr_of_mut!((*at).options).write(options);
+            // Read where they are written, so the options are copied in one piece.
+            let options = &(*at).options;
+            let quiet = match options.continues || options.lease_ms == 0 {
+                true => Quiet::Over,
+                false => Quiet::Unbegun,
+            };
             addr_of_mut!((*at).messages).write(messages);
             addr_of_mut!((*at).receivers).write(receivers);
             addr_of_mut!((*at).places).write(places);
@@ -742,22 +744,29 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// Write `owed` into `out`.
     #[inline]
-    fn write(&self, owed: Owed, out: &mut [u8]) -> Option<Written> {
-        let mut numbers = Numbers::NONE;
+    fn write(&mut self, owed: Owed, out: &mut [u8]) -> Option<Written> {
         let mut chunk: &[u8] = &[];
+        // What is sent keeps its numbers, so each of its samples is written from where they stay.
         let (class, node, numbers) = match owed {
             Owed::Reply => {
                 let reply = self.replies[0].as_ref()?;
                 (reply.class, reply.node, &reply.numbers)
             }
             Owed::Said(of, class) => {
-                let node = self.say(of, class, &mut numbers)?;
-                (class, Some(node), &numbers)
+                let receiver = self.receivers.held(of)?;
+                let message = self.messages.held_mut(receiver.message())?;
+                let node = message.say(receiver, class);
+                (class, Some(node), message.numbers())
             }
             Owed::Piece(at, to) => {
-                let (next, node) = self.say_piece(at, to, &mut numbers)?;
-                chunk = next;
-                (Class::Piece, node, &numbers)
+                let message = self.messages.held_mut(at)?;
+                let receiver = to.and_then(|of| self.receivers.held(of));
+                chunk = message.say_piece(receiver)?;
+                (
+                    Class::Piece,
+                    receiver.map(ReceiverSlot::node),
+                    message.numbers(),
+                )
             }
         };
         let header = transfer_message::write(&self.plan, class, numbers, out)?;

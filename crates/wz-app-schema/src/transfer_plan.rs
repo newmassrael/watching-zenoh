@@ -476,9 +476,11 @@ impl<'t> TransferPlan<'t> {
     }
 
     /// The result `value` is, when the protocol names one so.
+    // Out of line: an answer's result is looked up where it is kept and where it is weighed.
+    #[inline(never)]
     pub fn result_of(&self, value: u64) -> Option<OfferResult> {
-        let is = |result: &OfferResult| self.result(*result) == Some(value);
-        OfferResult::ALL.into_iter().find(is)
+        let at = self.results.iter().position(|v| *v == Some(value))?;
+        OfferResult::ALL.get(at).copied()
     }
 
     /// What a message of `class` that states `result` comes to; `None` for one that answers neither
