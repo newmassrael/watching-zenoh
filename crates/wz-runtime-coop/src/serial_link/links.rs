@@ -521,6 +521,16 @@ where
             Self::Serial(dial) => dial.answered_between_steps(),
         }
     }
+
+    fn answer_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Links(dial) => dial.answer_wait(),
+            Self::Serial(dial) => dial.answer_wait(),
+        }
+    }
+
+    // The stack's own dials name none.
+    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
 }
 
 /// A link made at once is the stack's: a serial link is made by its handshake.

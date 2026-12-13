@@ -27,6 +27,10 @@
 # rewrote its line ends would make the whole store unreadable there.
 docs/.atomic/ledger/*.json text eol=lf
 
+# Each merge= name below is `wz-<name>` of a [land.merge.<name>] of bx.toml, the merge's one
+# declaration, and `python3 scripts/lib/merge_drivers.py --install` registers each in a clone;
+# merge_drivers.py --check holds the names and their paths to those tables.
+
 # The tokio exit ratchet table is sets of rows, and two branches that each move rows meet in
 # it as a text conflict, though no row conflicts. Writing it again with --fill would merge
 # them and take in, unseen, every row the merged manifests grew. The driver merges the rows
@@ -70,7 +74,8 @@ deploy/test-sets/removed.toml merge=wz-row-table
 # merge that succeeds can still keep what the merged inputs no longer ask for. The driver merges a
 # lock by its packages and has cargo resolve the merged tree from that lock, offline, from only the
 # crates the merge's copies of the lock pin, and has the merged tree's generator write a generated
-# file; what it cannot derive it leaves to git's text merge or refuses. A file every landing derives
+# file (the package fixtures are scripts/lib/wz_package.py's corpus of the same declaration); what
+# it cannot derive it leaves to git's text merge or refuses. A file every landing derives
 # again (docs/size/README.md) keeps our copy. A clone registers it once
 # (scripts/lib/derived_merge.py, "The driver"); one that has not falls back to git's text merge,
 # and the landing queue installs its own from bx.toml.
@@ -95,6 +100,8 @@ deploy/Kconfig.axes merge=wz-derived
 deploy/Kconfig.capabilities merge=wz-derived
 deploy/Kconfig.limits merge=wz-derived
 deploy/Kconfig.policies merge=wz-derived
+deploy/fixtures/manifests/index.json merge=wz-derived
+deploy/fixtures/manifests/synthetic/** merge=wz-derived
 deploy/wz-config.schema.json merge=wz-derived
 deploy/zephyr-admin-node/Kconfig.axes merge=wz-derived
 deploy/zephyr-admin-node/Kconfig.policies merge=wz-derived
@@ -124,6 +131,26 @@ docs/zenoh-logic-as-sce-kinds/S11.md merge=wz-doc-rows
 docs/zenoh-logic-as-sce-kinds/S12.md merge=wz-doc-rows
 docs/zenoh-logic-as-sce-kinds/crates.md merge=wz-doc-rows
 docs/zenoh-logic-as-sce-kinds/files.md merge=wz-doc-rows
+
+# A build profile is a Kconfig fragment a person writes, and lanes that each turn a switch on add a
+# line at the end of one group, most often the end of the file, and meet there as a text conflict
+# though no key of theirs conflicts. The driver merges each conflict alone: lines both sides added
+# at one place are kept, ours then theirs, and assignments merge by key; a key both sides set
+# differently, wherever its lines stand, stays a conflict. A clone registers it once
+# (scripts/lib/kconfig_fragment.py, "Merging a profile by its keys"); one that has not falls back
+# to git's text merge, and the landing queue installs its own from bx.toml.
+# kconfig_fragment.py --check holds these lines to the tracked profiles.
+configs/profiles/host-c-peer.conf merge=wz-kconfig-fragment
+configs/profiles/host-client-tcp-query.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-admin-st.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-admin.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-all-st.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-all.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-ext-admin-st.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-ext-admin.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-ext.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer-raweth.conf merge=wz-kconfig-fragment
+configs/profiles/host-peer.conf merge=wz-kconfig-fragment
 
 # A Rust source a Rust test reads from the tree is the same kind of bytes.
 # `wz-capi-pico`'s `result::tests::no_door_answers_a_bare_number` cuts each

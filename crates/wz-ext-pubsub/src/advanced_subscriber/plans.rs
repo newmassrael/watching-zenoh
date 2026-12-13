@@ -70,7 +70,7 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 ///
 /// R311y561 — the DEL arm. A Del reply is now rebuilt as a Del sample rather
 /// than discarded: the `@adv` cache retains deletes since
-/// `CachedSample` carries the sample kind, so a
+/// a cached sample carries its kind, so a
 /// recovering subscriber sees the retraction it missed instead of silently
 /// keeping a resurrected value. This is also why the `ReplyKind` test is now an
 /// Err-exclusion rather than a Put-only admission.
@@ -79,7 +79,7 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// (`ReplyRef::timestamp`), so the cached timestamp is re-applied here.
 ///
 /// R311y562 CLOSES the last of it, and the fix was never on this side.
-/// `CachedSample` now retains the `encoding` and the
+/// A cached sample now retains the `encoding` and the
 /// `attachment` too, and the recovery reply carries both
 /// (`wz_session_core::query_sink::ReplyMeta`), so the two re-applications
 /// below finally receive something. They were written at R311y95 and had been

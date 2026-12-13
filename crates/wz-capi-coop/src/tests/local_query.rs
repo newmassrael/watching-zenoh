@@ -1078,7 +1078,7 @@ mod searches {
     /// on once the undeclare has returned and not before. Turned red, as a deadlock, by an own get
     /// that does not hand its queries out as a delivery of the session, which makes the undeclare
     /// wait for the held call.
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
     #[test]
     fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
         use wz_capi_port::SubscriberSink;

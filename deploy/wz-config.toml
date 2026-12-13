@@ -2740,6 +2740,22 @@ implies = ["switch-doors"]
 help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
 
 [[capability]]
+id = "entity-link-rules"
+kconfig = "WZ_CAP_ENTITY_LINK_RULES"
+# Off by default: zenoh-pico has no set of links, so no reading of one. The pico ABI's link_rule
+# member of the options of its subscriber's, queryable's, querier's and publisher's declaring doors
+# (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two conditions, the
+# registered peers alone, or a subscriber that hears every link while it is declared to its set
+# alone; a door over the sets switch-doors states, which it implies. On the cooperative engine it
+# selects its entity-link-rules. Without it a rule stated is refused by name.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["switch-doors"]
+help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own)."
+
+[[capability]]
 id = "peer-slots"
 kconfig = "WZ_CAP_PEER_SLOTS"
 # Off by default: zenoh-pico names a link by nothing a program states. The pico ABI's table of a
@@ -3286,6 +3302,23 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["peer"]
 help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either."
+
+[[capability]]
+id = "rx-key-plans"
+kconfig = "WZ_CAP_RX_KEY_PLANS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico matches the key of
+# each Push against its subscriptions (`vendor/zenoh-pico/src/session/subscription.c` @
+# `static z_result_t _z_subscription_get_infos(`), its receive cache off by default. A choice of
+# the build, which buys time per message at a cost in code: no image that holds its size against
+# zenoh-pico's carries it, and a profile that measures its time turns it on. A behaviour of the
+# cooperative engine (wz-capi-coop's feature of the same name), which reaches the same subscribers
+# in the same order with it or without it.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A delivery plan in the row of each key a peer declared: a message that names the key by its alias reaches the subscribers the plan names, compiled again only after a subscriber came or went, and matches no subscriber's key (wz-own). Off, as zenoh-pico matches each subscription against the key of every message, the library carries no plan and each message walks the subscribers, which reaches the same subscribers in the same order."
 
 [[capability]]
 id = "concurrent-reads"

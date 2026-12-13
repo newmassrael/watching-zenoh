@@ -173,6 +173,24 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   code change.
 - The policy's help text loses "Only the tokio engine reads this policy".
 
+### 4.5 How a set is read
+
+- **A rule per entity** (`entity-link-rules`). With no rule a face is on an entity's set where the
+  link it came through, or the slot the table of peers (3.1) gives its node, is named: either name
+  admits it. A rule, fixed at the declaration and kept in the entity's row
+  (`wz_session_core::link_restriction::RowLinks::ruled`, judged by `RowLinks::admits`), reads
+  the two as conditions that must both hold (`PATH_AND_PEERS`), admits only the peers the table
+  names (`REGISTERED_ONLY`, with `PATH_AND_PEERS`), or lets a subscriber hear every link while its
+  declaration goes to its set alone (`HEAR_ALL`). The pico ABI states it as `link_rule`, appended
+  past the base of the options of the subscriber's, queryable's, querier's and publisher's
+  declaring doors, so a program built before the member states none; a reserved byte set, a bit
+  no rule names, and any rule in a build without the capability are refused by name.
+- **Not here: a publisher held back on a link until that link has its history.** That is the
+  publisher's end of the gate `link-history-gate` keeps (`wz_session_core::link_gate`), whose
+  subscriber's end the advanced subscriber holds: one gate per link, closed as the link comes up
+  and opened once the history the link owes the entity is in. Both ends are one rule, so the
+  publisher's end is built on that gate and that name, not as a gate of its own.
+
 ## 5. B: a write filter per link
 
 ### 5.1 The verdict per link

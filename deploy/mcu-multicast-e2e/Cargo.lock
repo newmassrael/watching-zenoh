@@ -342,6 +342,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "keccak"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
+dependencies = [
+ "cpufeatures",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1011,6 +1020,7 @@ name = "wz"
 version = "0.1.0"
 dependencies = [
  "lwip-sys",
+ "wz-capi-coop",
  "wz-link-lwip",
  "wz-runtime-coop",
  "wz-runtime-core",
@@ -1026,6 +1036,22 @@ dependencies = [
  "log",
  "wz-runtime-core",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-capi-coop"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
+ "sce-forge-runtime",
+ "wz-capi-port",
+ "wz-host-sync",
+ "wz-platform",
+ "wz-runtime-coop",
+ "wz-runtime-core",
+ "wz-session-control",
+ "wz-session-core",
+ "wz-session-mcu",
 ]
 
 [[package]]
@@ -1219,6 +1245,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-session-control"
+version = "0.1.0"
+dependencies = [
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-session-core"
 version = "0.1.0"
 dependencies = [
@@ -1227,6 +1260,7 @@ dependencies = [
  "hashbrown",
  "heapless",
  "hmac",
+ "keccak",
  "log",
  "portable-atomic",
  "sce-forge-runtime",

@@ -21,13 +21,17 @@
 
 use alloc::vec::Vec;
 
-use wz_session_core::delivery_lane::copied::{Admission, CopiedLane, LaneSample};
+#[cfg(feature = "push")]
+use wz_session_core::delivery_lane::copied::Admission;
+use wz_session_core::delivery_lane::copied::{CopiedLane, LaneSample};
 use wz_session_core::key_gate::ClassId;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::link_settings::LinkStatements;
+#[cfg(feature = "push")]
 use wz_session_core::policy::SubscriberOverload;
 use wz_session_core::session_tables::PinnedFanOut;
+#[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
 use super::super::pinned::Walk;
@@ -49,6 +53,7 @@ pub(in super::super) struct Came {
 
 impl Came {
     /// A sample of a face whose peer's class is `class`, over the link `link`.
+    #[cfg(feature = "push")]
     pub(in super::super) const fn new(class: Option<ClassId>, link: FaceLink) -> Self {
         Self { class, link }
     }
@@ -106,6 +111,7 @@ impl PathTasks {
 
     /// The dispatch task of the path the link in row `at` stands at, where it asks one: what
     /// the hand of the link's Pushes reads.
+    #[cfg(feature = "push")]
     pub(in super::super) fn dispatch_of_row(&self, at: usize) -> Option<&PathTask> {
         self.dispatch_of(self.of_row(at)?)
     }
@@ -127,6 +133,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Copy `sample`, which came as `came` says, into the lane of the dispatch task `task`,
     /// for the task to hand: `false`, with nothing done, where no body of the task takes from
     /// the lane, the caller then handing it itself.
+    #[cfg(feature = "push")]
     pub(in super::super) fn dispatch_sample(
         &self,
         task: &PathTask,
@@ -196,11 +203,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(held) = self.live() {
                 let mut fan = PinnedFanOut::new(record.keyexpr, came.class).through(came.link);
                 let reached = self.pin_and_call(held, Walk::Sample(&record, &mut fan), false);
-                #[cfg(test)]
+                #[cfg(all(test, feature = "push"))]
                 if reached > 0 {
                     self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
                 }
-                #[cfg(not(test))]
+                #[cfg(not(all(test, feature = "push")))]
                 let _ = reached;
             }
             let mut held = lock(&task.held);

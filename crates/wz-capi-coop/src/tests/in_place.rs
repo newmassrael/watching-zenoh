@@ -114,6 +114,78 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
     });
 }
 
+/// Where the build keeps the receive key plans, the count of moves the plans are read under turns
+/// at its last value, and every face's plans are forgotten before a plan is read under the count
+/// started again: a Push by the router's alias whose plan was read at the count's first value, a
+/// subscriber declared since, is handed to that subscriber after the turn. The CONTROL is the
+/// first Push, which reaches the one subscriber then declared. Turned red by a turn that leaves a
+/// plan kept (`Dispatch::lend_push` not forgetting every face's plans), or no turn at all.
+#[cfg(feature = "rx-key-plans")]
+#[test]
+fn a_turn_of_the_count_of_moves_forgets_the_plans_of_the_peers_aliases() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let subscribe = |key: &'static str, mark: u8| {
+            let into = got.clone();
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push((mark, sample.payload.to_vec()));
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+        };
+        subscribe("demo/**", 1);
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
+        let before = engine.key_counts().used;
+        router.send(Command::DeclareKeyexpr(9, "demo/alias"));
+        sim.reads_until(&engine, "the alias in the session's key arena", || {
+            engine.key_counts().used > before
+        });
+        engine.plan_moves_at(1);
+        router.send(Command::PushAlias(9, b"a"));
+        sim.reads_until(&engine, "the first sample", || {
+            got.lock().unwrap().len() == 1
+        });
+        assert_eq!(
+            *got.lock().unwrap(),
+            [(1, b"a".to_vec())],
+            "CONTROL: the one subscriber"
+        );
+        subscribe("demo/alias", 2);
+        sim.reads_until(&engine, "the router to see the second subscriber", || {
+            router.seen(|s| s.declares >= 2)
+        });
+        engine.plan_moves_at(u32::MAX);
+        router.send(Command::PushAlias(9, b"b"));
+        sim.reads_until(&engine, "the second sample to both", || {
+            got.lock().unwrap().len() >= 3
+        });
+        let mut after = got.lock().unwrap()[1..].to_vec();
+        after.sort();
+        assert_eq!(
+            after,
+            [(1, b"b".to_vec()), (2, b"b".to_vec())],
+            "the plan read before the turn is forgotten"
+        );
+        assert!(
+            !engine.read_tables(|tables| tables.plans_turn_due()),
+            "the count was turned"
+        );
+    });
+}
+
 /// A batch of many samples reaches the subscriber whole and in order, each sample once and with
 /// the session free: the read hands each sample out as it reads it, the rest of the batch waiting
 /// in the link meanwhile, and goes on from the next sample, losing none (decision Q4). The CONTROL

@@ -322,3 +322,98 @@ fn a_look_that_names_the_session_scouts_with_its_zid() {
     assert!(!named(false), "CONTROL: a Scout that names no zid");
     assert!(named(true), "the Scout names the session's zid");
 }
+
+/// A client that looks its node up and lists a port its open does not require, which does not
+/// parse: the open passes the port over and goes on to its look, which opens to the node that
+/// answers, as an open with endpoints to dial goes on past such a port. The CONTROL is the port
+/// required, which fails the open with the port's refusal. Turned red by an open that judges the
+/// port by the endpoints written to dial, which a look has written none of yet, and not by its
+/// walk (`LinkPlan::dial_walks`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_port_passed_over_at_the_open_leaves_the_look_to_open() {
+    use crate::OpenPersistence;
+    let open = |listen_required| {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::None);
+        let _node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+        let config = CoopConfig {
+            listen: vec!["tcp/127.0.0.1:no-port".to_owned()],
+            persistence: OpenPersistence {
+                listen_required,
+                ..OpenPersistence::default()
+            },
+            ..looking(&sim, false)
+        };
+        opened(&sim, config).map(|engine| engine.faces_up())
+    };
+    assert!(
+        matches!(
+            open(true),
+            Err(OpenError::Listen(EndpointRefusal {
+                endpoint: EndpointAt::Listen(0),
+                why: Refusal::Locator(_),
+            }))
+        ),
+        "CONTROL: a required port that does not parse fails the open"
+    );
+    assert_eq!(open(false), Ok(1), "the look opens past the port");
+}
+
+/// A client that looks its node up and lists a group its open does not require, whose endpoint
+/// names no group: the open passes the group over and goes on to its look, which opens to the node
+/// that answers, as it goes on past such a port. The CONTROL is the group required, which fails
+/// the open with the group's refusal. Turned red by an open that judges the group by the endpoints
+/// written to dial, which a look has written none of yet, and not by its walk
+/// (`LinkPlan::dial_walks` in `Groups::group_judged`).
+#[cfg(feature = "group")]
+#[test]
+fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
+    use crate::OpenPersistence;
+    use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+    use wz_session_core::multicast_params::GroupJoinRule;
+
+    let open = |listen_required| {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::None);
+        let _node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+        let config = CoopConfig {
+            groups: vec![GroupJoin {
+                // A unicast address: no group.
+                endpoint: "udp/192.0.2.9:7447".to_owned(),
+                profile: GroupProfile {
+                    lease_ms: 10_000,
+                    join_interval_ms: 100,
+                    max_sessions: None,
+                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                    req_id_res: 0x02,
+                    batch_size: 2_048,
+                    is_qos: false,
+                    compression: false,
+                    join_rule: GroupJoinRule::Pico,
+                },
+                is_shm: false,
+                declarations: GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
+            }],
+            persistence: OpenPersistence {
+                listen_required,
+                ..OpenPersistence::default()
+            },
+            ..looking(&sim, false)
+        };
+        opened(&sim, config).map(|engine| engine.faces_up())
+    };
+    assert!(
+        matches!(
+            open(true),
+            Err(OpenError::Group(EndpointRefusal {
+                endpoint: EndpointAt::Group(0),
+                why: Refusal::GroupEndpoint(_),
+            }))
+        ),
+        "CONTROL: a required group that names no group fails the open"
+    );
+    assert_eq!(open(false), Ok(1), "the look opens past the group");
+}

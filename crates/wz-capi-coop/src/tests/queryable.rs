@@ -306,7 +306,7 @@ fn an_answers_replies_are_not_held_under_the_policy_off() {
 /// drain after the Push that follows it in the frame finds none owed, which a debug build asserts
 /// (`Dispatch::settle`). Turned red by a Final left owed past its Request's record, or by
 /// a drain after a run of Pushes that sends one again.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "push", feature = "std"))]
 #[test]
 fn a_query_between_pushes_is_answered_then_finalled_once() {
     each_seed(|seed| {

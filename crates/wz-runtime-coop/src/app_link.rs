@@ -1209,6 +1209,15 @@ where
             AppDialing::Pending(pending) => pending.answered_between_steps(),
         }
     }
+
+    fn answer_wait(&self) -> Option<WaitOn> {
+        match &self.0 {
+            AppDialing::Made(_) => None,
+            AppDialing::Pending(pending) => pending.answer_wait(),
+        }
+    }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 impl<N: CountKind, P> From<OpenedLink<AppPump<N>, N>> for AppDial<N, P> {
@@ -1277,6 +1286,14 @@ where
             .as_ref()
             .is_some_and(|held| held.transport.waits_are_looks())
     }
+
+    // The program's report that the link is up or refused wakes what waits on the link's room
+    // (`AppLinkTable::poll_writable` keeps the opener's waker while it opens).
+    fn answer_wait(&self) -> Option<WaitOn> {
+        Some(WaitOn::AppLink(self.held.as_ref()?.handle))
+    }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 /// A stream listener over the program's transport: the streams the program accepts on it.
@@ -3304,6 +3321,87 @@ mod tests {
         assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()));
         assert!(pending.poll().is_none(), "a dial answers once");
         assert!(script.closes.lock().unwrap().is_empty());
+    }
+
+    /// A begun dial names its answer to a wait (`PendingDial::answer_wait`): the room of its link,
+    /// which the program's report brings, up or refused, and whose wait the report wakes, so a
+    /// reader on a clock the program moves is woken by the report rather than by a look of that
+    /// clock. Once answered the dial names nothing. The CONTROL is the wait before the report,
+    /// which finds nothing and is not woken. Turned red by a dial that names no entry, and by one
+    /// whose entry the report leaves unready or unwoken.
+    #[test]
+    fn a_begun_dial_names_its_answer_to_a_wait() {
+        struct Count(std::sync::atomic::AtomicUsize);
+
+        impl alloc::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let (script, transport) = deferred();
+        let links = AppLinks::new(session(&transport, 64));
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let mut made = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let mut refused = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let (first, second) = {
+            let opens = script.opens.lock().unwrap();
+            (opens[0].0, opens[1].0)
+        };
+        assert_eq!(made.answer_wait(), Some(WaitOn::AppLink(first)));
+        assert_eq!(refused.answer_wait(), Some(WaitOn::AppLink(second)));
+        fn names_answer<
+            P: crate::session_drive::SharedPump<N>,
+            N: CountKind,
+            D: PendingDial<P, N>,
+        >(
+            _: &D,
+        ) -> bool {
+            D::NAMES_ANSWER
+        }
+        assert!(
+            names_answer(&made),
+            "the program's dials say they name their answers, so a read gathers them"
+        );
+        let woken = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        let waker = core::task::Waker::from(Arc::clone(&woken));
+        let answer = |handle| LinkWait::room(WaitOn::AppLink(handle));
+        let wakes = || woken.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            !waits.ready(answer(first), Some(&waker)) && !waits.ready(answer(second), Some(&waker)),
+            "CONTROL: nothing answered before the program's word"
+        );
+        assert_eq!(
+            wakes(),
+            0,
+            "CONTROL: nothing woken before the program's word"
+        );
+        transport.event(first, ProgramEvent::Connected).unwrap();
+        assert!(wakes() >= 1, "the word that the link is up wakes the wait");
+        assert!(waits.ready(answer(first), None), "up: its answer is ready");
+        assert!(!waits.ready(answer(second), Some(&waker)));
+        let before = wakes();
+        transport.event(second, ProgramEvent::Closed).unwrap();
+        assert!(
+            wakes() > before,
+            "the word that the link is refused wakes the wait"
+        );
+        assert!(
+            waits.ready(answer(second), None),
+            "refused: its answer is ready"
+        );
+        assert!(matches!(made.poll(), Some(Ok(_))));
+        assert!(matches!(refused.poll(), Some(Err(LinkOpenError::Refused))));
+        assert_eq!(made.answer_wait(), None, "an answered dial names nothing");
+        assert_eq!(
+            refused.answer_wait(),
+            None,
+            "an answered dial names nothing"
+        );
     }
 
     /// A begun datagram dial the program closes before it is up is refused; one the session gives
