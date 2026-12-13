@@ -3111,6 +3111,10 @@ pub(crate) struct Takes {
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
+    /// The waits a read made in a group's receive within one step of the group's session, each
+    /// counted before it with the session's lock let go of (`direct::AwaitedWalk`).
+    #[cfg(feature = "group")]
+    pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
     #[cfg(feature = "queryable")]
