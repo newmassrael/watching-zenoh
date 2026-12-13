@@ -1,6 +1,7 @@
 # D3: one call path from a C door to the session (the façade collapsed onto L3)
 
-Status: design, 2026-12-02, on `origin/main` `2ba62534de`. Deliverable 1 of the D3 lane: the design the
+Status: built: section 11.12 reads each step in main's code, and no step that moves the image is
+left. Design of 2026-12-02, on `origin/main` `2ba62534de`, kept below as it was written. Deliverable 1 of the D3 lane: the design the
 owner rules before any of its code is written. It is step S3 of
 `claudedocs/size-whole-image-breakdown-2026-12-02.md` (section 6; the report) and finishes step 5 of
 `docs/c-abi-architecture.md` section 5 ("Thin façade (L4)") and its principle P7. It is designed under the

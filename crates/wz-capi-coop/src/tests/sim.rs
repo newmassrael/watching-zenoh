@@ -2426,7 +2426,7 @@ struct Handed {
 }
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
-fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
+pub(super) fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
     uncounted(|| {
         WORLD.with(|world| {
             world.hosts.borrow_mut().insert(engine_key(engine), host);

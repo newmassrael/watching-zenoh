@@ -724,16 +724,19 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// How many bytes a sample it puts has at most.
     pub fn sample_bytes(&self) -> usize {
-        let of = |class: Class| match (self.plan.class(class), class) {
-            (None, _) => 0,
-            (Some(row), Class::Piece) if !self.messages.is_empty() => {
-                written_max(row.layout).saturating_add(self.piece_bytes.get())
+        let mut most = 0;
+        for (class, row) in Class::ALL.into_iter().zip(&self.plan.classes) {
+            let chunk = match class {
+                // A node that sends nothing puts no piece.
+                Class::Piece if self.messages.is_empty() => continue,
+                Class::Piece => self.piece_bytes.get(),
+                _ => 0,
+            };
+            if let Some(row) = row {
+                most = most.max(written_max(row.layout).saturating_add(chunk));
             }
-            // A node that sends nothing puts no piece.
-            (Some(_), Class::Piece) => 0,
-            (Some(row), _) => written_max(row.layout),
-        };
-        Class::ALL.into_iter().map(of).max().unwrap_or(0)
+        }
+        most
     }
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the

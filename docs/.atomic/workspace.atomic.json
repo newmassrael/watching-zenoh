@@ -8576,6 +8576,128 @@
       "carry_forward_bullets": [
         "the time saved is not measured, nor is the Windows path run"
       ]
+    },
+    "Round 5725": {
+      "decision_summary": "Commit the rows a session does not guarantee only when they are used, in the host-peer-all profiles, and report committed bytes apart from reserved.",
+      "changes_bullets": [
+        "docs(capi-core): Name the guaranteed pool slots as the headers do.",
+        "feat(capi-pico): Commit the process pools' slots as they are taken.",
+        "feat(capi-coop): Commit a session's rows as they are first used.",
+        "feat(config): Declare commit-rows and the counts it guarantees.",
+        "feat(host-sync): Reserve a block's addresses and commit its pages.",
+        "feat(session-core): Commit a pool's chunks as they are taken.",
+        "feat(session-core): Commit a table's rows past a count on use."
+      ],
+      "verification_bullets": [
+        "named tests 41, 8, 4, 3, 14 and 7; clippy in 11 forms; off builds 0/0/0 in flash and RAM; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows door is not compiled by the author; the gain of the switched-on build is not measured"
+      ]
+    },
+    "Round 5726": {
+      "decision_summary": "Say an endpoint's replies through one body each and compile the instruments' clock readings once: the release library is 4,948 bytes smaller.",
+      "changes_bullets": [
+        "refactor(node-time): Compile the instruments' clock readings once.",
+        "refactor(app-frame): Say an endpoint's replies through one body each."
+      ],
+      "verification_bullets": [
+        "named tests 77, 14, 7, 14, 5 and 1; clippy in seven forms; 16 static gates; size 0/0/0; the Linux release library .text -4,928, .text.run -16, .rodata -4"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5727": {
+      "decision_summary": "Hand a publisher's Pushes as runs under a capability of its own, in the builds whose send takes one lock too.",
+      "changes_bullets": [
+        "feat(capi-coop): Hand a publisher's Pushes as runs under push-runs."
+      ],
+      "verification_bullets": [
+        "named tests 7, 51, 51 and 44, one red before the change; clippy in eight forms; size 0/0/0 with the capability off; 15 of 16 static gates, the last red on main already"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the shipped profile does not turn it on yet"
+      ]
+    },
+    "Round 5728": {
+      "decision_summary": "File forty-five size steps that were on main without a record, refuse a branch row whose change is already in history, and state how a size step is chosen.",
+      "changes_bullets": [
+        "fix(size): Say why a step filed late is unmeasured as it was read.",
+        "docs(design): State what is built at the head of eleven size designs.",
+        "fix(size): Refuse a step whose landed change nothing files."
+      ],
+      "verification_bullets": [
+        "size_register_gate check and selftest, land_preflight selftest; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "thirty-seven of the filed steps are unmeasured"
+      ]
+    },
+    "Round 5729": {
+      "decision_summary": "Refuse a Hello whose role bits name no role, judge the role once, and pin the two Inits pico alone reads.",
+      "changes_bullets": [
+        "fix(session-core): Judge a Hello's role bits in its one read.",
+        "test(session-core): Refuse a Hello whose role bits name no role.",
+        "test(integration): Pin the two Inits of no role pico alone reads.",
+        "fix(session-core): Judge a message's role bits for every reader.",
+        "test(session-core): Refuse an Init whose role bits name no role.",
+        "docs(wire-spec): Say a build that reads no JOIN ends the link on one.",
+        "fix(wz-session-core): Refuse a JOIN whose role bits name no role.",
+        "test(wz-session-core): Send a JOIN of no role to an open link."
+      ],
+      "verification_bullets": [
+        "named tests 58, 51, 19 and 3; clippy in twelve forms; nostd +32, pdef +96, api +96 flash and no RAM, accepted for the correctness fix; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the decode differential against pico runs in its own lane"
+      ]
+    },
+    "Round 5730": {
+      "decision_summary": "Resolve a group's interface by the adapter table on Windows and send an unpinned group by the routing, not the loopback.",
+      "changes_bullets": [
+        "fix(multicast): Send an unpinned group by the routing on Windows.",
+        "fix(multicast): Resolve #iface= on Windows from the adapter table."
+      ],
+      "verification_bullets": [
+        "named tests 54 and 26; clippy on Linux and for the Windows target; size 0/0/0; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows yet"
+      ]
+    },
+    "Round 5731": {
+      "decision_summary": "Build the device images again: the frame sent whole writes through the encoders' handle.",
+      "changes_bullets": [
+        "fix(session-core): Write a whole frame through the encoders' handle."
+      ],
+      "verification_bullets": [
+        "no_allocator_link_gate on host-slot-node: every form clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the two MCU admin images are being built at the filing"
+      ]
     }
   },
   "inventory_entries": {
