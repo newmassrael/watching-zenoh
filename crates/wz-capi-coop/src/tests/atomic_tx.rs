@@ -21,8 +21,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{
-    beside_the_next_withheld_room, each_seed, room_again, HandedSession, IpEngine, Sim,
-    SESSION_HOST,
+    beside_the_next_withheld_room, each_seed, HandedSession, IpEngine, Sim, SESSION_HOST,
 };
 use super::{client_config, config_zid, longer_than_a_ring, CatchAll, SHORT_BATCH};
 use crate::CoopConfig;
@@ -355,17 +354,12 @@ fn a_begun_all_or_none_put_outlasts_its_deadline() {
             .dialled_from(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), at)
             .expect("the second client dialled the listener");
         sim.cut_the_next_write(stalls, 2 * SHORT_BATCH);
-        let reads_again = Arc::new(AtomicUsize::new(0));
-        let (clock, again) = (sim.clock(), reads_again.clone());
+        let clock = sim.clock();
         let over_us = clock.now_us() + 3 * WAIT_US;
-        beside_a_wait_past(clock, over_us, move || {
-            again.fetch_add(1, Ordering::SeqCst);
-            room_again(stalls);
-        });
+        sim.room_again_at(stalls, over_us);
         assert_eq!(put_all_or_none(&listener, "lab/long", &long), Ok(0));
-        assert_eq!(
-            reads_again.load(Ordering::SeqCst),
-            1,
+        assert!(
+            clock.now_us() >= over_us && sim.rooms_on_the_clock() == 0,
             "CONTROL: the put still waited once its deadline was over"
         );
         assert_eq!(put_all_or_none(&listener, "lab/after", b"after"), Ok(0));
