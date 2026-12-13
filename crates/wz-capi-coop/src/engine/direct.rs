@@ -6676,13 +6676,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 group_at(&state.faces, &state.engine.groups, at)
                     .map_or(Some(LinkInput::DialRefused), GroupFace::join_answer)
             };
-            if let Some(answer) = answer(state) {
-                return answer;
+            let mut joined = false;
+            loop {
+                if let Some(answer) = answer(state) {
+                    return answer;
+                }
+                if joined {
+                    return LinkInput::DialRefused;
+                }
+                joined = true;
+                if state.join_group_again(at, &mut self.slot.rx_mut().group_column(self.face)) {
+                    note_group_waiting(state, at, self.slot);
+                }
             }
-            if state.join_group_again(at, &mut self.slot.rx_mut().group_column(self.face)) {
-                note_group_waiting(state, at, self.slot);
-            }
-            return answer(state).unwrap_or(LinkInput::DialRefused);
         }
         self.face.dial_row(state, row)
     }

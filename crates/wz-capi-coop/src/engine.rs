@@ -13610,13 +13610,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed out once the session is let go of. Read whether or not the link's session was
         // seen to end before the loss.
         #[cfg(feature = "connectivity")]
-        if self.faces_watched() {
-            let SessionState {
-                ref mut faces,
-                ref mut watchers,
-                ..
-            } = *self;
-            if let Some(place) = self.engine.transport.links.place_mut(faces, at) {
+        let watched = self.faces_watched();
+        let mut peer = None;
+        if let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) {
+            #[cfg(feature = "connectivity")]
+            if watched {
                 // Why the link went: what the caller read off the link's session, else what the
                 // read that saw its session end told the row (`Ending::end_closed_facts`), else
                 // read off the link's session as it goes. A session can note why its link ended
@@ -13655,14 +13653,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 .wire()
                                 .is_some_and(|wire| wire.closed_whole());
                     }
-                    watchers.went(&mut place.told.untold, row);
+                    self.watchers.went(&mut place.told.untold, row);
                 }
             }
+            let face = place.face;
+            peer = face.up.facts.get().and_then(|facts| facts.peer);
+            face.up.replay.discard(&mut self.engine.replays_under_way);
+            face.up.facts.lose(&mut self.engine.standing);
+            #[cfg(feature = "access-downsampling")]
+            {
+                face.up.ingress_rate = None;
+            }
         }
-        let facts = self.faces.face(at).and_then(|face| face.up.facts.get());
         // The lost peer's chains end with its link: the next link's fragments would be spliced
         // onto them.
-        if let Some(zid) = facts.and_then(|facts| facts.peer) {
+        if let Some(zid) = peer {
             self.engine.transport.end_peer_chains(&zid);
             #[cfg(feature = "link-history-gate")]
             history_gates::link_down(self, at, &zid);
@@ -13674,14 +13679,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(place) = self.faces.get_mut(at) {
             let unnamed = link_sets::face_link(&place.row).with_peer(None);
             link_sets::set_face_link(&mut place.row, unnamed);
-        }
-        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.up.replay.discard(&mut self.engine.replays_under_way);
-            face.up.facts.lose(&mut self.engine.standing);
-            #[cfg(feature = "access-downsampling")]
-            {
-                face.up.ingress_rate = None;
-            }
         }
         self.engine.rooms.forget(at);
         #[cfg(feature = "gossip")]
@@ -13695,21 +13692,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         now_us: u64,
         facts: impl FnOnce(SaidApart<'_>) -> UpFacts,
     ) {
-        let Some(face) = self.faces.face(at) else {
+        #[cfg(feature = "connectivity")]
+        let watched = self.faces_watched();
+        let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) else {
             return;
         };
-        let Some(placed) = face.link.placed() else {
+        let Some(placed) = place.face.link.placed() else {
             return;
         };
         // A publish goes to the links that are up, so theirs are the rooms it asks.
         if let Some(on) = placed.room_wait() {
             self.engine.rooms.hold(at, on);
         }
-        #[cfg(feature = "connectivity")]
-        let watched = self.faces_watched();
-        let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) else {
-            return;
-        };
         let apart = SaidApart {
             #[cfg(feature = "connectivity")]
             names: &mut place.up.names,
@@ -13722,10 +13716,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .up
             .facts
             .bring_up(&mut self.engine.standing, || facts(apart));
-        // A face whose row its watchers are told by: its arrival is held untold below, and told
-        // with the row its facts keep.
+        // A face whose row its watchers are told by: its arrival is held untold, and told with the
+        // row its facts keep once the session is let go of.
         #[cfg(feature = "connectivity")]
-        let told = watched && facts.row.is_some();
+        if watched && facts.row.is_some() {
+            self.watchers.came(&mut place.told.untold);
+        }
+        #[cfg(feature = "listen")]
+        let role = place.row.life.role();
         #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
         // What the gossip of the session is told of the face: nothing for a session that does not gossip or a face its gossip does not take.
@@ -13766,7 +13764,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
-        self.engine.transport.links.establish(&self.faces, at);
+        self.engine.transport.links.establish();
         if self.engine.config.whatami != WhatAmI::Client {
             self.engine.transport_stood = true;
         }
@@ -13793,7 +13791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // What an open told to reach every endpoint it dials reads (`AddedFaces::besides_short`).
         #[cfg(feature = "listen")]
-        self.note_besides_up(at);
+        self.note_besides_up(role);
         #[cfg(feature = "gossip")]
         if let (Some(id), Some(who)) = (
             self.faces.get(at).map(|place| place.row.id),
@@ -13808,17 +13806,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.start_link_replay(at, now_us / 1000, peer_hat);
         #[cfg(not(wz_initial_final))]
         self.start_replay(at, now_us / 1000);
-        #[cfg(feature = "connectivity")]
-        if told {
-            let SessionState {
-                ref mut faces,
-                ref mut watchers,
-                ..
-            } = *self;
-            if let Some(place) = faces.get_mut(at) {
-                watchers.came(&mut place.told.untold);
-            }
-        }
     }
 
     #[cfg(feature = "listen")]
