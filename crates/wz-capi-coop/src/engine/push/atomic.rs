@@ -47,7 +47,7 @@ pub(in crate::engine) type OwnedPushes = wz_session_core::lent_push::DeclinedPub
 /// link promised for the Push the link writes from the put's parts, which holds nothing of the
 /// Push; or, for a put the link is sent as an owned message, that message and its room, in a build
 /// that sends one ([`OwnedPushes`]). Kept past the send by a face whose link has more of the Push
-/// to take (`Session::chains_to_their_end`), its room spent.
+/// to take (`SendWait::to_the_end`), its room spent.
 pub(in crate::engine) enum Promised {
     Parts(PushRoom),
     Owned(<OwnedPushes as Presence>::Record<Box<OwnedPush>>),
@@ -152,7 +152,7 @@ impl<H> Promises<H> {
     /// back.
     #[cfg(not(wz_on_use))]
     pub(in crate::engine) fn keep(&mut self, at: usize, held: H) -> bool {
-        drop(self.take(at));
+        self.give_back_at(at);
         let Some(row) = self.rows.get_mut(at) else {
             return false;
         };
@@ -176,7 +176,7 @@ impl<H> Promises<H> {
     /// See the form of a build that reserves its rows.
     #[cfg(wz_on_use)]
     pub(in crate::engine) fn keep(&mut self, at: usize, held: H) -> bool {
-        drop(self.take(at));
+        self.give_back_at(at);
         self.rows.push((at, held));
         self.on.insert(at);
         true
@@ -187,6 +187,32 @@ impl<H> Promises<H> {
     pub(in crate::engine) fn take(&mut self, at: usize) -> Option<H> {
         let row = self.rows.iter().position(|(place, _)| *place == at)?;
         Some(self.rows.swap_remove(row).1)
+    }
+
+    /// The promise of the face at place `at`, kept as the face's Push is sent under it: `None` for
+    /// a face that made none, or whose promise was taken or given back.
+    pub(in crate::engine) fn held_mut(&mut self, at: usize) -> Option<&mut H> {
+        #[cfg(not(wz_on_use))]
+        {
+            if !self.on.contains(at) {
+                return None;
+            }
+            let row = self.rows.get_mut(at)?;
+            // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
+            unsafe { row.assume_init_mut() }.as_mut()
+        }
+        #[cfg(wz_on_use)]
+        self.rows
+            .iter_mut()
+            .find(|(place, _)| *place == at)
+            .map(|(_, held)| held)
+    }
+
+    /// Give the promise of the face at place `at` back, where one is held.
+    // Out of line: every way a promise ends drops it here, so the image holds its drop once.
+    #[inline(never)]
+    pub(in crate::engine) fn give_back_at(&mut self, at: usize) {
+        drop(self.take(at));
     }
 
     /// Whether the face at place `at` has a promise still held: one it made that was not taken.
@@ -210,7 +236,7 @@ impl<H> Promises<H> {
         #[cfg(not(wz_on_use))]
         if let Some(last) = self.on.last() {
             for at in 0..=last {
-                drop(self.take(at));
+                self.give_back_at(at);
             }
         }
         #[cfg(wz_on_use)]
@@ -413,6 +439,28 @@ mod promises_tests {
         assert!(promises.keep(1, Held::new(&count)));
         drop(promises);
         assert_eq!(count.get(), 0, "the publish ended");
+    }
+
+    /// A promise a Push is sent under is reached at its face's place and no other, stays held for
+    /// the rest of that Push, and is given back alone once the send is done with it. Turned red by
+    /// a send that uses its face's promise up, which leaves a longer chain's second send none, or
+    /// by one that gives another face's back.
+    #[test]
+    fn a_promise_stays_held_as_it_is_sent_under_until_it_is_given_back() {
+        let count = Cell::new(0);
+        let mut promises = Promises::of_sender(0);
+        assert!(promises.held_mut(0).is_none(), "no face promised");
+        assert!(promises.keep(0, Held::new(&count)));
+        assert!(promises.keep(2, Held::new(&count)));
+        assert!(promises.held_mut(0).is_some());
+        assert!(promises.held_mut(0).is_some(), "the rest of the Push");
+        assert!(promises.held_mut(1).is_none(), "a face that made none");
+        promises.give_back_at(0);
+        assert_eq!(count.get(), 1, "the other face's stays held");
+        assert!(promises.held_mut(0).is_none());
+        assert!(promises.held_mut(2).is_some());
+        promises.give_back_at(0);
+        assert_eq!(count.get(), 1, "given back once");
     }
 
     /// A promise holds an owned message exactly where a build may send one under it: a link that

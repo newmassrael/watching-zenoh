@@ -12973,16 +12973,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         priority: Priority,
         frames: usize,
     ) -> Result<Option<FramesRoom>, SendWireError> {
-        let permit = self.try_reserve_wire_frames(reliable, priority, frames)?;
         #[cfg(wz_chain_to_end)]
         {
-            let whole = permit.is_some();
-            let permit = match permit {
-                None if frames > 1 && self.chain_sender() != 0 => {
-                    self.try_reserve_wire_frames(reliable, priority, 1)?
+            let mut asked = frames;
+            let permit = loop {
+                let permit = self.try_reserve_wire_frames(reliable, priority, asked)?;
+                if permit.is_some() || asked <= 1 || self.chain_sender() == 0 {
+                    break permit;
                 }
-                permit => permit,
+                asked = 1;
             };
+            let whole = asked == frames;
             if self
                 .tx
                 .conduits
@@ -12996,9 +12997,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }))
         }
         #[cfg(not(wz_chain_to_end))]
-        Ok(permit.map(|permit| FramesRoom {
-            permit: Some(permit),
-        }))
+        Ok(self
+            .try_reserve_wire_frames(reliable, priority, frames)?
+            .map(|permit| FramesRoom {
+                permit: Some(permit),
+            }))
     }
 
     /// [`Self::send_promised_push`] for a Push its link is sent as the owned message `msg`, as the

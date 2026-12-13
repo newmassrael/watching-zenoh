@@ -77,9 +77,13 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 pub(super) struct SendWait {
     #[cfg(feature = "push")]
     droppable: bool,
-    /// Whether nothing but the loss of its links ends it ([`Self::to_the_end`]).
+    /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
-    to_end: bool,
+    to_end: core::cell::Cell<bool>,
+    /// Whether it turned into such a wait since its deadline was last read
+    /// ([`Self::turned_to_the_end`]).
+    #[cfg(wz_promises)]
+    turned: core::cell::Cell<bool>,
     /// The most fragments that left of a chain a face's link keeps for the send.
     sent: core::cell::Cell<usize>,
     /// Whether something of the message left on a face since the wait last read it.
@@ -99,7 +103,9 @@ impl SendWait {
             #[cfg(feature = "push")]
             droppable,
             #[cfg(wz_promises)]
-            to_end: false,
+            to_end: core::cell::Cell::new(false),
+            #[cfg(wz_promises)]
+            turned: core::cell::Cell::new(false),
             sent: core::cell::Cell::new(0),
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
@@ -108,17 +114,35 @@ impl SendWait {
     }
 
     /// The wait of a put sent under promises for the rest of the chains its links began
-    /// (`Session::chains_to_their_end`): past its first fragment a chain cannot be taken back, and
+    /// ([`Self::go_to_the_end`]): past its first fragment a chain cannot be taken back, and
     /// one cut breaks the message behind it, so neither the message's deadline nor its congestion
     /// control ends the wait. What ends it is the loss of the links it waits on, and links on none
     /// of which anything of the message left for a whole lease are lost: in a session whose read
     /// does not run beside the send, no one else is there to say so.
-    #[cfg(wz_promises)]
+    #[cfg(any(wz_atomic_tx, all(test, wz_promises)))]
     pub(super) fn to_the_end() -> Self {
-        Self {
-            to_end: true,
-            ..Self::of(false)
+        let wait = Self::of(false);
+        wait.go_to_the_end();
+        wait
+    }
+
+    /// Wait to the end from here, whatever of the wait is spent: every link of the put promised it
+    /// room, and it is sent to them.
+    #[cfg(wz_promises)]
+    pub(super) fn go_to_the_end(&self) {
+        self.to_end.set(true);
+        self.turned.set(true);
+    }
+
+    /// Whether the wait turned into one to the end since its deadline was last read, so the pass
+    /// that turned it is not its last, nor that deadline its own.
+    fn turned_to_the_end(&self) -> bool {
+        #[cfg(wz_promises)]
+        {
+            self.turned.get()
         }
+        #[cfg(not(wz_promises))]
+        false
     }
 
     /// Whether the message may be dropped.
@@ -210,7 +234,9 @@ impl SendWait {
     /// the lease, its no-progress window as `conf` names it.
     fn deadline(&self, conf: &TxQueueConf, lease_ms: u64) -> PushDeadline {
         #[cfg(wz_promises)]
-        if self.to_end {
+        self.turned.set(false);
+        #[cfg(wz_promises)]
+        if self.to_end.get() {
             let until_lost = TxQueueConf {
                 wait_before_close_us: u64::MAX,
                 no_progress_us: Some(lease_ms.saturating_mul(1_000)),
@@ -371,6 +397,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`WaitingOnSet::leave_every_line`) and its last pass asks each face as a send in no line:
     /// its expiry is settled at its deadline whether or not the line ahead of it moved.
     ///
+    /// A pass that turns the wait into one to the end (`SendWait::go_to_the_end`), as the one a set
+    /// of nodes is sent on does, is not the send's last though the wait was spent: the passes after
+    /// it go on for what is left of the message, the wait counted anew.
+    ///
     /// `first`, where the send's first pass was made before this wait (a get's request in the
     /// one-lock form, `Self::own_after_take`): what it came to and the faces it found no room on,
     /// which the send goes on from in place of a first pass of its own.
@@ -457,7 +487,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             no_room = DroppedOn::none(mark);
             pass.call(spent, again, &mut no_room);
-            if no_room.is_empty() || spent {
+            if no_room.is_empty() || (spent && !wait.turned_to_the_end()) {
                 return PassesEnded::Done;
             }
         }
@@ -488,6 +518,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let now_us = core.0.now_us();
         let config = &core.0.engine.config;
+        if wait.turned_to_the_end() {
+            *spending = None;
+        }
         let spending = spending.get_or_insert_with(|| {
             Spending::new(wait.deadline(&config.tx_queue, config.lease_ms), now_us)
         });
@@ -610,6 +643,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "tx-held-wait"))]
     pub(crate) fn passes_over_as(&self, at: usize, again: &Again, keeps_chain: bool) -> bool {
         self.passes_over(at, Some(again), || keeps_chain)
+    }
+
+    /// A blocking send (`Self::until_room`) whose passes find no room on the face at place `at`
+    /// until its wait is spent, the last of them turning the wait into one to the end
+    /// (`SendWait::go_to_the_end`), and which finds room on the pass `further` past that one: how
+    /// many passes were made after the one that turned it.
+    #[cfg(all(
+        test,
+        feature = "publish-targets",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn passes_after_the_turn(&self, at: usize, further: usize) -> usize {
+        let wait = SendWait::of(false);
+        let mut after: Option<usize> = None;
+        self.until_room(
+            0,
+            &wait,
+            None,
+            |spent, _, no_room| {
+                after = after.map(|made| made + 1);
+                if after.is_none() && spent {
+                    wait.go_to_the_end();
+                    after = Some(0);
+                }
+                if after.is_none_or(|made| made < further) {
+                    no_room.insert(at);
+                }
+            },
+            |()| (),
+        );
+        after.unwrap_or(0)
     }
 
     /// The name a send that waits for room with nothing held (`Self::until_room`) gives each of
@@ -916,6 +983,25 @@ mod tests {
         assert_eq!(spending.left_us(), 1);
         spending.after_pass(210_000, &wait);
         assert_eq!(spending.left_us(), 0, "a lease with nothing leaving");
+    }
+
+    /// A wait that turns into one to the end is read anew: the deadline read next is the one to the
+    /// end, however little of the message's own was left, and the turn is told until it is read and
+    /// not after. Turned red by a spent wait that stays spent once its put was begun, or by a turn
+    /// that no later pass is the last after.
+    #[cfg(wz_promises)]
+    #[test]
+    fn a_wait_that_turns_to_the_end_is_read_anew_once() {
+        let wait = SendWait::of(false);
+        let mut spending = windowed(&wait);
+        spending.after_pass(5_000, &wait);
+        assert_eq!(spending.left_us(), 0, "CONTROL: the message's own is spent");
+        assert!(!wait.turned_to_the_end());
+        wait.go_to_the_end();
+        assert!(wait.turned_to_the_end());
+        let spending = Spending::new(wait.deadline(&queue(Some(500)), 60), 5_000);
+        assert_eq!(spending.left_us(), 60_000, "a whole lease");
+        assert!(!wait.turned_to_the_end(), "read once");
     }
 
     /// Without the window a blocking send waits its whole `wait_before_close`, never past the

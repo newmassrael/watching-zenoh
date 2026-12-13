@@ -353,7 +353,7 @@ fn a_put_to_a_set_longer_than_a_links_ring_is_heard_by_each() {
 /// link holds the chain in the middle: the put goes on to the first client, which hears it whole
 /// and a plain put after it, and is answered as sent, the second link being a lost one and not a
 /// failure of the put. CONTROL: the connection was lost inside the put. Turned red by a lost link
-/// that ends the put or fails it (`Session::chains_to_their_end`).
+/// that ends the put or fails it (`LinkLeg::send_under_promise_at`).
 #[test]
 fn a_long_put_to_a_set_goes_on_to_the_others_when_a_link_is_lost_in_its_chain() {
     each_seed(|seed| {
@@ -482,6 +482,24 @@ fn a_blocking_put_to_a_set_whose_wait_is_spent_is_heard_by_none() {
             answered,
             "the client whose link had room heard none of the expired put ({expired})"
         );
+    });
+}
+
+/// A put whose links all promised it room only on the last pass of its wait has longer chains to
+/// bring to their end, so the pass that begins it is not its last. The first client's link takes
+/// nothing more, so nothing but the passes' own answers ends the wait. CONTROL: a send that finds
+/// room on the pass after has one. Turned red by a wait that ends once it is spent whatever its
+/// last pass began (`SendWait::turned_to_the_end`), which leaves the rest of a chain unsent.
+#[test]
+fn a_put_begun_on_the_last_pass_of_its_wait_goes_on_past_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        sim.withhold_room(world.reads_at[0]);
+        let (_, refused) = world.block_until_refused("demo/set/begun");
+        assert!(refused.is_some(), "CONTROL: the link is full");
+        assert_eq!(world.listener.passes_after_the_turn(1, 1), 1);
+        assert_eq!(world.listener.passes_after_the_turn(1, 3), 3);
     });
 }
 
