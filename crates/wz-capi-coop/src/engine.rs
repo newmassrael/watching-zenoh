@@ -5390,6 +5390,14 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The face at place `at`, which the take found up, holds no link by now. Nothing by default:
     /// a put passes over a link that is down.
     fn on_no_link(&self, _at: usize) {}
+
+    /// Append it to the frame the link of `actions` holds open in the program's batch window,
+    /// with nothing asked of the link (`Session::joined_window`): whether it was. Not by default:
+    /// a get's request is sent as every send is.
+    #[cfg(wz_send_lock)]
+    fn joins_window(&self, _actions: &LinkActions<C, D>) -> bool {
+        false
+    }
 }
 
 /// Which of the session's faces a fan-out of a put sends to, and how
@@ -17111,7 +17119,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// to answer (`LegAfterTake::on_no_link`): a put passes it by, as a link that is down. A
     /// droppable put is dropped on a face a blocking send waits on for its room (`BehindWaiters`),
     /// counted once. One body for every send made after its take, a put's and a get's request
-    /// (`Self::own_after_take`).
+    /// (`Self::own_after_take`). While the program's batch window is open a leg is first offered
+    /// to the frame its face's link holds open (`Self::joined_window`), but on a face still owed
+    /// changes of the declarations, which go before it.
     #[cfg(wz_send_lock)]
     fn legs_after_take(
         &self,
@@ -17124,6 +17134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
         let asks_room = fan.no_room.is_some();
+        let windowed = self.batching.load(Ordering::Relaxed);
         let faces = |last: Option<usize>| {
             (0..=last.unwrap_or(0)).filter(move |at| last.is_some() && to.contains(*at))
         };
@@ -17140,6 +17151,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             let step = |actions: &LinkHandle<C, SinkOf<L>>| {
+                if self.joined_window(
+                    windowed && !self.told_owes(at),
+                    || leg.joins_window(actions),
+                    wait,
+                ) {
+                    return Some(LegSent::of(Ok(0), LegFate::Took));
+                }
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 if asks_room && self.passes_over(at, again, || actions.keeps_chain_for(sender)) {

@@ -414,6 +414,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
     ) -> LegSent {
         self.send_to(actions, how, sender)
     }
+
+    fn joins_window(&self, actions: &LinkActions<C, D>) -> bool {
+        self.joins(actions)
+    }
 }
 
 impl LinkLeg<'_> {
@@ -446,7 +450,7 @@ impl LinkLeg<'_> {
     /// Append the put to the frame the link of `actions` holds open in the program's batch window
     /// (`SessionLinkActions::join_push_qos`): whether it was, with nothing asked of the link and
     /// nothing written to it. A put the link is not handed the bytes of is the send's after this.
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     pub(in crate::engine) fn joins<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
@@ -2503,15 +2507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let Some(alone) = tx.alone_wire() else {
                         return Ok(0);
                     };
-                    // A frame the face's link holds open in the program's batch window takes the
-                    // leg with nothing asked of the link, so with none of what a pass asks it.
-                    if windowed && leg.joins(&alone.actions) {
-                        #[cfg(test)]
-                        {
-                            self.takes.planned.fetch_add(1, Ordering::Relaxed);
-                            self.takes.joined.fetch_add(1, Ordering::Relaxed);
-                        }
-                        wait.joined();
+                    if self.joined_window(windowed, || leg.joins(&alone.actions), Some(wait)) {
                         return Ok(0);
                     }
                     let at = tx.leg_place().unwrap_or(0);
@@ -2577,6 +2573,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(FanoutError::NoRoom)
             },
         )
+    }
+
+    /// Whether a frame its face's link holds open in the program's batch window took the leg
+    /// `joins` appends to it (`LinkLeg::joins`), tried only where `windowed`, and the leg's
+    /// `wait` told so: the one step a leg sent after its take makes on a face before it asks the
+    /// link anything, under each face's own place (`Self::legs_unheld`) as under the session's
+    /// send lock (`Self::legs_after_take`). A leg so taken was asked nothing of what a pass
+    /// asks, the link's room among it, so a put in the window costs its append alone.
+    #[cfg(any(wz_face_places, wz_send_lock))]
+    #[inline(always)]
+    pub(in crate::engine) fn joined_window(
+        &self,
+        windowed: bool,
+        joins: impl FnOnce() -> bool,
+        wait: Option<&SendWait>,
+    ) -> bool {
+        if !(windowed && joins()) {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.takes.planned.fetch_add(1, Ordering::Relaxed);
+            self.takes.joined.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(wait) = wait {
+            wait.joined();
+        }
+        true
     }
 
     /// The pause a put that states an admission retry makes between two of its passes
