@@ -1,0 +1,8 @@
+summary = '''
+The extension profiles and the release's multi-threaded library carry the runs of Pushes
+(push-runs): a subscriber is handed the same samples in the same order as before, for less time per
+message. The capability has no policy: there is no difference in what a session sends or answers for
+one to choose. The single-threaded library starts no read task and stays without it.
+'''
+change = "addition"
+turns_on = ["push-runs"]

@@ -627,8 +627,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `fixed` in the release as zenoh-pico's acceptor;
-# `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
-# implies.
+# `concurrent-reads`, `push-runs` and `thread-names` are of the multi-threaded arm alone, which each
+# capability implies; `push-runs` has no policy, as a subscriber is handed the same samples with it.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
 # so its rows read what the twin's do. Section 9.1 names each behaviour the release leaves out, and
@@ -657,7 +657,8 @@ RELEASE_BEHAVIOURS = (
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
-    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "reassembly-router",
+    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "push-runs", "query-replies-with-final",
+    "reassembly-router",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
     "tx-fragment-credit", "tx-held-wait",
 )
