@@ -108,6 +108,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let mut room = PeerRoom::default();
         let mut key = KeyexprRow::new_static();
+        let mut plan = None;
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.delivery.counts.lookups();
         let push = held.0.hand().lend_push(
@@ -115,6 +116,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             record,
             &mut room,
             &mut key,
+            &mut plan,
             #[cfg(wz_pushes_apart)]
             apart.as_deref_mut().map(|apart| &mut apart.naming),
         );
@@ -151,6 +153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held,
             face,
             sample,
+            plan,
             #[cfg(test)]
             true,
             #[cfg(wz_pushes_apart)]
@@ -179,10 +182,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(owned) = owned else {
             return;
         };
+        // The projection's key is resolved apart from the peer's table: no plan is read for it.
         self.hand_sample_held(
             held,
             face,
             owned.record(),
+            None,
             #[cfg(test)]
             false,
             #[cfg(wz_pushes_apart)]
@@ -193,7 +198,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand `sample`, a Push of face `face` read under `held`, to each subscriber its key reaches
-    /// ([`Self::pin_and_call`]), stamped where the node's clock stamps, and keep what `apart`
+    /// ([`Self::pin_and_call`]), through `plan`, its key's delivery plan where the lend read one
+    /// (`PinnedFanOut::of_peer`), stamped where the node's clock stamps, and keep what `apart`
     /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
     /// into each so neither adds a frame. `lent` says which, for the tests' counts.
     #[inline(always)]
@@ -202,6 +208,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         sample: SampleRef<'_>,
+        plan: Option<wz_session_core::session_tables::Planned>,
         #[cfg(test)] lent: bool,
         #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
         #[cfg(wz_push_runs)] repeats: Option<(
@@ -271,7 +278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rx_shares: held.0.engine.rx_shares,
             });
         }
-        let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);
+        let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
         #[cfg(not(wz_push_runs))]
         let reached = self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false);
         #[cfg(wz_push_runs)]

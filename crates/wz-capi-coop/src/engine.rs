@@ -3316,10 +3316,18 @@ pub(crate) struct Takes {
     pub(crate) owes_every_face: core::sync::atomic::AtomicBool,
     /// Set by a test so that a read that leads a pass whose wait found a link's input holds it in
     /// the seat until cleared (`direct`), before the pass claims a face.
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        feature = "std",
+        wz_leaders,
+        any(feature = "listen", feature = "group")
+    ))]
     pub(crate) holds_input_passes: core::sync::atomic::AtomicBool,
     /// Whether a pass was held so (`Takes::holds_input_passes`).
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        feature = "std",
+        wz_leaders,
+        any(feature = "listen", feature = "group")
+    ))]
     pub(crate) input_pass_held: core::sync::atomic::AtomicBool,
     /// The faces the seat gave to a thread of the read team (`owners`).
     #[cfg(wz_owners)]
@@ -6081,10 +6089,10 @@ unsafe impl<'r> HeldPast<'r> for wz_session_core::query::pinned::PinnedQuery<'_>
 }
 
 #[cfg(feature = "query")]
-// SAFETY: the two differ in the borrow of the registry that read the reply alone; the frame's
-// lifetime is kept.
-unsafe impl<'r, 'f: 'r> HeldPast<'r> for wz_session_core::reply::LentReply<'_, 'f> {
-    type Past = wz_session_core::reply::LentReply<'r, 'f>;
+// SAFETY: the two differ in their one lifetime alone, the borrow of the registry that read the
+// reply and of the frame it lies in, which the record that lends it does not outlive.
+unsafe impl<'r> HeldPast<'r> for wz_session_core::reply::LentReply<'_> {
+    type Past = wz_session_core::reply::LentReply<'r>;
 }
 
 /// `value`, read under the session's lock, held past it for as long as `_record`, the record it
@@ -14174,6 +14182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_session_core::limit_binding::Quota::at_most(link_rows),
             )
             .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
+            .judging(policy.link_admission())
         };
         #[cfg(feature = "link-admission")]
         let admission = held.place(admission)?;
@@ -15763,7 +15772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a put is kept for write filter `filter`'s entity, for its faces or its groups, read
     /// as a bare put of it reads one with nothing of the session held, for a test of which writes
     /// forget it.
-    #[cfg(all(test, wz_prepared_puts))]
+    #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) fn prepared_stands(&self, filter: FilterId) -> bool {
         // SAFETY: the test holds the filter's entity across the reads, as a put of it does.
         row_of(filter).is_some_and(|row| unsafe {
@@ -15774,7 +15783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter
     /// `filter` stands on: whether the plan stood as the hold was taken. The hold lets go on
     /// return.
-    #[cfg(all(test, wz_prepared_puts))]
+    #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) fn write_a_plan_stands_on(&self, filter: FilterId) -> bool {
         let core = self.lock();
         let stood = row_of(filter)
@@ -15874,7 +15883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `held` while the caller's thread holds the session's send lock: what a test of the
     /// send-lock form holds it with, to see a send wait for it and the session go on without it.
-    #[cfg(all(test, wz_send_lock))]
+    #[cfg(all(test, feature = "std", wz_send_lock))]
     pub(crate) fn holding_the_send_lock<R>(&self, held: impl FnOnce() -> R) -> R {
         let _send = self.send_held();
         held()
@@ -20316,6 +20325,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn entity_ids_from(&self, next: Option<EntityId>) {
         tables_mut(&mut self.lock().0.app).entity_ids_from(next);
+    }
+
+    /// Set the count of moves the session's delivery plans are read under to `count`
+    /// (`SessionTables::plan_moves_at`): how a test reaches the count's turn without that many
+    /// moves.
+    #[cfg(all(test, feature = "std", feature = "rx-key-plans"))]
+    pub(crate) fn plan_moves_at(&self, count: u32) {
+        tables_mut(&mut self.lock().0.app).plan_moves_at(count);
     }
 
     /// Mint key expression ids from `next` on: how a test reaches the wrap of the id space
