@@ -97,7 +97,7 @@ use core::ptr::addr_of_mut;
 use wz_session_core::transfer_procedure::PeerState;
 
 use crate::transfer_message::{
-    self, AbortReason, Class, Message, NoMessage, OfferResult, Role, To, TransferPlan,
+    self, AbortReason, Class, Message, NoMessage, Numbers, OfferResult, Role, To, TransferPlan,
 };
 use crate::transfer_options::{fit, Fit};
 
@@ -743,11 +743,27 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// Write `owed` into `out`.
     #[inline]
     fn write(&self, owed: Owed, out: &mut [u8]) -> Option<Written> {
-        match owed {
-            Owed::Reply => self.write_reply(out),
-            Owed::Said(at, class) => self.write_said(at, class, out),
-            Owed::Piece(at, to) => self.write_piece(at, to, out),
-        }
+        let mut numbers = Numbers::NONE;
+        let mut chunk: &[u8] = &[];
+        let (class, node, numbers) = match owed {
+            Owed::Reply => {
+                let reply = self.replies[0].as_ref()?;
+                (reply.class, reply.node, &reply.numbers)
+            }
+            Owed::Said(of, class) => {
+                let node = self.say(of, class, &mut numbers)?;
+                (class, Some(node), &numbers)
+            }
+            Owed::Piece(at, to) => {
+                let (next, node) = self.say_piece(at, to, &mut numbers)?;
+                chunk = next;
+                (Class::Piece, node, &numbers)
+            }
+        };
+        let header = transfer_message::write(&self.plan, class, numbers, out)?;
+        let end = header.checked_add(chunk.len())?;
+        out.get_mut(header..end)?.copy_from_slice(chunk);
+        Some((class, node, end))
     }
 
     /// Let `owed` go, which cannot be written.

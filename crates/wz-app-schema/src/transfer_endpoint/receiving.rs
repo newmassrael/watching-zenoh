@@ -8,13 +8,11 @@ use core::num::NonZeroU64;
 use wz_session_core::duty_outbox::Duties;
 use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingState};
 
-use super::{
-    Admission, Endpoint, Event, Node, Offer, Options, Refusal, Unjudged, Verdict, Written,
-};
+use super::{Admission, Endpoint, Event, Node, Offer, Options, Refusal, Unjudged, Verdict};
 use crate::piece_runs::{Added, Runs};
 use crate::transfer_message::{
-    self, AbortReason, Class, Cut, Message, NoPlace, Numbers, OfferResult, PieceOrder, PieceSize,
-    Role, To, TransferPlan,
+    AbortReason, Class, Cut, Message, NoPlace, Numbers, OfferResult, PieceOrder, PieceSize, Role,
+    To, TransferPlan,
 };
 
 /// The most replies awaiting their turn to be put: one more is not said, and is asked for again.
@@ -23,10 +21,10 @@ pub(super) const REPLIES: usize = 8;
 /// A message an endpoint answers with, or turns a receiver away with, of no row of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Reply {
-    class: Class,
+    pub(super) class: Class,
     /// The node it is put to, where the program knows it.
-    node: Option<Node>,
-    numbers: Numbers,
+    pub(super) node: Option<Node>,
+    pub(super) numbers: Numbers,
 }
 
 /// What ended a message being received before it was whole.
@@ -384,14 +382,6 @@ impl Endpoint<'_, '_> {
             *free = Some(reply);
             free = slot;
         }
-    }
-
-    /// Write the first reply.
-    #[inline(never)]
-    pub(super) fn write_reply(&self, out: &mut [u8]) -> Option<Written> {
-        let reply = self.replies[0].as_ref()?;
-        let len = transfer_message::write(&self.plan, reply.class, &reply.numbers, out)?;
-        Some((reply.class, reply.node, len))
     }
 
     /// Say `class` with `result` about the transfer the place at `at` names, and what is asked of

@@ -11,7 +11,7 @@ use wz_session_core::transfer_procedure::{
 };
 
 use super::receiving::offer_of;
-use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Slots, Written};
+use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Slots};
 use crate::transfer_message::{
     self, Answered, Class, IdCount, Message, Numbers, OfferResult, PieceSize, Role, To,
 };
@@ -260,11 +260,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Give up the message at `at`.
     pub(super) fn cancel_at(&mut self, at: usize) {
-        for of in 0..self.receivers.len() {
-            if self.is_of(of, at) {
-                self.drive(of, PeerEvent::MessageCancelled);
-            }
-        }
+        self.drive_all(at, PeerEvent::MessageCancelled);
         self.review(at);
     }
 
@@ -329,6 +325,16 @@ impl<'w> Endpoint<'_, 'w> {
     fn unwrite_piece(&mut self, at: usize) {
         if matches!(self.written, Some(Owed::Piece(of, _)) if of == at) {
             self.written = None;
+        }
+    }
+
+    /// Tell the machine of every receiver of the message at `at` that `event` happened.
+    #[inline(never)]
+    fn drive_all(&mut self, at: usize, event: PeerEvent) {
+        for of in 0..self.receivers.len() {
+            if self.is_of(of, at) {
+                self.drive(of, event);
+            }
         }
     }
 
@@ -443,11 +449,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Start the pieces of the message at `at`, for the receivers that took it.
     fn begin_pieces(&mut self, at: usize) {
-        for of in 0..self.receivers.len() {
-            if self.is_of(of, at) {
-                self.drive(of, PeerEvent::TransferMoving);
-            }
-        }
+        self.drive_all(at, PeerEvent::TransferMoving);
         let taken = self.receivers_of(at).filter(|(_, r)| r.takes_pieces());
         let least = taken.filter_map(|(_, r)| r.piece).min();
         let piece = match (self.plan.piece_size, least) {
@@ -471,11 +473,7 @@ impl<'w> Endpoint<'_, 'w> {
             Some(_) => PeerEvent::ReleaseDue,
             None => PeerEvent::ReleaseNone,
         };
-        for of in 0..self.receivers.len() {
-            if self.is_of(of, at) {
-                self.drive(of, event);
-            }
-        }
+        self.drive_all(at, event);
     }
 
     /// The message to say to a receiver next.
@@ -572,7 +570,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Let `numbers` say what a message of `class` to the receiver at `of` says, and answer its
     /// node.
-    fn say(&self, of: usize, class: Class, numbers: &mut Numbers) -> Option<Node> {
+    pub(super) fn say(&self, of: usize, class: Class, numbers: &mut Numbers) -> Option<Node> {
         let receiver = self.receivers.held(of)?;
         let message = self.messages.held(receiver.message)?;
         let moved = match class {
@@ -589,20 +587,11 @@ impl<'w> Endpoint<'_, 'w> {
         Some(receiver.node)
     }
 
-    /// Write the message of `class` to the receiver at `of`.
-    #[inline(never)]
-    pub(super) fn write_said(&self, of: usize, class: Class, out: &mut [u8]) -> Option<Written> {
-        let mut numbers = Numbers::NONE;
-        let node = self.say(of, class, &mut numbers)?;
-        let len = transfer_message::write(&self.plan, class, &numbers, out)?;
-        Some((class, Some(node), len))
-    }
-
     /// Let `numbers` say what the next piece of the message at `at` says, and answer its chunk and
     /// the node it is put to, where it is one.
     // The numbers are the caller's: handed back by value, every piece paid for moving them twice.
     #[inline]
-    fn say_piece(
+    pub(super) fn say_piece(
         &self,
         at: usize,
         to: Option<usize>,
@@ -620,22 +609,6 @@ impl<'w> Endpoint<'_, 'w> {
         numbers.set(Role::Last, u64::from(chunk.len() == rest.len()));
         numbers.set(Role::ChunkBytes, chunk.len() as u64);
         Some((chunk, receiver.map(|r| r.node)))
-    }
-
-    /// Write the next piece of the message at `at`.
-    #[inline]
-    pub(super) fn write_piece(
-        &self,
-        at: usize,
-        to: Option<usize>,
-        out: &mut [u8],
-    ) -> Option<Written> {
-        let mut numbers = Numbers::NONE;
-        let (chunk, node) = self.say_piece(at, to, &mut numbers)?;
-        let header = transfer_message::write(&self.plan, Class::Piece, &numbers, out)?;
-        let end = header.checked_add(chunk.len())?;
-        out.get_mut(header..end)?.copy_from_slice(chunk);
-        Some((Class::Piece, node, end))
     }
 
     /// Whether a message of `class` names its receiver: one that does not is said to all of them.
