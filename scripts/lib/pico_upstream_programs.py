@@ -16,11 +16,11 @@ pico C ABI library.
     pico_upstream_programs.py --host-library PROFILE --build-into DIR [--mbedtls PREFIX] [--sets SETS]
                               [--sanitizer address|thread]                      (on Linux)
     pico_upstream_programs.py --package ZIP --build-into DIR [--sets SETS]     (on Windows)
-    pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--no-control]
-                              [--until EPOCH] [--measure N --measure-bound S]
+    pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--part K/N]
+                              [--no-control] [--until EPOCH] [--measure N --measure-bound S]
                               [--package ZIP] [--width x64|x86]                (both on Windows alone)
     pico_upstream_programs.py --list [--host-library PROFILE | --prebuilt DIR] [--sets SETS] [--only IDS]
-                              [--no-control] [--seconds]
+                              [--part K/N] [--no-control] [--seconds]
     pico_upstream_programs.py --record-seconds LOG... --source TEXT
     pico_upstream_programs.py --host-program-env
     pico_upstream_programs.py --selftest
@@ -205,12 +205,20 @@ host and the width; on Linux the checkout's tree (`tree_root.identity`), the pro
 and what rustc, cargo, cc, c++ and cmake say they are; on Windows the checkout's commit, the package's
 name, commit and digest, and the pinned MSVC toolset and CMake, with which alone such a tree is built.
 DIR must be empty, and on Linux outside the checkout or under a path git ignores. `--prebuilt DIR`
-then plays the scenarios asked (`--only` to one part, `--sets` else the sets it was built for) as a
-run plays them, building nothing: it is refused where the inputs of this checkout and host, and the
+then plays the scenarios asked (`--sets` else the sets it was built for) as a run plays them, building
+nothing: it is refused where the inputs of this checkout and host, and the
 package and the width asked, differ from the ones DIR records, naming each part, since a stale build
 judges nothing; where a file of DIR is missing, another, or not its own; and before any play
 where DIR holds no build a scenario asked needs. A tree of a package plays on any Windows host, one with
 no compiler too: what a program needs of its host it is told as it runs (THE NETWORK).
+
+`--part K/N` plays the K-th of N parts of the scenarios asked, so N runs, at once on one host or each on
+its own, play every one of them once between them. The parts are made even by the seconds each
+scenario took in the run the record holds of the host, width and arm (`part_seconds`, `parts_of`), and
+by nothing else, so N runs of one checkout make the same parts without telling each other; scenarios that
+would disturb each other's pass if two parts played them at once are in one part (`ONE_PART`). Each run's
+verdict is its part's alone: the whole passed where all N runs did. Layer Zpu plays two parts of one tree
+side by side on Linux.
 
 ## What a pass is
 
@@ -5315,6 +5323,8 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
     # The sets are judged before anything is built; the scenarios are the library's arm's, once its
     # header has said which.
     selected(host_name, sets, None)
+    if getattr(args, "part", None) is not None:
+        part_asked(args.part)
     refusal = timing_refusal(args)
     if refusal:
         raise Refusal(refusal)
@@ -5353,7 +5363,7 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
             subject, features = host_library(args.host_library, scratch, sanitizer)
             network = linux_network(getattr(args, "host_network", False))
         say_sanitizer(host, subject)
-        scenarios = arm_scenarios(host, subject, sets, only)
+        scenarios = played_part(args, host, subject, arm_scenarios(host, subject, sets, only))
         refusal = timing_refusal(args, scenarios)
         if refusal:
             raise Refusal(refusal)
@@ -5794,7 +5804,7 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
     with tempfile.TemporaryDirectory(prefix="pico-upstream-", ignore_cleanup_errors=True) as tmp:
         scratch = pathlib.Path(tmp)
         say_sanitizer(host, subject)
-        scenarios = arm_scenarios(host, subject, sets, only)
+        scenarios = played_part(args, host, subject, arm_scenarios(host, subject, sets, only))
         refusal = timing_refusal(args, scenarios)
         if refusal:
             raise Refusal(refusal)
@@ -5891,6 +5901,72 @@ def list_library(args: argparse.Namespace,
             frozenset(wz_config.pico_flag_states(header)[0]))
 
 
+# Scenarios kept in one part of a run played in parts (`--part`), so that no two of them play at once: each
+# of the perf pair's programs keeps a core busy to its end, the sender in its loop and the receiver in its
+# wait, and the pair passes only where its one droppable end packet finds the receiver caught up with the
+# flood before it (`PERF_END_SITES`), which two pairs on one host would decide for each other.
+ONE_PART = (("tests/z_perf_tx", "tests/z_perf_rx"),)
+
+
+def part_asked(text: str) -> tuple[int, int]:
+    """The part `--part` names and how many there are."""
+    found = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", text)
+    if found is None or int(found.group(1)) > int(found.group(2)):
+        raise Refusal(f"--part names one of the parts of a run as K/N, the first 1/N and the last N/N, not {text}")
+    return int(found.group(1)), int(found.group(2))
+
+
+def part_seconds(record: dict, host_name: str, width: str, multi: bool,
+                 scenarios: list[Scenario | ScriptCase]) -> dict[str, float]:
+    """What each scenario is taken to last when a run is parted: what it took in the run the record holds of
+    the host, width and arm, or of another width where it holds none of that one; a scenario no run was
+    read of takes of its plays' bound what the others took of theirs, and all of it where none was read."""
+    bounds = {sc.id: plays_bound(sc, False, True) for sc in scenarios}
+    took: dict[str, float] = {}
+    for sc in scenarios:
+        by_width = measured_seconds(record, host_name, multi, sc.id)
+        if by_width:
+            took[sc.id] = by_width.get(width, max(by_width.values()))
+    share = sum(took.values()) / sum(bounds[sc_id] for sc_id in took) if took else 1.0
+    return {sc_id: took.get(sc_id, bound * share) for sc_id, bound in bounds.items()}
+
+
+def parts_of(scenarios: list[Scenario | ScriptCase], seconds: dict[str, float],
+             count: int) -> list[list[Scenario | ScriptCase]]:
+    """The scenarios in `count` parts, each in one of them and in the order given, the parts as even by
+    `seconds` as the longest first, each to the part with the least so far, makes them; those of one
+    `ONE_PART` row go together. The same arguments make the same parts. Refused where there are fewer to
+    place than parts, since a part that plays nothing judges nothing."""
+    together = {sc_id: row for row in ONE_PART for sc_id in row}
+    units: dict[tuple[str, ...], list[str]] = {}
+    for sc in scenarios:
+        units.setdefault(together.get(sc.id, (sc.id,)), []).append(sc.id)
+    if count > len(units):
+        raise Refusal(f"{len(scenarios)} scenario(s) do not make {count} parts: a part would play nothing")
+    parts: list[set[str]] = [set() for _ in range(count)]
+    lasts = [0.0] * count
+    for ids in sorted(units.values(), key=lambda ids: (-sum(seconds[i] for i in ids), ids)):
+        least = min(range(count), key=lambda n: (lasts[n], len(parts[n]), n))
+        parts[least].update(ids)
+        lasts[least] += sum(seconds[i] for i in ids)
+    return [[sc for sc in scenarios if sc.id in part] for part in parts]
+
+
+def played_part(args: argparse.Namespace, host, subject: Library,
+                scenarios: list[Scenario | ScriptCase]) -> list[Scenario | ScriptCase]:
+    """The scenarios of the part asked (`--part`), said with how long the runs read took over them; all of
+    them where none is asked."""
+    asked = getattr(args, "part", None)
+    if asked is None:
+        return scenarios
+    k, n = part_asked(asked)
+    seconds = part_seconds(seconds_record(), host.name, host.width, subject.multi, scenarios)
+    mine = parts_of(scenarios, seconds, n)[k - 1]
+    say(f"pico-upstream on {host.name} {host.width}: part {k} of {n}: {len(mine)} of the {len(scenarios)} "
+        f"scenario(s), {sum(seconds[sc.id] for sc in mine):.0f} s of {sum(seconds.values()):.0f} s by {SECONDS.name}")
+    return mine
+
+
 # The seconds each scenario's turn took in a run whose log was read (`recorded`), beside the most it can take.
 SECONDS = pathlib.Path(__file__).resolve().with_name("pico_upstream_seconds.json")
 SECONDS_SCHEMA = "pico-upstream-seconds/1"
@@ -5941,7 +6017,7 @@ def cmd_record(logs: list[str], source: str) -> int:
 def cmd_list(args: argparse.Namespace | None = None,
              run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
     """Every scenario of each host and arm and every program left out, with its reason; narrowed to a
-    library (`--host-library` or `--prebuilt`, with `--sets` and `--only`), the ids of the
+    library (`--host-library` or `--prebuilt`, with `--sets`, `--only` and `--part`), the ids of the
     scenarios a run on it plays alone, one a line (`played_ids`), each with the most seconds its turn can
     take when asked (`--seconds`, `seconds_of`) and the seconds it took in the run the record holds of
     that host, width and arm (`SECONDS`), empty where it holds none. The whole list states both of every
@@ -5956,6 +6032,10 @@ def cmd_list(args: argparse.Namespace | None = None,
         only = [s for s in args.only.split(",") if s] if args.only else None
         host_name, width, multi, on = list_library(args, run)
         ids = played_ids(host_name, sets, only, multi, on)
+        if getattr(args, "part", None) is not None:
+            k, n = part_asked(args.part)
+            listed = [sc for sc in selected(host_name, sets, only, multi) if sc.id in ids]
+            ids = [sc.id for sc in parts_of(listed, part_seconds(record, host_name, width, multi, listed), n)[k - 1]]
         if getattr(args, "seconds", False):
             asked = {sc.id: sc for sc in selected(host_name, sets, only, multi)}
             sandboxed = host_name == "linux" and linux_network(getattr(args, "host_network", False)).sandbox
@@ -5966,6 +6046,8 @@ def cmd_list(args: argparse.Namespace | None = None,
         return 0
     if getattr(args, "seconds", False):
         raise Refusal("--seconds goes with a list narrowed to a library; the whole list states them of itself")
+    if getattr(args, "part", None) is not None:
+        raise Refusal("--part goes with a list narrowed to a library, whose scenarios the parts are of")
     for host in HOSTS:
         for multi in BOTH_ARMS:
             where = f"{host} {ARM_WORDS[multi]}"
@@ -6407,6 +6489,110 @@ def seconds_selftest(expect, refused) -> None:
            and measured_seconds(made, "linux", True, "tests/z_a") == {})
 
 
+def parts_selftest(expect, refused) -> None:
+    """A run played in parts: that the parts make the whole, how even they are and what they are made by, and
+    that the wrapper and the lane that play them ask for every one."""
+    record = seconds_record()
+    for host_name, width in (("linux", Linux.width), ("windows", "x64"), ("windows", "x86")):
+        whole = selected(host_name, None, None, True)
+        seconds = part_seconds(record, host_name, width, True, whole)
+        for count in (1, 2, 3, 5):
+            parts = parts_of(whole, seconds, count)
+            placed = [sc.id for part in parts for sc in part]
+            # Red when a scenario is dropped or played twice, or a part plays in another order than the run.
+            expect(f"the {count} part(s) of a {host_name} {width} run hold each scenario once, in the run's order",
+                   sorted(placed) == sorted(sc.id for sc in whole) and all(parts)
+                   and all([sc for sc in whole if sc in part] == part for part in parts), placed)
+            expect(f"the scenarios one part is to hold are in one of the {count} part(s) of a {host_name} {width} run",
+                   all(len({n for n, part in enumerate(parts) if {sc.id for sc in part} & set(row)}) == 1
+                       for row in ONE_PART))
+        loads = [sum(seconds[sc.id] for sc in part) for part in parts_of(whole, seconds, 2)]
+        longest = max([*seconds.values(), *(sum(seconds[i] for i in row) for row in ONE_PART)])
+        # Red when the parts are made by how many scenarios they hold and not by how long those take.
+        expect(f"the longer of the two parts of a {host_name} {width} run lasts within a twentieth of half the "
+               "run, or of the longest scenarios no part can divide",
+               max(loads) <= 1.05 * max(sum(loads) / 2, longest), (loads, longest))
+    three = [SCENARIO_BY_ID[i] for i in ("c11/z_pub", "c11/z_sub", "tests/z_api_bytes_test")]
+    row = {"host": "linux", "width": "w1", "arm": ARM_WORDS[True], "source": "s",
+           "seconds": {"c11/z_pub": 10.0, "c11/z_sub": 30.0}}
+    bound = {sc.id: plays_bound(sc, False, True) for sc in three}
+    share = 40.0 / (bound["c11/z_pub"] + bound["c11/z_sub"])
+    read = part_seconds({"runs": [row]}, "linux", "w1", True, three)
+    expect("a scenario no run was read of is taken to last of its bound what the measured ones took of theirs",
+           read == {"c11/z_pub": 10.0, "c11/z_sub": 30.0,
+                    "tests/z_api_bytes_test": bound["tests/z_api_bytes_test"] * share}, read)
+    expect("another width's run serves where none of this width was read, and the bounds alone where none was",
+           part_seconds({"runs": [row]}, "linux", "w2", True, three) == read
+           and part_seconds({"runs": [row]}, "linux", "w1", False, three) == bound
+           and part_seconds({"runs": []}, "linux", "w1", True, three) == bound)
+    even = parts_of(three, {"c11/z_pub": 10.0, "c11/z_sub": 30.0, "tests/z_api_bytes_test": 15.0}, 2)
+    expect("the longest goes first, and each to the part with the least so far",
+           [[sc.id for sc in part] for part in even] == [["c11/z_sub"], ["c11/z_pub", "tests/z_api_bytes_test"]], even)
+    expect("scenarios of no length still leave no part empty",
+           all(parts_of(three, dict.fromkeys(bound, 0.0), 3)))
+    expect("more parts than there are scenarios to place are refused",
+           refused(lambda: parts_of(three, bound, 4))
+           and refused(lambda: parts_of([SCENARIO_BY_ID[i] for i in ONE_PART[0]], dict.fromkeys(ONE_PART[0], 1.0), 2)))
+    expect("a part is named K/N, from the first to the last of them",
+           part_asked("1/2") == (1, 2) and part_asked("12/12") == (12, 12)
+           and all(refused(lambda text=text: part_asked(text))
+                   for text in ("", "1", "0/2", "3/2", "1/0", "a/b", "1/2/3", " 1/2", "-1/2", "01/2")))
+    expect("a build plays nothing, so it takes no part; a replay and a run of a host library do",
+           arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d", part="1/2"))
+           and not arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, prebuilt="d",
+                                                        part="1/2"))
+           and not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, part="1/2")))
+    expect("the whole list, of every host and arm, has no parts",
+           refused(lambda: cmd_list(argparse.Namespace(host_library=None, prebuilt=None, part="1/2"))))
+    said = io.StringIO()
+    asked = argparse.Namespace(part="2/2")
+    host = types.SimpleNamespace(name="linux", width=Linux.width)
+    whole = selected("linux", None, None, True)
+    library = Library(LIBRARY, "w", [], [], [], multi=True)
+    with contextlib.redirect_stdout(said):
+        mine = played_part(asked, host, library, whole)
+        every = played_part(argparse.Namespace(), host, library, whole)
+    expect("a run asked for a part plays that part and says how much of the whole it is, and one asked for none "
+           "plays the whole",
+           mine == parts_of(whole, part_seconds(record, "linux", Linux.width, True, whole), 2)[1] and every == whole
+           and said.getvalue().count(f"part 2 of 2: {len(mine)} of the {len(whole)} scenario(s)") == 1, said.getvalue())
+
+    # The wrapper as a caller runs it, with a python3 that prints the words it was given.
+    if sys.platform.startswith("linux") and (PICO / "CMakeLists.txt").is_file():
+        with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+            echo = pathlib.Path(tmp) / "python3"
+            echo.write_text('#!/bin/sh\nshift\necho "$*"\n', encoding="utf-8")
+            echo.chmod(0o755)
+
+            def wrapped(*words: str, **named: str) -> str:
+                env = {name: value for name, value in os.environ.items()
+                       if name not in ("WZ_ZENOHD_BIN", "WZ_MBEDTLS_PREFIX")}
+                env.update(named, PATH=f"{tmp}{os.pathsep}{env['PATH']}")
+                done = subprocess.run(["bash", str(ROOT / "scripts" / "pico-upstream-programs.sh"), *words], env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+                return done.stdout.strip() if done.returncode == 0 else f"exit {done.returncode}"
+
+            named = {"WZ_ZENOHD_BIN": "/z", "WZ_MBEDTLS_PREFIX": "/m"}
+            got = [wrapped(), wrapped("p", "--", "--until", "9", **named),
+                   wrapped("p", "--", "--build-into", "/t", **named), wrapped("--", "--build-into=/t", **named),
+                   wrapped("--prebuilt", "/t", "--", "--part", "1/2", **named), wrapped("--prebuilt", "/t"),
+                   wrapped("--prebuilt")]
+            expect("the wrapper hands a run the router and the prefix its environment names, a build no router, and a "
+                   "replay no library and no prefix to build over",
+                   got == ["--host-library host-peer-ext-admin", "--host-library p --zenohd /z --mbedtls /m --until 9",
+                           "--host-library p --mbedtls /m --build-into /t",
+                           "--host-library host-peer-ext-admin --mbedtls /m --build-into=/t",
+                           "--prebuilt /t --zenohd /z --part 1/2", "--prebuilt /t", "exit 2"], got)
+    lane = (ROOT / "scripts" / "run-ci.sh").read_text(encoding="utf-8")
+    lane = lane[lane.index("\nlayer_zpu_pico_upstream_linux() {"):]
+    lane = lane[:lane.index("\n}\n")]
+    played = re.findall(r"--part ([0-9]+)/([0-9]+)", lane)
+    expect("the lane that plays the programs in parts plays every part, as many at once as there are",
+           {n for _, n in played} == {str(len(played))}
+           and [k for k, _ in played] == [str(k) for k in range(1, len(played) + 1)]
+           and f"_runci_legs_at_once {len(played)} " in lane, played)
+
+
 def package_tree_selftest(expect, refused) -> None:
     """A tree built once from a Windows package: what it is held to, and that it plays on hosts whose
     adapters are named otherwise."""
@@ -6532,6 +6718,7 @@ def selftest() -> int:
     addresses_selftest(expect, refused)
     seconds_selftest(expect, refused)
     package_tree_selftest(expect, refused)
+    parts_selftest(expect, refused)
     if (PICO / "CMakeLists.txt").is_file():
         moved = {path: (line, text) for path, (line, text) in MSVC_C_INIT_SITES.items()
                  if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
@@ -7870,10 +8057,6 @@ def selftest() -> int:
            and not arguments_refused(argparse.Namespace(package="z", host_library=None, zenohd="d"))
            and arguments_refused(argparse.Namespace(package="z", host_library="p", zenohd="d"))
            and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd="d")))
-    wrapper = (ROOT / "scripts" / "pico-upstream-programs.sh").read_text(encoding="utf-8")
-    expect("the wrapper hands the runner a router and a prefix only where its environment names them",
-           "--zenohd" not in wrapper.replace('${WZ_ZENOHD_BIN:+--zenohd', "")
-           and "--mbedtls" not in wrapper.replace('${WZ_MBEDTLS_PREFIX:+--mbedtls', ""), wrapper)
 
     took_runner = Runner(Linux(), Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
                          pathlib.Path("zenohd"), pathlib.Path("."), True)
@@ -8085,6 +8268,15 @@ def selftest() -> int:
             cmd_list(argparse.Namespace(host_library=listed_profile, prebuilt=None, sets="tests", only=None,
                                         no_control=True, seconds=True))
         rows = [line.split("\t") for line in with_seconds.getvalue().splitlines()]
+        halves = []
+        for part in ("1/2", "2/2"):
+            half = io.StringIO()
+            with contextlib.redirect_stdout(half):
+                cmd_list(argparse.Namespace(host_library=listed_profile, prebuilt=None, sets="tests", only=None,
+                                            part=part))
+            halves.append(half.getvalue().splitlines())
+        expect("a narrowed list asked for each part gives every id of the whole once between them",
+               all(halves) and sorted(halves[0] + halves[1]) == sorted(want_ids), halves)
         expect("a list narrowed to a host library, asked for seconds, gives each id, the most its turn can take "
                "and what it took in the run the record holds",
                [row[0] for row in rows] == want_ids
@@ -8171,7 +8363,7 @@ def arguments_refused(args: argparse.Namespace) -> bool:
     """Whether a run's arguments name no single library, or a package with no router: a host
     library's run provides its router where it is handed none (`Provisions`); or a sanitizer for
     a package, whose DLL is run as it ships. A build into a directory (`--build-into`) is of one library
-    and plays nothing, so it takes no router, no ids, no deadline, no timing and no `--no-control` (its
+    and plays nothing, so it takes no router, no ids, no part, no deadline, no timing and no `--no-control` (its
     replays split and time the run); a replay (`--prebuilt`) is of the tree it reads, so it names no
     host library, no sanitizer and no Mbed TLS to build over, and a package or a width only to hold the
     tree to (`read_asked`). A width is asked of nothing else."""
@@ -8180,7 +8372,8 @@ def arguments_refused(args: argparse.Namespace) -> bool:
         return (bool(args.host_library) == bool(args.package) or bool(prebuilt) or bool(args.zenohd)
                 or (bool(args.package) and bool(getattr(args, "sanitizer", None)))
                 or bool(getattr(args, "width", None)) or bool(getattr(args, "host_network", False))
-                or bool(getattr(args, "only", None)) or getattr(args, "until", None) is not None
+                or bool(getattr(args, "only", None)) or getattr(args, "part", None) is not None
+                or getattr(args, "until", None) is not None
                 or getattr(args, "measure", None) is not None or bool(getattr(args, "no_control", False)))
     if prebuilt:
         return (bool(args.host_library) or bool(getattr(args, "sanitizer", None))
@@ -8203,6 +8396,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--zenohd")
     parser.add_argument("--sets")
     parser.add_argument("--only")
+    parser.add_argument("--part")
     parser.add_argument("--no-control", action="store_true")
     parser.add_argument("--until", type=float)
     parser.add_argument("--measure", type=int)

@@ -13989,7 +13989,10 @@ layer_z8c_upstream_suite_coop() {
 # and this host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
 # the script that owns its pin, and ends its last play before the deadline
 # (`WZ_PICO_UPSTREAM_SECONDS` from the layer's start, 6600 when unset), so the limit never cuts a
-# play. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
+# play. The library and the programs are built once and played in two parts side by side, every
+# scenario in one of them (`--part` of the runner), each play at ports and groups of its own; the
+# router is made first, so neither part makes it while the other starts it. A part's lines are shown
+# whole when it ends. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
 # The nightly lane names it (`--layer Zpu`); a person asks with `WZ_RUN_LAYER_ZPU=1`.
 layer_zpu_pico_upstream_linux() {
     if [[ "$ONLY_LAYER" != "Zpu" && "${WZ_RUN_LAYER_ZPU:-0}" -ne 1 ]]; then
@@ -14001,9 +14004,16 @@ layer_zpu_pico_upstream_linux() {
         echo "  Zpu FAIL: WZ_PICO_UPSTREAM_SECONDS is a whole number of seconds, not '$seconds'" >&2
         return 1
     fi
-    local until=$(( $(date +%s) + seconds ))
+    local until=$(( $(date +%s) + seconds )) built
+    built="$(_runci_lane_mktemp -d)" || return 1
     _runci_legs_open Zpu || return 1
-    _runci_leg run -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --until "$until"
+    _runci_legs_at_once 2 || return 1
+    _runci_leg router -- _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN
+    _runci_leg build -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --build-into "$built"
+    _runci_leg part-1 --after router,build -- bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- \
+        --part 1/2 --until "$until"
+    _runci_leg part-2 --after router,build -- bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- \
+        --part 2/2 --until "$until"
     _runci_legs_close
 }
 
