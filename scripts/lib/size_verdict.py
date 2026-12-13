@@ -87,6 +87,21 @@ the two trees:
 - else nothing can be built that would pair: exit 2, naming each fingerprint the verdict looked
   for, the tools it holds and why no machine was asked or built under it.
 
+## A landing that moves the toolchain
+
+The compiler is the tree's, not the machine's: `rust-toolchain.toml` names it, and the fingerprint's
+`rustc` lines (`rustc -vV`, run in the tree) say which one a build used. So the base built by the
+head's toolchain is one more receipt of the base's tree, under its own fingerprint, and no other
+key is needed: two channels that name one compiler build one image under one key, and two that do
+not are two keys. What the fingerprint cannot say is how to build a side under it: a machine gives
+the base the head's compiler only when the base is built with the head's `rust-toolchain.toml`.
+When the two name other channels (`plan --toolchain-moved`), every base is built with the head's
+(`scripts/size-verdict.sh`), so the head is judged against the base under its own compiler and the
+verdict judges the change of the code; a base receipt is never wanted for the head, whose compiler
+is its own, so a head is not built to a fingerprint it cannot have. The base built by its own
+compiler gives the toolchain's share (`share`): one line of each image, the flash and RAM the
+compiler moved, which the landing's record keeps and nothing judges.
+
 bx places a run by the machine's room and the tree's needs, and takes no version of a system tool
 as a need (bx docs/rfc/0078, 8: a declared expected version is an open decision of its owner), so
 the machine is named with `--host`, and the receipt the build leaves is
@@ -107,8 +122,15 @@ compared with a receipt of another fingerprint.
   `--versions`); exit 2 with the
   fingerprints looked for and why when no pair can be built. `--tried` names each build this
   verdict already sent, with why when bx placed nothing there.
+  `--toolchain-moved`: the two trees name other toolchains, and every base is built with the head's.
 - `keep --receipts DIR --tree T --image I FILE`: keep FILE, one build's receipt, under the key of
   its fingerprint, and print where.
+- `share --receipts DIR --image I [--candidates FILE] [--built] BASE JUDGED`: the toolchain's share
+  of one image: from JUDGED, the base's receipt under the head's toolchain, and a receipt of the tree
+  BASE whose fingerprint differs from it in the toolchain's lines alone (`TOOLCHAIN_KEYS`), one
+  tab-separated line: `share <line>`, or `build <host|-> <why>` to build the base by its own
+  toolchain where JUDGED was built (`-`: where bx places it), or, with `--built` (that build was
+  made), `none <why>`; exit 2 when a receipt cannot be read.
 - `--selftest`: the verdict of synthetic receipts, a literal moved into a named table among them,
   and the plans of synthetic stores of receipts.
 """
@@ -146,6 +168,9 @@ SAID_LEN = 200
 #: What bx calls this machine (`--explain-versions`, `--explain-candidates`) and a receipt of a build
 #: it ran here says; a build is never pinned to it.
 HERE = "."
+#: The fingerprint's lines a toolchain move changes: the compiler, and the digest of the library's
+#: `.comment`, where the compiler names itself.
+TOOLCHAIN_KEYS = frozenset(("rustc", "comment"))
 
 
 class Unreadable(Exception):
@@ -520,18 +545,21 @@ def machines_for(want: Kept, side: str, built: dict[str, list[str]], versions: V
 
 
 def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]], versions: Versions | None,
-         candidates: Candidates | None, tried: dict[tuple[str, str], str]) -> tuple[str, ...]:
+         candidates: Candidates | None, tried: dict[tuple[str, str], str],
+         toolchain_moved: bool = False) -> tuple[str, ...]:
     """The next step of one image's verdict (see "A pair is chosen, or built, under one
     fingerprint"): `("compare", base, head)`, `("build", side, host or "-", why)`,
     `("ask-candidates",)`, `("ask-versions",)` or `("cannot", why)`. Two receipts of different keys
     are never given to compare, and no machine is named to bx before bx said it takes the run there.
-    `versions` and `candidates` are `None` until bx was asked."""
+    `versions` and `candidates` are `None` until bx was asked. When the toolchain moved, a base
+    receipt is never wanted for the head (see "A landing that moves the toolchain")."""
     pairs = [(min(b.mtime, h.mtime), b.key, b, h) for b in base for h in head if b.key == h.key]
     if pairs:
         _, _, b, h = max(pairs, key=lambda p: (p[0], p[1]))
         return ("compare", str(b.path), str(h.path))
     trees = {"base": base, "head": head}
-    wanted = sorted(((k, side) for side in SIDES for k in trees[side]), key=lambda t: (-t[0].mtime, t[1]))
+    wanted = sorted(((k, side) for side in SIDES for k in trees[side]
+                     if not (toolchain_moved and side == "base")), key=lambda t: (-t[0].mtime, t[1]))
     looked: list[str] = []
     for want, side in wanted:
         build = other_side(side)
@@ -584,12 +612,62 @@ def plan_main(args: argparse.Namespace) -> int:
         return 2
     base = kept(args.receipts, args.base, args.image, notes)
     head = kept(args.receipts, args.head, args.image, notes)
-    step = plan(base, head, builders(args.receipts, args.image), versions, candidates, tried)
+    step = plan(base, head, builders(args.receipts, args.image), versions, candidates, tried,
+                args.toolchain_moved)
     for note in notes:
         print(f"size-verdict: {args.image}: {note}", file=sys.stderr)
     if step[0] == "cannot":
         print(f"size-verdict: {args.image}: {step[1]}", file=sys.stderr)
         return 2
+    print("\t".join(step))
+    return 0
+
+
+# -- the toolchain's share -----------------------------------------------------------------------
+
+def toolchain_only(a: dict[str, list[str]], b: dict[str, list[str]]) -> bool:
+    """Whether two fingerprints differ, and only in the toolchain's lines."""
+    keys = set(a) | set(b)
+    moved = {k for k in keys if a.get(k) != b.get(k)}
+    return bool(moved) and moved <= TOOLCHAIN_KEYS
+
+
+def share_step(own: list[Kept], judged: Kept, candidates: Candidates | None,
+               built: bool) -> tuple[str, ...]:
+    """The toolchain's share of one image (see "A landing that moves the toolchain"): `("share",
+    line)` from the newest of `own`, the base's receipts, whose fingerprint differs from `judged`'s
+    in the toolchain's lines alone; else `("build", host or "-", why)`, the base by its own
+    toolchain where `judged` was built, when bx takes the run there; else, once that build was
+    made (`built`), `("none", why)`."""
+    for k in own:
+        if toolchain_only(k.fingerprint, judged.fingerprint):
+            old = Receipt(k.path.read_text(), str(k.path))
+            new = Receipt(judged.path.read_text(), str(judged.path))
+            return ("share", f"toolchain share: flash {new.flash() - old.flash():+d}  "
+                             f"ram {new.ram() - old.ram():+d}  ({held(k.fingerprint, 'rustc')} -> "
+                             f"{held(judged.fingerprint, 'rustc')})")
+    if built:
+        return ("none", f"no receipt of the base by its own toolchain differs from {judged.key} in "
+                        "the toolchain alone")
+    host = judged.host
+    if host is None or host == HERE or (candidates is not None and host not in candidates.take):
+        return ("build", "-", f"the base by its own toolchain, beside {judged.key}, where bx places it")
+    return ("build", host, f"the base by its own toolchain, beside {judged.key}, where it was built")
+
+
+def share_main(args: argparse.Namespace) -> int:
+    notes: list[str] = []
+    try:
+        candidates = read_candidates(args.candidates.read_text()) if args.candidates else None
+        got = Receipt(args.judged.read_text(), str(args.judged))
+        mtime = args.judged.stat().st_mtime
+    except (OSError, Unreadable) as err:
+        print(f"size-verdict: {err}", file=sys.stderr)
+        return 2
+    judged = Kept(args.judged, fingerprint_key(got.fingerprint), got.host, mtime, dict(got.fingerprint))
+    step = share_step(kept(args.receipts, args.base, args.image, notes), judged, candidates, args.built)
+    for note in notes:
+        print(f"size-verdict: {args.image}: {note}", file=sys.stderr)
     print("\t".join(step))
     return 0
 
@@ -770,9 +848,10 @@ def selftest() -> int:
         src = Path(tmp) / "src"
         clock = [1_000_000.0]
 
-        def put(tree: str, fingerprint: str, host: str | None) -> Path:
+        def put(tree: str, fingerprint: str, host: str | None,
+                sections: dict[str, int] = BASE_SECTIONS) -> Path:
             src.write_text((f"HOST {host}\n" if host is not None else "") + _receipt(
-                BASE_SECTIONS, BASE_SYMBOLS, fingerprint))
+                sections, BASE_SYMBOLS, fingerprint))
             path = keep(store, tree, "x", src)
             clock[0] += 60
             os.utime(path, (clock[0], clock[0]))
@@ -782,10 +861,10 @@ def selftest() -> int:
 
         def step(base_tree: str, head_tree: str, versions: Versions | None = None,
                  tried: dict[tuple[str, str], str] | None = None,
-                 candidates: Candidates | None = everyone) -> tuple[str, ...]:
+                 candidates: Candidates | None = everyone, moved: bool = False) -> tuple[str, ...]:
             notes: list[str] = []
             return plan(kept(store, base_tree, "x", notes), kept(store, head_tree, "x", notes),
-                        builders(store, "x"), versions, candidates, tried or {})
+                        builders(store, "x"), versions, candidates, tried or {}, moved)
 
         key_a = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_a), "a").fingerprint)
         key_b = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b), "b").fingerprint)
@@ -886,6 +965,54 @@ def selftest() -> int:
                got[0] == "cannot" and "pc5: bx takes there only a run that tolerates its taints (measure)" in got[1]
                and "pc6: bx does not take the run there (never): it is draining" in got[1], got)
 
+        # A landing that moves the toolchain: the base is judged under the head's compiler.
+        fp_new = fp_a.replace("rustc 1.100.0", "rustc 1.101.0").replace("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")
+        key_new = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_new), "n").fingerprint)
+        own_base = put("T13", fp_a, "pc1")
+        got = step("T13", "T14")
+        expect("a head is built under a base's fingerprint while the toolchain stays",
+               got[:3] == ("build", "head", "pc1"), got)
+        got = step("T13", "T14", moved=True)
+        expect("when the toolchain moved, no base receipt is wanted for the head: bx places the head",
+               got[:3] == ("build", "head", "-"), got)
+        new_head = put("T14", fp_new, "pc2")
+        got = step("T13", "T14", moved=True)
+        expect("... and the base is built under the head's fingerprint, where the head was built",
+               got[:3] == ("build", "base", "pc2") and key_new in got[3], got)
+        new_base = put("T13", fp_new, "pc2", {**BASE_SECTIONS, ".text": 4160, ".bss": 120})
+        got = step("T13", "T14", moved=True)
+        expect("... and the head is judged against the base under its own compiler",
+               got == ("compare", str(new_base), str(new_head)), got)
+
+        def judged_of(path: Path) -> Kept:
+            r = Receipt(path.read_text(), str(path))
+            return Kept(path, fingerprint_key(r.fingerprint), r.host, path.stat().st_mtime, dict(r.fingerprint))
+
+        got = share_step(kept(store, "T13", "x", []), judged_of(new_base), everyone, False)
+        expect("the toolchain's share is the base's move from its own compiler to the head's",
+               got == ("share", "toolchain share: flash +64  ram -8  "
+                                "(rustc 1.100.0 (0ef1bc386 2026-11-27) -> rustc 1.101.0 (0ef1bc386 2026-11-27))"), got)
+        expect("two fingerprints differ in the toolchain alone, not when one, not when another tool",
+               toolchain_only(Receipt(own_base.read_text(), "o").fingerprint, Receipt(new_base.read_text(), "n").fingerprint)
+               and not toolchain_only(Receipt(own_base.read_text(), "o").fingerprint,
+                                      Receipt(own_base.read_text(), "o").fingerprint)
+               and not toolchain_only(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b), "b").fingerprint,
+                                      Receipt(new_base.read_text(), "n").fingerprint))
+        put("T15", fp_a.replace("cc (Ubuntu 13.3.0) 13.3.0", "cc (Ubuntu 13.3.0-9) 13.3.0"), "pc1")
+        new_base15 = put("T15", fp_new, "pc2")
+        got = share_step(kept(store, "T15", "x", []), judged_of(new_base15), everyone, False)
+        expect("a base by its own compiler under other tools gives no share: it is built where the "
+               "judged base was", got[:2] == ("build", "pc2") and key_new in got[2], got)
+        got = share_step(kept(store, "T15", "x", []), judged_of(new_base15),
+                         read_candidates(candidates_text(["pc7"], {"pc2": "measure"})), False)
+        expect("... where bx places it when bx does not take the run there", got[:2] == ("build", "-"), got)
+        got = share_step(kept(store, "T15", "x", []), judged_of(new_base15), everyone, True)
+        expect("... and once that build was made, the share is said to be none, not judged",
+               got[0] == "none" and key_new in got[1], got)
+        here_base = put("T16", fp_new, HERE)
+        got = share_step(kept(store, "T16", "x", []), judged_of(here_base), everyone, False)
+        expect("a judged base built here gives a build bx places", got[:2] == ("build", "-"), got)
+
         legacy = store / "T7" / f"x.{FORM}"
         legacy.parent.mkdir(parents=True)
         legacy.write_text(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b))
@@ -931,6 +1058,15 @@ def selftest() -> int:
         expect("plan prints one tab-separated step, exit 0",
                same_rc == 0 and quiet.getvalue().startswith(f"compare\t{b_base}\t{b_head}\n"), quiet.getvalue())
         expect("plan exits 2 when nothing that would pair can be built", cannot_rc == 2, cannot_rc)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(quiet):
+            share_rc = main(["share", "--receipts", str(store), "--image", "x", "T13", str(new_base)])
+            moved_rc = main(["plan", "--receipts", str(store), "--image", "x", "--toolchain-moved", "T13", "T14"])
+            unread_rc = main(["share", "--receipts", str(store), "--image", "x", "T13", str(src) + ".absent"])
+        expect("share prints one tab-separated line, exit 0, and plan reads --toolchain-moved",
+               share_rc == 0 and moved_rc == 0 and said.getvalue().startswith("share\ttoolchain share: flash +64")
+               and f"compare\t{new_base}\t{new_head}" in said.getvalue(), said.getvalue())
+        expect("share exits 2 when the judged receipt cannot be read", unread_rc == 2, unread_rc)
 
     for failure in failures:
         print(f"size_verdict selftest: FAIL {failure}")
@@ -954,6 +1090,7 @@ def main(argv: list[str]) -> int:
     pln.add_argument("--versions", type=Path)
     pln.add_argument("--candidates", type=Path)
     pln.add_argument("--tried", action="append", default=[])
+    pln.add_argument("--toolchain-moved", action="store_true")
     pln.add_argument("base")
     pln.add_argument("head")
     kp = sub.add_parser("keep")
@@ -961,9 +1098,18 @@ def main(argv: list[str]) -> int:
     kp.add_argument("--tree", required=True)
     kp.add_argument("--image", required=True)
     kp.add_argument("file", type=Path)
+    sh = sub.add_parser("share")
+    sh.add_argument("--receipts", required=True, type=Path)
+    sh.add_argument("--image", required=True)
+    sh.add_argument("--candidates", type=Path)
+    sh.add_argument("--built", action="store_true")
+    sh.add_argument("base")
+    sh.add_argument("judged", type=Path)
     args = parser.parse_args(argv)
     if args.mode == "plan":
         return plan_main(args)
+    if args.mode == "share":
+        return share_main(args)
     if args.mode == "keep":
         try:
             print(keep(args.receipts, args.tree, args.image, args.file))
