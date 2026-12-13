@@ -7400,6 +7400,25 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
 }
 
+/// The Pushes of one publisher are handed as runs (`wz_push_runs`) by exactly the builds that name
+/// `push-runs` and whose read task steps a host's faces with the session's lock let go of, whether
+/// its faces share one send place (the send-lock form) or each keep one, but for a read team's and
+/// those whose faces join a second link. Turned red by a script that asks for each face's own send
+/// place, or that keeps the runs in a build without the switch.
+#[test]
+fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_the_session() {
+    let steps_beside = cfg!(any(wz_send_lock, wz_face_places));
+    assert_eq!(
+        cfg!(wz_push_runs),
+        cfg!(all(
+            feature = "push",
+            feature = "push-runs",
+            not(feature = "read-team"),
+            not(wz_face_joins)
+        )) && steps_beside
+    );
+}
+
 /// How many threads step the faces at once is asked of every build: a build whose read task makes
 /// no team that leads and follows or owns faces answers one. Turned red by a width answered for a
 /// team the build does not make.

@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hand a publisher's Pushes as runs under a capability of its own, in the builds whose send takes one lock too.
+'''
+changes = '''
+- feat(capi-coop): Hand a publisher's Pushes as runs under push-runs.
+'''
+verification = '''
+- named tests 7, 51, 51 and 44, one red before the change; clippy in eight forms; size 0/0/0 with the capability off; 15 of 16 static gates, the last red on main already
+'''
+carry = '''
+- the shipped profile does not turn it on yet
+'''

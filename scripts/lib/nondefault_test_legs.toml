@@ -2486,6 +2486,16 @@
 "wz-capi-coop:tests::publish_fallback:::8ee2be68 listen" = ""
 "wz-capi-coop:tests::publish_fallback:::8ee2be68 publish-fallback" = ""
 
+# The Pushes of one publisher handed as runs (`push-runs`) where the faces share the session's send
+# lock, the form the pico library with the capability and without `face-send-places` takes.
+"wz-capi-coop:tests::push_runs:::b063026c" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::b063026c -default" = ""
+"wz-capi-coop:tests::push_runs:::b063026c listen" = ""
+"wz-capi-coop:tests::push_runs:::b063026c push" = ""
+"wz-capi-coop:tests::push_runs:::b063026c push-runs" = ""
+"wz-capi-coop:tests::push_runs:::b063026c std" = ""
+"wz-capi-coop:tests::push_runs:::b063026c threads" = ""
+
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
 "wz-capi-coop:tests::put_targets:::4276d381" = "wz-capi-coop|hook|tests::put_targets::|"
@@ -3021,6 +3031,7 @@
 "wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
 "wz-capi-pico:*:24b1f6a5 outbound-key-canon" = ""
 "wz-capi-pico:*:24b1f6a5 prepared-group-puts" = ""
+"wz-capi-pico:*:24b1f6a5 push-runs" = ""
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
@@ -3198,6 +3209,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 object-pool" = ""
 "wz-capi-pico:--test-target=it:80ccec16 outbound-key-canon" = ""
 "wz-capi-pico:--test-target=it:80ccec16 prepared-group-puts" = ""
+"wz-capi-pico:--test-target=it:80ccec16 push-runs" = ""
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""

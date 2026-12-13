@@ -3416,6 +3416,24 @@ implies = []
 help = "A delivery plan in the row of each key a peer declared: a message that names the key by its alias reaches the subscribers the plan names, compiled again only after a subscriber came or went, and matches no subscriber's key (wz-own). Off, as zenoh-pico matches each subscription against the key of every message, the library carries no plan and each message walks the subscribers, which reaches the same subscribers in the same order."
 
 [[capability]]
+id = "push-runs"
+kconfig = "WZ_CAP_PUSH_RUNS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico reads each Push and
+# matches its key against its subscriptions (`vendor/zenoh-pico/src/session/subscription.c` @
+# `static z_result_t _z_subscription_get_infos(`), its receive cache off by default. A choice of
+# the build, which buys time per message at a cost in code and in what each link keeps: no image
+# that holds its size against zenoh-pico's carries it. A behaviour of the cooperative engine
+# (wz-capi-coop's feature of the same name), which hands the same subscriber the same samples in
+# the same order with it or without it. It implies the read task that hands the runs, which a
+# single-threaded build does not start.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multi-thread"]
+help = "The Pushes of one publisher on one link handed as a run: a message that begins with the bytes of one of the last its link handed is handed to the same subscriber with its own payload, its key not read and no subscriber matched, until a subscriber comes or goes or the peer sends anything but a put (wz-own). Off, as zenoh-pico reads each message and matches each subscription against its key, the library keeps none and reads each, which hands the same subscribers the same samples in the same order."
+
+[[capability]]
 id = "concurrent-reads"
 kconfig = "WZ_CAP_CONCURRENT_READS"
 # Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico runs one read
