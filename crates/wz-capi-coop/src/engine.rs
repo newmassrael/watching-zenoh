@@ -16150,6 +16150,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// End the session where a move of its links ended it: a handle reads it closed from its row
     /// from here on, as after a close. The dial role's walk, and a port the session required that
     /// never listened, end it so.
+    // Out of line: a session ends once, and more than one walk may end it.
+    #[cold]
+    #[inline(never)]
     fn end_with_links(&self) {
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
