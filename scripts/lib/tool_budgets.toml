@@ -604,6 +604,10 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."feature_gate_diagnostic.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."feature_implies.py"]
 mem_mb = 512
 where = "local"
@@ -768,6 +772,14 @@ mem_mb = 512
 where = "local"
 
 [tool."jobs.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."kconfig_fragment.py"]
+mem_mb = 512
+where = "local"
+
+[tool."kconfig_fragment.py --selftest"]
 mem_mb = 128
 where = "local"
 

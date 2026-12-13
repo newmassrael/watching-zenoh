@@ -47,7 +47,10 @@ before submission: nothing of them has to wait for the integrator.
      merges of its range, its Rust sources' format, a module it removes, the fleet's plan it moves,
      the layer of its test modules, the pinning lock's features): a candidate's refusal holds every
      item behind it, and these are the gates whose refusal the folder that submits can read now
-     (`TIP_GATES`);
+     (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
+     scripts/lib the item changes or that declare they read a path it changes, each an arm that
+     builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
+     changes meets the module that reads it before the landing and not in a lane after it;
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
      that file before it looks at any item, and refuses a key its release does not know, so a file
@@ -62,13 +65,15 @@ before submission: nothing of them has to wait for the integrator.
 
 Nothing here waits without an end or compiles. The gates of 5 run side by side, beside the rest, and
 are ended `GATE_SECS` after they started; the merges of 1 and 2 are ended `MERGE_SECS` after the first
-started. What was ended is said and refuses nothing, since the integrator judges it again. A gate
+started. What was ended is said and refuses nothing, since the integrator judges it again (the lanes,
+for gate `arms`). A gate
 whose binary is not kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`).
 The seconds of each part are printed.
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
-and is gone when the judgment is made. No lane, build or test runs (owner decision 2026-12-05, no
-lane before a landing), and the integrator's derive
+and is gone when the judgment is made. No lane or build runs (owner decision 2026-12-05, no lane
+before a landing): the tests that run are the arms of gate `arms`, which their modules declare build
+nothing and end in seconds. The integrator's derive
 actions (the round it files, ABI numbers, test records, the generated Rust), which write after the
 merge, are not made here, so a conflict in what they write is not seen.
 
@@ -179,7 +184,8 @@ class TipGate:
     item adds to main, `{base}` main's tip, `{head}` the commit. `clean`, where the gate reads the checkout, names the
     paths that must be the commit's. `reads`, where the gate does not itself read only what the
     item moves, names what it judges by: an item that moves none of it is not judged again. `binary`
-    says it runs the binary of tools/wz-verify, which is not built to judge an item."""
+    says it runs the binary of tools/wz-verify, which is not built to judge an item. `judge` names
+    what judges the item where the gate did not: for a gate of the hook, the integrator."""
 
     name: str
     script: str
@@ -187,6 +193,7 @@ class TipGate:
     clean: tuple[str, ...] = ()
     reads: tuple[str, ...] = ()
     binary: bool = False
+    judge: str = "the integrator judges it"
 
     def argv(self, base: str, range_: str, head: str) -> list[str]:
         return [word.format(base=base, range=range_, head=head) for word in self.command]
@@ -210,6 +217,13 @@ TIP_GATES = (
             reads=("crates", "docs/deterministic-tests", "tools/wz-verify"), binary=True),
     TipGate("1h", "scripts/lib/capi_library_build.py",
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
+    # No gate of the hook: the arms of the gate modules the item changes, or that declare they read
+    # a path it changes, each an arm that builds nothing (changed_gate_selftests.py). Without it a
+    # table changed by one commit met the module that reads it only in a lane after the landing.
+    # They read the checkout, so it must be the commit's.
+    TipGate("arms", "scripts/lib/changed_gate_selftests.py",
+            ("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{range}"),
+            clean=(".",), judge="the lanes judge it after the landing"),
 )
 
 
@@ -738,7 +752,7 @@ class Gates:
                 continue
             why = no_binary(root) if gate.binary else ""
             if why:
-                self.notes.append(f"gate {gate.name} was not run: {why}; the integrator judges it")
+                self.notes.append(f"gate {gate.name} was not run: {why}; {gate.judge}")
                 continue
             # A file, so a gate that says much is not held by a pipe nobody reads yet.
             said = tempfile.TemporaryFile()
@@ -761,7 +775,7 @@ class Gates:
                     status = run.wait(timeout=max(0.0, self.ends - self.clock()))
             except subprocess.TimeoutExpired:
                 self.notes.append(f"gate {gate.name} did not end in {self.within:.0f} s and refuses nothing here: "
-                                  "the integrator judges it")
+                                  f"{gate.judge}")
                 continue
             if status == 0:
                 continue
@@ -1261,6 +1275,12 @@ def selftest() -> int:
         # Red when a gate past its time refuses the item, is waited for, or is not said.
         expect("a gate that does not end in its time is a note, and refuses nothing",
                got == [] and len(said) == 1 and "gate slow did not end in 0 s" in said[0], (got, said))
+        lanes = TipGate("arms", "gate.sh", ("bash", "-c", "sleep 600", "{range}"), judge="the lanes judge it")
+        got, said = tip_gates(root, start, judged, (lanes,), 0.0)
+        # Red when a gate the integrator does not run says the integrator judges what it left.
+        expect("a gate of no hook that does not end says what judges it instead",
+               got == [] and len(said) == 1 and said[0].endswith("refuses nothing here: the lanes judge it"),
+               (got, said))
         begun = Gates(root, start, judged, (gate("slow", "sleep 600 & wait"),))
         runs = [run for _, run, _ in begun.running]
         begun.end()
@@ -1451,7 +1471,7 @@ def selftest() -> int:
         expect("CONTROL: it is one where no landing writes it", [c.path for c in r.main] == ["out/a.rs"], r.lines())
 
         hook = (REPO_ROOT / ".githooks/pre-push").read_text(encoding="utf-8")
-        for tip in TIP_GATES:
+        for tip in (g for g in TIP_GATES if g.judge == TipGate.judge):
             section = hook.partition(f"# ─── gate {tip.name} ")[2].partition("# ─── ")[0]
             # Red when the hook runs a gate by another command than the preflight does.
             words = [w for w in tip.command if w.startswith("--") or w.endswith("_gate")] or ["wz_fmt_landed"]
