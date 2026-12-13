@@ -324,36 +324,26 @@ impl TwoClients {
 }
 
 /// A put to both clients, each of whose links promised it the one room it has, is heard by both
-/// though another thread's put goes round both faces' send places between the asking and the
-/// sending: no thread holds two faces' places, so nothing but the promise keeps that room from a
-/// sender that comes between, which finds none on either link and waits. CONTROL: the same put of
-/// the other thread, made where no link promised its room, takes it on both. Turned red by a put
-/// to a set that asks its links whether they have room and keeps none of it
+/// though another sender's put goes round both faces' send places between the asking and the
+/// sending: nothing is held there (`Takes::judged_whole`), so nothing but the promise keeps that
+/// room from a sender that comes between, which finds none on either link within its wait and is
+/// dropped. The other put is made on the test's own thread, which holds nothing of the first's.
+/// CONTROL: the same put, made where no link promised its room, takes it on both. Turned red by a
+/// put to a set that asks its links whether they have room and keeps none of it
 /// (`Session::promise_faces` giving its promises back), which finds both links full once it sends.
 #[cfg(all(feature = "std", wz_face_places))]
 #[test]
 fn a_put_to_a_set_keeps_the_room_it_was_promised_from_a_sender_that_comes_between() {
-    use std::sync::mpsc::{channel, Receiver};
-    use std::time::{Duration, Instant};
-
-    // A bound of the machine's clock on what another thread does: one that waits on what never
-    // comes fails the test rather than holding it.
-    const BOUND: Duration = Duration::from_secs(20);
-    // Another thread's put to every face, told once it ended.
-    fn between(engine: EngineHold<IpEngine>) -> Receiver<()> {
-        let (sent, ended) = channel();
-        std::thread::spawn(move || {
-            let _ = engine.publish_on_wire_all(
-                "demo/set/between",
-                &WireKey::literal(),
-                b"v",
-                &PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_congestion_control(CongestionControl::Drop),
-            );
-            let _ = sent.send(());
-        });
-        ended
+    // Another sender's put to every face.
+    fn between(session: &IpEngine) {
+        let _ = session.publish_on_wire_all(
+            "demo/set/between",
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        );
     }
     // Both links take nothing more, so each has room for the one message it then keeps.
     let stalled = |sim: &Sim| {
@@ -368,50 +358,49 @@ fn a_put_to_a_set_keeps_the_room_it_was_promised_from_a_sender_that_comes_betwee
             sim.give_room(at);
         }
         sim.turns_to_rest();
+        [world.keys(0), world.keys(1)]
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let world = stalled(&sim);
-        let ended = between(EngineHold::clone(world.listener.holder()));
-        assert_eq!(ended.recv_timeout(BOUND), Ok(()), "CONTROL: it was sent");
-        read_again(&sim, &world);
+        between(&world.listener);
         let alone = ["demo/set/between"];
-        assert_eq!([world.keys(0), world.keys(1)], [alone, alone], "CONTROL");
+        assert_eq!(read_again(&sim, &world), [alone, alone], "CONTROL");
         drop((world, sim));
 
         let sim = Sim::new(seed);
         let world = stalled(&sim);
         let other = EngineHold::clone(world.listener.holder());
-        let (asks, asked) = channel();
+        let tried = Arc::new(AtomicUsize::new(0));
+        let tries = Arc::clone(&tried);
         *world
             .listener
             .takes
             .judged_whole
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
-            let tries = || other.takes.place_tries.load(Ordering::SeqCst);
-            let (before, until) = (tries(), Instant::now() + BOUND);
-            let ended = between(EngineHold::clone(&other));
-            // Both faces' places, each tried once in the first round of the other put.
-            while tries() < before + 2 && Instant::now() < until {
-                std::thread::yield_now();
-            }
-            let _ = asks.send((tries() >= before + 2, ended));
+            let before = other.takes.place_tries.load(Ordering::SeqCst);
+            between(&other);
+            let after = other.takes.place_tries.load(Ordering::SeqCst);
+            tries.store(after - before, Ordering::SeqCst);
         }));
+        // The room the other put lacks is promised and not owed, so it waits on no stream's room: a
+        // wait nothing ends, which spends its bound of the world's clock here as a host's does.
+        sim.spend_idle_waits();
         assert_eq!(
             world.put_to_both("demo/set/promised", CongestionControl::Drop),
             Ok(0)
         );
-        let (tried, ended) = asked.try_recv().expect("the links promised their room");
-        assert!(tried, "CONTROL: the other put went round both places first");
-        read_again(&sim, &world);
-        assert_eq!(ended.recv_timeout(BOUND), Ok(()), "the other put ended");
-        sim.turns_to_rest();
-        for at in 0..2 {
-            let keys = world.keys(at);
-            let times = keys.iter().filter(|key| *key == "demo/set/promised");
-            assert_eq!(times.count(), 1, "client {at} heard {keys:?}");
-        }
+        assert!(
+            tried.load(Ordering::SeqCst) >= 2,
+            "CONTROL: the other put went round both places before the first was sent"
+        );
+        let promised = ["demo/set/promised"];
+        assert_eq!(
+            read_again(&sim, &world),
+            [promised, promised],
+            "each client the put its link promised room, and no put between"
+        );
     });
 }
 
