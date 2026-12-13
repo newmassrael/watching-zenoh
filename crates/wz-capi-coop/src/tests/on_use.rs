@@ -9,12 +9,17 @@
 //! its key budget lie in is the one block its open reserves of the memory it is handed: no arena.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "push")]
 use std::sync::Arc;
 
-use wz_capi_port::{KeyAsk, KeyNotHeld, SessionApi, SessionKeys, SubscriberSink, WireKey};
+use wz_capi_port::{KeyAsk, KeyNotHeld, SessionApi, SessionKeys};
+#[cfg(feature = "push")]
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limits::SessionLimits;
+#[cfg(feature = "push")]
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine, StandIn};

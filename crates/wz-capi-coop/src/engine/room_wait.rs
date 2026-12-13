@@ -35,14 +35,14 @@ enum PassesEnded {
 
 // Thin callbacks: each send's pass is one body in the image, not a second copy behind a vtable's
 // `call_once`.
-#[cfg(not(wz_one_link))]
+#[cfg(all(wz_send_waits, not(wz_one_link)))]
 wz_session_core::thin_fn_mut! {
     /// A pass of [`Session::until_room`]: whether the wait is spent, what the passes before it
     /// found, and the set it puts the faces that had no room in; what the pass came to.
     struct SendPass<O>: FnMut(spent: bool, again: Option<&Again>, no_room: &mut DroppedOn) -> O;
 }
 
-#[cfg(not(wz_one_link))]
+#[cfg(all(wz_send_waits, not(wz_one_link)))]
 wz_session_core::thin_fn_mut! {
     /// A pass of [`Session::passes_until_room`], after the first: as [`SendPass`], with what the
     /// passes before it found always there and its outcome kept by the caller.

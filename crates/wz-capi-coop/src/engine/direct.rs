@@ -15475,9 +15475,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         any(
-            feature = "listen",
             feature = "reassembly-router",
-            not(feature = "group")
+            not(any(feature = "listen", feature = "group")),
+            all(
+                feature = "listen",
+                any(
+                    feature = "push",
+                    all(feature = "query", feature = "queryable", feature = "threads")
+                )
+            )
         )
     ))]
     fn with_slot<T>(
@@ -15491,7 +15497,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The units the link of the face at row `row` dispatched so far, by the path they took, read
     /// with the face's read slot held: `None` past the table or for a face holding no link.
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
     pub(crate) fn face_rx_paths(
         &self,
         row: usize,

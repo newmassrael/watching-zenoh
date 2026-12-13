@@ -14,16 +14,20 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "push")]
+use wz_capi_port::ReplyCallback;
 use wz_capi_port::{
-    BatchStep, FilterPlane, QueryRow, QueryableSink, ReplyCallback, SessionApi, SessionDrive,
-    SubscriberSink, WireKey,
+    BatchStep, FilterPlane, QueryRow, QueryableSink, SessionApi, SessionDrive, SubscriberSink,
+    WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+#[cfg(feature = "push")]
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::QueryRef;
+#[cfg(feature = "push")]
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleRef;

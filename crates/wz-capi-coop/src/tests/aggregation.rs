@@ -20,7 +20,9 @@ use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine};
-use super::{CatchAll, Command};
+use super::CatchAll;
+#[cfg(feature = "push")]
+use super::Command;
 use crate::EngineHold;
 
 /// The aggregation of a session whose subscribers on `demo/**` stand on that one aggregate.

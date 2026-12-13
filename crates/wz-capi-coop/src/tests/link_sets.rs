@@ -831,7 +831,9 @@ mod world {
     use wz_session_core::WhatAmI;
 
     use super::super::get::remote_get;
-    use super::super::listen::{host, world_client, world_listening};
+    use super::super::listen::world_client;
+    #[cfg(feature = "push")]
+    use super::super::listen::{host, world_listening};
     use super::super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
     use super::super::{client_config, config_zid};
     use super::{sets_policy, slots};

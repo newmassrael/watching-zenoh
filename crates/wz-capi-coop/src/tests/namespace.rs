@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
@@ -52,6 +53,7 @@ fn subscribe(engine: &EngineHold<SimEngine>, keyexpr: &str) -> Arc<Mutex<Vec<Str
 }
 
 /// Put `payload` on `keyexpr` for the session's peers.
+#[cfg(feature = "push")]
 fn put(engine: &EngineHold<SimEngine>, keyexpr: &str, payload: &[u8]) {
     engine
         .publish_on_wire_all(

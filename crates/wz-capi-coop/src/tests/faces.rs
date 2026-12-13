@@ -358,6 +358,7 @@ fn a_face_the_peer_closes_whole_departs_closed_whole() {
     feature = "transport-closed-whole",
     feature = "listen"
 ))]
+#[cfg(feature = "push")]
 #[test]
 fn a_face_whose_peer_closes_its_session_departs_lost_with_its_link() {
     use super::transport_mode::{dialler, listener};

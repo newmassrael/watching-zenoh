@@ -1450,7 +1450,7 @@ fn a_steady_stream_runs_no_bookkeeping_per_batch() {
 /// The payload of each message of `a_stream_of_fragmented_messages_runs_no_bookkeeping`: longer
 /// than the router's batch, so the message crosses as a chain of fragments, and within the
 /// session's bound on a rejoined message.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "push", feature = "query"))]
 static LONG: [u8; 2_500] = [0x5A; 2_500];
 
 /// A stream of messages each longer than the router's batch, so each crosses as a chain of

@@ -309,7 +309,7 @@ impl<'k> Reach<'k> {
     }
 }
 
-#[cfg(all(test, feature = "publish-target"))]
+#[cfg(all(test, feature = "publish-target", feature = "push"))]
 mod tests {
     use super::*;
 
@@ -374,7 +374,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "publish-targets"))]
+#[cfg(all(test, feature = "publish-targets", feature = "push"))]
 mod nodes_tests {
     use super::*;
 

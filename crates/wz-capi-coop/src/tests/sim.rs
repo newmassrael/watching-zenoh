@@ -3036,7 +3036,10 @@ impl Sim {
 
     /// [`Self::open_handed`] under `policy`, the snapshot of the session's policies a test
     /// selected.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(feature = "push", all(feature = "listen", feature = "interest-answer")),
+        feature = "listen"
+    ))]
     pub(super) fn open_handed_under(
         &self,
         host: IpAddr,
@@ -3301,7 +3304,20 @@ impl Sim {
 
     /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
     /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(
+            feature = "push",
+            all(
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                feature = "std",
+                wz_send_lock
+            )
+        ),
+        feature = "listen"
+    ))]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
         self.net.state().dialled_from(host, to)
     }
@@ -3393,14 +3409,26 @@ impl Sim {
     /// clock reaches `at_us`, as [`room_for_one_write`] gives it, as a peer that reads one
     /// message then: a wait for room on a stream to it ends there, as a host's wait ends on the room
     /// it waits for, and a wait on anything else spends past it with the room given.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(
+            feature = "push",
+            all(wz_send_lock, feature = "listen", feature = "query")
+        ),
+        feature = "listen"
+    ))]
     pub(super) fn room_for_one_write_at(&self, peer: SocketAddr, at_us: u64) {
         self.net.state().rooms_at.push((at_us, peer));
     }
 
     /// How many rooms given on the clock ([`Self::room_for_one_write_at`]) the clock has not
     /// reached yet.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(
+            feature = "push",
+            all(wz_send_lock, feature = "listen", feature = "query")
+        ),
+        feature = "listen"
+    ))]
     pub(super) fn rooms_on_the_clock(&self) -> usize {
         self.net.state().rooms_at.len()
     }
@@ -4049,7 +4077,18 @@ impl StandIn {
 
     /// Read and send again after a [`Self::freeze`], as a node that hung and came back: what
     /// reached the end meanwhile is read when the world next turns the stand-in.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(
+            feature = "push",
+            all(
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "local-queryable"
+            )
+        ),
+        feature = "listen"
+    ))]
     pub(super) fn thaw(&self) {
         self.inner.frozen.set(false);
     }

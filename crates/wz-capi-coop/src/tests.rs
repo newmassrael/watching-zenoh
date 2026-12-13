@@ -23,14 +23,14 @@ use wz_capi_port::{
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::session_drive::{
     OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::sync::Shared;
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_runtime_posix::host;
@@ -40,7 +40,11 @@ use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::locality::Locality;
-#[cfg(any(feature = "push", feature = "query", feature = "listen"))]
+#[cfg(any(
+    feature = "push",
+    feature = "query",
+    all(feature = "listen", feature = "interest-answer")
+))]
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::publish_options::PublishOptions;
@@ -278,7 +282,7 @@ enum Command {
     Push(&'static str, &'static [u8]),
     /// [`Command::Push`] on the best-effort channel. Sent only by the tests of the faces' Routers
     /// (`tests::face_routers`), and compiled where they are.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "push"))]
     PushBestEffort(&'static str, &'static [u8]),
     /// Push `.1` samples on the key in one batch window, so that one frame carries them all; the
     /// payload of each is its index.
@@ -307,7 +311,7 @@ enum Command {
     AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
-    #[cfg(any(feature = "push", feature = "listen"))]
+    #[cfg(any(feature = "push", all(feature = "listen", feature = "interest-answer")))]
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// In one batch window, so that one frame carries all three: push `.1` naming id `.0` of the
     /// router's space with no suffix, undeclare the id, and push `.1` on it again, which the
@@ -400,7 +404,7 @@ enum Command {
     #[cfg(feature = "query")]
     Answer(&'static str, &'static [u8]),
     /// [`Command::Answer`] with each reply stamped by the router's clock.
-    #[cfg(feature = "query")]
+    #[cfg(all(feature = "push", feature = "query"))]
     AnswerStamped(&'static str, &'static [u8]),
     /// Hold a queryable on the key `.0` that answers each query once on each of the keys `.1`,
     /// each with the payload `.2`, as a get on a wildcard is answered by a key of each.
@@ -457,7 +461,7 @@ enum Command {
     /// aggregated, with the key expressions: the Interest zenoh-pico's client asks the node it
     /// dials for the write filter of a publisher (the subscribers) or of a querier (the
     /// queryables), which names its key by the sender's mapping with no suffix.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", any(feature = "push", feature = "interest-answer")))]
     AskAggregated(
         u64,
         wz_session_core::wire_id::ExprId,
@@ -559,7 +563,7 @@ struct Seen {
         feature = "liveliness"
     ))]
     undeclared_tokens: Vec<u64>,
-    #[cfg(feature = "push")]
+    #[cfg(any(feature = "push", all(feature = "connectivity", feature = "listen")))]
     pushes: usize,
     /// The sequence number of the frame each Push the router was sent came in, in the order they
     /// arrived (`tests::udp_loss` reads the numbers a lost datagram leaves missing).
@@ -1471,7 +1475,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .actions
                     .send_interest_subscribers(id, true, true, 0, Some(key));
             }
-            #[cfg(feature = "listen")]
+            #[cfg(all(feature = "listen", any(feature = "push", feature = "interest-answer")))]
             Command::AskAggregated(id, key, kinds) => {
                 use wz_session_core::interest_build::InterestKinds;
                 let _ = self.actions.send_interest_kinds(
@@ -1548,7 +1552,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::Push(key, value) => {
                 let _ = self.actions.send_push_literal(key, value, true);
             }
-            #[cfg(feature = "listen")]
+            #[cfg(all(feature = "listen", feature = "push"))]
             Command::PushBestEffort(key, value) => {
                 let _ = self.actions.send_push_literal(key, value, false);
             }
@@ -1624,7 +1628,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(any(feature = "push", feature = "listen"))]
+            #[cfg(any(feature = "push", all(feature = "listen", feature = "interest-answer")))]
             Command::DeclareKeyexpr(id, key) => {
                 let declare = wz_session_core::declare_build::build_declare_kexpr(
                     wz_session_core::policy::DeclareQosExt::Stamped,
@@ -1816,7 +1820,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .expect("the router's queryable");
                 self.seen.lock().unwrap().settled = true;
             }
-            #[cfg(feature = "query")]
+            #[cfg(all(feature = "push", feature = "query"))]
             Command::AnswerStamped(key, value) => {
                 let stamp = router_stamp(self.zid);
                 self.observer
@@ -1962,7 +1966,7 @@ impl<C: ClockSource + 'static> Drop for StandInSession<C> {
 }
 
 /// The time the router stamps what it is told to stamp, under its own zid.
-#[cfg(any(feature = "push", feature = "query"))]
+#[cfg(feature = "push")]
 fn router_stamp(zid: u8) -> wz_session_core::sample::TimestampHint {
     wz_session_core::sample::TimestampHint::new(0x6000_0000_0000_0001, &[zid; 4]).unwrap()
 }
@@ -6815,7 +6819,10 @@ mod relisten_heap;
 #[cfg(feature = "push")]
 mod transport_mode;
 // The levels a session's links announce in place of its own, and the axes each face settled.
-#[cfg(all(feature = "handshake-offer", feature = "negotiated-axes"))]
+#[cfg(all(
+    feature = "push",
+    all(feature = "handshake-offer", feature = "negotiated-axes")
+))]
 mod handshake_axes;
 // The bound a node's links announce for each peer from how the node keeps its south apart.
 #[cfg(all(feature = "router", feature = "gossip", feature = "connectivity"))]
@@ -6825,13 +6832,13 @@ mod south_bound;
 mod compression;
 // The user-password authentication a session's links run, and the peers it refuses. Not
 // `usrpwd`: a store reason cites `wz-auth`'s method by that file name alone.
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(all(feature = "push", feature = "auth-usrpwd"))]
 mod user_password;
 // The public-key authentication a session's links run, and the peers it refuses.
-#[cfg(feature = "auth-pubkey")]
+#[cfg(all(feature = "push", feature = "auth-pubkey"))]
 mod rsa_identity;
 // The multilink extension a session's links run when it holds more than one link to a peer.
-#[cfg(feature = "transport-multilink")]
+#[cfg(all(feature = "push", feature = "transport-multilink"))]
 mod multilink_offer;
 // A second link to a peer a face is up to, joining that face or refused.
 #[cfg(all(feature = "push", wz_face_joins))]
@@ -6999,7 +7006,7 @@ mod joins_host;
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
-#[cfg(feature = "listen")]
+#[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
 mod link_interest;
 // A client's put on a key it declared, retracted and closed on at once, as zenoh-pico's z_put.
 #[cfg(all(feature = "push", feature = "listen"))]
@@ -7159,7 +7166,7 @@ mod shared_key_ids;
 ))]
 mod scout_autoconnect;
 mod sim;
-#[cfg(all(feature = "admission-retry", feature = "listen"))]
+#[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
 pub(crate) use sim::beside_a_retry_pause;
 pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]

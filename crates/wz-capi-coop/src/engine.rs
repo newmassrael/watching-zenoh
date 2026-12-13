@@ -82,7 +82,7 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
-#[cfg(feature = "publish-targets")]
+#[cfg(all(feature = "publish-targets", feature = "push"))]
 use wz_session_core::peer_target::OwnNode;
 #[cfg(any(not(wz_on_use), wz_state_planes))]
 use wz_session_core::placed::Placed;
@@ -209,7 +209,7 @@ pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusa
 use crate::open_source::{Counted, EndpointList, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_session_control::ControlMsg;
-#[cfg(all(feature = "admission-retry", feature = "listen"))]
+#[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
 use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::link_restriction::LinkRestriction;
 #[cfg(feature = "link-sets")]
@@ -495,7 +495,7 @@ mod driven;
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use lease_task::LeaseTask;
 // The turns' decision and their driver, which the tests drive on the simulated world's clock.
-#[cfg(all(test, feature = "lease-beside-read", feature = "std"))]
+#[cfg(all(test, feature = "push", feature = "lease-beside-read", feature = "std"))]
 pub(crate) use lease_task::{run_turns, TurnsHost};
 
 /// The engine's hold of the place of the column that owns a periodic job ([`Tick::owner`]), kept in
@@ -8454,7 +8454,10 @@ fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(tx: LinkTx<'_, C
 /// sending on it. Through the held face's wire in `tx` where the caller holds that face's place,
 /// else by a try of the place (`lend_on`). `None` while the face's place holds no wire or
 /// another holds it: the question goes unanswered, and nothing may be decided on it.
-#[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
+#[cfg(all(
+    feature = "push",
+    any(feature = "key-wire-forms", feature = "static-key-ids")
+))]
 fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
     tx: LinkTxOf<'_, C, L>,
@@ -9678,7 +9681,7 @@ fn face_ended(stands: bool, established: bool) -> bool {
 /// Whether the legs of a put whose take read `reached` go to the face at place `at`, whose link
 /// is up where `up` says so: what the count of a given-up buffer's receivers reads each face by
 /// (`Session::plan_shm_uses`), as the legs themselves read it (`Session::on_face_legs`).
-#[cfg(all(wz_face_places, feature = "transport-shm"))]
+#[cfg(all(feature = "push", all(wz_face_places, feature = "transport-shm")))]
 fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> bool {
     // A set that names its places was read off the faces found up (`Session::faces_reached`); one
     // that stands for every face sends a leg to each face whose link is up, so that face's link is
@@ -15701,7 +15704,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
     /// each keeping it in its own ring. Compiled where its readers are (`tests::tx_pool`).
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
     pub(crate) fn links_owing(&self) -> usize {
         self.live().map_or(0, |core| {
             core.0
@@ -16989,7 +16992,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's own node as a publish's target reads it, before the publish's destination
     /// (`OwnNode::under`): whether the session's own subscribers are handed its puts, as its
     /// `local-subscriber` policy says.
-    #[cfg(feature = "publish-targets")]
+    #[cfg(all(feature = "push", feature = "publish-targets"))]
     fn own_node(&self) -> OwnNode<'_> {
         #[cfg(feature = "local-subscriber")]
         let takes = self.local_subscribers;
@@ -25160,7 +25163,7 @@ mod session_monitor_tests {
     }
 }
 
-#[cfg(all(test, wz_face_places, feature = "transport-shm"))]
+#[cfg(all(test, wz_face_places, feature = "transport-shm", feature = "push"))]
 mod leg_goes_to_tests {
     //! Which faces the legs of a put go to, as the count of a given-up buffer's receivers reads
     //! them.

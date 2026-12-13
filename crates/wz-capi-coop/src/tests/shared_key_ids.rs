@@ -11,7 +11,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{FilterPlane, FilteredPut, ReplyCallback, SessionApi, SubscriberSink, WireKey};
+#[cfg(feature = "push")]
+use wz_capi_port::FilteredPut;
+use wz_capi_port::{FilterPlane, ReplyCallback, SessionApi, SubscriberSink, WireKey};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;

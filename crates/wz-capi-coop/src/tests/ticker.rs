@@ -15,7 +15,10 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, Tick, WireKey};
+#[cfg(feature = "push")]
+use wz_capi_port::WireKey;
+use wz_capi_port::{SessionDrive, Tick};
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
 
 use super::sim::Sim;

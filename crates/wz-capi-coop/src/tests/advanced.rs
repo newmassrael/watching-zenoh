@@ -24,7 +24,7 @@ use wz_ext_pubsub::advanced_subscriber::HostError;
 use wz_ext_pubsub::advanced_subscriber::{AdvancedSubscriberOptions, EngineSubscriber};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_subscriber::{HistoryConfig, RecoveryConfig};
-#[cfg(feature = "advanced")]
+#[cfg(all(feature = "advanced", feature = "push"))]
 use wz_session_core::serde_codec::z_serialize;
 
 use super::sim::{each_seed, Sim};

@@ -25,7 +25,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
-#[cfg(feature = "declaration-refusal-excludes")]
+#[cfg(all(feature = "push", feature = "declaration-refusal-excludes"))]
 use super::ROUTER_ZID;
 use super::{CatchAll, Command};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};

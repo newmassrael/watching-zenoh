@@ -28,9 +28,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
-#[cfg(any(feature = "push", feature = "interest-answer"))]
-use super::sim::each_seed;
-use super::sim::{HandedSession, Sim, StandIn, SESSION_HOST};
+use super::sim::{each_seed, HandedSession, Sim, StandIn, SESSION_HOST};
 use super::{client_config, config_zid, Command};
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
 use super::{sim::STAND_IN_AT, CatchAll};
@@ -58,6 +56,7 @@ const FILTER_KEY: &str = "demo/foreign/pub";
 
 /// The Interest of the client's write filter: the first id its session gives one, the open having
 /// spent none.
+#[cfg(feature = "push")]
 const FILTER_INTEREST: u64 = 2;
 
 /// The policies of a listener whose links answer their peers' Interests (the `interest-answer`
