@@ -1962,7 +1962,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_session_core::driver_loop::walk_lent_repeats(walk, self)
     }
 
-    /// A run of a link's units ends once a callback closed the session. One that left the link
+    /// A run of a link's units ends once a callback closed the session, and once the link had no
+    /// room for the rest of an Interest's answer, which goes before what is read next. One that left the link
     /// owing answers it had no room for does not end it in a session of streams: the read goes on,
     /// so the peer's stream drains and the peer finds room for what it owes in turn
     /// (`Self::keep_request`). In a session that keeps no Request it does, for the datagram a
@@ -1971,6 +1972,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // takes.
     #[inline(never)]
     fn reads_on(&self) -> bool {
+        // The next unit's first record is asked nothing (`Self::takes_another`), and an Interest
+        // there would take the place the rest of this answer is kept in.
+        #[cfg(feature = "interest-answer")]
+        if self.records.owed_answer.is_some() {
+            return false;
+        }
         #[cfg(feature = "queryable")]
         if self.owes_unkept() {
             return false;
