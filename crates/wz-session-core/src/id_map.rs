@@ -91,7 +91,6 @@ pub trait IdMap<V> {
     /// type declares: where its rows lie in a pool (`PooledIdMap`) that capacity sizes none of
     /// them, so a NEW id is admitted under `rows` as well as under `admits` and the declared
     /// capacity holds it to nothing. Any other table keeps its own room.
-    #[cfg(feature = "carries-multicast-declarations")]
     fn bind_reserved<F: FnOnce(usize) -> bool>(
         &mut self,
         id: u64,
@@ -205,7 +204,6 @@ impl<V, T: IdMap<V> + ?Sized> IdMap<V> for &mut T {
         T::bind_within(self, id, value, admits)
     }
 
-    #[cfg(feature = "carries-multicast-declarations")]
     fn bind_reserved<F: FnOnce(usize) -> bool>(
         &mut self,
         id: u64,
@@ -1213,7 +1211,6 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         tallied(bound, self.rows.len(), self.refused, self.high)
     }
 
-    #[cfg(feature = "carries-multicast-declarations")]
     fn bind_reserved<F: FnOnce(usize) -> bool>(
         &mut self,
         id: u64,
@@ -2064,7 +2061,6 @@ mod tests {
     /// them and refuses the next, whatever its quota admits of one peer's, while one it reserved
     /// none for stays at its declared capacity in the same pool. Turned red by a reservation the
     /// declared capacity or the quota cuts, or one that binds past its rows.
-    #[cfg(feature = "carries-multicast-declarations")]
     #[test]
     fn a_pooled_table_binds_up_to_the_rows_reserved_for_it() {
         let pool = pool_of::<crate::row_pool::Keyed<u32>>(8);

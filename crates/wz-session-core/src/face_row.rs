@@ -183,7 +183,6 @@ impl<P: Storage, R> FaceRow<P, R> {
 
     /// Hold the face's aliases to no fewer than `aliases`: a group's face, whose members each
     /// declare their own keyexprs, past one peer's bound (`SubscriberPeer::hold_aliases_at_least`).
-    #[cfg(feature = "carries-multicast-declarations")]
     pub fn hold_aliases_for(&mut self, aliases: usize) {
         self.peer.subscribers.hold_aliases_at_least(aliases);
     }

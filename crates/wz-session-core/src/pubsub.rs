@@ -3747,10 +3747,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// peer's bound ([`IdMap::bind_reserved`]). A quota that admits as many is kept, and so is a
     /// count of as many rows: a table counted when made holds no more ids than its count,
     /// whatever its quota admits, so both are asked.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "carries-multicast-declarations"
-    ))]
+    #[cfg(feature = "storage-profile")]
     pub fn hold_aliases_at_least(&mut self, rows: usize) {
         self.parts().0.hold_aliases_at_least(rows)
     }
@@ -4210,12 +4207,12 @@ impl<P: Storage> SubscriberPeer<P> {
     /// peer's bound ([`IdMap::bind_reserved`]). A quota that admits as many is kept, and so is a
     /// count of as many rows: a table counted when made holds no more ids than its count,
     /// whatever its quota admits, so both are asked.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "carries-multicast-declarations"
-    ))]
+    #[cfg(feature = "storage-profile")]
     pub fn hold_aliases_at_least(&mut self, rows: usize) {
-        self.naming.members_aliases = u16::try_from(rows).unwrap_or(u16::MAX);
+        #[cfg(feature = "carries-multicast-declarations")]
+        {
+            self.naming.members_aliases = u16::try_from(rows).unwrap_or(u16::MAX);
+        }
         let Ok(quota) = crate::limits::MaxPeerKeyexprAliasesHeld::select(
             crate::limit_binding::Quota::at_most(rows),
         ) else {
