@@ -3050,6 +3050,7 @@ layer_a3_audit_catalog_status() {
 # feature closure (which mechanically refutes a claim for code that is not compiled in).
 layer_a4_audit_crossimpl_proof() {
     python3 scripts/lib/crossimpl_links.py --selftest || return 1
+    python3 scripts/lib/crossimpl_links.py --check || return 1
     bash scripts/audit-crossimpl-proof.sh
 }
 
@@ -6428,8 +6429,13 @@ layer_c0_test_discipline() {
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
 #     and only the leg's judge said so, when the leg ran, at night. A text read.
+#   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
+#     each form its locks take: each face's send place, the session's send lock, one thread.
+#     Every leg of shared memory named the first form, and three tests that failed under the
+#     send lock stood on main (2026-12-14). What each leg builds is the engine's build script's
+#     answer, which rustc compiles and the gate runs; nothing else is built.
 #
-# The five read the tree and not each other, so the lane is a leg ledger
+# The gates read the tree and not each other, so the lane is a leg ledger
 # (open-debt item 938): each grade waits only on its own gate's selftest.
 layer_c0s_test_lane_discipline() {
     _runci_legs_open C0s || return 1
@@ -6443,6 +6449,8 @@ layer_c0s_test_lane_discipline() {
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
     _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
     _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
+    _runci_leg lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --selftest
+    _runci_leg lock_form_gate --after lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --check
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     _runci_leg form_coverage_gate.selftest -- python3 scripts/lib/form_coverage_gate.py --selftest
     _runci_leg form_coverage_gate --after form_coverage_gate.selftest,kconfig -- python3 scripts/lib/form_coverage_gate.py --check
