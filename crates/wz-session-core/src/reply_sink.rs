@@ -658,25 +658,22 @@ pub struct HeapHold(hashbrown::HashMap<alloc::string::String, crate::reply::Inbo
 
 #[cfg(feature = "alloc")]
 impl ReplyHold for HeapHold {
-    fn displaces(&self, reply: &ReplyRef<'_>) -> bool {
-        match self.0.get(reply.keyexpr) {
-            None => true,
-            Some(held) => {
-                crate::reply_hold::stamp_at_least(reply.timestamp, held.record().timestamp)
-            }
-        }
-    }
-
-    fn hold(
+    fn offer(
         &mut self,
         reply: &ReplyRef<'_>,
         _whole: bool,
-    ) -> Result<(), crate::reply_hold::HoldRefused> {
+    ) -> Result<crate::reply_hold::Offered, crate::reply_hold::HoldRefused> {
+        let stale = self.0.get(reply.keyexpr).is_some_and(|held| {
+            !crate::reply_hold::stamp_at_least(reply.timestamp, held.record().timestamp)
+        });
+        if stale {
+            return Ok(crate::reply_hold::Offered::Stale);
+        }
         self.0.insert(
             alloc::string::String::from(reply.keyexpr),
             crate::reply::InboundReply::from_record(reply),
         );
-        Ok(())
+        Ok(crate::reply_hold::Offered::Held)
     }
 
     fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>)) {

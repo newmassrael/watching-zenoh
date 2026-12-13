@@ -1921,6 +1921,11 @@
 "wz-capi-coop:tests::host_unixpipe:::16b630d7 queryable" = ""
 "wz-capi-coop:tests::host_unixpipe:::16b630d7 unixpipe-host" = ""
 
+# The receive key plans of the cooperative engine (`rx-key-plans`): the turn of the count of
+# moves at a Push's lend forgets every face's plans, which only a build that keeps plans compiles.
+"wz-capi-coop:tests::in_place:::04c1d766" = "wz-capi-coop|hook|tests::in_place::|"
+"wz-capi-coop:tests::in_place:::04c1d766 rx-key-plans" = ""
+
 # The same with the lent-only receive the C library's final build selects (the session core's
 # `rx-lent-only`): what the engine's links carry is delivered lent, with no owned projection to
 # fall back on.
@@ -2786,6 +2791,7 @@
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
+"wz-capi-pico:*:24b1f6a5 rx-key-plans" = ""
 "wz-capi-pico:*:24b1f6a5 scout-group-socket" = ""
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
 "wz-capi-pico:*:24b1f6a5 scouting-ext-read-past" = ""
@@ -2958,6 +2964,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
+"wz-capi-pico:--test-target=it:80ccec16 rx-key-plans" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scouting-ext-read-past" = ""
@@ -6175,6 +6182,20 @@
 # rest, read off their keys.
 "wz-session-control:change::tests:::fc6af907" = "wz-session-control|hook|change::tests::|"
 "wz-session-control:change::tests:::fc6af907 group" = ""
+
+# The receive key plans (`rx-key-plans`): a delivery plan in each alias row of a peer's,
+# read by the message that names the key by the alias, whose tests (the plan's compile, its count
+# of moves and its turn) only a build that keeps plans compiles; with the storage profile and the
+# receive of a Push the in-place path needs, and the door the turn's tests set the count by
+# (`test-doors`). The filter is EMPTY so a test added later is claimed without touching this row.
+"wz-session-core:*:4b477122" = "wz-session-core|hook||"
+"wz-session-core:*:4b477122 codec-declare" = ""
+"wz-session-core:*:4b477122 link-sets" = ""
+"wz-session-core:*:4b477122 pubsub-put" = ""
+"wz-session-core:*:4b477122 rx-key-plans" = ""
+"wz-session-core:*:4b477122 rx-push" = ""
+"wz-session-core:*:4b477122 storage-profile" = ""
+"wz-session-core:*:4b477122 test-doors" = ""
 
 # A group member's session with no unicast session: its link halves keep no batch their link
 # refused (`wz_link_keeps`), since the drive that offers a kept batch again is the unicast

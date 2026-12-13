@@ -300,6 +300,11 @@ enum Command {
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
+    /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
+    /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
+    /// compiled where they are.
+    #[cfg(feature = "rx-key-plans")]
+    PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// In one batch window, so that one frame carries all three: push `.1` naming id `.0` of the
     /// router's space with no suffix, undeclare the id, and push `.1` on it again, which the
     /// receiver can no longer resolve.
@@ -1647,6 +1652,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .send_network_message(aliased(second), true, false);
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(feature = "rx-key-plans")]
+            Command::PushAlias(id, value) => {
+                let push = wz_session_core::push_build::build_push_aliased(id, None, value)
+                    .expect("a Push naming an id");
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Push(Box::new(push)),
+                    true,
+                    false,
+                );
+            }
             Command::PushAliasThenUndeclare(id, value) => {
                 let aliased = || {
                     NetworkMessage::Push(Box::new(
@@ -1876,7 +1891,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 feature = "liveliness"
             ))]
             Command::HoldCache(sns) => {
-                use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, CachedSample};
+                use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
                 use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
                 // The ring holds every sample it is given: the default depth is one, and a cache
                 // of one answers a range with its last sample alone.
@@ -1885,17 +1900,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     ..CacheConfig::default()
                 });
                 for &sn in sns {
-                    store.cache_sample(CachedSample::new(
-                        "demo/data",
-                        vec![sn],
-                        Some(SourceInfo::new(
+                    store.retain(
+                        SampleBody::of("demo/data", &[sn], SampleKind::Put),
+                        Some(&SourceInfo::new(
                             &ADVANCED_PUBLISHER_ZID,
                             ADVANCED_PUBLISHER_EID,
                             u32::from(sn),
                         )),
-                        TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
-                        SampleKind::Put,
-                    ));
+                        &TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
+                    );
                 }
                 let cache = store.query_handler(|| 0);
                 let asked = self.seen.clone();
@@ -6940,6 +6953,16 @@ mod on_use_listen;
     feature = "threads"
 ))]
 mod crossing_links;
+// A dial role that reaches a node the session holds a link to closes it in its handshake and
+// stands by, whatever the session's policies (`link-admission` carries the handshake's question),
+// and stands by from its link up where a build without it lets that link come up and be cut.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod glare;
 // One face to a node is the link admission's (`link-admission`); without it each link is a face.
 #[cfg(all(
     feature = "link-admission",

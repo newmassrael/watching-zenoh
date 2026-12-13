@@ -78,7 +78,7 @@ fn adv_recovery_get_options() -> crate::session::QueryOptions {
 /// an `AdvancedPublisher` with a cache publishes three sequenced
 /// samples, then a loopback `session.query` over the `@adv` namespace
 /// fires the cache queryable inline and recovers all three. Proves
-/// publisher -> cache_sample -> queryable -> get composition.
+/// publisher -> cache -> queryable -> get composition.
 #[cfg(feature = "query-get")]
 #[test]
 fn published_samples_recover_via_loopback_cache_query() {
@@ -302,8 +302,8 @@ fn a_chunk_put_is_cached_as_the_chunk_and_recovered_as_shared_memory() {
 ///
 /// R311y559 shipped `delete()` deliberately skipping the cache, because a
 /// ring with no sample kind could only have replayed the Del as a Put —
-/// resurrecting the deleted key on any recovering subscriber. `CachedSample`
-/// carries the kind now, so the reason is gone and the retraction is
+/// resurrecting the deleted key on any recovering subscriber. A cached
+/// sample carries the kind now, so the reason is gone and the retraction is
 /// retained like any other sample.
 ///
 /// Two things are asserted that a payload-only check would miss. The reply
@@ -420,11 +420,11 @@ fn deleted_sample_is_cached_and_recovers_as_a_del_reply() {
 ///
 /// This is the end-to-end arm of the y561 residual, and it is deliberately
 /// driven through the whole chain — `put_with` -> `PublishOptions` ->
-/// `CachedSample` -> `answer_from_ring` -> the reply -> its `ReplyRef` — rather
+/// the cache's record -> `answer_from_ring` -> the reply -> its `ReplyRef` — rather
 /// than asserted on the ring, because the ring was never the only place the
 /// two fields could be lost: before this round `answer_from_ring` had no
 /// attachment slot to pass them through even if the ring had held them.
-/// A unit test on `CachedSample` would have been green with the wire half
+/// A unit test on the cache's record would have been green with the wire half
 /// still broken.
 ///
 /// The negative arm (sn 1, published by plain `put`) is what makes the

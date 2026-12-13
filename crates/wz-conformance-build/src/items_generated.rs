@@ -174,6 +174,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("handshake-sieve", &["core", "pico", "c"]),
     ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
+    ("rx-key-plans", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
     ("reassembly-router", &["core", "pico", "c"]),
     ("handshake-regions", &["core", "pico"]),

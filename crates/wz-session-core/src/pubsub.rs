@@ -115,7 +115,7 @@ use crate::held_list::HeldList;
 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{IdMap, IdRead, KeyText, PeerAliases, PeerIds};
+use crate::id_map::{IdMap, IdRead, PeerAliasRow, PeerAliases, PeerIds};
 use crate::key_gate::{Admitted, ClassId, EntityId, EntityKind, KeyGate, KeyId, PeerOp, Refused};
 #[cfg(feature = "key-set-closed")]
 use crate::keyexpr_match::keyexpr_intersects_text;
@@ -401,14 +401,6 @@ pub struct SubscriberPeer<P: Storage = Profile> {
         any(feature = "pubsub-put", feature = "pubsub-delete")
     ))]
     in_place_fallbacks: InPlaceFallbacks,
-    /// The subscribers each key the peer declared reached when it last sent a message on it, read
-    /// back while the subscriptions and the peer's aliases are what they were then
-    /// ([`crate::match_set`]). The peer's, since what an id names is the peer's.
-    #[cfg(all(
-        feature = "storage-profile",
-        any(feature = "pubsub-put", feature = "pubsub-delete")
-    ))]
-    matches: crate::match_set::PeerMatches,
     /// Where a key the peer names by one of its ids with a suffix, or by one of ours, is composed
     /// while one of its messages is delivered: the policy's room ([`Storage::Compose`]), a row
     /// lent at open on the lent policy.
@@ -2595,14 +2587,6 @@ impl HeardFrom {
     }
 }
 
-/// Who a peer's message delivered through a kept answer came from: the row of the image's
-/// allowance the session found for the peer, and the face it came in on.
-#[derive(Clone, Copy)]
-pub(crate) struct PeerOf {
-    pub(crate) class: Option<ClassId>,
-    pub(crate) face: FaceLink,
-}
-
 /// The rows of a table of the session's subscribers, by position, as the receive path reads them:
 /// the matcher (`scan_subscribers`), the match cache (`fire_into_memoized`), whose slots keep
 /// positions, and the session-local half of a matching verdict (`any_local_match`). The
@@ -2851,69 +2835,22 @@ where
     }
 }
 
-/// Deliver a peer's message on a key whose answer `mark` keeps
-/// ([`LocalSubscribers::deliver_from_peer_marked`]), over a table's rows alone: an answer kept at
-/// `epoch` is handed to the rows it names, in the table's order, with nothing matched and the key
-/// gate not asked, and a refusal kept at `epoch` is counted on `gate` again and delivers nothing;
-/// any other key is asked of `gate` for the peer of `class` ([`peer_admission`]), its refusal
-/// kept, and matched by [`scan_subscribers`], what it reached kept when every row it reached has a
-/// place in a set. A key the matcher cannot match is not kept.
-///
-/// The kept answer is what every message of a key but its first is handed, so it is all that is
-/// inlined into the caller; the rest is [`fire_into_marked_afresh`], out of line.
-#[inline(always)]
-pub(crate) fn fire_into_marked<R: SubscriberRows>(
+/// Deliver a peer's message to the rows at `places`, the places a key's delivery plan names
+/// ([`crate::session_tables::PlannedRows`]), over a table's rows alone: in the table's order,
+/// with nothing matched and the key gate not asked.
+pub(crate) fn fire_into_planned<R: SubscriberRows, const W: usize>(
     rows: &mut R,
-    mark: &mut crate::match_set::MatchEntry,
-    epoch: u64,
-    key: &str,
-    gate: &mut KeyGate<'_>,
-    peer: PeerOf,
+    places: &crate::match_set::PlaceSet<W>,
     mut deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
 ) -> usize {
-    if let Some(set) = mark.answer(epoch) {
-        let mut fired = 0usize;
-        for place in set.places() {
-            // A row of the answer is live: undeclaring one moves the epoch.
-            if let Some((id, sink)) = rows.sink_at(place) {
-                deliver(id, sink);
-                fired = fired.saturating_add(1);
-            }
+    let mut fired = 0usize;
+    for place in places.places() {
+        // A plan names only rows that stand: it is compiled again at the first read after any row
+        // was written or went.
+        if let Some((id, sink)) = rows.sink_at(place) {
+            deliver(id, sink);
+            fired = fired.saturating_add(1);
         }
-        return fired;
-    }
-    fire_into_marked_afresh(rows, mark, epoch, key, gate, peer, deliver)
-}
-
-/// [`fire_into_marked`] of a key whose places `mark` does not keep at `epoch`: a refusal kept
-/// there counted again, any other key asked of the gate and matched, and its answer kept.
-#[inline(never)]
-fn fire_into_marked_afresh<R: SubscriberRows>(
-    rows: &mut R,
-    mark: &mut crate::match_set::MatchEntry,
-    epoch: u64,
-    key: &str,
-    gate: &mut KeyGate<'_>,
-    peer: PeerOf,
-    deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
-) -> usize {
-    if let Some(counter) = mark.refusal(epoch) {
-        gate.count_refusal(counter);
-        return 0;
-    }
-    if let Err(why) = peer_admission(gate, key, peer.class) {
-        mark.keep_refused(epoch, why.counter());
-        return 0;
-    }
-    let mut set = crate::match_set::SubscriberSet::EMPTY;
-    let mut whole = true;
-    let Some(fired) = scan_subscribers(rows, key, HeardFrom::Peer(peer.face), deliver, |place| {
-        whole &= set.insert(place);
-    }) else {
-        return 0;
-    };
-    if whole {
-        mark.keep(epoch, set);
     }
     fired
 }
@@ -2925,6 +2862,37 @@ pub(crate) fn past_matcher_depth(keyexpr: &str, facts: KeyFacts) -> bool {
     crate::bounded::ENFORCES_CAPACITY
         && !facts.is_key()
         && keyexpr.split('/').count() > MAX_KEYEXPR_CHUNKS
+}
+
+/// Whether a message on `key`, its facts read only where a row's answer needs them
+/// ([`AskedKey`]), from `heard` reaches the subscriber `row`: its locality admits the origin,
+/// its links admit the face a peer's message came in on, and its pattern intersects the key. The
+/// rule of every walk of the subscribers ([`scan_subscribers`]); a plan of the key holds the
+/// part the key decides ([`key_reaches`]) and a pin reads the rest off each row it names
+/// ([`row_hears`]).
+pub(crate) fn row_reaches_asked(
+    row: &RowRef<'_>,
+    key: &mut AskedKey<'_>,
+    heard: HeardFrom,
+) -> bool {
+    // R2662 — the subscriber's pattern is the CANDIDATE; the matcher
+    // applies the fixed backing's depth bound to it, the same defensive
+    // over-depth skip every scan inherits from the one seam.
+    row_hears(row.origin, row.links, heard) && keyexpr_intersects_asked(row.pattern, row.facts, key)
+}
+
+/// The part of [`row_reaches_asked`] a row decides alone, whatever the key: its locality admits the
+/// origin, and its links admit the face a peer's message came in on. What a delivery plan, which
+/// holds only what the key decides ([`key_reaches`]), asks of each row it names.
+pub(crate) fn row_hears(
+    origin: crate::locality::Locality,
+    links: RowLinks,
+    heard: HeardFrom,
+) -> bool {
+    match heard {
+        HeardFrom::Peer(face) => origin.allows_remote() && links.hears(face),
+        HeardFrom::Session => origin.allows_local(),
+    }
 }
 
 /// Whether a message on `keyexpr`, read as `facts`, from `heard` reaches the subscriber `row`:
@@ -2940,21 +2908,14 @@ pub(crate) fn row_reaches(
     row_reaches_asked(row, &mut AskedKey::with_facts(keyexpr, facts), heard)
 }
 
-/// [`row_reaches`] for a key whose facts are read only where a row's answer needs them
-/// ([`AskedKey`]): the one rule, which a walk over every row asks with the key it keeps.
-pub(crate) fn row_reaches_asked(
-    row: &RowRef<'_>,
-    key: &mut AskedKey<'_>,
-    heard: HeardFrom,
-) -> bool {
-    let pass = match heard {
-        HeardFrom::Peer(face) => row.origin.allows_remote() && row.links.hears(face),
-        HeardFrom::Session => row.origin.allows_local(),
-    };
-    // R2662 — the subscriber's pattern is the CANDIDATE; the matcher
-    // applies the fixed backing's depth bound to it, the same defensive
-    // over-depth skip every scan inherits from the one seam.
-    pass && keyexpr_intersects_asked(row.pattern, row.facts, key)
+/// The part of [`row_reaches_asked`] the key decides: the row's pattern meets `keyexpr`, read as
+/// `facts`. What a delivery plan of the key holds for every row.
+pub(crate) fn key_reaches(row: &RowRef<'_>, keyexpr: &str, facts: KeyFacts) -> bool {
+    keyexpr_intersects_asked(
+        row.pattern,
+        row.facts,
+        &mut AskedKey::with_facts(keyexpr, facts),
+    )
 }
 
 /// The one matcher: every subscriber whose locality admits the origin and whose pattern
@@ -3228,11 +3189,6 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             in_place_fallbacks: InPlaceFallbacks::NONE,
-            #[cfg(all(
-                feature = "storage-profile",
-                any(feature = "pubsub-put", feature = "pubsub-delete")
-            ))]
-            matches: crate::match_set::PeerMatches::NONE,
             #[cfg(feature = "storage-profile")]
             compose: Default::default(),
             class: None,
@@ -3278,11 +3234,6 @@ impl SubscriberPeer<crate::bounded::Static> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             in_place_fallbacks: InPlaceFallbacks::NONE,
-            #[cfg(all(
-                feature = "storage-profile",
-                any(feature = "pubsub-put", feature = "pubsub-delete")
-            ))]
-            matches: crate::match_set::PeerMatches::NONE,
             #[cfg(feature = "storage-profile")]
             compose: (),
             class: None,
@@ -3297,7 +3248,6 @@ impl SubscriberPeer<crate::bounded::Static> {
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
 // one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
 // the face's link is unnamed (`FaceLink`'s zero byte);
-// the memory of the keys' subscribers keeps no answer (`MatchEntry` with `kept` false);
 // the shared-memory state is `ZeroEmpty`; every count and epoch is zero; the composing row is
 // its room to compose in (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
@@ -3721,7 +3671,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     }
 
     /// Say which link this side's face came in on, which the rows of an application half that
-    /// several faces share admit its messages by. An answer kept under another link may not hold.
+    /// several faces share admit its messages by. A key planned under another link walks the rows
+    /// until its plan is compiled for this one.
     #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.parts().0.set_face_link(face)
@@ -4025,15 +3976,10 @@ impl<P: Storage> SubscriberPeer<P> {
     /// `PeerAllowance::class_of` of the zid, or `None`
     /// for a peer the image does not declare. A closed image that declares its peers allows a message
     /// from a peer with no class nothing; an image that declares none ignores the class. Forgotten with
-    /// the peer (`forget_peer`).
+    /// the peer (`forget_peer`). A key planned under another class is planned again for this one
+    /// by its next message.
     pub fn set_class(&mut self, class: Option<ClassId>) {
         self.class = class;
-        // The key gate is asked with the class, so an answer kept under another one may not hold.
-        #[cfg(all(
-            feature = "storage-profile",
-            any(feature = "pubsub-put", feature = "pubsub-delete")
-        ))]
-        self.matches.forget();
     }
 
     /// The declared peer this session's peer was said to be, `None` when none was.
@@ -4042,7 +3988,8 @@ impl<P: Storage> SubscriberPeer<P> {
     }
 
     /// Say which link this side's face came in on, which the rows of an application half that
-    /// several faces share admit its messages by. An answer kept under another link may not hold.
+    /// several faces share admit its messages by. A key planned under another link is planned again
+    /// for this one by its next message.
     #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
@@ -4050,11 +3997,6 @@ impl<P: Storage> SubscriberPeer<P> {
         {
             self.interests.face = face;
         }
-        #[cfg(all(
-            feature = "storage-profile",
-            any(feature = "pubsub-put", feature = "pubsub-delete")
-        ))]
-        self.matches.forget();
     }
 
     /// The link this side's face came in on, [`FaceLink::UNNAMED`] until it is said.
@@ -4189,7 +4131,38 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming
             .aliases_ref(keys)
             .find(crate::wire_id::peer_key(id))
-            .map(|text| String::from(&**text))
+            .map(|row| String::from(&**row.key()))
+    }
+
+    /// The delivery plan of the key the peer declared under `id`, none where it declared none or
+    /// the tables planned none.
+    #[cfg(all(
+        test,
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn alias_plan<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+        id: crate::wire_id::ExprId,
+    ) -> Option<&'a crate::session_tables::KeyPlan> {
+        self.naming
+            .aliases_ref(keys)
+            .find(crate::wire_id::peer_key(id))
+            .and_then(crate::id_map::AliasRow::plan)
+    }
+
+    /// Forget the delivery plan in the row of every alias the peer declared
+    /// ([`crate::session_tables::KeyPlan::forget`]): what the session's tables ask of each face as
+    /// their count of moves starts again (`SessionTables::turn_plans`).
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn forget_plans(&self, keys: &P::Keys) {
+        for (_, row) in self.naming.aliases_ref(keys).into_entries() {
+            if let Some(plan) = row.plan() {
+                plan.forget();
+            }
+        }
     }
 
     /// How many keyexpr aliases the peer has declared and not retracted.
@@ -4212,8 +4185,8 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming.alias_quota = quota;
         let aliases = &mut self.naming.aliases;
         match quota.get().most() {
-            Some(rows) => PeerIds::<KeyText<P>, P::Keys>::recount(aliases, rows),
-            None => PeerIds::<KeyText<P>, P::Keys>::recount_as_made(aliases),
+            Some(rows) => PeerIds::<PeerAliasRow<P>, P::Keys>::recount(aliases, rows),
+            None => PeerIds::<PeerAliasRow<P>, P::Keys>::recount_as_made(aliases),
         };
     }
 
@@ -4231,9 +4204,9 @@ impl<P: Storage> SubscriberPeer<P> {
         if !self.naming.alias_quota.get().admits(rows) {
             self.naming.alias_quota = quota;
         }
-        let counted = PeerIds::<KeyText<P>, P::Keys>::counted_rows(&self.naming.aliases);
+        let counted = PeerIds::<PeerAliasRow<P>, P::Keys>::counted_rows(&self.naming.aliases);
         if counted.is_some_and(|held| held < rows) {
-            PeerIds::<KeyText<P>, P::Keys>::recount(&mut self.naming.aliases, rows);
+            PeerIds::<PeerAliasRow<P>, P::Keys>::recount(&mut self.naming.aliases, rows);
         }
     }
 
@@ -4410,7 +4383,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 let quota = self.naming.alias_quota;
                 let _ = self.naming.aliases_mut(keys).bind_within(
                     crate::wire_id::declared_peer_key(d.id),
-                    text,
+                    crate::id_map::AliasRow::new(text),
                     |count| quota.admits(count),
                 );
             }
@@ -4483,7 +4456,7 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming
             .aliases_ref(keys)
             .into_entries()
-            .map(|(id, text)| (id, &**text))
+            .map(|(id, row)| (id, &**row.key()))
     }
 
     /// Forget the aliases the peer declared, and nothing else of the side: what names our side,
@@ -4578,10 +4551,11 @@ impl<P: Storage> SubscriberPeer<P> {
                 };
                 // A refusal is counted by the table itself, as for the owned form.
                 let quota = self.naming.alias_quota;
-                let _ = self
-                    .naming
-                    .aliases_mut(keys)
-                    .bind_within(key, text, |count| quota.admits(count));
+                let _ = self.naming.aliases_mut(keys).bind_within(
+                    key,
+                    crate::id_map::AliasRow::new(text),
+                    |count| quota.admits(count),
+                );
             }
             DeclareVariant::CodecZenohUndeclKexpr(u) => {
                 self.naming
@@ -4603,7 +4577,8 @@ impl<P: Storage> SubscriberPeer<P> {
 
 /// The peer's alias table lent its side's keys, to bind and unbind ([`PeerIds::lend`]).
 #[cfg(feature = "storage-profile")]
-type AliasesMut<'a, P> = <PeerAliases<P> as PeerIds<KeyText<P>, <P as Storage>::Keys>>::Mut<'a>;
+type AliasesMut<'a, P> =
+    <PeerAliases<P> as PeerIds<PeerAliasRow<P>, <P as Storage>::Keys>>::Mut<'a>;
 
 /// The peer's alias table beside its side's keys, lent them at each read
 /// ([`crate::id_map::PairedIds`]): the form a [`MappingSpaces`] holds, covariant in `'a`.
@@ -4626,7 +4601,7 @@ impl<P: Storage> PeerNaming<P> {
         // slot, and `PeerTables::keep_keys_in` gives every row back through the old handle before
         // it changes it, so the keys lend the table the space its rows lie in.
         unsafe {
-            <PeerAliases<P> as PeerIds<KeyText<P>, P::Keys>>::lend(
+            <PeerAliases<P> as PeerIds<PeerAliasRow<P>, P::Keys>>::lend(
                 &mut self.aliases,
                 keys,
                 crate::row_pool::PeerSlot::Aliases,
@@ -4659,7 +4634,7 @@ impl<P: Storage> PeerNaming<P> {
         self.names_changed();
         // SAFETY: as `aliases_mut`'s: the keys name the space the table was attached to.
         unsafe {
-            <PeerAliases<P> as PeerIds<KeyText<P>, P::Keys>>::release(
+            <PeerAliases<P> as PeerIds<PeerAliasRow<P>, P::Keys>>::release(
                 &mut self.aliases,
                 keys,
                 crate::row_pool::PeerSlot::Aliases,
@@ -5571,20 +5546,28 @@ pub trait LocalSubscribers {
     where
         Self: Sized;
 
-    /// [`Self::deliver_from_peer`] of a message read in place, on a key whose answer the peer's
-    /// side keeps in `mark` (a key the peer declared, named by its id with no suffix): a table
-    /// that keeps answers by [`Self::epoch`] hands the message to the rows `mark` answers at
-    /// this epoch with no pattern matched and no key gate asked, and otherwise gates and matches
-    /// it and keeps what it reached in `mark`. A refused key keeps its refusal, so each later
-    /// message on it is counted refused with the gate not asked. A table that keeps no answer
-    /// delivers as `deliver_from_peer` delivers a message read in place and leaves `mark` as it
-    /// was.
-    fn deliver_from_peer_marked<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
+    /// What the delivery plan `plan` of `key`, kept in the row of the peer's alias of the key,
+    /// names in these tables ([`crate::session_tables::SessionTables::read_plan`]): `None` from
+    /// tables that plan nothing, a table of subscriptions alone, whose peers' messages walk it.
+    fn read_plan(
+        &self,
+        _key: &str,
+        _plan: &crate::session_tables::KeyPlan,
+    ) -> Option<crate::session_tables::Planned> {
+        None
+    }
+
+    /// [`Self::deliver_from_peer`] of a message read in place, on a key the peer declared and
+    /// named by its id with no suffix, over what its delivery plan named as the message was read,
+    /// `plan` ([`Self::read_plan`]): put to the key gate, then handed to the rows the plan names
+    /// that hear it, with no pattern matched. Tables that plan nothing deliver as
+    /// `deliver_from_peer` delivers a message read in place.
+    fn deliver_from_peer_planned<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
         &mut self,
         key: &str,
         class: Option<ClassId>,
         face: FaceLink,
-        _mark: &mut crate::match_set::MatchEntry,
+        _plan: crate::session_tables::Planned,
         deliver: D,
     ) -> usize
     where

@@ -809,9 +809,8 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // node refused, [`DriverLoopOutcome::LinkRefused`], so that a connect whose link
     // the other end refused is told apart from one that failed. Only a link its node admits
     // (`SessionLinkActions::admits_link`) reads it so: a link of a session whose node does not
-    // admit its links (a client's, or the cooperative engine's `link-admission` policy off, its
-    // default) and every link of a build without `link-admission` takes it as any Close, as
-    // upstream's open does.
+    // admit its links (a client's) and every link of a build without `link-admission` takes it
+    // as any Close, as upstream's open does.
     #[cfg(all(
         feature = "link-admission",
         target_has_atomic = "ptr",
