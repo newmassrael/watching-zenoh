@@ -19,6 +19,7 @@ use wz_app_frame::transfer_endpoint::{
 
 use crate::payload::formats::{FormatMap, TransferBinding};
 use crate::transfer_ledger::{At, Side, Sighting, State, Transfer, TransferLedger};
+use crate::transfer_part::EndedAs;
 use crate::transfer_protocol::{value_called, Role, To, TransferProtocol};
 
 /// Control messages on one key and pieces on another, each put to its receiver.
@@ -171,6 +172,7 @@ impl Loopback {
             from_low: at == 0,
             keyexpr,
             payload: &bytes,
+            round_trip_ns: None,
             at: At {
                 produced: self.seen,
                 record: 0,
@@ -300,6 +302,12 @@ fn agrees(transfer: &Transfer, offer: &Offer) {
     assert_eq!(numbers, [Some(2)]);
 }
 
+/// What the capture says the one receiver's part came to, and how often it was opened again.
+fn part(transfer: &Transfer) -> (EndedAs, u64) {
+    let part = transfer.receivers[0].part();
+    (part.ended_as(), part.reopened())
+}
+
 #[test]
 fn a_message_received_and_released_is_one_transfer_released() {
     let mut link = Loopback::new();
@@ -319,6 +327,7 @@ fn a_message_received_and_released_is_one_transfer_released() {
     let answer = receiver.answer.as_ref().expect("an answer");
     assert_eq!(answer.role(Role::Result), Some(link.result("accepted")));
     assert_eq!(answer.times, 1);
+    assert_eq!(part(transfer), (EndedAs::Released, 0));
     let released = receiver.end_answer.as_ref().expect("an answer to the end");
     assert_eq!(released.role(Role::Result), result);
     let end_said = transfer.end.as_ref().expect("an end");
@@ -382,6 +391,7 @@ fn a_busy_receiver_asked_again_is_one_transfer_answered_twice() {
     let answer = transfer.receivers[0].answer.as_ref().expect("an answer");
     assert_eq!(answer.times, 2);
     assert_eq!(answer.role(Role::Result), Some(link.result("accepted")));
+    assert_eq!(part(transfer), (EndedAs::Released, 1));
     assert_eq!(transfer.state(), State::Released);
     assert_eq!(transfer.pieces.bytes, 30);
 }
@@ -400,6 +410,7 @@ fn a_message_refused_is_a_transfer_refused_and_never_moved() {
     let transfer = link.transfer();
     let answer = transfer.receivers[0].answer.as_ref().expect("an answer");
     assert_eq!(answer.role(Role::Result), result);
+    assert_eq!(part(transfer), (EndedAs::Refused, 0));
     assert_eq!(transfer.state(), State::Offered);
     assert_eq!(transfer.pieces.seen, 0);
     assert!(transfer.whole.is_none() && transfer.end.is_none());
@@ -438,6 +449,7 @@ fn a_message_its_sender_gives_up_is_a_transfer_aborted_by_its_sender() {
     let receiver = &transfer.receivers[0];
     let given_up = receiver.abort.as_ref().expect("given up with its receiver");
     assert_eq!(given_up.by, Side::Sender);
+    assert_eq!(part(transfer), (EndedAs::Aborted, 0));
     assert_eq!(given_up.said.role(Role::Reason), Some(broken));
     assert!(transfer.whole.is_none());
 }

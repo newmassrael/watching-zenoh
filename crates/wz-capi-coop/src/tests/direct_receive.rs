@@ -432,8 +432,8 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 
 /// Every kind of record lent to the rows after the lock is read under one take of the session by
 /// its kind's arm of the one dispatch (`DirectSink::on_record`) and handed: a Push to its subscriber and a peer's
-/// reply to its get, each taking the session once (a Push none of its own in the one-lock form,
-/// whose step hands it the take the step is made under), a peer's query to its queryable, and a
+/// reply to its get, each taking the session once (none of its own in the one-lock form, whose
+/// step hands the record the take the step is made under), a peer's query to its queryable, and a
 /// peer's token to the liveliness subscriber, whose Declare takes the session a second time, after its
 /// read, to pin the liveliness subscribers the token reaches (`Session::hand_peer_token`). The
 /// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
@@ -554,21 +554,174 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
         {
             assert!(hands(kind) > before[at], "CONTROL: no {kind:?} was handed");
         }
-        let push_holds = if cfg!(wz_one_lock) { 0 } else { 1 };
+        // The one-lock form's step holds the session as it hands a record, which the record's
+        // dispatch takes over in place of a take of its own.
+        let own_take = usize::from(!cfg!(wz_one_lock));
         assert_eq!(
             holds(RecordKind::Push),
-            push_holds,
+            own_take,
             "a Push took the session other than once, or than under its step's take"
         );
         assert_eq!(
             holds(RecordKind::Response),
-            1,
-            "a Response took the session more than once"
+            own_take,
+            "a Response took the session more than once, or than under its step's take"
         );
         assert_eq!(
             holds(RecordKind::Declare),
-            2,
+            own_take + 1,
             "a token's Declare took the session other than for its lend and its subscribers' pin"
+        );
+    });
+}
+
+/// Each record a face hands looks the face up once, whatever its entry reads and writes of the
+/// face under the session's lock: a peer's reply is read and admitted to its get over one lookup
+/// (`Dispatch::reply_face`) and its Final over none, a peer's query is pinned over one, and a
+/// peer's token is lent and its Declare handed to the planes over one
+/// (`ControlParts::dispatch_declare_record`), as is a token that answers a pending liveliness
+/// get, admitted to it with no lookup more (`Dispatch::admit_token`), and the snapshot's Final.
+/// The CONTROL is that each record reached its callback. Turned red by an entry that looks the
+/// face up again for a later step of its hand: the reply's admission, the Declare's planes, or a
+/// token's admission.
+#[cfg(all(feature = "std", feature = "queryable", feature = "liveliness-get"))]
+#[test]
+fn each_lent_record_looks_its_face_up_once() {
+    use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/k/**", b"r"));
+        let queries = Arc::new(AtomicUsize::new(0));
+        let tokens = Arc::new(AtomicUsize::new(0));
+        let asked = queries.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/q/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, _row, _queryable| {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        let told = tokens.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+                        told.fetch_add(1, Ordering::Relaxed);
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see the declarations", || {
+            router.seen(|s| s.declares >= 1 && s.interests >= 1)
+        });
+        sim.rest(&engine);
+
+        let replies = Arc::new(AtomicUsize::new(0));
+        let into = replies.clone();
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/k/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(
+                    &super::get::remote_get()
+                        .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
+                        .ask(),
+                ),
+            },
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                into.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        let looked = engine.face_lookups();
+        sim.reads_until(&engine, "the reply", || {
+            replies.load(Ordering::Relaxed) == 1
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            engine.face_lookups() - looked,
+            1,
+            "a reply and its Final looked their face up other than once"
+        );
+
+        let looked = engine.face_lookups();
+        router.send(Command::Query(3, "demo/q/a"));
+        sim.reads_until(&engine, "the query", || {
+            queries.load(Ordering::Relaxed) == 1
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            engine.face_lookups() - looked,
+            1,
+            "a query looked its face up other than once"
+        );
+
+        let looked = engine.face_lookups();
+        router.send(Command::DeclareToken(4, "demo/t/a"));
+        sim.reads_until(&engine, "the token", || tokens.load(Ordering::Relaxed) == 1);
+        sim.rest(&engine);
+        assert_eq!(
+            engine.face_lookups() - looked,
+            1,
+            "a token's Declare looked its face up other than once"
+        );
+
+        router.send(Command::HoldToken(10, "demo/snap/a"));
+        sim.reads_until(&engine, "the router to hold its token", || {
+            router.seen(|s| s.held == 1)
+        });
+        sim.rest(&engine);
+        let alive = Arc::new(AtomicUsize::new(0));
+        let into = alive.clone();
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/snap/**",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Tokens {
+                    timeout_ms: 0,
+                    told: DeadlineTold::Reply,
+                },
+            },
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                into.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        let looked = engine.face_lookups();
+        // The callback holds the count's other handle until the snapshot's Final ends it.
+        sim.reads_until(&engine, "the snapshot's token and its end", || {
+            Arc::strong_count(&alive) == 1
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            alive.load(Ordering::Relaxed),
+            1,
+            "CONTROL: the snapshot was answered by the token the router holds"
+        );
+        assert_eq!(
+            engine.face_lookups() - looked,
+            2,
+            "a token answering a snapshot and the snapshot's Final looked their face up other \
+             than once each"
         );
     });
 }
@@ -2134,7 +2287,7 @@ fn each_of_a_clients_reads_waits_on_its_link() {
 /// arena elsewhere, or made in an allocation of its own where the tables take their memory on use,
 /// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
 /// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
-/// the engine beside the rows past it (`direct::lend_face_rows` laying the rows past it alone).
+/// the engine beside the rows past it (`direct::with_dial_row` leaving the table's first row unmade).
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {
     each_seed(|seed| {
@@ -2495,7 +2648,8 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
 }
 
 /// A peer's reply, its Final and a declaration are each handed by their kind's one entry with one
-/// take of the session's lock, what the read hands out after each record apart, and each
+/// take of the session's lock (none of its own in the one-lock form, whose step hands the record
+/// the take the step is made under), what the read hands out after each record apart, and each
 /// declaration reaches the face's tables through the Declare's own entry, matched once. The
 /// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
 /// session twice for one record (a read and a dispatch each under a take of its own), or by a
@@ -2518,6 +2672,9 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             |kind: RecordKind| engine.takes.record_holds[kind as usize].load(Ordering::SeqCst);
         let entries =
             |kind: RecordKind| engine.takes.record_entries[kind as usize].load(Ordering::SeqCst);
+        // The one-lock form's step holds the session as it hands a record, which the record's
+        // dispatch takes over in place of a take of its own.
+        let own_take = usize::from(!cfg!(wz_one_lock));
         let declares = hands(RecordKind::Declare);
         let (declare_entries, interest_entries) =
             (entries(RecordKind::Declare), entries(RecordKind::Interest));
@@ -2534,7 +2691,11 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             RecordKind::Declare,
         ] {
             assert!(hands(kind) >= 1, "CONTROL: no {kind:?} was handed");
-            assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
+            assert_eq!(
+                holds(kind),
+                own_take,
+                "a {kind:?} took the session more than once, or than under its step's take"
+            );
         }
         assert_eq!(
             (

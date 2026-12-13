@@ -133,9 +133,10 @@ wz_artifact_root_init "$repo" || exit 2
 source "$here/build-evidence.sh"
 
 # The legs, each a row `package|scope|features|test-name-filter|handed-off-tests` with its features
-# joined by commas. They are the row table `nondefault_test_legs.toml` (`scripts/lib/row_table.py`),
-# whose header says what each field means, read through `row_table.py --legs`, the one reader every
-# program of the legs shares. `LEG_NAMES` holds each leg's name, which is its key (`leg_keys`).
+# joined by commas, none for a package in its own default form. They are the row table
+# `nondefault_test_legs.toml` (`scripts/lib/row_table.py`), whose header says what each field means,
+# read through `row_table.py --legs`, the one reader every program of the legs shares and the one
+# judge of a row's shape. `LEG_NAMES` holds each leg's name, which is its key (`leg_keys`).
 LEGS_TABLE="$here/nondefault_test_legs.toml"
 LEGS=()
 LEG_NAMES=()
@@ -245,7 +246,8 @@ a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this 
 a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this table never passes --ignored"
     "wz-capi-pico|sessions_opened_and_closed_in_sequence_leave_no_allocation_behind|\
 a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this table never passes --ignored"
-    # The pico ABI's memory legs (`tests/allocation_faults.rs`, needs `app-transport`): `#[ignore]`
+    # The pico ABI's memory legs (`tests/allocation_faults.rs`, needs `app-transport` and
+    # `thread-names`): `#[ignore]`
     # because each sweep starts a process for every point of its call, and the traffic counts read
     # the process's allocations, so a leg of this table would run none of them. Layer S runs the
     # ten with --ignored on each engine, 10 passed guarded each time.
@@ -598,10 +600,6 @@ emit_leg_records() {
         IFS='|' read -r pkg scope feats filter handoff <<<"$leg"
         feats="$(leg_feats "$feats")"
         handoff="${handoff//[[:space:]]/}"
-        if [[ -z "$pkg" || -z "$feats" ]]; then
-            echo "nondefault-tests: FAIL -- malformed leg row: '$leg'" >&2
-            exit 1
-        fi
         leg_filter_check "$pkg" "$filter"
         leg_feature_check "$pkg" "$feats"
         if [[ $all -eq 0 && "$scope" != "hook" ]]; then

@@ -8,7 +8,7 @@
 //! the session's lock; it reads nothing in it.
 
 use core::alloc::Layout;
-use wz_session_core::bounded::TableLender;
+use wz_session_core::bounded::Placer;
 use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
@@ -88,14 +88,10 @@ impl PlaceRow {
         }
     }
 
-    /// The row's table, lent from `lend` as the session's plan laid it out: [`Self::count`] cells
+    /// The row's table, placed by `lend` as the session's plan laid it out: [`Self::count`] cells
     /// of [`Self::bytes`], each flagged as `F` flags it, and the table of none for a row of no
     /// place, which takes no byte of the arena.
-    pub fn lend<F: CellFlag>(
-        &self,
-        lend: &mut TableLender<'_>,
-        rows: &KindRows,
-    ) -> LentByteCells<F> {
+    pub fn lend<F: CellFlag>(&self, lend: &mut Placer<'_>, rows: &KindRows) -> LentByteCells<F> {
         lend.byte_cells_of::<F>(self.bytes(rows), self.count(rows))
     }
 }
@@ -162,9 +158,9 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// constants are).
     const ROWS: &'static [PlaceRow];
 
-    /// The tables lent from the session's region by `lend`: each row's in the order of
-    /// [`Self::ROWS`], once, as [`PlaceRow::lend`] lends it, counted by the session's `rows`.
-    fn lent_from(lend: &mut TableLender<'_>, rows: &KindRows) -> Self;
+    /// The tables placed in the session's region by `lend`: each row's in the order of
+    /// [`Self::ROWS`], once, as [`PlaceRow::lend`] places it, counted by the session's `rows`.
+    fn lent_from(lend: &mut Placer<'_>, rows: &KindRows) -> Self;
 
     /// The same tables where the session's tables take their memory on use: counted by the
     /// session's `rows`, nothing taken until a place is.
@@ -178,7 +174,7 @@ pub struct NoPlaces;
 impl AbiPlaces for NoPlaces {
     const ROWS: &'static [PlaceRow] = &[];
 
-    fn lent_from(_lend: &mut TableLender<'_>, _rows: &KindRows) -> Self {
+    fn lent_from(_lend: &mut Placer<'_>, _rows: &KindRows) -> Self {
         Self
     }
 

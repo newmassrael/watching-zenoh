@@ -13,7 +13,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use wz_cdylib_build::{import_library, links_without_sdk, Import, Machine};
+use wz_cdylib_build::{archive_defines, import_library, links_without_sdk, Import, Machine};
 
 /// The libraries Mbed TLS's CMake installs, in link order: TLS, then X.509, then the crypto
 /// library both use.
@@ -94,9 +94,6 @@ fn main() {
     // RSA is the host's (feature `rsa`): the configuration headers and the C side read this one
     // macro, so the library and the channel are built to the same answer.
     let rsa = env::var_os("CARGO_FEATURE_RSA").is_some();
-    // So is the room for sessions (feature `host-lock`): a host program holds more of them than
-    // an image, and the library's own count of keys it holds at once is sized to that.
-    let host = env::var_os("CARGO_FEATURE_HOST_LOCK").is_some();
     // QUIC's packet protection (feature `quic`): the C side's calls and the cipher mode of a
     // header mask, which only an image with a QUIC link pays for.
     let quic = env::var_os("CARGO_FEATURE_QUIC").is_some();
@@ -104,9 +101,6 @@ fn main() {
     let mut cmake_config = cmake::Config::new(&mbedtls);
     if rsa {
         cmake_config.cflag("-DWZ_TLS_RSA=1");
-    }
-    if host {
-        cmake_config.cflag("-DWZ_TLS_HOST=1");
     }
     if quic {
         cmake_config.cflag("-DWZ_TLS_QUIC=1");
@@ -151,6 +145,7 @@ fn main() {
         // cargo profile, as the image's build does.
         .profile("Release")
         .build();
+    refuse_aes_by_tables_alone(&dst);
 
     let include = dst.join("include");
     let mut channel = cc::Build::new();
@@ -167,9 +162,6 @@ fn main() {
     if rsa {
         channel.define("WZ_TLS_RSA", Some("1"));
     }
-    if host {
-        channel.define("WZ_TLS_HOST", Some("1"));
-    }
     if quic {
         channel.define("WZ_TLS_QUIC", Some("1"));
     }
@@ -180,6 +172,7 @@ fn main() {
         }
     }
     channel.compile("wz_tls");
+    compile_aes_paths(&crypto, &config, &csrc, &include);
     emit_system_imports(Path::new(&env::var("OUT_DIR").expect("set by cargo")));
 
     for lib_dir in ["lib", "lib64"] {
@@ -194,6 +187,99 @@ fn main() {
     // The headers and configuration an image compiling against this build would need.
     println!("cargo:include={}", include.display());
     println!("cargo:config={}", config.display());
+}
+
+/// The functions of the crypto library that compute AES and GCM's multiplication by the processor's
+/// instructions, on a target whose configuration (`MBEDTLS_AESNI_C`, `MBEDTLS_AESCE_C` in
+/// `config/wz_tls_crypto_config.h`) asks for them; none on a target whose AES is the tables.
+fn aes_instruction_functions(arch: &str, os: &str) -> &'static [&'static str] {
+    match arch {
+        "x86" | "x86_64" => &["mbedtls_aesni_crypt_ecb", "mbedtls_aesni_gcm_mult"],
+        "aarch64" if matches!(os, "linux" | "android" | "macos" | "ios") => {
+            &["mbedtls_aesce_crypt_ecb", "mbedtls_aesce_gcm_mult"]
+        }
+        _ => &[],
+    }
+}
+
+/// Stop a build whose crypto library, installed in `dst`, has no AES by the processor's
+/// instructions on a target that has them. The library compiles their file to nothing when its
+/// configuration or the compiler leaves them out, and every test still passes on the tables, whose
+/// lookups tell of the key by their time.
+fn refuse_aes_by_tables_alone(dst: &Path) {
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let asked = aes_instruction_functions(&arch, &os);
+    if asked.is_empty() {
+        return;
+    }
+    let library = ["lib", "lib64"]
+        .iter()
+        .flat_map(|dir| {
+            ["libtfpsacrypto.a", "tfpsacrypto.lib"].map(|file| dst.join(dir).join(file))
+        })
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no crypto library installed in {}", dst.display()));
+    let archive = std::fs::read(&library).expect("the library just installed is readable");
+    for function in asked {
+        assert!(
+            archive_defines(&archive, function),
+            "{} defines no {function}: AES on {arch} would run by table lookups alone \
+             (MBEDTLS_AESNI_C, MBEDTLS_AESCE_C, MBEDTLS_HAVE_ASM in config/{CRYPTO_CONFIG})",
+            library.display()
+        );
+    }
+}
+
+/// The archive `tests/aes_paths.rs` calls AES by each path through (`csrc/aes_paths.c`), linked into
+/// this package's integration tests and nothing else. On Linux alone, where those tests run: a
+/// library built for another host compiles nothing a test needs.
+fn compile_aes_paths(crypto: &Path, config: &Path, csrc: &Path, include: &Path) {
+    println!(
+        "cargo:rerun-if-changed={}",
+        crypto.join("drivers/builtin/src").display()
+    );
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+        return;
+    }
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("set by cargo"));
+    let path = |tables: bool| {
+        let mut build = cc::Build::new();
+        build
+            .cargo_metadata(false)
+            .warnings(false)
+            .opt_level(2)
+            .file(csrc.join("aes_paths.c"))
+            .include(config)
+            .include(include)
+            .define(
+                "TF_PSA_CRYPTO_CONFIG_FILE",
+                Some(quoted(CRYPTO_CONFIG).as_str()),
+            );
+        for dir in [
+            "drivers/builtin/src",
+            "drivers/builtin/include",
+            "include",
+            "core",
+            "dispatch",
+            "extras",
+            "platform",
+            "utilities",
+        ] {
+            build.include(crypto.join(dir));
+        }
+        if tables {
+            build.define("WZ_TLS_AES_TABLE_PATH", None);
+        }
+        build
+    };
+    for (tables, name) in [(false, "wz_aes_library"), (true, "wz_aes_tables")] {
+        path(tables).out_dir(out_dir.join(name)).compile(name);
+        println!(
+            "cargo:rustc-link-arg-tests={}",
+            out_dir.join(name).join(format!("lib{name}.a")).display()
+        );
+    }
 }
 
 /// On an MSVC target, the import libraries of the system functions the C side calls, written to

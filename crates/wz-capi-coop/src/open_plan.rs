@@ -84,10 +84,14 @@ impl EngineBuild for CoopBuild {
         // channel reads no date, and a build with it names it for its `tls/` links unless told
         // (`tls::DefaultChannel`), so such a build leaves the key unread.
         link_expiry: cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls"))),
-        // What the engine has no part for: it waits on no interest's answers, its router keeps no
-        // weights of its links and routes a peer peer-to-peer.
-        interest_timeout: false,
-        link_weights: false,
+        // A session's own current interest, its liveliness get, is bound by it
+        // (`CoopConfig::interest_timeout`), and so is every one a node's router sends on
+        // (`NodeAsk::interest_timeout`). A build with neither sends none to bound.
+        interest_timeout: cfg!(any(feature = "liveliness-get", feature = "router")),
+        // The weights a node's links carry in its graph of the routers (`NodeAsk::link_weights`),
+        // which upstream reads where it makes such a graph and in no other role.
+        link_weights: cfg!(feature = "router"),
+        // The engine's node routes a peer peer-to-peer.
         peer_linkstate: false,
         // A document's socket buffers of each stream kind (`OpenPlan::link_socket_buffers`), which
         // an ABI that opens from a plan makes its `tcp/` dial and the dial under its `tls/`
@@ -325,11 +329,19 @@ impl PlannedOpen {
                 if let Some(ask) = uncarried_on_node(&plan) {
                     return Err(PlanNotOpened::NotOnNode(ask));
                 }
+                // Every node opened here keeps a graph of the routers (a router to its north, a peer
+                // or a client in each subregion of the south it keeps apart), and upstream refuses a
+                // router weighed twice where it makes one.
+                let link_weights =
+                    wz_routing_graph::link_weights_from_config(&plan.link_weights)
+                        .map_err(|_| PlanNotOpened::Refused(OpenRefusal::RepeatedLinkWeight))?;
                 Some(crate::NodeAsk {
                     south: plan.gateway_south,
                     timestamping: plan.timestamping,
                     drop_future_timestamp: plan.drop_future_timestamp,
                     runtime_limits: plan.runtime_limits,
+                    interest_timeout: plan.interest_timeout,
+                    link_weights,
                 })
             }
             None => None,
@@ -428,6 +440,11 @@ impl PlannedOpen {
             reply_keys: choices.reply_keys,
             wire_dialect: choices.wire_dialect,
             liveliness_to_self: choices.liveliness_to_self,
+            #[cfg(feature = "liveliness-get")]
+            interest_timeout: plan.interest_timeout.map(crate::InterestTimeout::of),
+            // A session that asks no liveliness get has no current interest of its own.
+            #[cfg(not(feature = "liveliness-get"))]
+            interest_timeout: None,
             namespace,
             #[cfg(feature = "gossip")]
             gossip: plan.gossip,
@@ -900,6 +917,151 @@ mod tests {
         );
         let client = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
         assert!(client.config.node.is_none(), "CONTROL: a client is no node");
+    }
+
+    /// `body`, the rows of `routing/router/linkstate/transport_weights`, as a document's member.
+    fn weighing(rows: &str) -> String {
+        format!("routing: {{ router: {{ linkstate: {{ transport_weights: [{rows}] }} }} }}")
+    }
+
+    /// A router's plan hands its node the weight the document gives each router, and a router named
+    /// twice refuses the open by the key, where the same document opens as a peer, which keeps no
+    /// graph of the routers to weigh (the CONTROL). Turned red by a factory that leaves the
+    /// weights out of `NodeAsk`, keeps one of the two rows, or refuses them in every role.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_routers_plan_gives_its_links_the_weights_the_document_states() {
+        use wz_routing_graph::{LinkEdgeWeight, Zid};
+
+        const KEY: &str = "routing/router/linkstate/transport_weights";
+        let weights_of = |document: &str, mode: &str| {
+            let read = plan(document, Some(mode), &[]).expect("a document this engine reads");
+            assert!(
+                !read.ignored.iter().any(|key| key == KEY),
+                "{:?}",
+                read.ignored
+            );
+            PlannedOpen::of(read, choices())
+                .map(|open| open.config.node.map(|node| node.link_weights))
+        };
+        assert!(
+            weights_of(&alone("router", ""), "router")
+                .expect("CONTROL: the router opens")
+                .expect("CONTROL: a router is a node")
+                .is_empty(),
+            "CONTROL: a document that states none"
+        );
+        let one = weighing(r#"{ dst_zid: "a1", weight: 250 }"#);
+        let weights = weights_of(&alone("router", &one), "router")
+            .expect("the router opens")
+            .expect("a router is a node");
+        assert_eq!(weights.len(), 1);
+        assert_eq!(
+            weights.get(&Zid::from_slice(&[0xa1])),
+            Some(&LinkEdgeWeight::from_raw(250))
+        );
+        let twice = weighing(r#"{ dst_zid: "a1", weight: 250 }, { dst_zid: "a1", weight: 7 }"#);
+        assert!(
+            weights_of(&alone("peer", &twice), "peer")
+                .expect("CONTROL: the peer opens")
+                .is_none(),
+            "CONTROL: a peer is no node"
+        );
+        assert_eq!(
+            weights_of(&alone("router", &twice), "router").err(),
+            Some(PlanNotOpened::Refused(OpenRefusal::RepeatedLinkWeight))
+        );
+    }
+
+    /// The key that bounds a current interest's wait.
+    #[cfg(any(feature = "router", not(feature = "liveliness-get")))]
+    const INTEREST_TIMEOUT: &str = "routing/interests/timeout";
+
+    /// A router's plan hands its node the wait of `routing/interests/timeout`, upstream's ten
+    /// seconds where the document states none (the CONTROL), and reports it as acted on. Turned red
+    /// by a factory that leaves it out of `NodeAsk`, or `CARRIES.interest_timeout` left unstated.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_routers_plan_hands_its_node_the_wait_of_an_interest() {
+        use core::time::Duration;
+
+        let waits = |extra: &str| {
+            let document = alone("router", extra);
+            let read = plan(&document, Some("router"), &[]).expect("a plan");
+            assert!(
+                !read.ignored.iter().any(|key| key == INTEREST_TIMEOUT),
+                "{:?}",
+                read.ignored
+            );
+            let open = opened(&document, Some("router"), &[]);
+            open.config
+                .node
+                .expect("a router is a node")
+                .interest_timeout
+        };
+        assert_eq!(waits(""), Some(Duration::from_secs(10)), "CONTROL");
+        assert_eq!(
+            waits("routing: { interests: { timeout: 2000 } }"),
+            Some(Duration::from_secs(2))
+        );
+    }
+
+    /// A session that is no node bounds its own current interests by the document's wait, upstream's
+    /// ten seconds where it states none (the CONTROL). Turned red by a factory that leaves
+    /// `CoopConfig::interest_timeout` unset.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_clients_plan_bounds_its_own_current_interests() {
+        use core::time::Duration;
+
+        let bound = |document: &str| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .interest_timeout
+        };
+        let of = |ms: u64| Some(crate::InterestTimeout::of(Duration::from_millis(ms)));
+        assert_eq!(bound(r#"{ mode: "client" }"#), of(10_000), "CONTROL");
+        assert_eq!(
+            bound(r#"{ mode: "client", routing: { interests: { timeout: 2000 } } }"#),
+            of(2_000)
+        );
+    }
+
+    /// A build that sends no current interest, for neither a get of its own nor a node's clients,
+    /// reports the wait a document states among the keys it does not act on. The CONTROL is a
+    /// document that states none. Turned red by `CARRIES.interest_timeout` stated for every build.
+    #[cfg(not(any(feature = "liveliness-get", feature = "router")))]
+    #[test]
+    fn a_build_with_no_current_interest_reports_the_wait_it_does_not_act_on() {
+        let reports = |document: &str| {
+            plan(document, Some("client"), ROUTER)
+                .expect("a plan")
+                .ignored
+                .iter()
+                .any(|key| key == INTEREST_TIMEOUT)
+        };
+        assert!(!reports(r#"{ mode: "client" }"#), "CONTROL");
+        assert!(reports(
+            r#"{ mode: "client", routing: { interests: { timeout: 2000 } } }"#
+        ));
+    }
+
+    /// A build without the router weighs no link: the weights a document states are among the keys
+    /// its plan reports, and none reaches the plan. The CONTROL is a document that states none.
+    /// Turned red by `CARRIES.link_weights` stated for a build that makes no graph of the routers.
+    #[cfg(not(feature = "router"))]
+    #[test]
+    fn a_build_without_the_router_reports_the_link_weights_it_does_not_act_on() {
+        const KEY: &str = "routing/router/linkstate/transport_weights";
+        let read = |document: &str| plan(document, Some("client"), ROUTER).expect("a plan");
+        let reports = |plan: &OpenPlan| plan.ignored.iter().any(|key| key == KEY);
+        assert!(!reports(&read(r#"{ mode: "client" }"#)), "CONTROL");
+        let stated = read(&format!(
+            r#"{{ mode: "client", {} }}"#,
+            weighing(r#"{ dst_zid: "a1", weight: 250 }"#)
+        ));
+        assert!(reports(&stated), "{:?}", stated.ignored);
+        assert!(stated.link_weights.is_empty());
     }
 
     /// A node's plan that states the aggregation of the session's declarations opens as a node

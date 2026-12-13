@@ -195,6 +195,8 @@ Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
 for the scenarios of the examples bridge (`examples`); each part compiles the family once.
+Layer Z8c, the same rows on the cooperative engine, is the same shards and has no part for the
+examples.
 
 Layer C1bzr is the fifth, and the first parted by what its parts read (`INPUT_PARTED`). Run
 whole it documents some 1,900 reduced configurations, about 19,000 s, which the night shards.
@@ -228,6 +230,16 @@ runs Layer Cmut nightly because no push can wait hours for it (`lanes_gate.py`, 
 workflow is planned like any other, from the job that runs it there: the fleet judges
 the whole gate, and how often the hosted runner pool can afford a lane is that pool's
 question, not the gate's.
+
+## The image a unit runs in
+
+A unit runs in the tree's build image (`[image]` in bx.toml, docs/build-image.md) when the hosted
+job of its lane does: the job whose `container:` is the image job's output (`IMAGE_CONTAINER`).
+Its plan line names the tree's `[image]` (`tree_image`); every other unit names none and takes
+its platform's, which `[platform.linux]` of bx.toml says is `"none"`. So the day the lock gains a
+line moves the lanes hosted CI moved and no others, the plan line of every other unit stays what
+it was, and a lane run by two jobs, one in the image and one not, is refused rather than planned
+in one of them.
 
 Every unit names the same `exclusive` token. A hosted job has a machine to
 itself; the lanes were written for that, and some of them bind fixed ports and
@@ -416,7 +428,9 @@ JOB_ARMED_COMMANDS: dict[str, list[str]] = {"C1cc": ["valgrind"], "C1p32": ["cc"
 #         `cmake` (zenoh-pico-sys), each a failure of `scripts/pico-c-program.sh`, and play
 #         zenoh-pico's tests (`scripts/lib/pico_upstream_programs.py`), its C++ program compiled
 #         with `c++`, each scenario in a namespace sandbox `bwrap` makes; without it a scenario
-#         whose programs fix a port or a group is NOT-MEASURED and the part fails
+#         whose programs fix a port or a group is NOT-MEASURED and the part fails. Both name the
+#         functions of a report with llvm-symbolizer: "verify.sh: no llvm-symbolizer on PATH (a
+#         sanitizer's report would name no function)"
 # A program is `needs` (bx runs it), never a package name: the package's NAME differs between
 # releases and machines, and the program is what the lane calls.
 LANE_COMMANDS: dict[str, list[str]] = {
@@ -433,8 +447,8 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "E": ["clang"],
     "C1ob": ["ar", "as", "bwrap", "c++", "cc", "ld"],
     "Vcov": ["rustup"],
-    "Vtsan": ["bwrap", "c++", "cc", "cmake", "rustup"],
-    "Vasan": ["bwrap", "c++", "cc", "cmake", "rustup"],
+    "Vtsan": ["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
+    "Vasan": ["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
     "Vmiri": ["rustup"],
     # C1bnl: the legs whose build holds librocksdb-sys link the workspace's shared RocksDB engine,
     # which `scripts/lib/rocksdb_engine.py` builds once per machine with cmake and a C++ compiler,
@@ -495,6 +509,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C1ay": ("WZ_C1AY_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1ay"]),
     "C1mc": ("WZ_C1MC_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1mc"]),
     "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
+    "Z8c": ("WZ_Z8C_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts", "--engine", "coop"]),
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
     "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
     "C1ef": ("WZ_C1EF_PART", ["python3", "scripts/lib/each_feature.py", "parts"]),
@@ -562,6 +577,24 @@ def lane_commands() -> dict[str, list[str]]:
         for lane, progs in table.items():
             out.setdefault(lane, set()).update(progs)
     return {lane: sorted(progs) for lane, progs in out.items()}
+
+# The expression a hosted job that runs in the build image gives `container:`: the output of the
+# job that reads the lock (`scripts/lib/image_lock.py --container`). See the docstring.
+IMAGE_CONTAINER = "needs.image.outputs.container"
+
+
+def tree_image(bx: str) -> dict | None:
+    """The `image` of the plan line of a unit that runs in the build image: the tree's `[image]`
+    in the text of bx.toml, as `image_lock.image_decl` (the tree's one reader of it) reads it;
+    None when bx.toml declares no `[image]`. ValueError for an `[image]` that does not read."""
+    if re.search(r"^\[image\][ \t]*$", bx, re.M) is None:
+        return None
+    # Imported here, not with the module: a lane's unit runs the planner in another mode, and its
+    # key holds what that mode reaches (lane_digest.py, "A module a python script imports").
+    import image_lock
+
+    decl = image_lock.image_decl(bx)
+    return {"lock": decl.lock, "select": list(decl.select), "repository": decl.repository}
 
 # The workflow keys that tune the hosted runner's cargo and not a lane (see the docstring).
 BUILD_TUNING_PREFIX = "CARGO_"
@@ -723,6 +756,8 @@ class Hosted:
 
     env: dict[str, str]
     prep: list[tuple[dict[str, str], list[str]]] = field(default_factory=list)
+    # The job runs in the build image (its `container:` is `IMAGE_CONTAINER`).
+    image: bool = False
 
 
 def _carried(env: dict) -> dict[str, str]:
@@ -746,13 +781,15 @@ def hosted_runs(workflows: dict | list[dict]) -> dict[str, Hosted]:
     """Each lane of the workflows (one, or `HOSTED_WORKFLOWS` read in order) and what its
     job does for it. A lane run by more than one job (a part each) is run whole: the env
     keys those jobs agree on, and every provisioning line any of them runs before it, in
-    order. Each job reads the top-level env of its own workflow."""
+    order. Each job reads the top-level env of its own workflow. A lane run in the build
+    image by one job and on the runner by another is refused (ValueError)."""
     found: dict[str, list[Hosted]] = {}
     produced = _artifact_provisioning(workflows)
     for workflow in workflows if isinstance(workflows, list) else [workflows]:
         top = workflow.get("env") or {}
         for job in (workflow.get("jobs") or {}).values():
             job_env = job.get("env") or {}
+            in_image = IMAGE_CONTAINER in str(job.get("container") or "")
             prep: list[tuple[dict[str, str], list[str]]] = []
             for step in job.get("steps") or []:
                 taken = _artifact_named(step, "actions/download-artifact")
@@ -775,7 +812,7 @@ def hosted_runs(workflows: dict | list[dict]) -> dict[str, Hosted]:
                         continue
                     m = LANE.match(line)
                     if m:
-                        found.setdefault(m.group(1), []).append(Hosted(env, list(prep)))
+                        found.setdefault(m.group(1), []).append(Hosted(env, list(prep), in_image))
     merged: dict[str, Hosted] = {}
     for lane, runs in found.items():
         env = {k: v for k, v in runs[0].env.items() if all(r.env.get(k) == v for r in runs[1:])}
@@ -784,7 +821,11 @@ def hosted_runs(workflows: dict | list[dict]) -> dict[str, Hosted]:
             for p in run.prep:
                 if p not in prep:
                     prep.append(p)
-        merged[lane] = Hosted(env, prep)
+        places = {r.image for r in runs}
+        if len(places) > 1:
+            raise ValueError(f"lane {lane} runs in the build image in one hosted job and on the "
+                             "runner in another; a unit runs in one of them")
+        merged[lane] = Hosted(env, prep, places.pop())
     return merged
 
 
@@ -1088,11 +1129,14 @@ def leg_shards(body: str, shards: int, weights: dict[str, float] | None = None) 
     return dealt
 
 
-def unit(lane: str, asks: Asks, part: str | None = None, resources: tuple[int, int] | None = None) -> dict:
+def unit(lane: str, asks: Asks, part: str | None = None, resources: tuple[int, int] | None = None,
+         image: dict | None = None) -> dict:
     """One plan line, of the whole lane or of one part of it. A requirement field is written
     only when it names something: bx reads an absent field as nothing asked. `resources` is the
     lane's declared (parallelism, mem_gb) (`lane_decl`, `resources`), which bx grants the unit;
-    absent, bx gives it its defaults and what it learned."""
+    absent, bx gives it its defaults and what it learned. `image` is the tree's `[image]`
+    (`tree_image`) for a lane whose hosted job runs in the build image; absent, the unit takes its
+    platform's (see the docstring)."""
     argv = ["python3", "scripts/lib/runci_plan.py", "--layer", lane]
     if part is not None:
         argv += ["--part", part]
@@ -1106,6 +1150,8 @@ def unit(lane: str, asks: Asks, part: str | None = None, resources: tuple[int, i
             u[key] = list(getattr(asks, key))
     if resources is not None:
         u["parallelism"], u["mem_gb"] = resources
+    if image is not None:
+        u["image"] = image
     return u
 
 
@@ -1129,6 +1175,7 @@ def plan(
     doors: list,
     modules_by_lane: dict[str, list[str]] | None = None,
     resources_by_lane: dict[str, tuple[int, int]] | None = None,
+    image: dict | None = None,
 ) -> list[dict]:
     """The units. Raises on a lane the workflow does not run: its unit would have nothing to
     say how the hosted job runs it (`unwired_lane_lint.py` holds the same set). Raises too on
@@ -1140,7 +1187,9 @@ def plan(
     does not list again. `doors` are the network doors of the tree `text` is read from
     (`tree_doors`, `doors_from`): no default, since a checkout's would plan another tree's lanes.
     `resources_by_lane` is what the tree's declaration gives each lane's units (`lane_resources`);
-    none when it is not given."""
+    none when it is not given. `image` is the tree's `[image]` (`tree_image`), which the unit of a
+    lane whose hosted job runs in the build image names; a plan with such a lane and no `image`
+    is refused."""
     commands = lane_commands() if commands is None else commands
     packages_by_lane = LANE_PACKAGES if packages_by_lane is None else packages_by_lane
     tools_by_lane = LANE_TOOLS if tools_by_lane is None else tools_by_lane
@@ -1166,16 +1215,22 @@ def plan(
     if deaf:
         raise ValueError(f"lane(s) whose function never reads its part key, so that every part's unit "
                          f"would run the whole lane: {', '.join(deaf)}")
+    imaged = [i for i in ids if hosted[i].image]
+    if imaged and image is None:
+        raise ValueError(f"lane(s) whose hosted job runs in the build image, and the tree declares "
+                         f"no [image] for their units to name: {', '.join(imaged)}")
     asks = lane_asks(text, commands, packages_by_lane, tools_by_lane, doors=doors,
                      modules_by_lane=modules_by_lane)
     units: list[dict] = []
     for i in ids:
+        resources = (resources_by_lane or {}).get(i)
+        named = image if hosted[i].image else None
         if i in parted:
             listed = (parts or {}).get(i)
             listed = read_parts(i, parted[i][1]) if listed is None else listed
-            units += [unit(i, asks[i], part, (resources_by_lane or {}).get(i)) for part in listed]
+            units += [unit(i, asks[i], part, resources, named) for part in listed]
         else:
-            units.append(unit(i, asks[i], None, (resources_by_lane or {}).get(i)))
+            units.append(unit(i, asks[i], None, resources, named))
     unnamed = [u["name"] for u in units
                if len(u["name"]) > UNIT_NAME_MAX or not UNIT_NAME.fullmatch(u["name"])]
     if unnamed:
@@ -1353,6 +1408,37 @@ def selftest() -> int:
         f"publish and nothing after it"
     )
     cases += 1
+    # Red if a unit whose hosted job runs in the build image does not name the tree's image, if a
+    # unit whose job runs on the runner names one (it takes its platform's "none"), or if a lane
+    # one job runs in the image and another on the runner is planned in either.
+    in_image = {"container": "${{ " + IMAGE_CONTAINER + " }}",
+                "steps": [{"run": "bash scripts/run-ci.sh --layer A"}]}
+    on_runner = {"steps": [{"run": "bash scripts/run-ci.sh --layer C1"}]}
+    bx_image = ('[platform.linux]\nimage = "none"\n\n[image]\nlock = "scripts/image/image.lock"\n'
+                'select = ["noble", "build"]\nrepository = "images/x"\n')
+    named = tree_image(bx_image)
+    assert named == {"lock": "scripts/image/image.lock", "select": ["noble", "build"],
+                     "repository": "images/x"}, named
+    assert tree_image('[platform.linux]\nimage = "none"\n') is None
+    placed = hosted_runs({"jobs": {"cost": in_image, "other": on_runner}})
+    imaged, machine = plan(table, None, placed, {}, {}, {}, tools_by_lane={}, modules_by_lane={},
+                           doors=(), image=named)
+    assert imaged.get("image") == named and "image" not in machine, (imaged, machine)
+    cases += 1
+    try:
+        plan(table, None, placed, {}, {}, {}, tools_by_lane={}, modules_by_lane={}, doors=())
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("a lane run in the build image was planned with no [image] to name")
+    twice = {"steps": [{"run": "bash scripts/run-ci.sh --layer A"}]}
+    try:
+        hosted_runs({"jobs": {"cost": in_image, "again": twice}})
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("a lane run in the image by one job and on the runner by another "
+                             "was planned instead of refused")
     merged = lane_commands()
     assert merged["C1cc"] == ["valgrind"] and merged["Q"] == ["arm-none-eabi-gcc", "qemu-system-arm"], merged
     assert not any("qemu-user" in p or "qemu-arm" == p for progs in merged.values() for p in progs), (
@@ -1549,6 +1635,7 @@ def selftest() -> int:
     assert PARTED_LANES["Cmut"][0] == "WZ_CMUT_PART", PARTED_LANES
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
     assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
+    assert PARTED_LANES["Z8c"][0] == "WZ_Z8C_PART", PARTED_LANES
     assert PARTED_LANES["C1bzr"][0] == "WZ_C1BZR_PART", PARTED_LANES
     assert PARTED_LANES["C1bz"][0] == "WZ_C1BZ_PART", PARTED_LANES
     cases += 1
@@ -1908,11 +1995,11 @@ def check_texts(
     """`--check`'s verdict on the plan's texts: its status, each line it refuses with, and the line
     it passes with. `parts` and `tables` (commands, packages, parted lanes, tools, modules) are
     `plan`'s."""
-    hosted = hosted_runs(workflows)
     commands, packages, parted, tools, modules = tables if tables is not None else (None,) * 5
     try:
+        hosted = hosted_runs(workflows)
         units = plan(runci, only, hosted, commands, packages, parted, checked_parts(parts), tools, doors=doors,
-                     modules_by_lane=modules, resources_by_lane=lane_resources(decl))
+                     modules_by_lane=modules, resources_by_lane=lane_resources(decl), image=tree_image(bx))
     except ValueError as e:
         return 1, [str(e)], ""
     entries, _ = lane_decl.parse(decl)
@@ -2108,14 +2195,19 @@ def main() -> int:
             return rc
         print(f"runci_plan: {passed}")
         return 0
-    hosted = hosted_runs(read_workflows())
+    try:
+        hosted = hosted_runs(read_workflows())
+    except ValueError as e:
+        print(f"runci_plan: {e}", file=sys.stderr)
+        return 2
     if args.layer is not None:
         return run_lane(args.layer, hosted, args.part, args.tests)
     only = [o for o in args.only.split(",") if o] if args.only is not None else None
     decl = Path(lane_decl.DECL_PATH)
     try:
         units = plan(RUNCI.read_text(encoding="utf-8"), only, hosted, doors=checkout_doors(),
-                     resources_by_lane=lane_resources(decl.read_text(encoding="utf-8") if decl.is_file() else ""))
+                     resources_by_lane=lane_resources(decl.read_text(encoding="utf-8") if decl.is_file() else ""),
+                     image=tree_image(BX_TOML.read_text(encoding="utf-8") if BX_TOML.is_file() else ""))
     except ValueError as e:
         print(f"runci_plan: {e}", file=sys.stderr)
         return 2

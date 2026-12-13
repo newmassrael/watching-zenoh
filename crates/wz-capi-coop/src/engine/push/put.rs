@@ -6,6 +6,18 @@
 //! to send.
 
 use super::*;
+#[cfg(wz_promises)]
+use wz_session_core::atomic_tx::{LegRoom, Rooms};
+#[cfg(wz_prepared_group_puts)]
+use wz_session_core::session_tables::Presence;
+
+/// Whether this build keeps a bare put a take sent to every group for the bare puts after it
+/// (`prepared-group-puts`): where it keeps none, the facts a take would keep it by take no byte,
+/// and the code that would keep, read or send it is not in the build.
+#[cfg(all(wz_prepared_group_puts, feature = "prepared-group-puts"))]
+type GroupPutsKept = wz_session_core::session_tables::Present;
+#[cfg(all(wz_prepared_group_puts, not(feature = "prepared-group-puts")))]
+type GroupPutsKept = wz_session_core::session_tables::Absent;
 
 /// One publish as its leg to the links sends it (`Session::fan_out`): its key as its caller named
 /// it, which each link's leg is named from (`Session::leg_of`), and what every leg sends.
@@ -173,6 +185,16 @@ pub(in crate::engine) struct PutOn<'a> {
 }
 
 impl<'a> PutOn<'a> {
+    /// The caller's report of the put's sends, link by link, to be noted as the put is decided and
+    /// sent; `None` for a plain put and for options that state none.
+    #[cfg(wz_write_reports)]
+    fn reported(&self) -> Option<link_report::ReportedLegs<'a>> {
+        match self.by {
+            PutBy::Options(opts) => opts.link_report.map(link_report::ReportedLegs::new),
+            PutBy::Plain { .. } => None,
+        }
+    }
+
     /// The write filter of the publisher whose put this is; `None` for a publish no publisher
     /// made, which no filter holds back.
     pub(in crate::engine) fn filter(&self) -> Option<FilterId> {
@@ -276,9 +298,9 @@ impl<'a> PutOn<'a> {
             plans,
             #[cfg(wz_face_places)]
             reach,
-            #[cfg(all(wz_face_places, feature = "group"))]
+            #[cfg(wz_prepared_group_puts)]
             plain: match facts {
-                PutFacts::Plain(params) => Some(params),
+                PutFacts::Plain(params) => <GroupPutsKept as Presence>::record(params),
                 PutFacts::Options(_) => None,
             },
         }
@@ -405,10 +427,11 @@ pub(in crate::engine) struct Decided<'r> {
     /// face's leg is sent apart (`Session::put_on_faces`), and no record carries.
     #[cfg(wz_face_places)]
     pub(in crate::engine) reach: Reach<'r>,
-    /// The facts of a plain Put the record was made from, which a session whose faces all rest
-    /// keeps for the bare puts after it (`Session::put_on_faces`); `None` for a put by options.
-    #[cfg(all(wz_face_places, feature = "group"))]
-    pub(in crate::engine) plain: Option<PlainPutParams>,
+    /// The facts of a plain Put the record was made from, which a session that sends the put to
+    /// its groups alone keeps for the bare puts after it (`Session::keep_group_put`); `None` for a
+    /// put by options.
+    #[cfg(wz_prepared_group_puts)]
+    pub(in crate::engine) plain: Option<<GroupPutsKept as Presence>::Record<PlainPutParams>>,
 }
 
 /// What a decided put's record is made from (`PutOn::decided`): the facts of a plain Put, its
@@ -429,16 +452,23 @@ pub(in crate::engine) struct LinkLeg<'a> {
     /// a put's plan found standing (`Session::put_leg`): no link is
     /// asked how it names the key, and each is sent the head.
     pub(in crate::engine) planned: bool,
+    /// The caller's report of the put's sends, link by link, which each face's send of the leg
+    /// settles by the face's place (`Self::settle`); `None` for a put that states none.
+    #[cfg(wz_write_reports)]
+    pub(in crate::engine) report: Option<&'a link_report::ReportedLegs<'a>>,
 }
 
-/// A leg holds the put by reference and its key, and nothing of the put by value.
+/// A leg holds the put by reference, its key and its report by reference, and nothing of the put
+/// by value.
 const _: () = assert!(
     core::mem::size_of::<LinkLeg<'static>>()
-        <= core::mem::size_of::<NamedKey<'static>>() + 2 * core::mem::size_of::<usize>()
+        <= core::mem::size_of::<NamedKey<'static>>()
+            + (if cfg!(wz_write_reports) { 3 } else { 2 }) * core::mem::size_of::<usize>()
 );
 
 #[cfg(wz_send_lock)]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkLeg<'_> {
+    #[cfg(not(wz_write_reports))]
     fn send_on(
         &self,
         _at: usize,
@@ -448,9 +478,48 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
     ) -> LegSent {
         self.send_to(actions, how, sender)
     }
+
+    /// Sent, and settled in the put's report by the face's place where it states one.
+    #[cfg(wz_write_reports)]
+    fn send_on(
+        &self,
+        at: usize,
+        actions: &LinkActions<C, D>,
+        how: FaceSend,
+        sender: u64,
+    ) -> LegSent {
+        let sent = self.send_to(actions, how, sender);
+        self.settle(at, &sent);
+        sent
+    }
+
+    #[cfg(wz_write_reports)]
+    fn on_no_link(&self, at: usize) {
+        if let Some(report) = self.report {
+            report.settle(at, link_report::LinkOutcome::NoRoute);
+        }
+    }
 }
 
 impl LinkLeg<'_> {
+    /// Settle the face at place `at` in the put's report as its send `sent` came to
+    /// ([`Self::settle_fate`]).
+    #[cfg(all(wz_send_lock, wz_write_reports))]
+    fn settle(&self, at: usize, sent: &LegSent) {
+        self.settle_fate(at, sent.fate, &sent.outcome);
+    }
+
+    /// Settle the face at place `at` in the put's report as what its link made of the send
+    /// (`fate`) and what the send answered the put (`outcome`) say. A send its link had no room
+    /// for settles nothing: its pass waits for that room, and the face stays noted as dropped
+    /// should the wait be spent. Nothing for a put that states no report.
+    #[cfg(wz_write_reports)]
+    fn settle_fate(&self, at: usize, fate: LegFate, outcome: &Result<usize, FanoutError>) {
+        if let Some(report) = self.report.filter(|_| fate != LegFate::NoRoom) {
+            report.settle(at, link_report::of_leg(fate == LegFate::Took, outcome));
+        }
+    }
+
     /// The key the link of `actions` names the put by and the parts its Push is written from.
     /// Each link names the key as its own key-wire form says; a planned put's key was named on
     /// every link when it was planned. Which form the link writes the Push in (from the head, as a
@@ -568,9 +637,7 @@ impl LinkLeg<'_> {
         actions: &LinkActions<C, D>,
         key: NamedKey<'_>,
     ) -> Result<NetworkMessage, FanoutError> {
-        // A put to all of its faces or none, and one to a set of nodes, is sent as the owned message
-        // under each face's promise.
-        if !lent_push::LENT_PUBLICATION_MAY_DECLINE && !cfg!(wz_promises) {
+        if !lent_push::LENT_PUBLICATION_MAY_DECLINE {
             return Err(FanoutError::ExceedsCapacity);
         }
         let PutBody {
@@ -609,63 +676,77 @@ impl LinkLeg<'_> {
         Ok(msg)
     }
 
-    /// The Push a put of the all-or-none form promises the link of `actions` room for and is sent
-    /// under that promise (`Session::atomic_on_faces`): the descriptor of the buffer its payload
-    /// lies in where the link's peer reads it (`Self::shm_push`), beside the reference the
-    /// descriptor carries, as the put's own send sends it; the owned Push of its bytes otherwise.
-    /// The reserved send maps the Push inside the link's shared-memory transaction as the owned
-    /// send does.
-    #[cfg(wz_promises)]
-    pub(in crate::engine) fn atomic_push<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        &self,
-        actions: &LinkActions<C, D>,
-    ) -> Result<(NetworkMessage, atomic::HeldShm), FanoutError> {
-        #[cfg(feature = "transport-shm")]
-        if let Some(built) = self
-            .put
-            .shm
-            .and_then(|buffer| self.shm_push(actions, buffer))
-        {
-            return built
-                .map(|ShmMessage { msg, reservation }| (msg, atomic::HeldShm::of(reservation)));
-        }
-        let (key, _) = self.push_on(actions);
-        self.owned_push(actions, key)
-            .map(|msg| (msg, atomic::HeldShm::default()))
-    }
-
-    /// What the link of `actions`, the face at place `at`, answers a pass of a put of the
-    /// all-or-none form (`Session::atomic_on_faces`, `Session::atomic_on_links`): the put's
-    /// Push (`Self::atomic_push`) is asked of the link's egress gate as `verdicts` says
-    /// (`SessionLinkActions::egress_judged_for_room`), and the link then for room for the whole
-    /// frame chain of the Push as the gate left it, on the band it names, without waiting
-    /// (`SessionLinkActions::try_reserve_wire_frames`). A face its gate refuses, or whose link
-    /// cannot send at all, takes no part; one that had room hands its promise back with its
-    /// answer. Refused for a Push no face could carry, and for any refusal of the gate's but a
-    /// link that cannot send.
+    /// What the link of `actions`, the face at place `at`, answers a pass of a put sent under
+    /// promises (`Session::promise_faces`, `Session::promise_links`): the link's egress gate is asked
+    /// of the put's Push as `verdicts` says, and the link then for room for the whole frame chain of
+    /// the Push as the gate left it, on the band it names, without waiting
+    /// (`SessionLinkActions::promise_push`). The Push is written from the put's parts once every
+    /// face promised (`Self::send_promised_on`), so a promise keeps no copy of it; where the link
+    /// takes it as an owned message, the promise holds that message (`Self::promise_owned_on`): the
+    /// descriptor of the buffer the payload lies in where the link's peer reads it
+    /// (`Self::shm_push`), and the Push of a session that declines the parts. A face its gate
+    /// refuses, or whose link cannot send at all, takes no part; the promise of one that had room
+    /// is kept in `promises`. Refused for a Push no face could carry, and for any refusal of the
+    /// gate's but a link that cannot send.
     #[cfg(wz_promises)]
     pub(in crate::engine) fn promise_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
         at: usize,
         verdicts: &mut atomic::Verdicts,
-    ) -> Result<
-        (
-            wz_session_core::atomic_tx::LegRoom,
-            Option<atomic::Promised>,
-        ),
-        FanoutError,
-    > {
-        use wz_session_core::atomic_tx::LegRoom;
+        promises: &mut atomic::Promises,
+    ) -> Result<LegRoom, FanoutError> {
+        use wz_session_core::session_actions::PushPromise;
+        let Some(ask) = verdicts.ask_at(at) else {
+            return Ok(LegRoom::Absent);
+        };
+        #[cfg(feature = "transport-shm")]
+        if let Some(built) = self
+            .put
+            .shm
+            .and_then(|buffer| self.shm_push(actions, buffer))
+        {
+            let ShmMessage { msg, reservation } = built?;
+            let owned = (msg, atomic::HeldShm::of(reservation));
+            return self.promise_owned_on(actions, at, ask, owned, verdicts, promises);
+        }
+        let (key, parts) = self.push_on(actions);
+        let Some(answer) = actions.promise_push(key, parts, self.put.send, ask) else {
+            let owned = (self.owned_push(actions, key)?, atomic::HeldShm::default());
+            return self.promise_owned_on(actions, at, ask, owned, verdicts, promises);
+        };
+        verdicts.note(at, !matches!(answer, Ok(PushPromise::Refused)));
+        match answer {
+            Ok(PushPromise::Held(room)) => {
+                Ok(kept(promises.keep(at, atomic::Promised::Parts(room))))
+            }
+            Ok(PushPromise::NoRoom) => Ok(LegRoom::NoRoom),
+            Ok(PushPromise::Refused) => Ok(LegRoom::Absent),
+            // Read as the send to this face would read it: a link that cannot send takes no part,
+            // and a Push no link could carry ends the publish.
+            Err(error) => leg_outcome(Err(error)).map(|_| LegRoom::Absent),
+        }
+    }
+
+    /// [`Self::promise_on`] for a put the link of `actions` is sent as the owned message `msg`, with
+    /// the reference `shm` it names: judged by the link's egress gate as `ask` says
+    /// (`SessionLinkActions::egress_judged_for_room`), and the message as the gate left it kept in
+    /// the promise.
+    #[cfg(wz_promises)]
+    fn promise_owned_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        at: usize,
+        ask: EgressAsk,
+        (msg, shm): (NetworkMessage, atomic::HeldShm),
+        verdicts: &mut atomic::Verdicts,
+        promises: &mut atomic::Promises,
+    ) -> Result<LegRoom, FanoutError> {
         let wz_session_core::session_actions::SendAs {
             reliable,
             express,
             priority,
         } = self.put.send;
-        let Some(ask) = verdicts.ask_at(at) else {
-            return Ok((LegRoom::Absent, None));
-        };
-        let (msg, shm) = self.atomic_push(actions)?;
         let judged = actions.egress_judged_for_room(msg, reliable, express, priority, ask);
         let (msg, express, priority) = match judged {
             Ok(Some(judged)) => {
@@ -674,31 +755,66 @@ impl LinkLeg<'_> {
             }
             Ok(None) => {
                 verdicts.note(at, false);
-                return Ok((LegRoom::Absent, None));
+                return Ok(LegRoom::Absent);
             }
             // Read as the send to this face would read it: a link that cannot send takes no part,
             // and any other refusal ends the publish.
-            Err(error) => return leg_outcome(Err(error)).map(|_| (LegRoom::Absent, None)),
+            Err(error) => return leg_outcome(Err(error)).map(|_| LegRoom::Absent),
         };
         let promised = actions
             .wire_frames_of(&msg, reliable)
             .and_then(|frames| actions.try_reserve_wire_frames(reliable, priority, frames));
         Ok(match promised {
-            Ok(Some(room)) => (
-                LegRoom::Granted,
-                Some(atomic::Promised {
-                    at,
+            Ok(Some(room)) => kept(promises.keep(
+                at,
+                atomic::Promised::Owned(Box::new(atomic::OwnedPush {
                     msg,
                     express,
                     priority,
                     room,
                     shm,
-                }),
-            ),
-            Ok(None) => (LegRoom::NoRoom, None),
+                })),
+            )),
+            Ok(None) => LegRoom::NoRoom,
             // A link that cannot send at all owes the put nothing.
-            Err(_) => (LegRoom::Absent, None),
+            Err(_) => LegRoom::Absent,
         })
+    }
+
+    /// Send the put's Push over the link of `actions` under `promised`, what the link promised for
+    /// every frame of it (`Self::promise_on`): no frame waits for room. The reference of shared
+    /// memory the Push names is the link's to keep once the link took the Push, and given back
+    /// otherwise.
+    #[cfg(wz_promises)]
+    fn send_promised_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        promised: atomic::Promised,
+    ) -> Result<usize, FanoutError> {
+        match promised {
+            atomic::Promised::Parts(room) => {
+                let (key, parts) = self.push_on(actions);
+                actions
+                    .send_promised_push(key, parts, room)
+                    .map_or(Err(FanoutError::ExceedsCapacity), leg_outcome)
+            }
+            atomic::Promised::Owned(owned) => {
+                let atomic::OwnedPush {
+                    msg,
+                    express,
+                    priority,
+                    room,
+                    shm,
+                } = *owned;
+                let reliable = self.put.send.reliable;
+                let sent = actions
+                    .send_network_message_reserved_chain(msg, reliable, express, priority, room);
+                if sent.is_ok() {
+                    shm.sent();
+                }
+                leg_outcome(sent)
+            }
+        }
     }
 
     /// The owned Push of the put on the link of `actions` as the descriptor of `buffer`, the buffer
@@ -1120,6 +1236,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if opts.target_nodes().is_some() && self.router().is_some() {
                 return FilteredPut::Sent(Err(
                     wz_capi_port::StatementNotHonoured::TargetNodes.into()
+                ));
+            }
+            // Its router sends the session's publishes to the faces by its own routes, noting no
+            // face a report could name.
+            #[cfg(all(feature = "link-report", feature = "router"))]
+            if opts.states_link_report() && self.router().is_some() {
+                return FilteredPut::Sent(Err(
+                    wz_capi_port::StatementNotHonoured::LinkReport.into()
+                ));
+            }
+            // Nor does it widen a publish to one node beyond its routes: a group sent a copy
+            // beside the router's would hand the node the publish twice.
+            #[cfg(all(feature = "publish-fallback", feature = "router"))]
+            if opts.node_fallback() != wz_session_core::peer_target::NodeFallback::Nothing
+                && self.router().is_some()
+            {
+                return FilteredPut::Sent(Err(
+                    wz_capi_port::StatementNotHonoured::TargetPeer.into()
                 ));
             }
         }
@@ -1617,6 +1751,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                 faces,
                 told,
+                ..
             } => {
                 return self.dropped_leg(
                     put,
@@ -1712,6 +1847,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 put: &publication.body,
                 named: planned.key(),
                 planned: true,
+                #[cfg(wz_write_reports)]
+                report: None,
             }),
             None => Self::leg_of(&core.0, &publication),
         };
@@ -1775,7 +1912,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// so a put that reads one is sent as a take begun then would have sent it. `None` where none
     /// stands: a put by options, one that brings its facts, one of a session that joins a group,
     /// whose bare puts no plan writes (`Self::put_prepared_group` sends those that go to its
-    /// groups alone where each face's leg is sent apart), one whose plan no take found standing
+    /// groups alone), one whose plan no take found standing
     /// since the last hold that moved what it stands on, and one its form's place refuses now; a
     /// take sends it.
     #[cfg(wz_prepared_puts)]
@@ -1828,6 +1965,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             put: &body,
             named: prepared.key(),
             planned: true,
+            #[cfg(wz_write_reports)]
+            report: None,
         };
         let answer = Answer::Through(prepared.key().text());
         #[cfg(wz_face_places)]
@@ -1898,24 +2037,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// row's send place held as a take's put holds it (`Self::put_on_group_rows`), as
     /// zenoh-pico's put takes no lock but its transport's transmit lock. What the put stands on
     /// moves only under the session's lock, whose hold forgets it, as for `Self::put_prepared`.
-    /// `None` where none stands, for a put that is not bare, and on a closed session, which a
-    /// take answers; a take sends it.
-    #[cfg(all(wz_face_places, feature = "group"))]
+    /// Where every face shares the session's send lock, the rows are sent under that lock as the
+    /// take's put sends them (`Self::put_by_take`), tried for a put that may be dropped. `None`
+    /// where none stands, for a put that is not bare, on a closed session, and where a put that
+    /// may be dropped finds the send lock held, which a take answers; a take sends it.
+    #[cfg(wz_prepared_group_puts)]
     #[inline(always)]
     pub(in crate::engine) fn put_prepared_group<'p>(
         &self,
         put: &PutOn<'p>,
         droppable: bool,
     ) -> Option<(Option<Answer<'p>>, Result<usize, FanoutError>)> {
+        // A build that keeps none sends every put by a take, and builds none of what follows.
+        if !<GroupPutsKept as Presence>::KEPT {
+            return None;
+        }
         let PutBy::Plain { given: None, .. } = put.by else {
             return None;
         };
+        #[cfg(wz_face_places)]
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
         let filter = row_of(put.filter()?)?;
         // SAFETY: as in `Self::put_prepared`: the filter stands across its entity's put.
         let prepared = unsafe { self.prepared.read_group(filter) }?;
+        // A held lock's drop, and a session that closed, are the take's to answer, as for the
+        // faces' prepared put (`Self::send_prepared`).
+        #[cfg(wz_send_lock)]
+        let send = if droppable {
+            self.try_send_held()?
+        } else {
+            self.send_held()
+        };
+        #[cfg(wz_send_lock)]
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         #[cfg(test)]
         self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         let params = prepared.params();
@@ -1939,9 +2097,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reliable: params.reliable,
             priority: params.priority,
             shm: put.shm,
+            #[cfg(wz_write_reports)]
+            report: None,
         };
+        #[cfg(wz_face_places)]
         let sent = self.put_on_group_rows(group_put, droppable, None).answer();
+        #[cfg(wz_send_lock)]
+        let sent = self.put_on_group_rows_after_take(group_put, None).answer();
+        #[cfg(wz_send_lock)]
+        drop(send);
         Some((Some(Answer::Through(keyexpr)), sent))
+    }
+
+    /// Whether a put of the session goes to its groups alone, so that one sent to them may be kept
+    /// and sent as kept: its transport is its groups, or none of its faces is up beside them, a
+    /// face that comes up after taking the puts after it. Never in a build that keeps none.
+    #[cfg(all(wz_prepared_group_puts, wz_send_lock))]
+    #[inline(always)]
+    fn puts_to_groups_alone(&self) -> bool {
+        #[cfg(feature = "multicast-beside-unicast")]
+        {
+            <GroupPutsKept as Presence>::KEPT && self.joins_groups && !self.direct.any_awake()
+        }
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        {
+            <GroupPutsKept as Presence>::KEPT && self.joins_groups
+        }
+    }
+
+    /// Keep `put`, which a take sends to every group of a session that sends it to its groups
+    /// alone, for the bare puts after it (`Self::put_prepared_group`), under that take: a bare put
+    /// of its filter's way, whose facts are `plain`, named `keyexpr` and told the groups by
+    /// `wire`. One whose key a declaration names only in part is not kept: the groups are told it
+    /// by what the take read.
+    #[cfg(wz_prepared_group_puts)]
+    #[inline(always)]
+    fn keep_group_put(
+        &self,
+        put: &PutOn<'_>,
+        keyexpr: &str,
+        wire: &WireKey,
+        plain: Option<<GroupPutsKept as Presence>::Record<PlainPutParams>>,
+    ) {
+        if let (true, Some(filter), Some(params)) = (
+            matches!(put.by, PutBy::Plain { given: None, .. }),
+            put.filter().and_then(row_of),
+            plain.map(<GroupPutsKept as Presence>::take),
+        ) {
+            let (mapping_id, rest) = wire.names_in(keyexpr);
+            if mapping_id == 0 || rest.is_none() {
+                self.prepared
+                    .keep_group(filter, keyexpr, mapping_id, params);
+            }
+        }
     }
 
     /// The faces' part of `put` where each face's leg is sent apart (`Self::put_on_links`): one
@@ -1963,6 +2171,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         droppable: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+        // The caller's report of the put's sends, which the take notes each face it reaches in and
+        // each leg settles, a group's leg noting its group.
+        #[cfg(wz_write_reports)]
+        let reported = put.reported();
         // A session whose transport is its group builds no face's leg: its put is the group's one
         // write, and no face's row is looked at.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
@@ -2005,7 +2217,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let fresh = match Fresh::to_publish(self, droppable, leg_place) {
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told } => {
+            ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(Self::dropped_answer(put));
                 return if told {
@@ -2043,7 +2255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             planned,
             plans,
             reach,
-            #[cfg(feature = "group")]
+            #[cfg(wz_prepared_group_puts)]
                 plain: plain_facts,
         } = decided;
         let keyexpr = publication.keyexpr;
@@ -2066,6 +2278,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reliable: publication.body.send.reliable,
             priority: publication.body.send.priority,
             shm: publication.body.shm,
+            #[cfg(wz_write_reports)]
+            report: reported.as_ref(),
         });
         #[cfg(feature = "group")]
         if !faces_awake {
@@ -2091,21 +2305,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None,
                 Some(groups_to),
             );
-            // A bare put of the filter's way that this take sends to every group is kept for the
-            // puts after it, which send it with nothing taken (`Self::put_prepared_group`). One
-            // whose key a declaration names only in part is not: the groups are told it by what
-            // this take read.
-            if let (true, Some(filter), Some(params), None) = (
-                matches!(put.by, PutBy::Plain { given: None, .. }),
-                put.filter().and_then(row_of),
-                plain_facts,
-                groups_to,
-            ) {
-                let (mapping_id, rest) = group_put.wire.names_in(keyexpr);
-                if mapping_id == 0 || rest.is_none() {
-                    self.prepared
-                        .keep_group(filter, keyexpr, mapping_id, params);
-                }
+            // A bare put this take sends to every group is kept for the puts after it, which send
+            // it with nothing taken.
+            if groups_to.is_none() {
+                self.keep_group_put(put, keyexpr, group_put.wire, plain_facts);
             }
             drop(core);
             return (
@@ -2121,6 +2324,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 put: &publication.body,
                 named: planned.key(),
                 planned: true,
+                #[cfg(wz_write_reports)]
+                report: None,
             },
             None => {
                 let Some(leg) = Self::leg_of(&core.0, &publication) else {
@@ -2133,6 +2338,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let reached = self.faces_reached(&core.0, reach);
+        #[cfg(wz_write_reports)]
+        let leg = match reported.as_ref() {
+            Some(report) => {
+                core.0.note_reached(report, &reached);
+                LinkLeg {
+                    report: Some(report),
+                    ..leg
+                }
+            }
+            None => leg,
+        };
         // The groups' rows are sent a leg here only where groups lie beside the links, and then
         // only a put named on its key (`group_put`, below).
         #[cfg(all(feature = "transport-shm", feature = "group"))]
@@ -2259,6 +2475,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // The put's one wait, which every pass of its legs spends, a prepared put's among them.
         let wait = SendWait::of(droppable);
+        // A session whose put goes to its groups alone sends a bare put its take kept for them as
+        // that take sent it, under the session's send lock alone.
+        #[cfg(wz_prepared_group_puts)]
+        if self.puts_to_groups_alone() {
+            if let Some(sent) = self.put_prepared_group(put, droppable) {
+                return sent;
+            }
+        }
         if let Some((answer, sent)) = self.put_prepared(put, &wait) {
             return (Some(answer), wait.answer(sent));
         }
@@ -2275,11 +2499,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         wait: &SendWait,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+        // The caller's report of the put's sends, which the take notes each face it reaches in and
+        // each leg settles, a group's leg noting its group.
+        #[cfg(wz_write_reports)]
+        let reported = put.reported();
         let droppable = wait.droppable();
         let fresh = match Fresh::to_publish(self, droppable, None) {
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told } => {
+            ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(Self::dropped_answer(put));
                 return if told {
@@ -2313,6 +2541,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             put: publication,
             planned,
             plans,
+            #[cfg(wz_prepared_group_puts)]
+            plain,
         } = decided;
         let keyexpr = publication.keyexpr;
         // A put addressed to a set of nodes goes to the face of every node of the set under its
@@ -2360,6 +2590,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 put: &publication.body,
                 named: planned.key(),
                 planned: true,
+                #[cfg(wz_write_reports)]
+                report: None,
             },
             None => {
                 let Some(leg) = Self::leg_of(&core.0, &publication) else {
@@ -2371,6 +2603,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 leg
             }
         };
+        #[cfg(wz_write_reports)]
+        let leg = match reported.as_ref() {
+            Some(report) => {
+                core.0.note_reached(report, &reached);
+                LinkLeg {
+                    report: Some(report),
+                    ..leg
+                }
+            }
+            None => leg,
+        };
         if plans {
             Self::keep_plan(&core.0, put, leg.named, tx);
         }
@@ -2380,6 +2623,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         let to_group = !core.0.engine.config.groups.is_empty();
+        // One it sends to its groups alone and to every one, its key not a plan's, is kept for the
+        // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
+        #[cfg(wz_prepared_group_puts)]
+        if groups.is_none() && planned.is_none() && self.puts_to_groups_alone() {
+            self.keep_group_put(put, keyexpr, publication.wire.get(), plain);
+        }
         let mut core = core;
         let send = core.send.take();
         drop(core);
@@ -2389,7 +2638,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if to_group {
             let sent = self
-                .put_on_group_rows_after_take(Self::group_put(&publication, leg.put.send), groups)
+                .put_on_group_rows_after_take(
+                    Self::group_put(
+                        &publication,
+                        leg.put.send,
+                        #[cfg(wz_write_reports)]
+                        leg.report,
+                    ),
+                    groups,
+                )
                 .answer();
             drop(send);
             return (Some(Answer::Through(keyexpr)), sent);
@@ -2397,9 +2654,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The groups beside the links are sent the put once, under the send lock the faces' first
         // pass is made under; a group that took it is a face that took it for the put's answer.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        let groups = wait.beside(
-            self.put_on_group_rows_after_take(Self::group_put(&publication, leg.put.send), groups),
-        );
+        let groups = wait.beside(self.put_on_group_rows_after_take(
+            Self::group_put(
+                &publication,
+                leg.put.send,
+                #[cfg(wz_write_reports)]
+                leg.report,
+            ),
+            groups,
+        ));
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let groups: Result<usize, FanoutError> = Ok(0);
         let sent = self.walk_passes(&leg, &reached, wait, self.chain_sender(), None, Some(send));
@@ -2529,6 +2792,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 let mut on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
                     let Some(alone) = tx.alone_wire() else {
+                        #[cfg(wz_write_reports)]
+                        leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::TookNothing, &Ok(0));
                         return Ok(0);
                     };
                     // A frame the face's link holds open in the program's batch window takes the
@@ -2540,6 +2805,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             self.takes.joined.fetch_add(1, Ordering::Relaxed);
                         }
                         wait.joined();
+                        #[cfg(wz_write_reports)]
+                        leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::Took, &Ok(0));
                         return Ok(0);
                     }
                     let at = tx.leg_place().unwrap_or(0);
@@ -2550,6 +2817,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let kept = alone.actions.kept_chain_sent(sender);
                     let mut sent = Ok(0);
                     let fate = self.send_alone(leg, alone, how, sender, &mut sent);
+                    #[cfg(wz_write_reports)]
+                    leg.settle_fate(at, fate, &sent);
                     wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
                     if fate == LegFate::NoRoom {
                         no_room.insert(at);
@@ -2716,24 +2985,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     ) -> Result<Option<usize>, FanoutError> {
-        let reliable = leg.put.send.reliable;
         // Each face's gate is asked whole once in the publish, however many passes offer it.
-        let mut verdicts = atomic::Verdicts::default();
+        let mut verdicts = atomic::Verdicts::none();
         atomic::passes(
             retry,
-            || {
+            |promises| {
                 let (pass, asked) = self.promise_faces(
                     atomic::Promising::AllOrNone,
                     leg,
                     reached,
-                    &mut verdicts,
+                    (&mut verdicts, promises),
                     (false, None),
                     None,
                 );
                 pass?;
                 asked
             },
-            |held| self.send_under_promises(reached, held, reliable),
+            |promises| self.send_under_promises(leg, reached, promises),
             |delay_ms| {
                 os::sleep_ms(u64::from(delay_ms));
                 if let Some(core) = self.live() {
@@ -2749,44 +3017,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `dropping` and another sender holds it. A face with no link of its own takes no part. The
     /// all-or-none form ends the pass at the first face short of room; a set asks every face, one
     /// a wait ahead of it stands on (`Self::passes_over` of `again`) short of room as one with
-    /// none, and puts each face short of room in `no_room`. What the faces' pass came to, and
-    /// what was asked of them or the refusal that ended the asking.
+    /// none, and puts each face short of room in `no_room`. Each promise is kept in `promises`.
+    /// What the faces' pass came to, and what they answered or the refusal that ended the asking.
     #[cfg(all(wz_promises, wz_face_places))]
     pub(in crate::engine) fn promise_faces(
         &self,
         how: atomic::Promising,
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
-        verdicts: &mut atomic::Verdicts,
+        (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
         (dropping, again): (bool, Option<&Again>),
         mut no_room: Option<&mut DroppedOn>,
-    ) -> (
-        Result<usize, FanoutError>,
-        Result<atomic::Asked, FanoutError>,
-    ) {
-        use wz_session_core::atomic_tx::LegRoom;
-        let mut asked = atomic::Asked::default();
+    ) -> (Result<usize, FanoutError>, Result<Rooms, FanoutError>) {
+        let mut asked = Rooms::default();
         let mut refused = None;
         let mut reserve = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-            if refused.is_some() || (how.ends_short() && asked.short()) {
+            if refused.is_some() || (how.ends_short() && asked.is_short()) {
                 return Ok(0);
             }
             let (Some(alone), Some(at)) = (tx.alone_wire(), tx.leg_place()) else {
-                asked.rooms.push(LegRoom::Absent);
+                asked.note(LegRoom::Absent);
                 return Ok(0);
             };
             let room = if how.waits_in_line() && self.passes_over(at, again, || false) {
-                Ok((LegRoom::NoRoom, None))
+                Ok(LegRoom::NoRoom)
             } else {
-                leg.promise_on(&alone.actions, at, verdicts)
+                leg.promise_on(&alone.actions, at, verdicts, promises)
             };
             match room {
-                Ok((room, promised)) => {
+                Ok(room) => {
                     if let (LegRoom::NoRoom, Some(no_room)) = (room, no_room.as_deref_mut()) {
                         no_room.insert(at);
                     }
-                    asked.rooms.push(room);
-                    asked.held.extend(promised);
+                    asked.note(room);
                 }
                 Err(error) => refused = Some(error),
             }
@@ -2798,28 +3061,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The second phase of a put that reaches all of its faces or none
     /// (`Self::atomic_on_faces`, `Self::nodes_on_faces`): each face of `reached` that promised
-    /// room in `held` is sent its Push under its promise, its send place held, so no frame of it
+    /// room in `promises` is sent its Push under its promise, its send place held, so no frame of it
     /// waits for room. A face that went down since its promise is passed over, and its promise is
-    /// given back as `held` drops. What the last send that failed came to, else `Ok(0)`.
+    /// given back with the publish's. What the last send that failed came to, else `Ok(0)`.
     #[cfg(all(wz_promises, wz_face_places))]
     pub(in crate::engine) fn send_under_promises(
         &self,
+        leg: &LinkLeg<'_>,
         reached: &DroppedOn,
-        held: alloc::vec::Vec<atomic::Promised>,
-        reliable: bool,
+        promises: &mut atomic::Promises,
     ) -> Result<usize, FanoutError> {
-        let mut promised_on = DroppedOn::none(reached.as_of());
-        for promised in &held {
-            promised_on.insert(promised.at);
-        }
-        let mut held: alloc::vec::Vec<Option<atomic::Promised>> =
-            held.into_iter().map(Some).collect();
+        let promised_on = *promises.places();
         let mut send = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
             let (Some(alone), Some(at)) = (tx.alone_wire(), tx.leg_place()) else {
                 return Ok(0);
             };
-            match atomic::promised_at(&mut held, at) {
-                Some(promised) => send_promised(&alone.actions, promised, reliable),
+            match promises.take(at) {
+                Some(promised) => leg.send_promised_on(&alone.actions, promised),
                 None => Ok(0),
             }
         };
@@ -2849,15 +3107,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
     ) -> atomic::NodesPass {
         use atomic::NodesPass;
-        use wz_session_core::atomic_tx::{decide_set, SetVerdict};
+        use wz_session_core::atomic_tx::SetVerdict;
         #[cfg(wz_drops_whole)]
         if self.nodes_dropped_whole(droppable) {
             return NodesPass::Held(true);
         }
-        let reliable = leg.put.send.reliable;
         let expected = reached.len();
         // Each face's gate is asked whole once in the publish, however many passes ask it.
-        let mut verdicts = atomic::Verdicts::default();
+        let mut verdicts = atomic::Verdicts::none();
+        let mut promises = atomic::Promises::none();
         let wait = SendWait::of(droppable);
         self.until_room(
             reached.as_of(),
@@ -2869,7 +3127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     atomic::Promising::Set,
                     leg,
                     reached,
-                    &mut verdicts,
+                    (&mut verdicts, &mut promises),
                     (first_droppable, again),
                     Some(no_room),
                 );
@@ -2878,22 +3136,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A face whose link went down since the take may still hold its parts and its
                     // queue, and promise room or want room it will never be given: the set is lost
                     // whatever the other faces had. Read with the promises held, so a face lost
-                    // after it is lost after the send. Every promise of a pass that sends nothing
-                    // is given back as `asked` drops, before the wait.
+                    // after it is lost after the send.
                     Ok(_) if self.faces_still_reached(reached) != expected => NodesPass::Lost,
-                    Ok(asked) => match decide_set(&asked.rooms, expected) {
-                        SetVerdict::Commit => NodesPass::Ended(
-                            self.send_under_promises(reached, asked.held, reliable),
-                        ),
-                        SetVerdict::Short => return NodesPass::Short,
+                    Ok(asked) => match asked.decide_set(expected) {
+                        SetVerdict::Commit => {
+                            NodesPass::Ended(self.send_under_promises(leg, reached, &mut promises))
+                        }
+                        SetVerdict::Short => NodesPass::Short,
                         SetVerdict::Missing if first_droppable => {
                             NodesPass::Held(pass == Err(FanoutError::HeldConduit))
                         }
                         SetVerdict::Missing => NodesPass::Lost,
                     },
                 };
+                // Every promise not sent under is given back before the wait.
+                promises.give_back();
                 // Nothing is waited for once the put is sent or ended.
-                *no_room = DroppedOn::none(no_room.as_of());
+                if !matches!(ended, NodesPass::Short) {
+                    *no_room = DroppedOn::none(no_room.as_of());
+                }
                 ended
             },
             |_| {
@@ -2981,7 +3242,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &Publication<'_>,
         retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     ) -> Result<Option<usize>, FanoutError> {
-        let reliable = put.body.send.reliable;
         // The session and the mark of its holder as a publish, kept together across the two phases
         // of a pass and let go of together for a wait.
         let held = core::cell::RefCell::new(Some((
@@ -2989,10 +3249,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             SendingOn::enter(&self.sending_on, Holder::Publish),
         )));
         // Each face's gate is asked whole once in the publish, however many passes offer it.
-        let mut verdicts = atomic::Verdicts::default();
+        let mut verdicts = atomic::Verdicts::none();
         atomic::passes(
             retry,
-            || {
+            |promises| {
                 let mut slot = held.borrow_mut();
                 if slot.is_none() {
                     *slot = self
@@ -3001,7 +3261,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // A session closed during a wait owes the put nothing.
                 let Some((core, _)) = slot.as_mut() else {
-                    return Ok(atomic::Asked::default());
+                    return Ok(Rooms::default());
                 };
                 // What was handed to the session before this pass leaves before it.
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -3012,13 +3272,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     atomic::Promising::AllOrNone,
                     &core.0,
                     (put, &leg),
-                    &mut verdicts,
+                    (&mut verdicts, promises),
                     None,
                     None,
                 )
             },
             |promises| match held.borrow().as_ref() {
-                Some((core, _)) => self.send_promised_on_links(&core.0, put, promises, reliable),
+                Some((core, _)) => {
+                    // The session was held since the faces were asked, so the key is named as it was
+                    // then.
+                    let leg = Self::leg_of(&core.0, put).ok_or(FanoutError::ExceedsCapacity)?;
+                    self.send_promised_on_links(&core.0, (put, &leg), promises)
+                }
                 None => Ok(0),
             },
             |delay_ms| {
@@ -3038,33 +3303,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The all-or-none form ends the pass at the first face short of room, and a link not lent
     /// takes no part, as one that is down takes none; a set asks every face, one a wait ahead of
     /// it stands on (`Self::passes_over` of `again`) or whose link is not lent now short of room,
-    /// and puts each face short of room in `no_room`. What was asked, or the refusal that ended
-    /// the asking.
+    /// and puts each face short of room in `no_room`. Each promise is kept in `promises`. What the
+    /// faces answered, or the refusal that ended the asking.
     #[cfg(all(wz_promises, not(wz_face_places)))]
     pub(in crate::engine) fn promise_links(
         &self,
         how: atomic::Promising,
         state: &EngineState<L, C, Abi>,
         (put, leg): (&Publication<'_>, &LinkLeg<'_>),
-        verdicts: &mut atomic::Verdicts,
+        (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
         again: Option<&Again>,
         mut no_room: Option<&mut DroppedOn>,
-    ) -> Result<atomic::Asked, FanoutError> {
-        use wz_session_core::atomic_tx::LegRoom;
-        let mut asked = atomic::Asked::default();
+    ) -> Result<Rooms, FanoutError> {
+        let mut asked = Rooms::default();
         for (at, wire) in state.up_wires_on(put.body.reach) {
             let room = if how.waits_in_line() && self.passes_over(at, again, || false) {
-                Some(Ok((LegRoom::NoRoom, None)))
+                Some(Ok(LegRoom::NoRoom))
             } else {
-                lend_link(&wire, |actions| leg.promise_on(actions, at, verdicts))
+                lend_link(&wire, |actions| {
+                    leg.promise_on(actions, at, verdicts, promises)
+                })
             };
-            let (room, promised) = room.unwrap_or(Ok((how.unlent(), None)))?;
+            let room = room.unwrap_or(Ok(how.unlent()))?;
             if let (LegRoom::NoRoom, Some(no_room)) = (room, no_room.as_deref_mut()) {
                 no_room.insert(at);
             }
-            asked.rooms.push(room);
-            asked.held.extend(promised);
-            if how.ends_short() && asked.short() {
+            asked.note(room);
+            if how.ends_short() && asked.is_short() {
                 break;
             }
         }
@@ -3079,21 +3344,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn send_promised_on_links(
         &self,
         state: &EngineState<L, C, Abi>,
-        put: &Publication<'_>,
-        promises: alloc::vec::Vec<atomic::Promised>,
-        reliable: bool,
+        (put, leg): (&Publication<'_>, &LinkLeg<'_>),
+        promises: &mut atomic::Promises,
     ) -> Result<usize, FanoutError> {
-        let mut promises: alloc::vec::Vec<Option<atomic::Promised>> =
-            promises.into_iter().map(Some).collect();
         let mut outcome = Ok(0);
         for (at, wire) in state.up_wires_on(put.body.reach) {
-            let Some(promised) = atomic::promised_at(&mut promises, at) else {
+            let Some(promised) = promises.take(at) else {
                 continue;
             };
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
             // The session was held since the promise, so the link is lent as it was then.
             if let Some(sent @ Err(_)) =
-                lend_link(&wire, |actions| send_promised(actions, promised, reliable))
+                lend_link(&wire, |actions| leg.send_promised_on(actions, promised))
             {
                 outcome = sent;
             }
@@ -3123,17 +3385,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
     ) -> atomic::NodesPass {
         use atomic::NodesPass;
-        use wz_session_core::atomic_tx::{decide_set, SetVerdict};
+        use wz_session_core::atomic_tx::SetVerdict;
         #[cfg(wz_drops_whole)]
         if self.nodes_dropped_whole(droppable) {
             return NodesPass::Held(true);
         }
-        let reliable = put.body.send.reliable;
         let mut held = Some(core);
         // How many faces the first pass found, under the take that judged the set.
         let mut found = None;
         // Each face's gate is asked whole once in the publish, however many passes ask it.
-        let mut verdicts = atomic::Verdicts::default();
+        let mut verdicts = atomic::Verdicts::none();
+        let mut promises = atomic::Promises::none();
         let wait = SendWait::of(droppable);
         self.until_room(
             0,
@@ -3156,32 +3418,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let Some(leg) = Self::leg_of(&core.0, put) else {
                         break 'pass NodesPass::Ended(Err(FanoutError::ExceedsCapacity));
                     };
-                    let mut asked = match self.promise_links(
+                    let asked = self.promise_links(
                         atomic::Promising::Set,
                         &core.0,
                         (put, &leg),
-                        &mut verdicts,
+                        (&mut verdicts, &mut promises),
                         again,
                         Some(no_room),
-                    ) {
-                        Ok(asked) => asked,
-                        Err(error) => break 'pass NodesPass::Ended(Err(error)),
-                    };
-                    let expected = *found.get_or_insert(asked.rooms.len());
-                    let ended = match decide_set(&asked.rooms, expected) {
-                        SetVerdict::Commit => {
-                            let promises = core::mem::take(&mut asked.held);
-                            NodesPass::Ended(
-                                self.send_promised_on_links(&core.0, put, promises, reliable),
-                            )
+                    );
+                    let ended = match asked {
+                        Err(error) => NodesPass::Ended(Err(error)),
+                        Ok(asked) => {
+                            let expected = *found.get_or_insert(asked.asked());
+                            match asked.decide_set(expected) {
+                                SetVerdict::Commit => {
+                                    NodesPass::Ended(self.send_promised_on_links(
+                                        &core.0,
+                                        (put, &leg),
+                                        &mut promises,
+                                    ))
+                                }
+                                SetVerdict::Short => NodesPass::Short,
+                                SetVerdict::Missing => NodesPass::Lost,
+                            }
                         }
-                        SetVerdict::Short => NodesPass::Short,
-                        SetVerdict::Missing => NodesPass::Lost,
                     };
                     // Every promise not sent under is given back before the session is let go
                     // of, and what was handed to the session while it was held leaves after the
                     // pass.
-                    drop(asked);
+                    promises.give_back();
                     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                     self.send_handed(&mut core.0);
                     drop(publishing);
@@ -3256,7 +3521,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return self
                     .put_on_group_rows_held(
                         &core.0,
-                        Self::group_put(put, leg.put.send),
+                        Self::group_put(
+                            put,
+                            leg.put.send,
+                            #[cfg(wz_write_reports)]
+                            leg.report,
+                        ),
                         leg.put.reach,
                         None,
                     )
@@ -3269,7 +3539,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     debug_assert!(send.is_some(), "a put's take holds the session's send lock");
                     drop(core);
                     let sent = self
-                        .put_on_group_rows_after_take(Self::group_put(put, leg.put.send), groups)
+                        .put_on_group_rows_after_take(
+                            Self::group_put(
+                                put,
+                                leg.put.send,
+                                #[cfg(wz_write_reports)]
+                                leg.report,
+                            ),
+                            groups,
+                        )
                         .answer();
                     drop(send);
                     return sent;
@@ -3280,7 +3558,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups = self
                     .put_on_group_rows_held(
                         &core.0,
-                        Self::group_put(put, leg.put.send),
+                        Self::group_put(
+                            put,
+                            leg.put.send,
+                            #[cfg(wz_write_reports)]
+                            leg.report,
+                        ),
                         leg.put.reach,
                         None,
                     )
@@ -3527,7 +3810,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group's one write, on the group whose face lies at its fixed place.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if !core.engine.config.groups.is_empty() {
-            let group_put = Self::group_put(put, leg.put.send);
+            let group_put = Self::group_put(
+                put,
+                leg.put.send,
+                #[cfg(wz_write_reports)]
+                leg.report,
+            );
             return self
                 .put_on_group_rows_held(core, group_put, leg.put.reach, fan.skip)
                 .answer();
@@ -3543,7 +3831,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if groups {
             let rows = self.put_on_group_rows_held(
                 core,
-                Self::group_put(put, leg.put.send),
+                Self::group_put(
+                    put,
+                    leg.put.send,
+                    #[cfg(wz_write_reports)]
+                    leg.report,
+                ),
                 leg.put.reach,
                 skip,
             );
@@ -3689,14 +3982,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             put: &put.body,
             named,
             planned: false,
+            #[cfg(wz_write_reports)]
+            report: None,
         })
     }
 
-    /// The publication `put` as each group is sent it, riding as `send` says.
+    /// The publication `put` as each group is sent it, riding as `send` says, each group noted in
+    /// `report`, the put's report of its sends, where it states one.
     #[cfg(all(feature = "group", not(wz_face_places)))]
     pub(in crate::engine) fn group_put<'p>(
         put: &'p Publication<'p>,
         send: wz_session_core::session_actions::SendAs,
+        #[cfg(wz_write_reports)] report: Option<&'p link_report::ReportedLegs<'p>>,
     ) -> GroupPut<'p> {
         GroupPut {
             keyexpr: put.keyexpr,
@@ -3707,6 +4004,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reliable: send.reliable,
             priority: send.priority,
             shm: put.body.shm,
+            #[cfg(wz_write_reports)]
+            report,
         }
     }
 
@@ -3742,7 +4041,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let groups = self
             .put_on_group_rows_held(
                 &core.0,
-                Self::group_put(put, leg.put.send),
+                Self::group_put(
+                    put,
+                    leg.put.send,
+                    #[cfg(wz_write_reports)]
+                    leg.report,
+                ),
                 leg.put.reach,
                 None,
             )
@@ -4080,6 +4384,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     express: meta.is_express(),
                     priority: opts.priority_band(),
                 };
+                let reach = named.reach_of(
+                    Reach::new(
+                        statements::of_put(
+                            link_sets::of_set(statements::of_publish(&opts)),
+                            named.links,
+                        ),
+                        named.matching,
+                    )
+                    .of_row(named.node)
+                    .of_publish(&opts),
+                );
                 // The caller was answered when the publish was kept.
                 let _ = self.fan_out(
                     core,
@@ -4093,17 +4408,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             send,
                             head: None,
                             shm: InShm::default(),
-                            reach: named.reach_of(
-                                Reach::new(
-                                    statements::of_put(
-                                        link_sets::of_set(statements::of_publish(&opts)),
-                                        named.links,
-                                    ),
-                                    named.matching,
-                                )
-                                .of_row(named.node)
-                                .of_publish(&opts),
-                            ),
+                            reach,
                         },
                     },
                     Some(leg.dropped_on()),
@@ -4225,46 +4530,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// Send `promised`, the Push of a put of the all-or-none form and the room its link promised for
-/// every frame of it, over the link of `actions` (`Session::atomic_on_faces`,
-/// `Session::atomic_on_links`): no frame waits for room. The reference of shared memory the
-/// Push names is the link's to keep once the link took the Push, and given back otherwise.
+/// What a face answers once its link promised room: that room, where the publish kept the promise
+/// (`atomic::Promises::keep`), and none where it has no row for the face.
 #[cfg(wz_promises)]
-fn send_promised<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-    promised: atomic::Promised,
-    reliable: bool,
-) -> Result<usize, FanoutError> {
-    let atomic::Promised {
-        msg,
-        express,
-        priority,
-        room,
-        shm,
-        ..
-    } = promised;
-    let sent = actions.send_network_message_reserved_chain(msg, reliable, express, priority, room);
-    if sent.is_ok() {
-        shm.sent();
+fn kept(kept: bool) -> LegRoom {
+    if kept {
+        LegRoom::Granted
+    } else {
+        LegRoom::NoRoom
     }
-    leg_outcome(sent)
 }
 
-/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]).
-pub(in crate::engine) enum ToPublish<Live> {
-    /// The session, held for the publish.
-    Live(Live),
-    /// The session is closed.
-    Closed,
-    /// The publish may be dropped, and found the session held by a send that waits on `faces`:
-    /// it is dropped on them, and the caller is told when `told` (the pico profile). A build of
-    /// the dial face alone names no face: the one it holds is the one the publish is dropped on.
-    DroppedOn {
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        faces: DroppedOn,
-        told: bool,
-    },
-}
+/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]), the
+/// faces a drop is on named by their places in the table of rooms.
+#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, DroppedOn>;
+
+/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]): a drop
+/// names no face, since the one the session's holder holds is the one it is on.
+#[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, ()>;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -4288,7 +4573,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// behind what is not a publish it waits for the session, blocked, since that holder holds no
     /// send and lets go once its step is done. Either drop is the faces' it names alone, as each
     /// of zenoh's transports drops on its own queue: the publish is still owed to the others
-    /// ([`ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
+    /// ([`face_send::ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
     /// where it is taken (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
     // Out of line: the loop that asks the faces for room is taken only when the session is held.
     #[inline(never)]
@@ -4358,7 +4643,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The dial face alone: the face congested, or held by another publish's send, is
                 // that face, and there is no other to owe the publish to.
                 #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
-                Behind::Dropped { told, .. } => ToPublish::DroppedOn { told },
+                Behind::Dropped { told, .. } => ToPublish::DroppedOn { faces: (), told },
             };
             return dropped;
         }

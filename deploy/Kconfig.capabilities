@@ -487,6 +487,14 @@ config WZ_CAP_CALLBACKS_REFUSED
 	  How many callbacks the library did not run, none in every build as no mark of the threads inside callbacks has a room to fill (zext_callbacks_get_refused, wz-own door).
 	  Exported by: pico.
 
+config WZ_CAP_THREAD_NAMES
+	bool "thread-names"
+	default n
+	select WZ_CAP_MULTI_THREAD
+	help
+	  Each thread the library starts named by what it is for and how many of its kind were started before it (zext-read-00, zext-owner-00), so the system's tools and a reader of the process's threads tell it apart, as zenoh names each thread of its runtimes (wz-own). Off, as zenoh-pico starts its tasks with no name, a thread keeps the name of the thread that started it, and the library links no name of a role.
+	  Exported by: pico, c.
+
 config WZ_CAP_LOCALITY_CHECK
 	bool "locality-check"
 	default n
@@ -517,6 +525,15 @@ config WZ_CAP_PUBLICATION_TARGETS
 	select WZ_CAP_PUBLICATION_OPTIONS
 	help
 	  One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_PUBLICATION_FALLBACK
+	bool "publication-fallback"
+	default n
+	select WZ_CAP_PUBLICATION_TARGETS
+	select WZ_CAP_LINK_REPORT
+	help
+	  A write to one node that no link reaches sent to the one multicast group holding it, and what became of each send of a write, link by link (the fallback and link_report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_PUBLISHER_SETTINGS
@@ -819,7 +836,7 @@ config WZ_CAP_OBJECT_POOL_REGION
 	default n
 	select WZ_CAP_OBJECT_POOL
 	help
-	  The object pools laid over memory the program hands over in place of one heap allocation (zext_object_pool_place, a wz-own door).
+	  The library's context and the object pools after it, laid over memory the program hands over in place of a block the library reserves (zext_object_pool_place, a wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_MEMORY_PROVIDER
@@ -1245,6 +1262,13 @@ config WZ_CAP_FACE_SEND_PLACES
 	  Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either.
 	  Exported by: pico.
 
+config WZ_CAP_PREPARED_GROUP_PUTS
+	bool "prepared-group-puts"
+	default n
+	help
+	  A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library (wz-own). A session with groups beside its links keeps one only while no link is up. Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it.
+	  Exported by: pico.
+
 config WZ_CAP_RX_KEY_PLANS
 	bool "rx-key-plans"
 	default n
@@ -1272,6 +1296,20 @@ config WZ_CAP_HANDSHAKE_REGIONS
 	default n
 	help
 	  The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced.
+	  Exported by: pico.
+
+config WZ_CAP_CLOSE_TELLS_PEERS
+	bool "close-tells-peers"
+	default n
+	help
+	  A session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset). Off, the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does.
+	  Exported by: pico.
+
+config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
+	bool "initial-final-every-peer-link"
+	default n
+	help
+	  Every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it.
 	  Exported by: pico.
 
 config WZ_CAP_LEASE_EXPIRY_CLOSE
@@ -1307,6 +1345,13 @@ config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
 	default n
 	help
 	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
+	  Exported by: pico.
+
+config WZ_CAP_UNHELD_TOKEN_RETRACTION
+	bool "unheld-token-retraction"
+	default n
+	help
+	  A peer's retraction of a token the session does not hold is told to the liveliness subscribers as a Delete under the key the retraction carries, as zenoh's session tells it. Off, such a retraction tells nothing, as zenoh-pico's session drops a retraction of an id it does not hold; a held token's retraction is told either way.
 	  Exported by: pico.
 
 endmenu

@@ -768,6 +768,9 @@ _add("libclang-dev", "bindgen over pico's headers, reached through zenoh-pico-sy
      ["verify-asan", "verify-tsan"])
 _add("clang", "the compiler driver bindgen's clang-sys resolves against; paired with "
      "libclang-dev for zenoh-pico-sys in Layers Vasan and Vtsan.", ["verify-asan", "verify-tsan"])
+_add("llvm", "llvm-symbolizer, which the sanitizer's runtime names the functions of a report's "
+     "stacks with; scripts/verify.sh refuses to run Layers Vasan and Vtsan without it.",
+     ["verify-asan", "verify-tsan"])
 _add("pkg-config", "kept on every job per R311y865 (see the row above); pico's Mbed TLS cmake arm, "
      "which zenoh-pico's control of the tls/ link builds over in Layers Vasan and Vtsan, reads "
      "`.pc` files with it.", ["verify-asan", "verify-tsan"])

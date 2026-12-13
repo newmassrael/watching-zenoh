@@ -107,6 +107,7 @@ use crate::multicast_peer::{
 // module is not, so the original import through it was an E0432 on the
 // no-alloc MCU profile (run-ci Layer G.12).
 use crate::duty_outbox::{Duties, DutyOutbox};
+use crate::group_hold::Hold;
 use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason};
 use crate::multicast_peer_rows::PeerRows;
 #[cfg(all(
@@ -995,8 +996,10 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TableRef<'t, MA
     ///
     /// For as long as the handle lives the table lies whole at `table` and does not move; every
     /// other reference to it is a shared one, made under the lock the handle's holder changes it
-    /// under, and let go of before that lock is; such a reference writes nothing but cells; and
-    /// none is live while a reference [`Self::exclusive`] answered is used.
+    /// under, and let go of before that lock is, and such a reference writes nothing but cells;
+    /// and every [`Hold`] the handle is asked with is of that lock: a sink the handle is walked
+    /// with takes it in [`EventSink::hold`](crate::driver_loop::EventSink::hold), and holds it as
+    /// it answers an event.
     pub unsafe fn at(table: core::ptr::NonNull<MulticastDispatcher<MAX_PEERS, Grow, W>>) -> Self {
         Self {
             at: table,
@@ -1004,27 +1007,54 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TableRef<'t, MA
         }
     }
 
-    /// The table, shared: what the walk reads and writes each record through.
+    /// The table, shared, while `_held` says its lock is: what the walk reads and writes each
+    /// record through.
     #[inline(always)]
-    pub fn get(&self) -> &MulticastDispatcher<MAX_PEERS, Grow, W> {
+    pub fn get<'h>(&'h self, _held: Hold<'h>) -> &'h MulticastDispatcher<MAX_PEERS, Grow, W> {
         // SAFETY: the table lies whole at `at` while the handle lives (`Self::of`, `Self::at`),
-        // and an exclusive reference made through this handle borrows it mutably, so none is
-        // live beside this one.
+        // its lock is held (`_held`), and an exclusive reference made through this handle borrows
+        // it mutably, so none is live beside this one.
         unsafe { self.at.as_ref() }
     }
 
-    /// The table, exclusively: what a change of its rows is made through.
+    /// The table, exclusively, while `_held` says its lock is: what a change of its rows is made
+    /// through.
+    #[inline(always)]
+    pub fn exclusive<'h>(
+        &'h mut self,
+        _held: Hold<'h>,
+    ) -> &'h mut MulticastDispatcher<MAX_PEERS, Grow, W> {
+        // SAFETY: the handle is borrowed mutably, so no shared reference made through it is live,
+        // and the table's lock is held and nothing handed out for as long as this one is used
+        // (`_held`), so no other holder reads the table meanwhile (`Self::at`).
+        unsafe { &mut *self.at.as_ptr() }
+    }
+
+    /// The table, shared, for what the walk of a member's records keeps of the member's row from
+    /// record to record: its namespace, its aliases and the group's gate.
     ///
     /// # Safety
     ///
-    /// No hand-out of a record or an event is made while the reference answered is used, so no
-    /// reader of the table reaches it then (`Self::at`).
+    /// Nothing is read or written through the reference answered but while the table's lock is
+    /// held: the walk holds it again ([`EventSink::hold`](crate::driver_loop::EventSink::hold))
+    /// after each record it hands out and before it lets go of what it kept. What no cell keeps
+    /// is read without it, as only this handle changes it.
+    #[cfg(all(
+        any(
+            feature = "routing-namespace",
+            feature = "multicast-declarations",
+            feature = "multicast-ingress-gate"
+        ),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[inline(always)]
-    pub unsafe fn exclusive(&mut self) -> &mut MulticastDispatcher<MAX_PEERS, Grow, W> {
-        // SAFETY: the handle is borrowed mutably, so no shared reference made through it is live,
-        // and the caller makes no hand-out while it uses this one, which is when another holder
-        // could read the table (`Self::at`).
-        unsafe { &mut *self.at.as_ptr() }
+    pub(crate) unsafe fn across_records(&self) -> &MulticastDispatcher<MAX_PEERS, Grow, W> {
+        // SAFETY: the table lies whole at `at` while the handle lives, and an exclusive reference
+        // made through this handle borrows it mutably; the rest is the caller's contract.
+        unsafe { self.at.as_ref() }
     }
 }
 
@@ -1375,6 +1405,10 @@ impl<'a, F: crate::driver_loop::EventSink + ?Sized> GatedSink<'a, F> {
 impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink for GatedSink<'_, F> {
     fn event(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
         self.sink.event(event)
+    }
+
+    fn hold(&mut self) {
+        self.sink.hold()
     }
 
     fn judges(&self) -> bool {
@@ -2621,8 +2655,8 @@ pub struct GroupFragment<'a> {
 /// record lent against the member that sent it, by the class read off the record.
 ///
 /// With `lets_go` (a `reliable-gap-reconnect` that reacts to a gap) a fragment whose reliable
-/// channel jumped is not staged, and the answer is `true`: the caller lets the member go. Every
-/// other fragment answers `false`.
+/// channel jumped is not staged, and the sink is answered with its lock held still: the caller
+/// lets the member go. Every other fragment answers `None`.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -2631,6 +2665,7 @@ pub struct GroupFragment<'a> {
     feature = "codec-close"
 ))]
 pub(crate) fn ingest_multicast_fragment_in_place<
+    's,
     const MAX_PEERS: usize,
     M: MemberChains,
     F,
@@ -2642,12 +2677,12 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     fragment: GroupFragment<'_>,
     now_ms: u64,
     lets_go: bool,
-    on_event: &mut F,
+    on_event: crate::group_hold::Held<'s, F>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &[u8],
         &crate::network_message::RecordClass<'_>,
     ),
-) -> bool
+) -> Option<crate::group_hold::Held<'s, F>>
 where
     F: crate::driver_loop::EventSink + ?Sized,
 {
@@ -2665,9 +2700,11 @@ where
         reliable,
         sn,
     };
-    let judged = dispatcher.get().admit_member_head(src, head, now_ms);
+    let judged = dispatcher
+        .get(on_event.hold())
+        .admit_member_head(src, head, now_ms);
     if lets_go && judged.reliable_gap(reliable).is_some() {
-        return true;
+        return Some(on_event);
     }
     let (peer_idx, sn_mask, follows) = match judged {
         HeadIngest::Judged {
@@ -2676,21 +2713,23 @@ where
             ..
         } => {
             reasm.clear_channel(peer_idx, priority, reliable);
-            return false;
+            return None;
         }
         HeadIngest::Judged {
             peer_idx,
             sn_mask,
             verdict,
         } => (peer_idx, sn_mask, verdict == crate::sn::RxAdmit::Accept),
-        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return false,
+        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return None,
     };
-    let honours_markers = dispatcher.get().peer_honours_fragment_markers(peer_idx);
+    let honours_markers = dispatcher
+        .get(on_event.hold())
+        .peer_honours_fragment_markers(peer_idx);
     // The member the chain is from, copied out of the peer table before the ingest
     // takes the Router: it is named to the observer ahead of the records, as the
     // owned form names it ahead of its `Poll`.
     let member = dispatcher
-        .get()
+        .get(on_event.hold())
         .peer_zid_by_src(src)
         .map(MulticastPeerId::from_wire);
     #[cfg(all(
@@ -2701,7 +2740,7 @@ where
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let sender = dispatcher.get().member_sender(src);
+    let sender = dispatcher.get(on_event.hold()).member_sender(src);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
     // read whole, so no record buffer is kept for it across fragments.
@@ -2712,7 +2751,7 @@ where
         }
     };
     let face = crate::driver_loop::ChainFace::new(
-        dispatcher.get().chain_rules(),
+        dispatcher.get(on_event.hold()).chain_rules(),
         member,
         false,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -2727,27 +2766,36 @@ where
         feature = "storage-profile"
     ))]
     let face = face.with_member(sender);
+    // SAFETY: the walk of the chain's records holds the sink's lock again after each record one of
+    // these is asked of, and once the chain is walked (`walk_rejoined`), before they are let go of.
+    #[cfg(any(
+        feature = "routing-namespace",
+        feature = "multicast-declarations",
+        feature = "multicast-ingress-gate"
+    ))]
+    let rows = unsafe { dispatcher.across_records() };
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
     #[cfg(feature = "multicast-declarations")]
-    let mut ingress = dispatcher.get().member_ingress(src);
+    let mut ingress = rows.member_ingress(src);
     #[cfg(feature = "multicast-declarations")]
     let face = match ingress.as_mut() {
         Some(ingress) => face.with_admission(ingress),
         None => face,
     }
-    .with_aliases(dispatcher.get().member_aliases(src));
+    .with_aliases(rows.member_aliases(src));
     // The member's namespace strips each record of the chain, as a `Frame`'s.
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
-    let mut namespace = dispatcher.get().namespace_scope(src);
+    let mut namespace = rows.namespace_scope(src);
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
     let face = match namespace.as_deref_mut() {
         Some(ingress) => face.with_admission(ingress),
         None => face,
     };
+    let on_event = on_event.lend();
     // The records of a completed chain are asked of the gate as a `Frame`'s are.
     #[cfg(feature = "multicast-ingress-gate")]
-    let mut gated = GatedSink::new(dispatcher.get().ingress_gate(), on_event);
+    let mut gated = GatedSink::new(rows.ingress_gate(), on_event);
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
     reasm.rejoin(
@@ -2767,7 +2815,7 @@ where
         face,
         on_event,
     );
-    false
+    None
 }
 
 /// Abort both of a peer slot's reassembly chains (reliable + best-effort)
@@ -3113,8 +3161,8 @@ mod tests {
         let place = TablePlace::init_in_keyed(&mut slot, keys.clone());
         // SAFETY: nothing else reaches the place, and the handle is the only one while it is used.
         let mut table = unsafe { place.prepare(MulticastConfig::new(5_000)) };
-        // SAFETY: nothing is handed out while the reference is used.
-        let built = unsafe { table.exclusive() };
+        // SAFETY: nothing else reaches the table, and nothing is handed out.
+        let built = table.exclusive(unsafe { Hold::assume() });
         assert_eq!(
             built.by_src.hasher().hash_one(member),
             keys.hash_one(member)
@@ -3172,7 +3220,7 @@ mod tests {
             &batch,
             (true, 0, crate::qos::Priority::DEFAULT),
             false,
-            &mut |event: IterationEvent<'_, '_>| {
+            crate::group_hold::Held::of(&mut |event: IterationEvent<'_, '_>| {
                 let IterationEvent::InPlace(record) = event else {
                     return;
                 };
@@ -3194,7 +3242,7 @@ mod tests {
                     None => None,
                 };
                 lent.push((record.kind(), key));
-            },
+            }),
             &(),
         )
         .expect("the batch walks");
@@ -5220,12 +5268,12 @@ mod tests {
                 fragment,
                 now_ms,
                 false,
-                on_event,
+                crate::group_hold::Held::of(on_event),
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 &mut |_: &[u8], _: &crate::network_message::RecordClass<'_>| {},
             );
             assert!(
-                !lets_member_go,
+                lets_member_go.is_none(),
                 "an ingest that reacts to no gap lets no member go"
             );
         }

@@ -37,12 +37,13 @@
 //! is seen as well.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde_json::Value;
 use wz_corpus::shapes::{Shape, SiteKind};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -64,7 +65,7 @@ pub const SELFTEST_READS: Reads = Reads {
 pub const REGISTER: &str = "deploy/fact_owners.json";
 
 /// How many holders may wait in `repay`. Lowered in the commit that moves one; never raised.
-const REPAY_CEILING: usize = 162;
+const REPAY_CEILING: usize = 161;
 
 /// The prefixes of the crates the register must place, above L3 or outside it.
 const HELD_PREFIXES: &[&str] = &["wz-capi-", "wz-runtime-"];
@@ -315,8 +316,9 @@ fn module_file(corpus: &Corpus, module: &str) -> Option<String> {
 
 /// Whether `place` names a module of the tree, or a type with fields, one field of one or a static
 /// that a module of the tree defines (`wz-runtime-coop::faces::IdleWait`,
-/// `wz-capi-coop::engine::EngineParts.taken`).
-fn names_a_place(corpus: &Corpus, place: &str) -> bool {
+/// `wz-capi-coop::engine::EngineParts.taken`). An item of a file `scope` does not read, named by a
+/// register that did not move, is taken to be there.
+fn names_a_place(corpus: &Corpus, scope: Scope, place: &str) -> bool {
     if module_file(corpus, place).is_some() {
         return true;
     }
@@ -327,8 +329,14 @@ fn names_a_place(corpus: &Corpus, place: &str) -> bool {
         Some((item, field)) => (item, Some(field)),
         None => (item, None),
     };
-    module_file(corpus, module)
-        .and_then(|path| corpus.file(&path))
+    let Some(path) = module_file(corpus, module) else {
+        return false;
+    };
+    if !scope.reads_for_register(&path) {
+        return true;
+    }
+    corpus
+        .file(&path)
         .and_then(|file| file.shapes().ok())
         .is_some_and(|shapes| {
             shapes.sites.iter().any(|site| {
@@ -339,8 +347,64 @@ fn names_a_place(corpus: &Corpus, place: &str) -> bool {
         })
 }
 
-/// The register read from the tree; every finding about its own shape and its sentences.
-fn read_register(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Register, String> {
+/// How much of the tree a grade reads.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    Whole,
+    /// The holders of these crates alone.
+    Crates(&'a BTreeSet<String>),
+    /// The holders of these files alone, each read by itself: an alias or a test module another
+    /// file declares is not known, so what it finds is for a grade of the crates to judge.
+    Files(&'a BTreeSet<String>),
+}
+
+impl Scope<'_> {
+    fn reads_crate(self, krate: &str) -> bool {
+        match self {
+            Scope::Whole => true,
+            Scope::Crates(crates) => crates.contains(krate),
+            Scope::Files(paths) => {
+                let src = format!("{}/", src_of(krate));
+                paths.iter().any(|path| path.starts_with(&src))
+            }
+        }
+    }
+
+    fn reads_file(self, path: &str) -> bool {
+        match self {
+            Scope::Files(paths) => paths.contains(path),
+            _ => true,
+        }
+    }
+
+    /// Whether what the register says of the file at `path` is asked: the file moved or the
+    /// register did.
+    fn reads_for_register(self, path: &str) -> bool {
+        self.reads_file(path) || self.reads_file(REGISTER)
+    }
+
+    /// Whether the holder `key` names would be among those read.
+    fn reads_holder(self, key: &str) -> bool {
+        let krate = key.split("::").next().unwrap_or(key);
+        match self {
+            Scope::Files(paths) => {
+                let src = format!("{}/", src_of(krate));
+                paths
+                    .iter()
+                    .any(|path| path.starts_with(&src) && within(key, &file_module(krate, path)))
+            }
+            _ => self.reads_crate(krate),
+        }
+    }
+}
+
+/// The register read from the tree; every finding about its own shape and its sentences, and of
+/// each primitive whose file `scope` reads.
+fn read_register(
+    corpus: &Corpus,
+    scope: Scope,
+    findings: &mut Vec<String>,
+) -> Result<Register, String> {
     let root = corpus
         .json(REGISTER)
         .map_err(|e| e.to_string())?
@@ -378,15 +442,16 @@ fn read_register(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Register
     for entry in list_of(root, "primitives")? {
         let name = text_of(entry, "name", "a primitive")?.to_string();
         let at = text_of(entry, "at", &name)?.to_string();
-        let defined = corpus
-            .file(&at)
-            .and_then(|file| file.shapes().ok())
-            .is_some_and(|shapes| {
-                shapes
-                    .sites
-                    .iter()
-                    .any(|site| site.kind != SiteKind::Static && site.item == name)
-            });
+        let defined = !scope.reads_for_register(&at)
+            || corpus
+                .file(&at)
+                .and_then(|file| file.shapes().ok())
+                .is_some_and(|shapes| {
+                    shapes
+                        .sites
+                        .iter()
+                        .any(|site| site.kind != SiteKind::Static && site.item == name)
+                });
         if !defined {
             findings.push(format!(
                 "primitives: {name} is defined with a field in no file {at} of the tree"
@@ -419,7 +484,7 @@ fn read_register(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Register
             ));
         }
         for module in &modules {
-            if !names_a_place(corpus, module) {
+            if !names_a_place(corpus, scope, module) {
                 findings.push(format!(
                     "facts: {id} is kept in {module}, which is no module of the tree and no \
                      type of one"
@@ -603,15 +668,33 @@ fn within(key: &str, owner: &str) -> bool {
             .is_some_and(|rest| rest.starts_with("::") || rest.starts_with('.'))
 }
 
-/// Every holder of the crates `layers` places, in the corpus's order.
+/// The sources of a crate.
+fn src_of(krate: &str) -> String {
+    format!("crates/{krate}/src")
+}
+
+/// Every holder of the crates `layers` places that `scope` reads, in the corpus's order.
 fn holders(
     corpus: &Corpus,
     register: &Register,
+    scope: Scope,
     findings: &mut Vec<String>,
 ) -> Result<Vec<Holder>, String> {
+    let layers: Vec<&Layered> = register
+        .layers
+        .iter()
+        .filter(|layered| scope.reads_crate(&layered.krate))
+        .collect();
+    // Every shape below is read off a parse; made over the workers here, each is there when asked.
+    let sources: Vec<_> = layers
+        .iter()
+        .flat_map(|layered| corpus.rust_sources(&src_of(&layered.krate)))
+        .filter(|file| scope.reads_file(file.path()))
+        .collect();
+    corpus.par_map(&sources, |file| file.shapes().is_ok());
     let mut out = Vec::new();
-    for layered in &register.layers {
-        let src = format!("crates/{}/src", layered.krate);
+    for layered in layers {
+        let src = src_of(&layered.krate);
         let files = corpus.rust_sources(&src);
         if files.is_empty() {
             findings.push(format!(
@@ -620,10 +703,13 @@ fn holders(
             ));
             continue;
         }
-        let test_only = corpus.test_only_files(&src).map_err(|e| e.to_string())?;
+        let test_only = match scope {
+            Scope::Files(_) => Arc::default(),
+            _ => corpus.test_only_files(&src).map_err(|e| e.to_string())?,
+        };
         let files: Vec<_> = files
             .into_iter()
-            .filter(|file| !test_only.contains(file.path()))
+            .filter(|file| scope.reads_file(file.path()) && !test_only.contains(file.path()))
             .collect();
         let mut aliases: Aliases = BTreeMap::new();
         for file in &files {
@@ -673,8 +759,13 @@ fn holders(
 
 /// The tree held to the register, `ceiling` the most holders `repay` may list.
 pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
+    grade_in(corpus, ceiling, Scope::Whole)
+}
+
+/// [`grade`] of what `scope` reads.
+fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, String> {
     let mut findings = Vec::new();
-    let register = read_register(corpus, &mut findings)?;
+    let register = read_register(corpus, scope, &mut findings)?;
     let layer_of: BTreeMap<&str, &str> = register
         .layers
         .iter()
@@ -735,7 +826,7 @@ pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
         }
     }
 
-    let holders = holders(corpus, &register, &mut findings)?;
+    let holders = holders(corpus, &register, scope, &mut findings)?;
     let mut waiting_keys: BTreeMap<String, &Repay> = BTreeMap::new();
     let mut waiting = 0;
     for group in &register.repay {
@@ -810,6 +901,9 @@ pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
         ));
     }
     for key in waiting_keys.keys() {
+        if !scope.reads_holder(key) {
+            continue;
+        }
         if !found_waiting.contains(key)
             && !holders
                 .iter()
@@ -845,6 +939,38 @@ pub struct FactOwnerGate;
 
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &FactOwnerGate;
+
+/// The findings of a grade of what `scope` reads.
+fn found_in(tree: &Corpus, scope: Scope) -> Result<Vec<Found>, String> {
+    let graded = grade_in(tree, REPAY_CEILING, scope)?;
+    Ok(graded
+        .findings
+        .into_iter()
+        .map(|text| Found {
+            key: without_place(&text).to_string(),
+            text,
+        })
+        .collect())
+}
+
+/// The crates whose manifest or Rust sources `paths` names.
+fn moved_crates(paths: &BTreeSet<String>) -> BTreeSet<String> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            let (krate, file) = path.strip_prefix("crates/")?.split_once('/')?;
+            (file == "Cargo.toml" || file.ends_with(".rs")).then(|| krate.to_string())
+        })
+        .collect()
+}
+
+/// A finding without the `<file>:<line>: ` a holder's opens with.
+fn without_place(finding: &str) -> &str {
+    match finding.split_once(": ") {
+        Some((place, rest)) if place.starts_with("crates/") => rest,
+        _ => finding,
+    }
+}
 
 /// Where a holder stands: owned, waiting in repay, or neither.
 fn standing(
@@ -890,7 +1016,7 @@ fn per_crate(graded: &Graded, owned: &BTreeSet<String>) -> Vec<String> {
 /// The keys of the holders a register gives their own layer, and of those it lists in repay.
 fn standings(corpus: &Corpus, graded: &Graded) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut ignored = Vec::new();
-    let Ok(register) = read_register(corpus, &mut ignored) else {
+    let Ok(register) = read_register(corpus, Scope::Whole, &mut ignored) else {
         return (BTreeSet::new(), BTreeSet::new());
     };
     let owned = graded
@@ -980,6 +1106,21 @@ impl Gate for FactOwnerGate {
             cases().len() + 1
         ));
         report
+    }
+
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved.paths.contains(REGISTER) || !moved_crates(&moved.paths).is_empty();
+        asked.then(|| found_in(tree, Scope::Files(&moved.paths)))
+    }
+
+    /// The moved crates whole, or every crate where the register moved: seconds for the largest.
+    fn change_whole(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let crates = moved_crates(&moved.paths);
+        Some(if moved.paths.contains(REGISTER) {
+            found_in(tree, Scope::Whole)
+        } else {
+            found_in(tree, Scope::Crates(&crates))
+        })
     }
 
     /// Every holder, of the crate `which` names or of all: its key, what keeps its rows, where it

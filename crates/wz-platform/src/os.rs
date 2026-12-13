@@ -23,8 +23,9 @@
 //! without: one lock that takes no memory when it is made, taken, waited on or notified, on every
 //! host (`std`'s own where it lies in its own bytes, the in-place one where `std`'s is a pthread
 //! object `std` boxes on its first take). A lock a panic let go is taken as it was left, as the
-//! engine always took it. A thread is the system's, its body in a record of `wz-host-sync`'s static
-//! pool, so no `std` thread handle, name or thread-local is made for it in any build.
+//! engine always took it. A thread is the system's, its body in a record of `wz-host-sync`'s in a block
+//! of the heap its last end gives back, so no `std` thread handle, name or thread-local is made for
+//! it in any build.
 //!
 //! A kernel's mutex and condition variable are made in their owner's memory, where they stay
 //! (`mutex_in`, `condvar_in`, `StaticMutex`, `StaticCondvar`), so making one asks nothing of a
@@ -301,6 +302,25 @@ mod kernel {
             return None;
         }
         Some((JoinHandle(id), ThreadId(id)))
+    }
+
+    /// What a kind of thread the library starts is for: nothing an image's thread is told, as the
+    /// image's call that starts one takes no name.
+    pub struct ThreadRole(());
+
+    impl ThreadRole {
+        /// The role `_role`.
+        pub const fn new(_role: &'static str) -> Self {
+            Self(())
+        }
+    }
+
+    /// [`spawn`]: an image's thread is not named.
+    pub fn spawn_as(
+        _role: &'static ThreadRole,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Option<(JoinHandle, ThreadId)> {
+        spawn(body)
     }
 
     /// Sleep the calling thread for `ms` milliseconds.
@@ -622,12 +642,30 @@ mod sys {
     }
 
     /// Run `body` on a thread of its own: its handle and its identity, or `None` when the system
-    /// gave no thread or the host's pool of thread records has none free
-    /// (`wz_host_sync::THREADS`). The body is moved into its record; nothing is allocated.
+    /// gave no thread or the heap has no room for its record. The body is moved into the record,
+    /// which lies in a block of the heap the last of the thread and its handle gives back
+    /// (`wz_host_sync::spawn_fn`): a thread of the engine may drop the last hold of the session it
+    /// runs, so the session cannot keep the record past it.
     pub fn spawn(body: impl FnOnce() + Send + 'static) -> Option<(JoinHandle, ThreadId)> {
-        let thread = wz_host_sync::spawn_fn(body)?;
+        wz_host_sync::spawn_fn(body).map(started)
+    }
+
+    /// What a kind of thread the library starts is for, which names its threads
+    /// (`wz_host_sync::ThreadRole`).
+    pub use wz_host_sync::ThreadRole;
+
+    /// [`spawn`] on a thread named by `role` and the count of its threads before it, which the
+    /// thread gives itself before `body` runs (`wz_host_sync::spawn_as`).
+    pub fn spawn_as(
+        role: &'static ThreadRole,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Option<(JoinHandle, ThreadId)> {
+        wz_host_sync::spawn_as(role, body).map(started)
+    }
+
+    fn started(thread: wz_host_sync::Thread) -> (JoinHandle, ThreadId) {
         let id = ThreadId(thread.id());
-        Some((JoinHandle { thread }, id))
+        (JoinHandle { thread }, id)
     }
 
     /// Sleep the calling thread for `ms` milliseconds.

@@ -191,16 +191,16 @@ impl CancellationToken {
         // once off the list the link is not touched again here, since its cancel may end its get
         // and give back the place it lies in.
         while let Some(target) = self.take_first() {
-            if let Some((canceller, key)) = target {
-                canceller.tell(FanEnd::Cancel(key));
-            }
+            // SAFETY: `target` is this call's own copy.
+            unsafe { tell(&target, false) };
             let handed = {
                 let mut inner = self.lock();
                 inner.telling = None;
                 core::mem::take(&mut inner.over_handed)
             };
-            if let (Some((canceller, key)), true) = (target, handed) {
-                canceller.tell(FanEnd::Over(key));
+            if handed {
+                // SAFETY: as above.
+                unsafe { tell(&target, true) };
             }
         }
         let mut inner = self.lock();
@@ -357,11 +357,18 @@ pub trait FanCanceller: Send + Sync {
 /// The port only hands it back to that crate ([`Canceller::Engine`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EngineAt {
-    /// The row of the table.
-    pub row: usize,
+    /// The row of the table, null for none: a pointer and not an address, so that the crate that
+    /// reads the row through it still may.
+    pub row: *const (),
     /// The generation of the row the engine was put in at.
     pub generation: u32,
 }
+
+// SAFETY: the name is copied and compared, and nothing here reads through `row`; the crate that
+// does answers for the row it named and for what it reads there.
+unsafe impl Send for EngineAt {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for EngineAt {}
 
 /// What a link tells the engine that ends its get's legs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,15 +406,30 @@ pub enum Canceller {
     },
 }
 
-impl Canceller {
-    /// Tell the canceller `end`: at once for a static one, through its crate for an engine's.
-    // Out of line: a cancel, a link's drop and an owner's cancel tell by this one body.
-    #[inline(never)]
-    fn tell(self, end: FanEnd) {
-        match self {
-            Self::Static(canceller) => end.tell(canceller),
-            Self::Engine { at, ends } => ends(at, end),
-        }
+/// Tell the engine `target` names the end of the get of its key, the link's over where `over`
+/// and its cancel otherwise: at once for a static canceller, through its crate for an engine's.
+/// Nothing for a link that names no engine.
+///
+/// # Safety
+/// `target` is readable, and written by nothing, until it is read here, before the engine is
+/// told: a link's own may go with its get while the engine ends it, so it is a pointer and no
+/// reference held over the call.
+// Out of line: a cancel, a link's drop and an owner's cancel tell by this one body, which reads
+// whether the link names an engine too.
+#[inline(never)]
+unsafe fn tell(target: *const Option<(Canceller, FanKey)>, over: bool) {
+    // SAFETY: the caller's.
+    let Some((canceller, key)) = (unsafe { *target }) else {
+        return;
+    };
+    let end = if over {
+        FanEnd::Over(key)
+    } else {
+        FanEnd::Cancel(key)
+    };
+    match canceller {
+        Canceller::Static(canceller) => end.tell(canceller),
+        Canceller::Engine { at, ends } => ends(at, end),
     }
 }
 
@@ -511,9 +533,8 @@ impl TokenLink {
     /// Cancel the link's get through its engine, as its token's cancel does: for an owner that
     /// ends the gets it asked with no token. Nothing for a link that names no engine.
     pub fn cancel(&self) {
-        if let Some((canceller, key)) = self.target() {
-            canceller.tell(FanEnd::Cancel(key));
-        }
+        // SAFETY: written only by the owner before the link was shared.
+        unsafe { tell(self.target.get(), false) };
     }
 
     /// Take the link off its token's list where it lies, the token's count of it kept until its
@@ -576,8 +597,8 @@ impl TokenLink {
 
 impl Drop for TokenLink {
     fn drop(&mut self) {
-        // Read, not taken: a cancel that lists the link may be reading it under the token's lock.
-        let target = self.target();
+        // The target is read, not taken: a cancel that lists the link may be reading it under the
+        // token's lock.
         let token = self.token.get_mut().take();
         // A link dropped while its cancel is told is told over by that cancel, after the cancel,
         // which holds the group open until then: the link leaves it at once.
@@ -593,9 +614,9 @@ impl Drop for TokenLink {
         });
         if !told_by_the_cancel {
             // Its engine forgets whatever it kept for the get.
-            if let Some((canceller, key)) = target {
-                canceller.tell(FanEnd::Over(key));
-            }
+            // SAFETY: the link's owner wrote it before it shared the link, and nothing writes it
+            // after.
+            unsafe { tell(self.target.get(), true) };
             // The count `register` took for this link, given back once its engine was told it is
             // over, so a waiting cancel returns after that.
             if let Some(token) = &token {
@@ -1186,8 +1207,9 @@ mod tests {
     /// engine end told of the wrong engine, or the two ends swapped.
     #[test]
     fn an_engine_named_in_its_crates_table_is_told_the_links_end_through_its_crate() {
+        let row = 3_u32;
         let at = EngineAt {
-            row: 3,
+            row: core::ptr::from_ref(&row).cast(),
             generation: 8,
         };
         let key = FanKey::of_row(0x0003_0007);

@@ -1336,7 +1336,7 @@ run_passive() {
         WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$OUT/commander/commander.key" \
         WZ_ZENOHD_BIN="$KIT_ZENOHD" \
         WZ_ZENOH_CORE_EXAMPLES_DIR="${KIT_ZENOH_EXAMPLES:-$(dirname "$KIT_ZENOHD")}" \
-        cargo test -p wz-integration-tests --test it "$PASSIVE_TEST" -- \
+        cargo test -p wz-integration-tests --test wz_integration_tests_it "$PASSIVE_TEST" -- \
         --ignored --exact --test-threads=1 >"$OUT/passive.log" 2>&1; then
         ok "$key" "a passive intent held the session the peer opened with its own key, not the claimant's, and close ended it ($OUT/passive.log)"
     else
@@ -1351,7 +1351,7 @@ run_passive() {
         WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$OUT/commander/commander.key" \
         WZ_ZENOHD_BIN="$KIT_ZENOHD" \
         WZ_ZENOH_CORE_EXAMPLES_DIR="${KIT_ZENOH_EXAMPLES:-$(dirname "$KIT_ZENOHD")}" \
-        cargo test -p wz-integration-tests --test it "$SEALED_TEST" -- \
+        cargo test -p wz-integration-tests --test wz_integration_tests_it "$SEALED_TEST" -- \
         --ignored --exact --test-threads=1 >"$OUT/sealed.log" 2>&1; then
         ok "$key" "the image took its listed commander's sealed command after the echo and refused the same object again, a changed signature and a key no list names ($OUT/sealed.log)"
     else

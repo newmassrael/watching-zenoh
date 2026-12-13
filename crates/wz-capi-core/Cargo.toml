@@ -95,6 +95,9 @@ default = [
     # Reads of one session from several threads at once (`concurrent-reads`), which the zenoh-c
     # ABI has by default and this engine's runtime does whatever is named.
     "concurrent-reads",
+    # The threads a session starts named by their role (`thread-names`), which the zenoh-c ABI has
+    # by default and this engine's runtime does whatever is named.
+    "thread-names",
     "transport_compression",
     "auth_usrpwd",
     "interceptors",
@@ -453,6 +456,10 @@ outbound-key-canon = []
 # `wz-runtime-tokio/src/session/mod.rs` @ `/// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.`),
 # which is the form with the capability off.
 declaration-refusal-excludes = []
+# A retraction of a token not held told under its key (`wz-capi-pico/unheld-token-retraction`):
+# this engine's runtime takes the session core with its defaults, which tell it, so the feature
+# only carries the capability's name.
+unheld-token-retraction = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []
@@ -468,6 +475,13 @@ query-replies-with-final = []
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
 # is named, so the feature only carries the capability's name.
 multicast-send-hold = []
+# A session's close that tells the peer of each link with a Close (`wz-capi-pico/close-tells-peers`)
+# and every peer link told the Final of the initial interest
+# (`wz-capi-pico/initial-final-every-peer-link`): what the pico ABI states to the cooperative
+# engine it opens its sessions on, which this engine is not, so each feature only carries the
+# capability's name.
+close-tells-peers = []
+initial-final-every-peer-link = []
 # A session's groups held beside its unicast links (`wz-capi-pico/multicast-beside-unicast`):
 # this engine holds its groups beside its links whatever is named, so the feature only carries the
 # capability's name.
@@ -551,6 +565,10 @@ interface-list-no-heap = []
 # each link through a writer of its own whatever is named, so the feature only carries the
 # capability's name.
 face-send-places = []
+# A bare put to the groups kept for the puts after it (`wz-capi-pico/prepared-group-puts`): this
+# engine's runtime keeps its own send path, which reads no kept put of the cooperative engine's,
+# so the feature only carries the capability's name.
+prepared-group-puts = []
 # The receive key plans (`wz-capi-pico/rx-key-plans`): this engine's runtime keeps its own receive
 # path, which reads no plan of the cooperative engine's, so the feature only carries the
 # capability's name.
@@ -559,6 +577,10 @@ rx-key-plans = []
 # engine's runtime reads its links on tasks of its own whatever is named, as zenoh does, so the
 # policy's domain holds zenoh's `on`, which a build of zenoh's preset states.
 concurrent-reads = ["wz-session-core/carries-concurrent-reads"]
+# The threads a session starts named by their role (`wz-capi-pico/thread-names`,
+# `wz-capi-c/thread-names`): this engine's runtime names the threads it starts whatever is named,
+# so the feature only carries the capability's name.
+thread-names = []
 # A link's messages rejoined in a reassembly Router (`wz-capi-pico/reassembly-router`): this
 # engine's runtime rejoins them in its Router whatever is named, so the feature only carries the
 # capability's name.
@@ -774,6 +796,7 @@ locality-check = ["unstable-api"]
 encoding-parts = ["unstable-api"]
 publication-options = ["unstable-api"]
 publication-targets = ["publication-options"]
+publication-fallback = ["publication-targets", "link-report"]
 publisher-settings = ["unstable-api", "encoding-parts"]
 publisher-metadata = ["publisher-settings"]
 # The tls/ link of the cooperative engine and the doors that place its TLS library's memory
@@ -1067,6 +1090,12 @@ tokio = { version = "1", features = ["test-util"] }
 # Decision D4 — the InitAck a far end answers a scouted open with, from the one source of
 # synthetic session frames.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+# A publish's fallback of its node to its groups and its report of its sends, which the tests state
+# so that the fan-out's refusal of both is read; the library takes the session core without them.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "publish-fallback",
+    "link-report",
+] }
 
 [lints]
 workspace = true

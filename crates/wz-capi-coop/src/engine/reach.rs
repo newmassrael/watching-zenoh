@@ -33,7 +33,8 @@
 //! its heap. Where a session lays its own tables (lent from its arena at the open, or in a
 //! region the build laid out) is another axis and decides nothing here. No row is ever given back
 //! on either policy, so a reach names its row by where it lies, and the row stands for as long as
-//! the process.
+//! the process. So the table and its lock are the process's, not in the block of a library's
+//! context a release gives back: a reach a program keeps outlives every session.
 //!
 //! The sessions a program states through an ABI's doors that reserve its pools are a count of
 //! this table's ([`RowClaim::hold_to`]): the table is held to that many rows, those past them
@@ -159,8 +160,8 @@ impl Row {
     }
 
     /// Where the row lies: what a reach names it by.
-    fn at(&self) -> usize {
-        core::ptr::from_ref(self) as usize
+    fn at(&self) -> *const () {
+        core::ptr::from_ref(self).cast()
     }
 }
 
@@ -251,15 +252,21 @@ impl RowPlaces {
 #[cfg(feature = "host-pages")]
 #[derive(Clone, Copy)]
 struct PagesLeft {
-    at: NonNull<GrownRow>,
+    /// `None` before the first run is mapped, so the process starts with words of zero, which
+    /// the image keeps no bytes of.
+    at: Option<NonNull<GrownRow>>,
     places: usize,
 }
 
+/// No run mapped yet.
 #[cfg(feature = "host-pages")]
-static PAGES_LEFT: UnderLock<PagesLeft> = UnderLock::new(PagesLeft {
-    at: NonNull::dangling(),
+const NO_PAGES_LEFT: PagesLeft = PagesLeft {
+    at: None,
     places: 0,
-});
+};
+
+#[cfg(feature = "host-pages")]
+static PAGES_LEFT: UnderLock<PagesLeft> = UnderLock::new(NO_PAGES_LEFT);
 
 // A run of pages starts on a page, so each place carved from it is aligned for a row.
 #[cfg(feature = "host-pages")]
@@ -274,11 +281,13 @@ impl RowPlaces {
     /// carved, when the system maps no pages for those it lacks.
     fn take(locked: &Locked, count: usize) -> Option<Self> {
         let left = PAGES_LEFT.get(locked);
+        // Before the first run there is no place left, and none is carved from where it lies.
+        let from = left.at.unwrap_or(NonNull::dangling());
         let carved = left.places.min(count);
         let lacking = count.checked_sub(carved)?;
-        // SAFETY: `carved` is at most the places the run has left from `left.at`.
+        // SAFETY: `carved` is at most the places the run has left from `from`.
         let mut rest = PagesLeft {
-            at: unsafe { left.at.add(carved) },
+            at: Some(unsafe { from.add(carved) }),
             places: left.places.checked_sub(carved)?,
         };
         let mut fresh = (NonNull::dangling(), 0);
@@ -292,13 +301,13 @@ impl RowPlaces {
             fresh = (base, lacking);
             rest = PagesLeft {
                 // SAFETY: the run holds `lacking` places and `past` more.
-                at: unsafe { base.add(lacking) },
+                at: Some(unsafe { base.add(lacking) }),
                 places: past,
             };
         }
         PAGES_LEFT.set(locked, rest);
         Some(Self {
-            runs: [(left.at, carved), fresh],
+            runs: [(from, carved), fresh],
         })
     }
 }
@@ -450,7 +459,7 @@ impl<E> ReachEngine<E> {
     /// engine's close does. What a holder made with no session holds.
     pub(crate) const fn vacant() -> Self {
         Self::named(EngineAt {
-            row: 0,
+            row: core::ptr::null(),
             generation: 0,
         })
     }
@@ -470,10 +479,10 @@ impl<E> ReachEngine<E> {
 
     /// The row the reach names; `None` for a vacant reach.
     fn row(&self) -> Option<&'static Row> {
-        // SAFETY: a reach names no row (zero) or where a row lies that `RowClaim::fill` put an
+        // SAFETY: a reach names no row (null) or where a row lies that `RowClaim::fill` put an
         // engine in: a row of a table in a static, or a row of the heap that no table gives back,
         // either of which stands for as long as the process.
-        unsafe { (self.at.row as *const Row).as_ref() }
+        unsafe { self.at.row.cast::<Row>().as_ref() }
     }
 
     /// Take the engine out of its row, at its session's close: no reach of it reaches it from
@@ -1028,7 +1037,7 @@ mod tests {
             TABLE
                 .rows(locked)
                 .chain(HELD.rows(locked))
-                .map(Row::at)
+                .map(|row| row.at().addr())
                 .collect()
         });
         assert!(
@@ -1051,6 +1060,17 @@ mod tests {
             1,
             "CONTROL: the count sees an allocation"
         );
+    }
+
+    /// What is left of the host's pages starts as words of zero, so the image keeps no initialised
+    /// bytes of it. Turned red by a start that names a place (`NonNull::dangling` in
+    /// `NO_PAGES_LEFT`).
+    #[cfg(feature = "host-pages")]
+    #[test]
+    fn the_pages_left_start_as_words_of_zero() {
+        // SAFETY: two words, each a pointer or a count, read as two counts.
+        let words = unsafe { core::mem::transmute::<PagesLeft, [usize; 2]>(NO_PAGES_LEFT) };
+        assert_eq!(words, [0, 0]);
     }
 
     /// A count asked while a session holds a row, or while an open has claimed one, is refused,

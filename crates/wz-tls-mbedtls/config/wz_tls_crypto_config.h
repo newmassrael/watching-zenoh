@@ -47,20 +47,20 @@
 #define PSA_WANT_ALG_RSA_OAEP                   1
 #endif
 
-/* The keys PSA Crypto holds at once, for the host (`host-lock` feature of the crate, which defines
- * WZ_TLS_HOST). An established TLS 1.3 session holds four of them (measured: with the library's
- * default of 32, a listener held 7 sessions and a handshake that needed a slot beyond them was
- * dropped without a word; with 256 it held 63, so four each, and one handshake in flight takes
- * four more), and the room the host gives sessions (`HOST_ARENA` in `wz-capi-coop`, 4 MiB at about
- * 20 KB for a held session with an RSA-2048 certificate, so about 200) is what should bound a
- * program, not this count. The slots are static storage of the library, small beside an arena. The
- * kit image sizes the store by Kconfig and does not define this. The Rust side states the same
- * number (`HOST_KEY_SLOTS` in `src/channel.rs`), and a test of the crate holds this file's count
- * and the store the library was compiled with to it (`key_store_slots`): the library and the
- * channel's C side get WZ_TLS_HOST by two separate paths in `build.rs`. */
-#if defined(WZ_TLS_HOST)
-#define MBEDTLS_PSA_KEY_SLOT_COUNT 1024
-#endif
+/* The keys PSA Crypto holds take their slots from the arena as they are made, in slices of 16, 32,
+ * 64 and on, each kept for later keys once taken: the library's own default (`MBEDTLS_PSA_KEY_STORE_DYNAMIC` in
+ * `vendor/tf-psa-crypto/include/psa/crypto_config.h`), which zenoh-pico's TLS link runs on, as it
+ * links the platform's Mbed TLS as built. An established TLS 1.3 session holds four keys and a
+ * handshake in flight four more, so a fixed store would be a second bound on sessions beside the
+ * arena, and static memory of every program whether it holds a key or not. Here the arena is the
+ * one bound: what a program gives the channel is what its keys and sessions share, nothing of the
+ * store is in the library's static memory, and a store the arena has no room to grow is the same
+ * out-of-memory as any other allocation. The fixed count left is the cache of persistent and
+ * built-in keys, one slice taken at the start; the channel holds neither (no
+ * `MBEDTLS_PSA_CRYPTO_STORAGE_C`, no `MBEDTLS_PSA_CRYPTO_BUILTIN_KEYS`), so it is one slot. The kit
+ * image configures its store by Kconfig and does not read this. */
+#define MBEDTLS_PSA_KEY_STORE_DYNAMIC
+#define MBEDTLS_PSA_KEY_SLOT_COUNT 1
 
 /* QUIC's packet protection (`quic` feature of the crate, which defines WZ_TLS_QUIC): a header
  * mask is one AES block of the packet's sample (RFC 9001, 5.4.3), which PSA computes in ECB mode.
@@ -128,5 +128,47 @@ void wz_tls_no_free(void *ptr);
  * point read) would build it again beside the driver. Big numbers stay only where RSA asks for
  * them (WZ_TLS_RSA). */
 #define MBEDTLS_PSA_P256M_DRIVER_ENABLED
+
+/* AES's round tables as constants of the image (read-only data, flash on a device) rather than
+ * tables the first AES operation computes into zeroed static memory: the library's own trade
+ * (`MBEDTLS_AES_ROM_TABLES` in `vendor/tf-psa-crypto/include/psa/crypto_config.h`), about 8 KiB
+ * of RAM for the same bytes of flash and no table generation before the first record. The kit
+ * states it in Kconfig (`CONFIG_MBEDTLS_AES_ROM_TABLES`). */
+#define MBEDTLS_AES_ROM_TABLES
+
+/* AES and GCM's multiplication by the processor's own instructions on a host that has them: AES-NI
+ * and PCLMULQDQ on x86, the cryptographic extension on 64-bit Arm. The library asks the processor
+ * as it runs and takes the tables where the answer is no. The tables are looked up by secrets, so
+ * the time a lookup takes in the cache tells of the key and the data; the instructions take the same
+ * time for every value, and are faster. The library's own default configuration has them
+ * (`MBEDTLS_AESNI_C`, `MBEDTLS_AESCE_C`), which this file replaces whole, so they are named here;
+ * `build.rs` refuses a library built for one of these processors without them. `MBEDTLS_HAVE_ASM`
+ * is what GCC and Clang build AES-NI by on 64-bit x86, and what a comparison in constant time and
+ * RSA's multiplication take on any of these.
+ *
+ * On Arm only where the library can ask: elsewhere it takes the extension as there
+ * (`drivers/builtin/src/aesce.h`), which every processor of Apple's has and others may lack.
+ *
+ * `WZ_TLS_AES_TABLE_PATH` builds the tables alone, for the test that holds them to the standard's
+ * answers on a processor that never takes them (`csrc/aes_paths.c`). */
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#define MBEDTLS_HAVE_ASM
+#define MBEDTLS_AESNI_C
+#elif defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
+#define MBEDTLS_HAVE_ASM
+#define MBEDTLS_AESCE_C
+#endif
+
+/* One round table in four where the instructions are there: the other three are its rotations, so
+ * the tables, kept for a processor without the instructions, cost 6 KiB less of read-only data and
+ * a rotation a lookup. A target whose only AES is the tables keeps all four. */
+#if defined(MBEDTLS_AESNI_C) || defined(MBEDTLS_AESCE_C)
+#define MBEDTLS_AES_FEWER_TABLES
+#endif
+
+#if defined(WZ_TLS_AES_TABLE_PATH)
+#undef MBEDTLS_AESNI_C
+#undef MBEDTLS_AESCE_C
+#endif
 
 #endif /* WZ_TLS_CRYPTO_CONFIG_H */

@@ -131,12 +131,6 @@ impl<Abi: EngineCallbacks> QueryableCall<Abi> {
         Self { call }
     }
 
-    /// The call as a pin of the one table of entities holds it, beside the calls of the other
-    /// kinds: [`Self::of`] takes it back.
-    pub(super) fn into_row_call(self) -> EntityCall<Abi> {
-        self.call
-    }
-
     /// Whether the queryable was undeclared since the call was begun: its callback is handed
     /// nothing more.
     pub(super) fn retired(&self) -> bool {
@@ -277,12 +271,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// What the end of a turn of an answer lets go of ([`Session::answer`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Release {
-    /// One hold of the query's Final: its callback returned.
+    /// One hold of the query's Final: its callback returned. A peer's query takes none for a call
+    /// (`Session::run_peer_queryable`).
+    #[cfg(any(feature = "local-queryable", feature = "router"))]
     Hold,
     /// One keep of the query, and its hold: the program let the query go.
     Kept,
-    /// Nothing of the query: a reply to a kept query was made under the keep its caller holds,
-    /// and only the hold on the link's replies its turn raised is let go of.
+    /// Nothing of the query: a reply to a kept query was made under the keep its caller holds, and
+    /// one a callback made to the peer's query it was handed under the query's arrival. Only the
+    /// hold on the link's replies the turn raised is let go of.
     Turn,
 }
 
@@ -364,9 +361,9 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
         crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
             .expect("the host has the memory"),
     ));
-    let mut lend = arena.lender();
+    let mut lend = arena.placer();
     let holds = FinalHolds::keeping(lend.table(rows), Kept::over(lend.table(rows)));
-    lend.finish().expect("the arena has the rows");
+    lend.whole().expect("the arena has the rows");
     holds
 }
 

@@ -56,6 +56,10 @@ default_platform = "linux"
 [platform.linux]
 os = "linux"
 needs = ["cargo", "python3", "git"]
+# On the machine, whatever `[image]` below locks (bx RFC 0034, 4.4 and 4.5): an action, a set of
+# checks or a unit runs in the build image only when it names the image itself, so one added
+# later stays where it was written to run until it is moved by name (docs/build-image.md).
+image = "none"
 
 # MEASURED by RUNNING the full sweep there once (R311y752/y753, sentinel
 # `REMOTE_BUILD_EXIT=1`), which corrected two guesses this file made before the
@@ -359,6 +363,8 @@ needed_by       = ["abi-file"]
 # machine without it cannot install this entry, and one that holds the entry can make the lane's
 # venv too; `runci_plan.py --check` refuses this table without it. bx reads `needed_by` and
 # `packages` as one line of strings each, as it reads `install_inputs`.
+# It names no hook: `path` is a venv's python, and bx puts the directory of a hook's tool first on
+# the hook's PATH (`[tools.kconfiglib-hooks]`).
 [platform.linux.tools.kconfiglib]
 version_file    = "scripts/requirements-kconfig.txt"
 version_pattern = '^kconfiglib==([0-9.]+)'
@@ -370,6 +376,34 @@ install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provi
 install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt"]
 packages        = ["python3-venv"]
 needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "no_panic_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
+
+# THE SAME PIN FOR THE HOOKS of the landing queue's integrator, which merges in an account of its own
+# and on no machine chosen by `needed_by`: bx builds there the tools a hook is named for, before each
+# git command that may run the hook (bx RFC 0024, 4.4d). `git merge` runs commit-msg, and the merge
+# driver of the generated files (`[land.merge.derived]`) runs wz_config.py and wz_package.py in it;
+# pre-push's gate 0m makes a pushed merge again with the same driver, at the pushed tree's pin.
+# Without it each item whose generated files met another's was returned as a conflict on
+# "kconfiglib is not installed".
+#
+# An entry of its own because of where `path` stands. A hook's PATH begins with that directory, and
+# the venv's bin holds a python3 without the machine's modules: named for the hooks, the entry above
+# had pre-commit's planner check end on "No module named 'yaml'" (2026-12-13). Here `path` is the one
+# file of its directory (scripts/provision-kconfiglib-hooks.sh). Moving the entry above to such a
+# path instead would leave every machine of the fleet without the tool until it was provisioned
+# again. bx does not look at `packages` for a hook's tool, so the integrator's machine needs
+# python3-venv from its owner. derived_merge.py --check holds the hooks named, the pin and that no
+# hook's tool brings a python.
+[platform.linux.tools.kconfiglib-hooks]
+version_file    = "scripts/requirements-kconfig.txt"
+version_pattern = '^kconfiglib==([0-9.]+)'
+path            = "~/.local/share/kconfiglib-hooks/{version}/door/kconfig-python"
+version_args    = ["-m", "pip", "show", "kconfiglib"]
+check           = "Version: {version}"
+prefix_link     = "~/.local/share/kconfiglib-hooks/{version}"
+install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib-hooks.sh"
+install_inputs  = ["scripts/provision-kconfiglib-hooks.sh", "scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt"]
+packages        = ["python3-venv"]
+needed_by       = [".githooks/commit-msg", ".githooks/pre-push"]
 
 # THE JAVA RUNTIME AND TLC the trace checker of docs/formal/api-trace runs on
 # (`scripts/lib/api_trace_check.py`): its selftest judges every recorded trace with TLC and gives no
@@ -440,6 +474,27 @@ install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
 install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
 needed_by       = ["python_selftest_determinism --member"]
 
+# THE IMAGE THIS TREE'S BUILDS RUN IN (bx RFC 0034, 4.1; docs/build-image.md). The lock is the
+# tree's file and its line for `select` is the image; a lock with no such line, as now, is no
+# image, and what names it runs on the machine and says why. The recipe is
+# scripts/image/ and `bash scripts/image/build.sh --twice --print-lock-line` writes the line.
+#
+# Moved one by one, not all at once: `[platform.linux] image = "none"` above keeps every action,
+# every set of checks and every unit on the machine, and a thing moves when it names this image
+# itself. A `[checks.ci]` unit names it when the hosted job of its lane runs in it
+# (`scripts/lib/runci_plan.py` reads that from the workflows); nothing else names it yet. So a
+# line in the lock moves what was moved and nothing that was added since. The oracles stay
+# machine tools (`[tools.*]` above).
+#
+# No `trust` yet: the image is signed by the record store's reconciler once it holds the image
+# (bx RFC 0033, 4.3), and the commit that writes the first line here also adds the trust store
+# and its policy that verify that signature. Until then a line would be refused by every run that
+# checks signatures, which is every run of a fleet that says `signed`.
+[image]
+lock = "scripts/image/image.lock"
+select = ["noble", "build"]
+repository = "images/watching-zenoh"
+
 # THE WINDOWS PLATFORM (bx RFC 0002, sections 7 and 7.2): the runs a hosted Windows runner makes, made on a
 # Windows machine of the fleet. What it must have is the MSVC toolset the packages are built with
 # (pico_windows_package.py MSVC_TOOLSET), as a capability, since bx installs no Visual Studio; the
@@ -486,9 +541,11 @@ install = "Bx-Fetch 'https://github.com/eclipse-zenoh/zenoh/releases/download/1.
 needed_by = ["pico_upstream_windows_run.py"]
 
 # What the caller's environment gives a run (bx RFC 0002, 6.7): a declared command takes no arguments, so
-# the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py).
+# the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py), and
+# so does the commit a Windows run builds from: bx sends that machine the files and no `.git`, so the
+# caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
 [env]
-pass = ["WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
+pass = ["WZ_BUILD_SOURCE", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
 
 # ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
@@ -505,6 +562,18 @@ platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run build/pico-upstream-windows"
 artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows/report"]
 alone = true
+network = "allow"
+keep = false
+# It builds the package `pico-size-windows` reads the sizes of, the same optimised build one rustc for
+# each core, which took 4.2 GB there.
+memory = { floor_mb = 8192, want_mb = 16384 }
+
+# The release's Windows size rows, every blank one of a width in one run. WZ_PICO_ARCH is x64 or x86;
+# the rows to write are in report/summary.md, and a run that finds a blank row ends 1.
+[commands.pico-size-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size build/pico-size-windows"
+artifacts = ["build/pico-size-windows/report"]
 network = "allow"
 keep = false
 
@@ -1358,9 +1427,14 @@ local = "never"
 # - .cache/watching-zenoh/plan-store: the planner's records (scripts/lib/plan_store.py), each named
 #   by a digest of what made it and written by rename, trimmed under a lock of its own. Unshared,
 #   every slot planned the whole tree again; in the git directory, bx carried them back (RFC 0029).
+# - .cache/wz-verify-store: the gates binary of scripts/wz-verify.sh, an entry per digest of its
+#   sources, flags and C library. One caller of a key builds it under a lock of the key; an entry is
+#   renamed in whole, and keeping one prunes the store (32 entries of 32 MB, seven days). Unshared,
+#   a slot without it compiled the gates again inside the landing's filing of a round.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
           ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
-          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/plan-store"]
+          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/plan-store",
+          ".cache/wz-verify-store"]
 
 [land]
 remote         = "origin"
@@ -1537,7 +1611,6 @@ paths  = [
     "crates/wz-conformance-build/src/items_generated.rs",
     "crates/wz-conformance-build/statement_vectors.json",
     "crates/wz-fuzz/Cargo.lock",
-    "crates/wz-host-sync/src/limits_generated.rs",
     "crates/wz-msvc-asan-probe/Cargo.lock",
     "crates/wz-quic/src/limits_generated.rs",
     "crates/wz-session-core/src/caps_binding_generated.rs",

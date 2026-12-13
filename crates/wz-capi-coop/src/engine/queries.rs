@@ -11,9 +11,9 @@
 //! by the dispatch of the face's records, which the read makes one at a time and which waits for
 //! this walk; a read from a callback reads nothing; and the face's tables are given back only when
 //! the face is taken out, which a session of its dial face alone never does, a close from a
-//! callback included. Every queryable it reaches is pinned there, in that one hold: a hold taken
-//! on its Final and a call begun on its row, as zenoh-pico takes the queryables a query reaches
-//! under its lock. The lock is let go of, the query is handed to each callback in the table's
+//! callback included. Every queryable it reaches is pinned there, in that one hold: a call begun on
+//! its row, as zenoh-pico takes the queryables a query reaches under its lock. The query's Final is
+//! held through the calls by its arrival, which the walk lets go of after the last one returned. The lock is let go of, the query is handed to each callback in the table's
 //! order, whose replies are held on the query's link until its Final leaves with them, and each
 //! call is ended with no lock held, so a callback finds the session free. A queryable a callback
 //! declares is handed the next query and not this one. With no call left the query owes its
@@ -46,8 +46,6 @@ pub(super) trait QueryFace {
     fn generation(&self) -> u64;
     /// Keep the key form of each query `event` carries, so a reply on its key mirrors it.
     fn keep_query_keys(&self, event: &IterationEvent<'_, '_>);
-    /// Let go of the queries of the face whose Finals their dispatch owes (`QueryPlane::end_arrivals`).
-    fn end_arrivals(&self);
     /// The walk of the query `rid` owes its Final, of `qos`, and lets go of it.
     fn owe_query_final(
         &self,
@@ -79,16 +77,19 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
         self.note_requests(event);
     }
 
-    fn end_arrivals(&self) {
-        RecordsLent::end_arrivals(self);
-    }
-
     fn owe_query_final(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) {
-        self.owe_final(rid, qos);
+        super::direct::keep_final(
+            self.plane,
+            self.generation,
+            self.face.at(),
+            rid,
+            qos,
+            &self.refused,
+        );
     }
 
     fn hold_answers(&self) -> bool {
@@ -218,7 +219,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut arriving = Arriving::of(&self.plane, records);
         let pinned = hand.pin_owned_query(records.face(), request, &mut room, &mut arriving);
         let Some(query) = pinned else {
-            records.end_arrivals();
             self.answer_refused(records, &arriving);
             return;
         };
@@ -229,14 +229,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_query(held, records, &mut query);
     }
 
+    /// Hand `query`, which `from` says where it came from, to the queryable `call` was begun for
+    /// ([`Self::ask_queryable`]). The call holds nothing of the query: its dispatch holds the
+    /// query's Final until every call of it returned (`QueryFace::owe_query_final`), so a call's end
+    /// sends none and reads no row. What a reply of the callback may leave is the hold on the link's
+    /// replies, which another thread's turn kept the walk from raising ([`Self::hand_query`]): it is
+    /// let go of here, so no later call nor another query's reply waits behind it. The caller ends
+    /// the call.
+    pub(super) fn run_peer_queryable(
+        &self,
+        call: &super::query::QueryableCall<Abi>,
+        query: &PinnedQuery<'_>,
+        from: &QueryFrom,
+    ) {
+        let record = query.record();
+        #[cfg(feature = "link-peer")]
+        let record = QueryRef {
+            link_peer: from.link_peer,
+            ..record
+        };
+        if self.ask_queryable(call, &record, from.generation) {
+            let turn = super::query::Release::Turn;
+            self.answer(from.generation, query.rid(), turn, true);
+        }
+    }
+
     /// Hand `query`, read under `held` for the face `records` reads, to each queryable it
     /// reaches, one call at a time with the session let go of: every row it reaches is pinned in
-    /// the one hold that read it, a hold taken on its Final and a call begun on each
-    /// (`Self::pin_walk`), and the calls are made after the lock in the table's order, by
-    /// the one hand-out every sample and token takes (`Self::call_pinned`). Each callback's
-    /// replies are held in the face's open frame and its hold on the Final is let go of after it
-    /// (`run_queryable`). Then the query owes its Final, sent at once unless a callback keeps the
-    /// query, and what was held leaves with it. Nothing of the hand-out reads the face the query
+    /// the one hold that read it, a call begun on each (`Self::pin_walk`), and the calls are made
+    /// after the lock in the table's order, by the one hand-out every sample and token takes
+    /// (`Self::call_pinned`). Each callback's replies are held in the face's open frame
+    /// (`run_peer_queryable`), and the query's Final by its arrival, which this dispatch lets go of
+    /// once the calls returned. Then the query owes its Final, sent at once unless a callback keeps
+    /// the query, and what was held leaves with it. Nothing of the hand-out reads the face the query
     /// came from, whose replies wait where this held them: one walk for the engine, which a
     /// link's face and a group's share. Each queryable is shown the node at the far end of that
     /// face's link, read with the query.

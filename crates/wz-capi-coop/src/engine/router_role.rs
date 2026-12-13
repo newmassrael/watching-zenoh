@@ -978,6 +978,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(gossip) = &engine.config.gossip {
             router.set_gossip_multihop(gossip.multihop);
         }
+        // Both are in place before the router holds a face: the bound is read as an interest is
+        // sent on, and a link carries its weight from the first flood of the graph it joins.
+        if let Some(timeout) = node.interest_timeout {
+            router.set_interest_timeout(timeout);
+        }
+        if !node.link_weights.is_empty() {
+            router.update_router_link_weights(node.link_weights.clone());
+        }
         // The traffic policy of a node is its router's, both flows, as the tokio engine's node
         // installs it on its forwarder: what a face reads reaches the router and not the
         // session's receive, so the session's ingress rules never see it, and the links give the
@@ -1643,7 +1651,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand `query`, which the router handed the queryable it hosts for the row the query names,
-    /// to that row's callback, with nothing held, as a link's query is handed (`run_queryable`).
+    /// to that row's callback, with nothing held (`run_queryable`).
     /// The query is answered while the call runs and while the program keeps it
     /// (`Self::keep_routed`), its replies written through the router's hold
     /// (`Self::reply_routed`). A row undeclared since answers nothing: the router's hold is let
@@ -1968,6 +1976,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(test)]
     pub(crate) fn router_routers_known(&self) -> Option<usize> {
         self.router().map(|router| router.routers_net_node_count())
+    }
+
+    /// What the router reports of each link of its graph of the routers, by the zid at its far end;
+    /// `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_links_reported(&self) -> Option<wz_routing_graph::LinksInfo> {
+        self.router().map(|router| router.router_links_info())
     }
 
     /// How many of the session's queryables the router hosts (`Self::host_in_router`); `None`

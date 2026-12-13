@@ -531,6 +531,61 @@ pub trait PeerIds<V, H>: Default {
         unsafe { self.lend_ref(keys, slot) }.find(id)
     }
 
+    /// Bind `id` to `value` in the table lent `keys` for its slot `slot` for this bind alone:
+    /// what [`IdMap::bind_within`] of the table [`Self::lend`] lends answers. A table whose rows
+    /// lie apart from it binds in one call, the read of its space among it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn bind_lent<F: FnOnce(usize) -> bool>(
+        &mut self,
+        keys: &H,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+        value: V,
+        admits: F,
+    ) -> Result<Option<V>, CapacityFull<V>> {
+        // SAFETY: the caller's.
+        unsafe { self.lend(keys, slot) }.bind_within(id, value, admits)
+    }
+
+    /// Unbind `id` from the table lent `keys` for its slot `slot` for this unbind alone, as
+    /// [`IdMap::unbind`] of the table [`Self::lend`] lends does, in one call where its rows lie
+    /// apart from it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn unbind_lent(
+        &mut self,
+        keys: &H,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<V> {
+        // SAFETY: the caller's.
+        unsafe { self.lend(keys, slot) }.unbind(id)
+    }
+
+    /// Count a binding refused before it reached the table, as [`IdMap::count_refused`] of the
+    /// table [`Self::lend`] lends counts it: a table that keeps its count beside its rows reads no
+    /// space for it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn count_refused_lent(&mut self, keys: &H, slot: crate::row_pool::PeerSlot) {
+        // SAFETY: the caller's.
+        unsafe { self.lend(keys, slot) }.count_refused();
+    }
+
+    /// Unbind every id, as [`IdMap::reset`] of the table [`Self::lend`] lends does: the count of
+    /// refusals is kept.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn reset_lent(&mut self, keys: &H, slot: crate::row_pool::PeerSlot) {
+        // SAFETY: the caller's.
+        unsafe { self.lend(keys, slot) }.reset();
+    }
+
     /// Count the table to `rows` rows while it holds no id: a table whose rows are counted when
     /// it is made (`CountedIdMap`) takes `rows` as its count from here on and answers `true`,
     /// and keeps its count while it holds an id. A table of a fixed capacity, of rows lent from a
@@ -647,6 +702,51 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
     {
         // SAFETY: as `lend`'s.
         unsafe { self.rows.get_lent_id(keys, slot, id) }
+    }
+
+    #[inline]
+    unsafe fn bind_lent<F: FnOnce(usize) -> bool>(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+        value: V,
+        admits: F,
+    ) -> Result<Option<V>, CapacityFull<V>> {
+        let bound = admitted_bound::<N>(self.rows.len(), admits);
+        // SAFETY: as `lend`'s.
+        let bound = unsafe { self.rows.bind_lent_id(keys, slot, id, value, bound) };
+        tallied(bound, self.rows.len(), &mut self.refused, &mut self.high)
+    }
+
+    #[inline]
+    unsafe fn unbind_lent(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<V> {
+        // SAFETY: as `lend`'s.
+        unsafe { self.rows.remove_lent_id(keys, slot, id) }
+    }
+
+    #[inline]
+    unsafe fn count_refused_lent(
+        &mut self,
+        _: &crate::key_arena::LentKeys,
+        _: crate::row_pool::PeerSlot,
+    ) {
+        self.count_refused();
+    }
+
+    #[inline]
+    unsafe fn reset_lent(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+    ) {
+        // SAFETY: as `lend`'s; giving the rows back is unbinding every id, the refusals kept.
+        unsafe { <Self as PeerIds<V, crate::key_arena::LentKeys>>::release(self, keys, slot) }
     }
 
     // One body for each value type, out of line: every owner of a table releases it as it forgets
@@ -1019,6 +1119,41 @@ impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T,
     }
 }
 
+/// The bound a bind of a pooled table of at most `N` ids takes a row for a NEW id under: `N` where
+/// `admits` admits one more than the `held` ids, none otherwise. A held id is rebound whatever the
+/// count. The quota is a count's alone, so it is asked before the one walk that finds the id or a
+/// row for it.
+#[inline]
+fn admitted_bound<const N: usize>(held: usize, admits: impl FnOnce(usize) -> bool) -> usize {
+    if admits(held.saturating_add(1)) {
+        N
+    } else {
+        0
+    }
+}
+
+/// What a bind of a pooled table answers, its marks kept: a NEW id raises the mark of the most
+/// ids held to the `held` after it, and a refusal is counted.
+#[inline]
+fn tallied<V>(
+    bound: Result<Option<V>, CapacityFull<V>>,
+    held: usize,
+    refused: &mut u32,
+    high: &mut crate::pool_gauge::HighWater,
+) -> Result<Option<V>, CapacityFull<V>> {
+    match bound {
+        Ok(None) => {
+            high.note(held);
+            Ok(None)
+        }
+        Ok(held) => Ok(held),
+        Err(back) => {
+            *refused = refused.saturating_add(1);
+            Err(back)
+        }
+    }
+}
+
 /// A [`PooledIdMap`] lent its owner's space, to bind and unbind ([`PooledIdMap::lend`]): the lent
 /// backing of [`IdMap`].
 pub struct LentIds<'a, V, const N: usize> {
@@ -1046,25 +1181,9 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         value: V,
         admits: F,
     ) -> Result<Option<V>, CapacityFull<V>> {
-        // A NEW id is admitted under the table's bound; a held one is rebound whatever the count.
-        // The quota is a count's alone, so it is asked before the one walk that finds the id or a
-        // row for it.
-        let bound = if admits(self.rows.len().saturating_add(1)) {
-            N
-        } else {
-            0
-        };
-        match self.rows.bind_within(id, value, bound) {
-            Ok(None) => {
-                self.high.note(self.rows.len());
-                Ok(None)
-            }
-            Ok(held) => Ok(held),
-            Err(refused) => {
-                self.count_refused();
-                Err(refused)
-            }
-        }
+        let bound = admitted_bound::<N>(self.rows.len(), admits);
+        let bound = self.rows.bind_within(id, value, bound);
+        tallied(bound, self.rows.len(), self.refused, self.high)
     }
 
     fn unbind(&mut self, id: u64) -> Option<V> {
@@ -1238,15 +1357,15 @@ pub fn key_text_as<P: Storage>(keys: &P::Keys, literal: &str) -> Result<KeyText<
 
 /// [`key_text_as`] held to `quota`, the session's `MAX_KEYEXPR_BYTES`: a keyexpr
 /// longer than the quota admits is refused as one the table cannot hold, on every
-/// policy, before any room is asked for. Where the build fixes the bound to the rows'
-/// capacity the quota compares nothing and the rows refuse alone.
+/// policy, before any room is asked for. Where the build fixes the bound and the policy's rows
+/// refuse past it, the quota compares nothing and the rows refuse alone.
 #[inline]
 pub fn key_text_within<P: Storage>(
     keys: &P::Keys,
     literal: &str,
     quota: crate::limits::MaxKeyexprBytesHeld,
 ) -> Result<KeyText<P>, KeyUnkept> {
-    if !quota.admits(literal.len()) {
+    if !quota.admits_in::<P>(literal.len()) {
         return Err(KeyUnkept::TooLong);
     }
     key_text_as::<P>(keys, literal)
@@ -1381,6 +1500,39 @@ impl<P: Storage> DeclaredAliases<P> {
         LentAliasesRef(unsafe { AliasTable::lend_ref(&self.0, keys, slot) })
     }
 
+    /// Record that `id` repeats a keyexpr the application was told under `told`, the aliases lent
+    /// `keys` for their slot `slot` for this record alone ([`AliasTable::insert_lent`]).
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    #[inline]
+    pub unsafe fn insert_lent(
+        &mut self,
+        keys: &P::Keys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+        told: u64,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe { AliasTable::insert_lent(&mut self.0, keys, slot, id, told) }
+    }
+
+    /// Forget `id`, the aliases lent `keys` for their slot `slot` for this alone, returning the
+    /// id it stood for if it was an alias ([`AliasTable::remove_lent`]).
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    #[inline]
+    pub unsafe fn remove_lent(
+        &mut self,
+        keys: &P::Keys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<u64> {
+        // SAFETY: the caller's contract.
+        unsafe { AliasTable::remove_lent(&mut self.0, keys, slot, id) }
+    }
+
     /// Give every row the aliases hold in the space `keys` names for `slot` back, through it: what
     /// their owner does before it changes its keys or goes. Aliases that keep their rows themselves
     /// keep them.
@@ -1430,6 +1582,38 @@ pub trait AliasTable<H>: Default {
     /// # Safety
     /// As [`Self::lend`]'s.
     unsafe fn release(&mut self, keys: &H, slot: crate::row_pool::PeerSlot);
+
+    /// Record that `id` repeats a keyexpr the application was told under `told`, the aliases
+    /// lent `keys` for this record alone: what [`AliasRows::insert`] of the aliases
+    /// [`Self::lend`] lends does, in one call where their rows lie apart from them.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn insert_lent(
+        &mut self,
+        keys: &H,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+        told: u64,
+    ) {
+        // SAFETY: the caller's.
+        unsafe { self.lend(keys, slot) }.insert(id, told);
+    }
+
+    /// Forget `id`, the aliases lent `keys` for this alone, returning the id it stood for if it
+    /// was an alias: what [`AliasRows::remove`] of the aliases [`Self::lend`] lends answers.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn remove_lent(
+        &mut self,
+        keys: &H,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<u64> {
+        // SAFETY: the caller's.
+        unsafe { self.lend(keys, slot) }.remove(id)
+    }
 }
 
 /// A peer's aliases lent their owner's handle, to record and forget.
@@ -1603,6 +1787,33 @@ impl AliasTable<crate::key_arena::LentKeys> for IdAliases {
     ) {
         // SAFETY: the caller's contract.
         unsafe { PeerIds::<u64, crate::key_arena::LentKeys>::release(&mut self.0, keys, slot) }
+    }
+
+    #[inline]
+    unsafe fn insert_lent(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+        told: u64,
+    ) {
+        // SAFETY: the caller's contract.
+        let kept = unsafe { PeerIds::bind_lent(&mut self.0, keys, slot, id, told, |_| true) };
+        debug_assert!(
+            kept.is_ok(),
+            "an alias is an id of the peer's declarations, which hold no more"
+        );
+    }
+
+    #[inline]
+    unsafe fn remove_lent(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<u64> {
+        // SAFETY: the caller's contract.
+        unsafe { PeerIds::unbind_lent(&mut self.0, keys, slot, id) }
     }
 }
 

@@ -249,6 +249,7 @@ reference, to be answered by a run that holds one, not a figure of this matrix.
 | `cpu_user_s_*`, `cpu_sys_s_*` | both | each process's whole user and system CPU (`getrusage` of the reaped child), client and server | lower |
 | `rss_kib_client`, `rss_kib_server`, `rss_kib` | both | each process's peak resident set, as the program prints it as its last line (VmHWM of `/proc/self/status`), and their sum; the maxrss of the reaped child is not read, since Linux keeps the resident set a process had before its exec as a floor of it, and a child of the runner is a copy of the runner until that exec | lower |
 | `smaps_<part>_kib`, `smaps_rollup_*` | both, with `PERF_SMAPS=1` | the resident KiB of each part of the two processes (`SMAPS_CLASSES`: the arm's library, libc, the loader, `libgcc_s`, other libraries, the program, the brk heap, the main stack, the anonymous mappings, the kernel's, the rest) and of their `/proc/self/smaps_rollup`, read by each program once its role has run and before its close, so below the peak; each side's mappings are kept in `perf.json` (`smaps_client`, `smaps_server`). Absent from a run that did not ask (docs/size/win-budget/rss.md, cell R0) | lower |
+| `reserve_map_client`, `reserve_map_server` | both, with `PERF_RESERVE_MAP=1` | no figure, a reading: what each side's reservation is made of, resident or not (section 3) | |
 
 The process CPU of a figure per round trip or per message is read by the process itself
 (`CLOCK_PROCESS_CPUTIME_ID`, all its threads) at the edges of its own span, so time a process spent
@@ -263,6 +264,17 @@ On a build host, through `bx`, as the other modes of `pico-compare.sh` are run; 
 
 ```sh
 bx --host pc2 -- bash scripts/pico-compare.sh perf 3 8,64,1024
+```
+
+With `PERF_RESERVE_MAP=1` each program also says what its reservation is made of, resident or not: each mapping
+`VmData` counts, with its resident part, before the open, at the open and once its role has run, and, of a wz build
+with the capability, the parts its library states (`zext_config_get_plan`, `zext_session_get_memory_row`,
+`zext_object_pool_get_kind`). On a transport of links the server listens and the client dials, so the two sides
+are a listening session beside a dialling one. `perf.json` keeps each reading in its cell, and `report.txt` ends
+with the first measured one of each arm on each transport, the mappings of one size together:
+
+```sh
+PERF_RESERVE_MAP=1 PICO_CMP_PERF_WORKLOADS=thr PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 1 64
 ```
 
 The two arguments are the repetitions (default 3) and the payload sizes (default `8,64,1024`). The
@@ -384,6 +396,11 @@ that. `opprofile` reports such a run and keeps its figure, `opcount` runs it aga
 (NOT-MEASURED after `PICO_CMP_OPPROF_TRIES`). The windows, the get's relay and the declarations are judged by
 events already. What is left to the clock is the time before each run's instant, which a busy machine lengthens
 and the session's clock work fills; that is what the tolerance below leaves room for.
+
+With `PICO_CMP_TRANSPORT=multicast` the pair joins a group, and the operations are the put, the get and
+`declare-recv`: what a member pays for one query it answers and for one declaration it is told with its
+undeclaration. Of a get on a group only the queryable is counted, as the relay that makes the querier's answer one
+event is a TCP one (`pico-compare.sh`, A GROUP'S RECORDS).
 
 A count depends on the tree and on the instrument, which each run's `record.txt` names: the C library (its string
 functions are chosen by the CPUID the program sees), valgrind and the CPUID class it gives (`valgrind_cpuid`),

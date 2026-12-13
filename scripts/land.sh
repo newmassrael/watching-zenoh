@@ -41,7 +41,9 @@
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
 #      names the items that hold it: a round on another item's commit. A landing of the ledger
 #      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`.
-#      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`),
+#      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`;
+#      gate 0m makes the item's own merges again, some seconds for each whose generated files are
+#      derived, once in this clone),
 #      and one that changes what the generator of out/** reads where no run of the generator took
 #      it: the integrator derives out/**, so an item carries its sources alone;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
@@ -74,9 +76,9 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the hook's gates that judge a commit, and builds, tests and derives nothing. A gate or a merge
-# that has not ended in the seconds it is given (`GATE_SECS`, `MERGE_SECS`) is said and refuses
-# nothing. Nothing here reads the store,
+# the hook's gates that judge a commit, and builds and tests nothing. A gate or a merge that has
+# not ended in the seconds it is given (`GATE_SECS`, `MERGE_GATE_SECS` for each merge of the item,
+# `MERGE_SECS`) is said and refuses nothing. Nothing here reads the store,
 # builds a tool or reads the upstream checkout: those judge the candidate, which only the
 # integrator holds, and a judgment of the author's tree here would be the same judgment made
 # twice, once of the wrong tree (docs/design/land-submit-side.md). `file-round.sh --check` is

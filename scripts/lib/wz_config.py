@@ -322,6 +322,9 @@ PROFILES = CONFIGS / "profiles"
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
 KCONFIG_TOOL = "kconfiglib"
+# The same pin for the repository's hooks, whose PATH a tool named for them heads: an entry whose
+# directory there holds no interpreter (scripts/provision-kconfiglib-hooks.sh).
+KCONFIG_HOOK_TOOL = "kconfiglib-hooks"
 # A job that provisions kconfiglib arms this; where it is set, an absent interpreter is a FAIL
 # in every command that needs one, never a SKIP.
 KCONFIG_REQUIRED = os.environ.get("WZ_KCONFIG_REQUIRE") == "1"
@@ -334,12 +337,10 @@ RUST_POLICIES = ROOT / "crates" / "wz-session-core" / "src" / "policy_generated.
 RUST_LIMIT_BINDINGS = ROOT / "crates" / "wz-session-core" / "src" / "caps_binding_generated.rs"
 # The crates below the session core that size storage of their own by a limit (`crate` of a
 # `[[limit]]`), each reading it from a module generated into it, as the session core reads every
-# limit from `RUST_LIMITS`: the module, and the crate's feature a zenoh preset's build turns on
-# through the session core's `limits-zenoh`, or None for a crate the session core does not reach,
-# whose limits no zenoh preset states.
+# limit from `RUST_LIMITS`: the module. No zenoh preset's build reaches such a crate, so its
+# limits state no zenoh preset.
 LIMIT_CRATES = {
-    "wz-host-sync": (ROOT / "crates" / "wz-host-sync" / "src" / "limits_generated.rs", "limits-zenoh"),
-    "wz-quic": (ROOT / "crates" / "wz-quic" / "src" / "limits_generated.rs", None),
+    "wz-quic": ROOT / "crates" / "wz-quic" / "src" / "limits_generated.rs",
 }
 # The limits a stage after the build may decide, as types and snapshots (`crate::limits`).
 RUST_LIMIT_SNAPSHOTS = ROOT / "crates" / "wz-session-core" / "src" / "limits_generated.rs"
@@ -384,6 +385,8 @@ SCHEMA_VERSION = 1
 RUST_MAX_WIDTH = 100
 # rustfmt's default `fn_call_width`: a call whose arguments are wider goes one argument a line.
 RUST_FN_CALL_WIDTH = 60
+# rustfmt's `chain_width`: the widest chain of calls it keeps on one line.
+RUST_CHAIN_WIDTH = 60
 # rustfmt's default `array_width`: an array literal whose items are wider goes one item a line.
 RUST_ARRAY_WIDTH = 60
 # rustfmt's default `struct_lit_width`: a struct literal whose body is longer goes one field a line.
@@ -2294,14 +2297,19 @@ LIMIT_ZENOH_PRESET_KEYS = {"value", "reason"}
 # the host states it as such a build compiles it (`statement_platform`, as for a policy's domain).
 LIMIT_NO_OS_KEYS = {"value", "reason"}
 LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
-# A limit whose least value follows from others (`[limit.derived]`): `max_of`, the parameters whose
-# widest it holds, `plus`, the bytes it holds beyond that, and `reason`. The floor is no number a
-# build states: the one resolver computes it from the configuration's own values of `max_of`
-# (`derive_limits`), raises an unstated value to it and refuses a stated value under it, and the
-# generated Rust refuses a build whose environment no resolver wrote that states it under the floor
-# (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of `max_of`
-# (`derived = true` in place of a `value`), so no preset number is written by hand either.
-LIMIT_DERIVED_KEYS = {"max_of", "plus", "reason"}
+# A limit whose least value follows from others (`[limit.derived]`), in one of two forms: `max_of`,
+# the parameters whose widest it holds, or `per`, one limit each unit of which takes `each` of
+# this one (the threads of a process, so many for each session it holds); then `plus`, what it
+# holds beyond that, and `reason`. The floor is no number a build states: the one resolver
+# computes it from the configuration's own values of what it is derived from (`derive_limits`),
+# raises an unstated value to it and refuses a stated value under it, and the generated Rust
+# refuses a build whose environment no resolver wrote that states it under the floor
+# (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of its sources
+# (`derived = true` in place of a `value`), so no preset number is written by hand either. A
+# `per` source may be a bound with no most: the limit's default holds the floor at the source's
+# default, and a build that states the source past it states this limit too, as the resolver does
+# for a configuration of Kconfig.
+LIMIT_DERIVED_KEYS = {"max_of", "per", "each", "plus", "reason"}
 # A limit whose default is the value another limit takes (`default_from = "<id>"`): its Kconfig
 # symbol defaults to the other's, so a configuration that states the other and not this one gets
 # the same number, and the generated Rust of a build whose environment states nothing of it takes
@@ -2343,11 +2351,34 @@ UPSTREAM_KEY_RE = re.compile(r"[a-z0-9_]+(?:/[a-z0-9_]+)*")
 UPSTREAM_DEFAULT_CONFIG = ROOT / "crates" / "wz-zenoh" / "DEFAULT_CONFIG.json5"
 
 
+def derivation_sources(lim: dict) -> list[str]:
+    """The limits a derived limit (`[limit.derived]`) is derived from: its `max_of`, or its one
+    `per`."""
+    rule = lim["derived"]
+    return [rule["per"]] if "per" in rule else list(rule["max_of"])
+
+
 def derived_floor(lim: dict, value_of) -> int:
     """The least value of a derived limit (`[limit.derived]`) where `value_of` gives each limit it
-    is derived from: the widest of them, plus its `plus`."""
+    is derived from: its `per` times its `each`, or the widest of its `max_of`; plus its
+    `plus`."""
     rule = lim["derived"]
+    if "per" in rule:
+        return value_of(rule["per"]) * rule["each"] + rule["plus"]
     return max(value_of(lid) for lid in rule["max_of"]) + rule["plus"]
+
+
+def derivation_words(lim: dict, value_of=None) -> str:
+    """A derived limit's floor in words: `<per> times <each>` or `the widest of <max_of>`, with
+    each source's value where `value_of` gives it, and no `plus`."""
+    rule = lim["derived"]
+
+    def named(lid: str) -> str:
+        return lid if value_of is None else f"{lid} {value_of(lid)}"
+
+    if "per" in rule:
+        return f"{named(rule['per'])} times {rule['each']}"
+    return "the widest of " + " and ".join(named(lid) for lid in rule["max_of"])
 
 
 def limit_presets(limits: list[dict]) -> dict[str, int]:
@@ -2469,9 +2500,12 @@ def validate_limit_openings(data: dict) -> list[str]:
 
 
 def validate_limit_derivations(data: dict) -> list[str]:
-    """A derived limit (`[limit.derived]`) names parameters of the declaration, none of them itself
-    or derived, a non-negative `plus` and a reason; and its default holds the floor at the most
-    each parameter's `range` admits, so a build that states nothing of it is never under it."""
+    """A derived limit (`[limit.derived]`) is derived from limits of the declaration, none of them
+    itself or derived, with a non-negative `plus` and a reason, in one of two forms. `max_of` names
+    parameters, and the default holds the floor at the most each one's `range` admits, so a build
+    that states nothing of it is never under it. `per` names one limit and `each` a positive count
+    of this one for each unit of it; the default holds the floor at that limit's default, and each
+    default a build takes in place of either holds it too (`per_derivation_problems`)."""
     out: list[str] = []
     by_id = {lim.get("id"): lim for lim in data["limit"]}
     for lim in data["limit"]:
@@ -2481,11 +2515,11 @@ def validate_limit_derivations(data: dict) -> list[str]:
         where = f"limit `{lid}`"
         rule = lim["derived"]
         if not isinstance(rule, dict):
-            out.append(f"{where}: `derived` is a table of `max_of`, `plus` and `reason`")
+            out.append(f"{where}: `derived` is a table of `max_of` or `per` and `each`, `plus` and "
+                       "`reason`")
             continue
         for key in sorted(set(rule) - LIMIT_DERIVED_KEYS):
             out.append(f"{where}: `derived.{key}` is not a key a derivation has")
-        sources = rule.get("max_of")
         plus = rule.get("plus")
         if not isinstance(plus, int) or isinstance(plus, bool) or plus < 0:
             out.append(f"{where}: `derived.plus` is not a non-negative integer")
@@ -2493,11 +2527,16 @@ def validate_limit_derivations(data: dict) -> list[str]:
         reason = rule.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             out.append(f"{where}: its derivation states no reason")
+        if ("max_of" in rule) == ("per" in rule):
+            out.append(f"{where}: a derivation states one of `max_of` and `per`")
+            continue
+        sources = rule.get("max_of") if "max_of" in rule else [rule.get("per")]
         if not isinstance(sources, list) or not sources \
                 or not all(isinstance(s, str) for s in sources):
-            out.append(f"{where}: `derived.max_of` is not a list of limit ids")
+            out.append(f"{where}: `derived.max_of` is not a list of limit ids" if "max_of" in rule
+                       else f"{where}: `derived.per` is not a limit id")
             continue
-        most: list[int] = []
+        known = True
         for source in sources:
             other = by_id.get(source)
             if source == lid:
@@ -2507,7 +2546,25 @@ def validate_limit_derivations(data: dict) -> list[str]:
             elif "derived" in other:
                 out.append(f"{where}: it is derived from `{source}`, which is derived itself; a "
                            f"floor is read from stated values")
-            elif other.get("kind") != "parameter" or not isinstance(other.get("range"), list):
+            else:
+                continue
+            known = False
+        if "per" in rule:
+            each = rule.get("each")
+            if not isinstance(each, int) or isinstance(each, bool) or each < 1:
+                out.append(f"{where}: `derived.each` is not a positive integer")
+                continue
+            if known and plus is not None:
+                out += per_derivation_problems(lim, by_id[rule["per"]], each, plus)
+            continue
+        if "each" in rule:
+            out.append(f"{where}: `derived.each` belongs to a derivation `per` a limit")
+        most: list[int] = []
+        for source in sources:
+            other = by_id.get(source)
+            if other is None or source == lid or "derived" in other:
+                continue
+            if other.get("kind") != "parameter" or not isinstance(other.get("range"), list):
                 out.append(f"{where}: it is derived from `{source}`, which is no parameter with a "
                            f"`range`, so its floor has no most")
             else:
@@ -2522,6 +2579,41 @@ def validate_limit_derivations(data: dict) -> list[str]:
                 and lim["most"] < max(most) + plus:
             out.append(f"{where}: its `most` {lim['most']} is under {max(most) + plus}, the floor "
                        f"at the most its `max_of` admit")
+    return out
+
+
+def per_derivation_problems(lim: dict, source: dict, each: int, plus: int) -> list[str]:
+    """What a derivation `per` `source` (`[limit.derived]`) of `lim` breaks: a default under the
+    floor at the source's default, and the same of each default a build takes in place of it (a
+    zenoh preset's, a target's with no operating system), so a build that states neither is never
+    under its floor; and a `most` under the floor at the source's `most`."""
+    where = f"limit `{lim.get('id', '?')}`"
+    sid = source.get("id")
+    out: list[str] = []
+
+    def value(of: dict, table: str) -> object:
+        held = of.get(table)
+        return held.get("value") if isinstance(held, dict) else None
+
+    base = source.get("default")
+    if not isinstance(base, int):
+        return out
+    for what, own, theirs in (
+            ("default", lim.get("default"), base),
+            ("zenoh preset", value(lim, "zenoh_preset"), value(source, "zenoh_preset")),
+            ("default for no operating system", value(lim, "no_os"), value(source, "no_os"))):
+        if not isinstance(theirs, int) and not isinstance(own, int):
+            continue
+        theirs = theirs if isinstance(theirs, int) else base
+        own = own if isinstance(own, int) else lim.get("default")
+        if isinstance(own, int) and own < theirs * each + plus:
+            out.append(f"{where}: its {what} {own} is under {theirs * each + plus}, the floor at "
+                       f"`{sid}` {theirs} ({theirs} times {each}, plus {plus}), so a build that "
+                       f"states neither is under its floor")
+    if "most" in lim and isinstance(source.get("most"), int) \
+            and lim["most"] < source["most"] * each + plus:
+        out.append(f"{where}: its `most` {lim['most']} is under {source['most'] * each + plus}, "
+                   f"the floor at the most of `{sid}`")
     return out
 
 
@@ -2675,9 +2767,8 @@ def validate_limit_crates(data: dict) -> list[str]:
         where = f"limit `{lim.get('id', '?')}`"
         if lim["crate"] not in LIMIT_CRATES:
             out.append(f"{where}: `crate` is {lim['crate']!r}, not one of {sorted(LIMIT_CRATES)}")
-        elif LIMIT_CRATES[lim["crate"]][1] is None and (
-                "zenoh_preset" in lim
-                or isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]):
+        elif ("zenoh_preset" in lim
+              or isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]):
             out.append(f"{where}: {lim['crate']} has no feature a zenoh preset's build turns on, "
                        f"so the limit's zenoh value would be read nowhere")
         if lim.get("storage") not in LIMIT_BUILD_ONLY or "read" in lim or limit_reader_feature(lim):
@@ -3754,6 +3845,9 @@ TEST_DOORS = "testing-doors"
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
                          "host-peer-admin-st")
+#: The profile of the host comparison (one job, a client that asks queries, in four implementations)
+#: and the features of the zenoh-c library it is (`comparison_profile_findings`).
+COMPARISON_PROFILE = ("host-client-tcp-query", ("os-host", "query"))
 
 
 #: The capability every secure link provides (its row's `provided_by`): a library whose features
@@ -4427,7 +4521,8 @@ def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
     """Every (crate, feature) of the workspace a build of `crate` with `start` can turn on, read
     from the manifests alone and over-read where Cargo would not go: a weak edge (`x?/f`) is
     followed as if `x` were on. What it leaves out no build turns on, so a pair it does not hold is
-    off in every graph that builds `crate` with `start` alone."""
+    off in every graph that builds `crate` with `start` alone; what a build carries is read by
+    `features_turned_on`, which follows Cargo."""
     reached: set[tuple[str, str]] = set()
     entered: set[str] = set()
     stack = [(crate, f) for f in start]
@@ -4466,6 +4561,68 @@ def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
             else:
                 stack.append((of, edge))
     return {pair for pair in reached if pair[1]}
+
+
+def features_turned_on(crate: str, start: list[str],
+              deps_of: Callable[[str], dict[str, tuple[str, bool, bool, list[str]]]] | None = None,
+              features_of: Callable[[str], dict] | None = None) -> set[tuple[str, str]]:
+    """Every (crate, feature) of the workspace a build of `crate` with `start` turns on, as Cargo
+    resolves it: a weak edge (`x?/f`) turns `f` on only once `x` is on by an edge of its own, where
+    `reached_features` takes it as though it were. What a build is told it carries is read here,
+    since both errors stop or change it: a policy stated of code the build lacks leaves its default
+    outside the domain, and one left unstated where its code runs runs another value."""
+    # Not a default of the parameter: one naming the reader is read where the module is imported, so
+    # every importer, and every lane that runs one, would hold the manifests it reads.
+    if deps_of is None:
+        deps_of = workspace_dependencies
+    if features_of is None:
+        def features_of(of: str) -> dict:
+            return manifest_features(ROOT / "crates" / of / "Cargo.toml")
+    on: set[tuple[str, str]] = set()
+    deps_on: dict[str, set[str]] = {}
+    waiting: dict[tuple[str, str], list[str]] = {}
+    stack = [(crate, f) for f in start]
+
+    def enable(of: str, key: str) -> None:
+        if key in deps_on[of]:
+            return
+        deps_on[of].add(key)
+        target, _optional, defaults, feats = deps_of(of)[key]
+        stack.extend((target, f) for f in feats + (["default"] if defaults else []))
+        stack.append((target, ""))
+        stack.extend((target, f) for f in waiting.pop((of, key), []))
+
+    while stack:
+        of, feat = stack.pop()
+        if (of, feat) in on:
+            continue
+        on.add((of, feat))
+        deps = deps_of(of)
+        if of not in deps_on:
+            deps_on[of] = set()
+            for key, (_target, optional, _defaults, _feats) in deps.items():
+                if not optional:
+                    enable(of, key)
+        if not feat:
+            continue
+        for edge in features_of(of).get(feat, []):
+            if edge.startswith("dep:"):
+                if edge[4:] in deps:
+                    enable(of, edge[4:])
+            elif "/" in edge:
+                key, wanted = edge.split("/", 1)
+                weak = key.endswith("?")
+                key = key.rstrip("?")
+                if key not in deps:
+                    continue
+                if weak and key not in deps_on[of]:
+                    waiting.setdefault((of, key), []).append(wanted)
+                    continue
+                enable(of, key)
+                stack.append((deps[key][0], wanted))
+            else:
+                stack.append((of, edge))
+    return {pair for pair in on if pair[1]}
 
 
 #: The cases of the size lane (`capability_cost_gate.py`) whose pico images a session core built for
@@ -5159,6 +5316,8 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
                        ) -> dict[str, tuple[tuple[str, ...], str, dict[str, str]]]:
     """The sets of `--emit lane-forms`, by name: the comment of each, what it is, and its forms;
     a set that would hold no form is not one."""
+    import z8_upstream_suite
+
     coop = sorted(cid for cid, cap in decl["caps"].items() if "c" in cap.get("coop_only_abis", []))
     bundles = sorted(feature for feature in manifest_features(WZ_MANIFEST) if feature.startswith("domain-"))
     arms = pico_header_arms(arms_text)
@@ -5180,6 +5339,12 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             ("# Each `domain-*` bundle of the facade (crates/wz/Cargo.toml), checked alone (C1cn).",),
             "each domain bundle of the facade",
             {bundle: bundle for bundle in bundles}),
+        "zenoh-examples": (
+            ("# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the cooperative arm of the Rust examples",
+             "# builds it (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment",
+             "# `--resolve-stand-in-env` gives that build (C1cn)."),
+            "the family's zenoh as the Rust examples build it on an engine its default does not name",
+            {"coop": ",".join(z8_upstream_suite.examples_zenoh_features("coop"))}),
     }
     # A set with no form is left out, not written empty: a lane that reads it fails on a set the
     # tables do not hold (`row_table.forms`), where an empty one would build nothing and pass.
@@ -5195,8 +5360,8 @@ def emit_lane_forms(decl: dict) -> str:
         "# GENERATED by scripts/lib/wz_config.py --write (--emit lane-forms). Do not edit:",
         "# `wz_config.py --check` fails when this file is stale. The forms of builds lanes make",
         "# that other files decide, read beside scripts/lib/lane_forms.toml, in its form: from",
-        "# deploy/wz-config.toml, crates/wz/Cargo.toml, scripts/lib/pico_header_arms.toml and the",
-        "# zenoh-pico submodule's CMake and config.h.in.",
+        "# deploy/wz-config.toml, crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml,",
+        "# scripts/lib/pico_header_arms.toml and the zenoh-pico submodule's CMake and config.h.in.",
     )
     rows = []
     for name, (comments, what, members) in lane_forms_derived(
@@ -5478,12 +5643,12 @@ def emit_kconfig_limits(decl: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def rust_const(name: str, value: str) -> list[str]:
-    """`pub(super) const <name>: usize = <value>;` laid out as rustfmt lays it out."""
-    one = f"pub(super) const {name}: usize = {value};"
+def rust_const(name: str, value: str, visibility: str = "pub(super) ") -> list[str]:
+    """`<visibility>const <name>: usize = <value>;` laid out as rustfmt lays it out."""
+    one = f"{visibility}const {name}: usize = {value};"
     if len(one) <= RUST_MAX_WIDTH:
         return [one]
-    return [f"pub(super) const {name}: usize =", f"    {value};"]
+    return [f"{visibility}const {name}: usize =", f"    {value};"]
 
 
 def rust_limit_const(name: str, kconfig: str, default: object) -> list[str]:
@@ -5531,16 +5696,28 @@ def default_source(decl: dict, lim: dict) -> dict | None:
 def derived_help(lim: dict) -> list[str]:
     """The lines of a derived limit's help that state its floor, as the resolver holds it."""
     rule = lim["derived"]
-    words = (f"At least the widest of {' and '.join(rule['max_of'])} plus {rule['plus']}: the "
+    words = (f"At least {derivation_words(lim)} plus {rule['plus']}: the "
              f"resolver raises a value nothing states to it and refuses a value stated under it.")
     return textwrap.wrap(words, width=80, break_long_words=False, break_on_hyphens=False)
 
 
 def rust_floor_asserts(lim: dict) -> list[str]:
     """For a derived limit, the floor the resolver holds (`derive_limits`), made by the compiler for
-    a build whose environment no resolver wrote: a value under any of its `max_of` plus its
-    `plus` does not compile."""
+    a build whose environment no resolver wrote: a value under its `per` times its `each`, or
+    under any of its `max_of`, plus its `plus`, does not compile."""
     lid, plus = lim["id"], lim["derived"]["plus"]
+    if "per" in lim["derived"]:
+        per, each = lim["derived"]["per"], lim["derived"]["each"]
+        floor = f"{per}.saturating_mul({each}).saturating_add({plus})"
+        if len(floor) > RUST_CHAIN_WIDTH:
+            raise ValueError(f"{lid}: `{floor}` is wider than rustfmt keeps a chain on a line")
+        return [
+            f"// At least {per} times {each}, plus {plus}.",
+            "const _: () = assert!(",
+            f"    {lid} >= {floor},",
+            f'    "{lid} is under {per} times {each}, plus {plus}, the least it holds"',
+            ");",
+        ]
     out = [f"// At least the widest of {' and '.join(lim['derived']['max_of'])}, plus {plus}."]
     for source in lim["derived"]["max_of"]:
         out += [
@@ -5552,13 +5729,13 @@ def rust_floor_asserts(lim: dict) -> list[str]:
     return out
 
 
-def rust_zenoh_or(built: str = "a session core") -> list[str]:
+def rust_zenoh_or() -> list[str]:
     """The default a limit that states `zenoh_build` or a zenoh preset is compiled with: the zenoh
-    preset's value where `built` (the crate the module is generated into) is built with
-    `ZENOH_LIMITS_FEATURE`, else the declared default."""
+    preset's value where the session core is built with `ZENOH_LIMITS_FEATURE`, else the declared
+    default."""
     return [
         "/// The default of a limit in a zenoh preset's build (`zenoh_build`, `zenoh_preset`):",
-        f"/// `zenoh` in {built} built with `{ZENOH_LIMITS_FEATURE}`, else the declared `own`.",
+        f"/// `zenoh` in a session core built with `{ZENOH_LIMITS_FEATURE}`, else the declared `own`.",
         "const fn zenoh_or(zenoh: usize, own: usize) -> usize {",
         f'    if cfg!(feature = "{ZENOH_LIMITS_FEATURE}") {{',
         "        zenoh",
@@ -5613,9 +5790,8 @@ def rust_zenoh_preset_note(lim: dict) -> list[str]:
 def emit_rust_crate_limits(decl: dict, crate: str) -> str:
     """The module a crate below the session core reads the limits it sizes storage by from
     (`crate` of a `[[limit]]`): the same value the session core's `caps_generated.rs` compiles,
-    the crate's own `limit` reading the build's environment, and its own `ZENOH_LIMITS_FEATURE`,
-    which the session core's forwards to it, choosing a zenoh preset's default."""
-    zenoh = zenoh_build_defaults(decl["limits"])
+    the crate's own `limit` reading the build's environment. No zenoh preset's build reaches
+    such a crate (`validate_limit_crates`), so each limit is read at its declared default."""
     own = [lim for lim in decl["limits"] if lim.get("crate") == crate]
     out = generated_header("//", f"rust-limits:{crate}") + [
         "",
@@ -5626,14 +5802,9 @@ def emit_rust_crate_limits(decl: dict, crate: str) -> str:
         "use super::limit;",
         "",
     ]
-    if any(lim["id"] in zenoh for lim in own):
-        out += rust_zenoh_or("this crate")
     for lim in own:
         default: object = lim["default"]
-        if lim["id"] in zenoh:
-            out += rust_zenoh_preset_note(lim)
-            default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
-        elif "default_from" in lim:
+        if "default_from" in lim:
             default = lim["default_from"]
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
     return "\n".join(out) + "\n"
@@ -5868,6 +6039,15 @@ def derived_least_rust(lim: dict) -> list[str]:
     """The floor of a derived limit (`[limit.derived]`) as the build's values make it, the const
     its domain is held to (`LimitDomain::at_least`)."""
     rule = lim["derived"]
+    if "per" in rule:
+        doc = textwrap.wrap(f"The least `{lim['id']}` holds: `{rule['per']}` times {rule['each']}, plus "
+                            f"{rule['plus']}.", width=RUST_MAX_WIDTH - 4, break_long_words=False,
+                            break_on_hyphens=False)
+        value = f"caps::{rule['per']}.saturating_mul({rule['each']}).saturating_add({rule['plus']})"
+        if len(value) > RUST_CHAIN_WIDTH:
+            raise ValueError(f"{lim['id']}: `{value}` is wider than rustfmt keeps a chain on a line")
+        return [f"/// {line}" for line in doc] + rust_const(f"{lim['id']}_LEAST", value,
+                                                             visibility="") + [""]
     named = " and ".join(f"`{source}`" for source in rule["max_of"])
     doc = textwrap.wrap(f"The least `{lim['id']}` holds: the widest of {named}, plus {rule['plus']}.",
                         width=RUST_MAX_WIDTH - 4, break_long_words=False, break_on_hyphens=False)
@@ -8232,7 +8412,7 @@ def generated_files(decl: dict, tree: bool = True) -> dict[str, tuple[pathlib.Pa
         out["kconfig-axes"] = (KCONFIG_AXES, emit_kconfig_axes(decl))
     if decl["policies"]:
         out["kconfig-policies"] = (KCONFIG_POLICIES, emit_kconfig_policies(decl))
-    for crate, (path, _) in LIMIT_CRATES.items():
+    for crate, path in LIMIT_CRATES.items():
         out[f"rust-limits:{crate}"] = (path, emit_rust_crate_limits(decl, crate))
     for original in BASE_ABI:
         out[f"defconfig:{original}"] = (defconfig_path(original), emit_defconfig(decl, original))
@@ -8723,37 +8903,41 @@ def tool_prefix(entry: dict, read: Callable[[str], str]) -> pathlib.Path:
     return pathlib.Path(link.replace("{version}", found.group(1))).expanduser()
 
 
-def kconfig_tool_prefix() -> pathlib.Path | None:
+def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     """The venv of the pinned kconfiglib in bx's tool store (`[tools.kconfiglib]` of bx.toml):
     bx places a run whose command names a script of the entry's `needed_by` only on a machine
-    that holds it, and this is where such a run finds it. None in a tree without bx.toml or the
+    that holds it, and this is where such a run finds it; `KCONFIG_HOOK_TOOL` is where a git hook or
+    a merge driver of the landing queue's integrator does. None in a tree without bx.toml or the
     entry."""
     if not BX_TOML.is_file():
         return None
-    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), KCONFIG_TOOL)
+    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), tool)
     if entry is None:
         return None
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
 
 
+def venv_sites(venv: pathlib.Path) -> list[pathlib.Path]:
+    """Where the virtual environment `venv` keeps its modules: lib/python*/site-packages on Linux and
+    macOS, Lib/site-packages on Windows; none where no environment is there."""
+    return sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
+
+
 def kconfiglib_module():
-    """The pinned kconfiglib, from the interpreter or the machine's venv (`kconfig_tool_prefix`);
-    None if neither holds it.
+    """The pinned kconfiglib, from the interpreter or a venv of the machine (`kconfig_tool_prefix`,
+    the runs' and then the hooks'); None if none holds it.
 
     scripts/provision-kconfiglib.sh installs it there, at the version and hashes
     scripts/requirements-kconfig.txt pins, for every checkout of the machine; bx-provision runs
     the same script for `[tools.kconfiglib]`. kconfiglib is pure Python, so a venv's site-packages
-    serves the interpreter that runs this tool. A venv keeps it in lib/python*/site-packages on
-    Linux and macOS and in Lib/site-packages on Windows.
+    (`venv_sites`) serves the interpreter that runs this tool.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
-    venv = kconfig_tool_prefix()
-    if venv is not None:
-        sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
-        for site in sites:
+    for venv in filter(None, (kconfig_tool_prefix(tool) for tool in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL))):
+        for site in venv_sites(venv):
             sys.path.insert(0, str(site))
             try:
                 return importlib.import_module("kconfiglib")
@@ -8889,11 +9073,10 @@ def derive_limits(decl: dict, kconf) -> list[str]:
         value = int(sym.str_value)
         if value >= floor:
             continue
-        sources = ", ".join(f"{lid} {resolved_limit(kconf, by_id[lid])}"
-                            for lid in lim["derived"]["max_of"])
+        sources = derivation_words(lim, lambda lid: resolved_limit(kconf, by_id[lid]))
         if sym.user_value is not None:
             problems.append(f"{sym.name} is stated as {value}, under {floor}, the least it holds: "
-                            f"the widest of {sources}, plus {lim['derived']['plus']}")
+                            f"{sources}, plus {lim['derived']['plus']}")
         elif not sym.set_value(str(floor)) or sym.str_value != str(floor):
             problems.append(f"{sym.name} cannot take {floor}, the least it holds ({sources}, plus "
                             f"{lim['derived']['plus']})")
@@ -9015,13 +9198,13 @@ def policy_env(decl: dict, kconf, carries: Callable[[dict], bool],
 def linked_session_core(crate: str, features: list[str]) -> set[str]:
     """The capabilities whose code the session core carries in a build of `crate` with `features`
     and no defaults, which links the session core for itself (the split form's additional library):
-    each whose `carries-<id>` that build can turn on (`reached_features`, which over-reads, so a
-    capability it names may be stated there and is refused by the build if it is not, never left
-    unstated where its code runs). A build that reaches an original's feature
+    each whose `carries-<id>` that build turns on, as Cargo resolves it (`features_turned_on`): one it does
+    not carry is stated nothing, and one whose code runs is never left unstated. A build that
+    reaches an original's feature
     (`original_feature`) opens at that original's values, which no rule of a linked build states,
     and is refused."""
     # The crate itself is entered with no feature, so its fixed dependencies count with none named.
-    reached = {feature for of, feature in reached_features(crate, ["", *features]) if of == SESSION_CORE}
+    reached = {feature for of, feature in features_turned_on(crate, ["", *features]) if of == SESSION_CORE}
     originals = sorted(f for f in reached if f.startswith(ORIGINAL_FEATURE_PREFIX))
     if originals:
         raise ValueError(f"{crate} turns on {', '.join(originals)} of {SESSION_CORE}: a crate that "
@@ -9090,9 +9273,9 @@ ORIGINAL_OF_ABI = {abi: original for original, abi in BASE_ABI.items()}
 def stand_in_session_core(crate: str, features: list[str], original: str) -> set[str]:
     """The capabilities whose code the session core carries in a build of `crate` with `features`
     and no defaults that stands in for `original` (turns on its `original-<original>` of the
-    session core), read as `linked_session_core` reads a crate's graph. A build that does not turn
-    that feature on stands in for no such original, and is refused."""
-    reached = {feature for of, feature in reached_features(crate, ["", *features]) if of == SESSION_CORE}
+    session core), as Cargo resolves that build (`features_turned_on`). A build that does not turn that
+    feature on stands in for no such original, and is refused."""
+    reached = {feature for of, feature in features_turned_on(crate, ["", *features]) if of == SESSION_CORE}
     if ORIGINAL_FEATURE_PREFIX + original not in reached:
         raise ValueError(f"{crate} with {features or 'no feature'} does not turn on "
                          f"{ORIGINAL_FEATURE_PREFIX}{original} of {SESSION_CORE}: it stands in for no "
@@ -9113,10 +9296,78 @@ def stand_in_build_env(decl: dict, kconf, abi: str, crate: str, features: list[s
         carries = stand_in_session_core(crate, features, ORIGINAL_OF_ABI[abi])
     except (KeyError, ValueError) as exc:
         raise PresetError(str(exc)) from exc
+    return carried_build_env(decl, kconf, abi, carries)
+
+
+def carried_build_env(decl: dict, kconf, abi: str, carries: set[str]) -> list[str]:
+    """The environment of a build standing in for the original of `abi` under `kconf` whose session
+    core carries the capabilities `carries` (`stand_in_build_env`, given what it carries)."""
     have = sorted(carries)
     return resolved_limit_env(decl, kconf) + policy_env(
         decl, kconf, lambda pol: pol["capability"] in carries,
         lambda pol, allows: unstated_policy_value(pol, abi, have, allows))
+
+
+def stand_in_domain_findings(decl: dict, abi: str, carries: set[str], env: dict[str, str]) -> list[str]:
+    """Where a build standing in for the original of `abi`, whose session core carries the
+    capabilities `carries`, stops in the environment `env`: a policy whose default there falls
+    outside the domain that build allows, or whose value or allowance is stated of code the build
+    does not carry (`policy_domain`, as `default_is_allowed` of the generated module refuses it at
+    compile time). The build says this only by failing to compile, after a lane has spent a build
+    on it; this says it of the environment alone."""
+    have = set(carries)
+    no_os = statement_platform(abi, have) != "host"
+    selects = statement_selects(abi, have)
+    findings: list[str] = []
+    for pol in decl["policies"]:
+        carried = pol.get("capability") is None or pol["capability"] in have
+        try:
+            policy_domain(pol, env, no_os, selects, carried, (ORIGINAL_OF_ABI[abi],))
+        except ValueError as exc:
+            findings.append(str(exc))
+    return findings
+
+
+def stand_in_builds() -> list[tuple[str, str, list[str]]]:
+    """The builds a lane resolves with `--resolve-stand-in-env`, as (ABI, crate, features): the
+    family's zenoh of the cooperative arm of pico-compare.sh's Rust examples (`parity_stand_in_env`),
+    with the features its examples package builds (`z8_upstream_suite.examples_zenoh_features`)."""
+    import z8_upstream_suite
+
+    return [("core", "wz-zenoh", z8_upstream_suite.examples_zenoh_features("coop"))]
+
+
+def stand_in_build_findings(decl: dict) -> list[str]:
+    """Of each build of `stand_in_builds`, under its original's own configuration, what
+    `stand_in_domain_findings` finds of the environment `stand_in_build_env` gives it, judged
+    against what that build carries as Cargo resolves it."""
+    findings: list[str] = []
+    for abi, crate, features in stand_in_builds():
+        name = f"{crate} with {','.join(features)}"
+        try:
+            carries = stand_in_session_core(crate, features, ORIGINAL_OF_ABI[abi])
+            env = env_of_lines(stand_in_build_env(decl, configuration_of(abi, []), abi, crate, features))
+        except (PresetError, KeyError, ValueError) as exc:
+            findings.append(f"{name}: {exc}")
+            continue
+        findings += [f"{name}: {finding}" for finding in stand_in_domain_findings(decl, abi, carries, env)]
+    return findings
+
+
+def comparison_profile_findings(decl: dict, profile: pathlib.Path | None = None) -> list[str]:
+    """Where the host comparison's profile (`COMPARISON_PROFILE`, or a copy of it at `profile`) is not
+    the one build every figure measured with it is of. It is written as its difference from
+    zenoh-c's defconfig, so a capability that defconfig turns on joins the build unless the profile
+    turns it off."""
+    name, want = COMPARISON_PROFILE
+    try:
+        have = features_for(decl, BASE_ABI["zenoh-c"],
+                            resolved_caps(decl, resolve([profile or PROFILES / f"{name}.conf"])))
+    except PresetError as exc:
+        return [f"{name}: {exc}"]
+    return ([f"{name}: builds `{feat}`, which the build it measures has not: turn its capability off there"
+             for feat in have if feat not in want]
+            + [f"{name}: builds no `{feat}`, which the build it measures has" for feat in want if feat not in have])
 
 
 def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
@@ -9792,6 +10043,16 @@ def cmd_check() -> int:
             {"package_features": [r for r in decl["package_features"] if r["package"] == package]},
             lambda _p, names=manifest_names: names)
     findings += package_fixture_findings(decl)
+    # The environment a stand-in build is given comes from its original's configuration, and the
+    # comparison profile is one, both read on the pinned interpreter; without it that is said, as
+    # --check-presets says it.
+    stand_ins_judged = kconfiglib_module() is not None
+    if stand_ins_judged:
+        findings += [f"a stand-in build: {finding}" for finding in stand_in_build_findings(decl)]
+        findings += comparison_profile_findings(decl)
+    elif KCONFIG_REQUIRED:
+        findings.append("kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
+                        "so the stand-in builds' environments cannot be judged")
     if shutil.which("rustc") is None:
         findings.append("rustc is absent, so the platform triples cannot be checked against it")
     else:
@@ -9812,6 +10073,11 @@ def cmd_check() -> int:
     if unassessed:
         print(f"  wz-config: platforms with no os_provides (unassessed, refused by the entry): "
               f"{', '.join(unassessed)}")
+    if stand_ins_judged:
+        print(f"  wz-config: {len(stand_in_builds())} stand-in build(s) keep every policy's default in "
+              f"the domain they carry")
+    else:
+        print("  wz-config: the stand-in builds and the comparison profile SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     return 0
 
 
@@ -10890,7 +11156,13 @@ def cmd_selftest() -> int:
         emitted = row_table.parse(emit_lane_forms(decl))
         # Red if the derived file is not a table of lane forms that holds every derived set.
         expect("the derived forms are a table of lane forms with each set",
-               set(row_table.grouped(emitted, "forms")) == {"capi-c-coop", "pico-header-arms", "wz-domain-bundles"})
+               set(row_table.grouped(emitted, "forms"))
+               == {"capi-c-coop", "pico-header-arms", "wz-domain-bundles", "zenoh-examples"})
+        # Red if the row C1cn builds names other features than the build its environment is
+        # resolved and judged for (`stand_in_builds`).
+        expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
+               [("core", "wz-zenoh", row_table.form(emitted, "zenoh-examples", "coop").split(","))]
+               == stand_in_builds())
         # Every bench of the pico library builds that preset: the cargo words the rtt, thr, nodrop,
         # profile and tids modes and the batch arm build from name its list and nothing else.
         expect("a bench's cargo words name the preset's features on its engine, and what is asked over them",
@@ -11367,7 +11639,7 @@ def cmd_selftest() -> int:
         return set(features_for(decl, abi, on))
 
     def graded_features(case_id: str) -> set[str]:
-        return {f for f in graded[case_id].features.split(",") if f}
+        return {f for f in (cost.feature_list(graded[case_id]) or "").split(",") if f}
 
     expect("the tcp/ link alone is the graded pico-client",
            derived("pico", {"link-tcp"}) == graded_features("pico-client"))
@@ -11530,6 +11802,54 @@ def cmd_selftest() -> int:
            and any("no `value`" in p for p in validate_limit_presets({"limit": [
                {**queue, "pico_preset": {"derived": True, "value": 12, "reason": pico_bound}}],
                "upstream_switch": []})))
+    # A limit derived per another: so many of it for each of that one, and some beside them.
+    held = {**base_limit, "id": "HELD", "kconfig": "WZ_LIMIT_HELD", "default": 4}
+    pool = {**base_limit, "id": "POOL", "kconfig": "WZ_LIMIT_POOL", "default": 24,
+            "derived": {"per": "HELD", "each": 2, "plus": 16, "reason": "two threads a session"}}
+    per_limits = [held, pool]
+    # Red if the floor of a derivation per a limit is read as the widest of a list.
+    expect("a limit derived per another holds that one times its each, plus its plus",
+           derived_floor(pool, {"HELD": 10}.__getitem__) == 36
+           and derivation_sources(pool) == ["HELD"]
+           and derivation_sources(queue) == ["BATCH_A", "BATCH_B"]
+           and derivation_words(pool, {"HELD": 10}.__getitem__) == "HELD 10 times 2")
+    per_rust = emit_rust_limits({"limits": per_limits})
+    # Red if the assert is left out, or a build stating the source past its default is read alike.
+    expect("a limit derived per another under that one times its each, plus its plus, does not "
+           "compile, and its default is the declared one",
+           "const _: () = assert!(\n    POOL >= HELD.saturating_mul(2).saturating_add(16),\n"
+           in per_rust
+           and 'pub(super) const POOL: usize = limit(option_env!("WZ_LIMIT_POOL"), 24);' in per_rust)
+    expect("a limit derived per another states its floor in its Kconfig help",
+           "At least HELD times 2 plus 16" in emit_kconfig_limits({"limits": per_limits}))
+    expect("its domain's least is the floor at the build's value of what it is derived per",
+           "const POOL_LEAST: usize = caps::HELD.saturating_mul(2).saturating_add(16);\n"
+           in "\n".join(limit_spec_rust(pool)))
+
+    def per_problems(source: dict | None = None, **change: object) -> list[str]:
+        rule = {**pool["derived"], **change.pop("rule", {})}
+        return validate_limit_derivations({"limit": [source or held, {**pool, **change,
+                                                                       "derived": rule}]})
+
+    expect("a derivation per a limit with its default at the floor is held",
+           per_problems() == [] and per_problems(default=30) == [])
+    for words, source, change in (
+            ("its default 20 is under 24", None, {"default": 20}),
+            ("not a positive integer", None, {"rule": {"each": 0}}),
+            ("which is no declared limit", None, {"rule": {"per": "NO_SUCH"}}),
+            ("derived from itself", None, {"rule": {"per": "POOL"}}),
+            ("states one of `max_of` and `per`", None, {"rule": {"max_of": ["HELD"]}}),
+            ("its zenoh preset 20 is under 24", None,
+             {"zenoh_preset": {"value": 20, "reason": "r"}}),
+            ("its zenoh preset 24 is under 216", {**held, "zenoh_preset": {"value": 100}},
+             {"zenoh_preset": {"value": 24, "reason": "r"}}),
+            ("its default for no operating system 24 is under 36",
+             {**held, "no_os": {"value": 10, "reason": "r"}}, {}),
+            ("its `most` 30 is under 216", {**held, "most": 100}, {"most": 30})):
+        expect(f"a derivation per a limit that breaks its floor is refused ({words})",
+               any(words in p for p in per_problems(source, **change)))
+    expect("an `each` beside a `max_of` is refused",
+           any("belongs to a derivation `per` a limit" in p for p in derivation_problems(each=2)))
     record = {**base_limit, "id": "RECORD", "kconfig": "WZ_LIMIT_RECORD", "default": 10,
               "default_from": "BATCH_B"}
     followed = [batch_a, batch_b, record]
@@ -11554,6 +11874,11 @@ def cmd_selftest() -> int:
                         ("not all within its own 0..=50", [batch_b, {**record, "most": 50}])):
         expect(f"a default taken from another limit is refused where it is {words}",
                any(words in p for p in validate_limit_default_from({"limit": lims})))
+    # A floor and a taken default are two rules of one default, so a limit states one of them,
+    # whichever form its derivation takes. Red if the refusal reads only the `max_of` form.
+    expect("a default taken from another limit beside a derivation per a limit is refused",
+           any("`derived` gives it another" in p for p in validate_limit_default_from({"limit": [
+               batch_b, held, {**record, "derived": pool["derived"]}]})))
     group = {"id": "GROUP", "kind": "parameter", "storage": "quota", "read": LIMIT_READ_SNAPSHOT,
              "range": [1, 65535], "default": 2048, "opening": {"value": 2048, "reason": "every member states it"}}
     expect("an opening is the lesser of its value and the build's, and a limit with none opens at the "
@@ -12811,10 +13136,8 @@ Close early.
     except ValueError as exc:
         core_word_refused = "neither `0` nor `1`" in str(exc)
     expect("a core's statement in no word of it is refused", core_word_refused)
-    expect("the declaration's zenoh preset opens upstream's own batch, read from its configuration, "
-           "and raises the host's threads past the sessions upstream opens",
-           zenoh_build_defaults(load_decl()["limits"])
-           == {"PICO_UNICAST_BATCH_BYTES": 65535, "HOST_THREADS": 1024})
+    expect("the declaration's zenoh preset opens upstream's own batch, read from its configuration",
+           zenoh_build_defaults(load_decl()["limits"]) == {"PICO_UNICAST_BATCH_BYTES": 65535})
     # A zenoh preset raises a bound upstream zenoh has none of, in a zenoh preset's build alone.
     raised = SAMPLE.replace(none_block, none_block + '\n[limit.zenoh_preset]\nvalue = 9\n'
                             'reason = "Nine hold what upstream holds."\n')
@@ -12875,42 +13198,59 @@ Close early.
     # A limit a crate below the session core sizes storage by: generated into that crate too.
     held = limit_text(storage='"capacity"')
     expect("CONTROL: the sample limit as a capacity validates", validate_decl(read_decl_toml(held)) == [])
-    below = held.replace(none_block, 'crate = "wz-host-sync"\n' + none_block
-                         + '\n[limit.zenoh_preset]\nvalue = 9\nreason = "r"\n')
-    below_limits = {"limits": read_decl_toml(below)["limit"]}
+    below = held.replace(none_block, 'crate = "wz-quic"\n' + none_block)
     expect("a limit a crate below the session core reads validates",
            validate_decl(read_decl_toml(below)) == [])
-    expect("the crate's module reads it as the session core does, under its own zenoh feature",
-           'limit(option_env!("WZ_LIMIT_MAX_A"), zenoh_or(9, 4))'
-           in emit_rust_crate_limits(below_limits, "wz-host-sync")
-           and 'limit(option_env!("WZ_LIMIT_MAX_A"), zenoh_or(9, 4))' in emit_rust_limits(below_limits)
+    expect("the crate's module reads it at the declared default, and holds no limit of no crate",
+           'limit(option_env!("WZ_LIMIT_MAX_A"), 4)'
+           in emit_rust_crate_limits({"limits": read_decl_toml(below)["limit"]}, "wz-quic")
+           and "zenoh_or" not in emit_rust_crate_limits({"limits": read_decl_toml(below)["limit"]},
+                                                        "wz-quic")
            and "MAX_A" not in emit_rust_crate_limits({"limits": read_decl_toml(held)["limit"]},
-                                                     "wz-host-sync"))
+                                                     "wz-quic"))
     expect("a limit read by a crate the declaration does not know is refused",
-           limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-other"'),
+           limit_refused(below.replace('crate = "wz-quic"', 'crate = "wz-other"'),
                          "`crate` is 'wz-other'"))
-    beside = held.replace(none_block, 'crate = "wz-quic"\n' + none_block)
-    expect("a limit of a crate with no zenoh feature validates, read at the declared default",
-           validate_decl(read_decl_toml(beside)) == []
-           and 'limit(option_env!("WZ_LIMIT_MAX_A"), 4)'
-           in emit_rust_crate_limits({"limits": read_decl_toml(beside)["limit"]}, "wz-quic"))
-    expect("a limit of a crate with no zenoh feature that states a zenoh preset is refused",
-           limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-quic"'),
+    expect("a limit of a crate below the session core that states a zenoh preset is refused",
+           limit_refused(below.replace(none_block, none_block
+                                       + '\n[limit.zenoh_preset]\nvalue = 9\nreason = "r"\n'),
                          "wz-quic has no feature a zenoh preset's build turns on"))
     expect("a limit a crate below the session core reads is a capacity or a constant of the build, "
            "read from no snapshot",
-           limit_refused(SAMPLE.replace(none_block, 'crate = "wz-host-sync"\n' + none_block),
+           limit_refused(SAMPLE.replace(none_block, 'crate = "wz-quic"\n' + none_block),
                          "a capacity or a constant of the build, read from no snapshot"))
-    expect("the zenoh-c ABI's cooperative engine builds the core for a zenoh preset (the control)",
-           (SESSION_CORE, ZENOH_LIMITS_FEATURE) in reached_features("wz-capi-c", ["os-host"])
-           and (SESSION_CORE, ZENOH_LIMITS_FEATURE) not in reached_features("wz-capi-c", ["default"]))
-    expect("a zenoh preset's build turns on the zenoh feature of each crate below the core that "
-           "reads a limit, and a build that is no zenoh preset's does not",
-           all((crate, feature) in reached_features("wz-capi-c", ["os-host"])
-               and (crate, feature) not in reached_features("wz-capi-c", ["default"])
-               for crate, (_, feature) in LIMIT_CRATES.items() if feature is not None))
     expect("no pico image of the size lane builds the core for a zenoh preset",
            size_lane_zenoh_limits_findings() == [])
+    # Cargo's resolution of a weak edge (`x?/f`): it turns `f` on only once `x` is on by an edge of
+    # its own, in whichever order the two are met; `dep:x` and `x/f` turn `x` on with its defaults
+    # where the entry keeps them, and a dependency that is not optional is on with its crate.
+    fixture_deps = {"a": {"x": ("x", True, True, []), "y": ("y", True, False, []),
+                          "z": ("z", False, False, ["base"])}}
+    fixture_feats = {"a": {"weak": ["x?/f"], "strong": ["dep:x"], "named": ["y/g"]},
+                     "x": {"default": ["d"], "d": [], "f": []}, "y": {"g": []}, "z": {"base": []}}
+
+    def fixture_on(start: list[str]) -> set[tuple[str, str]]:
+        return features_turned_on("a", ["", *start], lambda of: fixture_deps.get(of, {}),
+                         lambda of: fixture_feats.get(of, {}))
+
+    expect("a weak edge into a dependency nothing else turns on turns nothing on, and a dependency "
+           "that is not optional is on with its crate",
+           fixture_on(["weak"]) == {("a", "weak"), ("z", "base")})
+    expect("a weak edge turns its feature on once another edge turns the dependency on, met before "
+           "or after it, with the dependency's defaults",
+           all({("x", "f"), ("x", "default"), ("x", "d")} <= fixture_on(order)
+               for order in (["weak", "strong"], ["strong", "weak"])))
+    expect("a strong edge turns the dependency on with the feature it names and, where its entry "
+           "keeps none, without its defaults",
+           ("y", "g") in fixture_on(["named"]) and ("y", "default") not in fixture_on(["named"]))
+    coop_examples = features_turned_on("wz-zenoh", ["", "engine-coop", "transport_tcp", "transport_udp"])
+    expect("the family's zenoh on the cooperative engine does not carry what only its tokio "
+           "engine's crate turns on, through a weak edge of its transports; its default does",
+           (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask") not in coop_examples
+           and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "tls-material-at-link") not in coop_examples
+           and (SESSION_CORE, "original-zenoh") in coop_examples
+           and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask")
+           in features_turned_on("wz-zenoh", ["", "default"]))
     coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)
     expect("a dependency whose entry spans lines is read: the cooperative engine's own on the "
            "session core, with what the entry turns on",
@@ -14181,11 +14521,22 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
 
         with tempfile.TemporaryDirectory() as tmp:
             d = pathlib.Path(tmp)
-            comparison = PROFILES / "host-client-tcp-query.conf"
-            expect("the host comparison preset, a client, resolves to its build on the "
-                   "cooperative engine",
-                   cargo_args(decl, "c", resolved_caps(decl, resolve([comparison])))
-                   == "--no-default-features --features os-host,query")
+            expect("the host comparison preset, a client, is the build it measures",
+                   comparison_profile_findings(decl) == [])
+            stated = (PROFILES / f"{COMPARISON_PROFILE[0]}.conf").read_text(encoding="utf-8")
+
+            def comparison(name: str, edited: str) -> list[str]:
+                return comparison_profile_findings(decl, preset(d, name, edited, ""))
+
+            # A capability zenoh-c's defconfig turns on and the profile does not turn off.
+            got = comparison("grown.conf", stated.replace("CONFIG_WZ_CAP_THREAD_NAMES=n\n", ""))
+            expect("a capability the comparison preset leaves to zenoh-c's default is named",
+                   len(got) == 1 and "builds `thread-names`" in got[0])
+            got = comparison("shrunk.conf", stated + "CONFIG_WZ_CAP_QUERY=n\n")
+            expect("a capability the comparison preset loses is named",
+                   any("builds no `query`" in finding for finding in got))
+            expect("a comparison preset that does not resolve is a finding",
+                   len(comparison("unread.conf", stated + "CONFIG_WZ_CAP_NO_SUCH=y\n")) == 1)
             expect("a symbol the tree does not have is refused",
                    refused([preset(d, "unknown.conf", "CONFIG_WZ_CAP_NO_SUCH=y\n")], "NO_SUCH"))
             expect("an assignment a select overrides is refused",
@@ -14336,6 +14687,36 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    (stand_in_run.returncode, stand_in_run.stdout)
                    == (0, "".join(f"{line}\n" for line in stand_in_build_env(
                        decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
+            # The cooperative arm of pico-compare's Rust examples builds the family's zenoh with its
+            # default moved to that engine, transports and all (`parity_stand_in_env`), under this
+            # environment. Red when it states a policy of code that build does not carry: Cargo takes
+            # no weak edge (`x?/f`) into a crate the build leaves out, and a default stated outside
+            # the build's domain stops it (`default_is_allowed` of the generated module).
+            import z8_upstream_suite
+
+            examples_coop = z8_upstream_suite.examples_zenoh_features("coop")
+            examples_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", examples_coop))
+            expect("the cooperative examples arm is stated no policy whose code its build does not carry",
+                   "WZ_POLICY_SCOUT_WILDCARD_ASK" not in examples_env
+                   and "WZ_POLICY_TLS_MATERIAL_AT_LINK" not in examples_env)
+            examples_carries = stand_in_session_core("wz-zenoh", examples_coop, "zenoh")
+            over_read = {f.removeprefix(CARRIER_FEATURE_PREFIX) for of, f in reached_features(
+                "wz-zenoh", ["", *examples_coop]) if of == SESSION_CORE and f.startswith(CARRIER_FEATURE_PREFIX)}
+            over_findings = stand_in_domain_findings(
+                decl, "core", examples_carries,
+                env_of_lines(carried_build_env(decl, zenoh_kconf, "core", over_read)))
+            expect("an environment read from the over-read graph is found where the build it is given "
+                   "stops: each policy it states of code the build lacks, with its default outside",
+                   stand_in_domain_findings(decl, "core", examples_carries, examples_env) == []
+                   and sorted(f.split(":", 1)[0] for f in over_findings)
+                   == ["policy scout-wildcard-ask", "policy tls-material-at-link"]
+                   and all("outside the domain" in f for f in over_findings))
+            expect("a default its own allowance leaves out is found",
+                   any(f.startswith("policy scout-wildcard-ask:") for f in stand_in_domain_findings(
+                       decl, "core", examples_carries | {"scout-wildcard-ask"},
+                       {**examples_env, "WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF": "off"})))
+            expect("every stand-in build a lane resolves keeps each policy's default in its domain",
+                   stand_in_build_findings(decl) == [])
             shipped_args, shipped_env = build_of(decl, "pico", [])
             expect("a build of the pico ABI that names no preset is its defconfig's: the "
                    "arguments --resolve-features gives it and every pico preset limit",

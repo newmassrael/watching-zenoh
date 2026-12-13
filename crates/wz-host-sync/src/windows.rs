@@ -24,6 +24,8 @@ use windows_sys::Win32::System::Threading::{
     SwitchToThread, WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
     INFINITE,
 };
+#[cfg(feature = "thread-names")]
+use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
 /// performance counter reads `deadline_ns`. It may end sooner: the caller reads the word again.
@@ -126,6 +128,18 @@ pub(crate) unsafe fn spawn(arg: *mut c_void) -> Option<(Thread, usize)> {
 pub(crate) fn current_thread() -> usize {
     // SAFETY: no argument; any thread.
     unsafe { GetCurrentThreadId() as usize }
+}
+
+/// Give the calling thread `name`, NUL-ended, as its description, a wide text: each byte one
+/// unit, as a name of the library's is ASCII.
+#[cfg(feature = "thread-names")]
+pub(crate) fn name_this_thread(name: &[u8; 16]) {
+    let mut wide = [0u16; 16];
+    for (unit, &byte) in wide.iter_mut().zip(name) {
+        *unit = u16::from(byte);
+    }
+    // SAFETY: the calling thread's own handle and a NUL-ended wide text that lives past the call.
+    unsafe { SetThreadDescription(GetCurrentThread(), wide.as_ptr()) };
 }
 
 pub(crate) fn env_var<R>(name: &core::ffi::CStr, read: impl FnOnce(Option<&[u8]>) -> R) -> R {

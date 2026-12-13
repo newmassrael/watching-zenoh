@@ -79,10 +79,12 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("get-options", &["core", "pico"]),
     ("link-report", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),
+    ("thread-names", &["core", "pico", "c"]),
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
     ("publication-targets", &["core", "pico"]),
+    ("publication-fallback", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
@@ -174,15 +176,19 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("handshake-sieve", &["core", "pico", "c"]),
     ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
+    ("prepared-group-puts", &["core", "pico"]),
     ("rx-key-plans", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
     ("reassembly-router", &["core", "pico", "c"]),
     ("handshake-regions", &["core", "pico"]),
+    ("close-tells-peers", &["core", "pico"]),
+    ("initial-final-every-peer-link", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
+    ("unheld-token-retraction", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose
@@ -253,7 +259,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
     ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
-    ("HOST_THREADS", "WZ_LIMIT_HOST_THREADS", 64),
     ("HELD_SAMPLES", "WZ_LIMIT_HELD_SAMPLES", 18),
     ("HELD_REPLIES", "WZ_LIMIT_HELD_REPLIES", 18),
     ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 18),
@@ -607,10 +612,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
 pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
 /// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
 /// environment name and that value.
-pub const ZENOH_LIMITS: &[(&str, u64)] = &[
-    ("WZ_LIMIT_HOST_THREADS", 1024),
-    ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
-];
+pub const ZENOH_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535)];
 
 /// Each limit whose default is its own in a build for a platform with no operating system,
 /// as the session core compiles it on such a target: its environment name and that value.

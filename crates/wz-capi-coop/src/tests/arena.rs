@@ -31,7 +31,7 @@ use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
 use super::{client_config, CatchAll, Command};
 #[cfg(not(wz_on_use))]
 use crate::arena::SessionArena;
-use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused};
+use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused, PlanShape};
 use crate::{ClockSource, CoopConfig, CoopLinks, EngineHold, OpenError};
 
 /// An address on the world's network nobody is bound at: an open that dialled it is told by the
@@ -763,11 +763,11 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     );
     let mut session =
         SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     #[cfg(wz_links_lent)]
     let _links = listening.transport().links_from(&mut lend);
     let ports = listening.transport().ports_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     let table = ports.expect("a table for the ports").slots();
     assert_eq!(
         (table.capacity(), table.size()),
@@ -796,11 +796,11 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     );
     let mut session =
         SessionArena::reserve(&dialling, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     #[cfg(wz_links_lent)]
     let _links = dialling.transport().links_from(&mut lend);
     let ports = dialling.transport().ports_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     assert!(
         ports.is_none(),
         "a session that listens on nothing is lent no table for ports"
@@ -1069,11 +1069,11 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     );
     let mut session =
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     #[cfg(wz_links_lent)]
     let _links = plan.transport().links_from(&mut lend);
     let groups = plan.transport().group_rx_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     let table = groups.expect("a table for the groups");
     assert_eq!((table.capacity(), table.size()), (asked, bytes));
 
@@ -1085,11 +1085,11 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     );
     let mut session =
         SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     #[cfg(wz_links_lent)]
     let _links = none.transport().links_from(&mut lend);
     let groups = none.transport().group_rx_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     assert!(groups.is_none(), "and lends none");
 }
 
@@ -2343,9 +2343,9 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
         .sum();
     let mut session =
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     let tables = plan.transport().links_from(&mut lend).tables;
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     assert_eq!(session.arena_mut().high_water(), links);
     for row in plan.rows().filter(|row| !row.part().starts_with("link ")) {
         let bytes = row.bytes().expect("within the address space");
@@ -2407,9 +2407,9 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
             .sum();
         let mut session =
             SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-        let mut lend = session.lender();
+        let mut lend = session.placer();
         let _tables = plan.transport().links_from(&mut lend);
-        lend.finish().expect("the plan lays the links out");
+        lend.whole().expect("the plan lays the links out");
         assert_eq!(
             session.arena_mut().high_water(),
             links,
@@ -3145,6 +3145,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_port_rows(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
+    // Links over a program's transport, which keep their queues in a table of the arena.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_program_queues(true);
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);
@@ -3306,6 +3309,40 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
                 Refusal::TextTooLong
             )))
         );
+        recorded.given_back_once();
+    });
+}
+
+/// A session opened whole and let go of lets go of its state by the one body a refused open lets
+/// go of its lend by (`open::let_go_state`): its tables, then the arena, given back once and every
+/// byte of it, and nothing before the session is let go of. Turned red by a session's drop that
+/// passes over its state (its cell drops none of it), keeps the arena past it, or gives it back
+/// twice.
+#[test]
+fn a_session_let_go_of_whole_gives_its_arena_back_once() {
+    use crate::arena::{OpenStorage, PlanFrom};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let recorded = Recorded::leaked();
+        let engine = sim
+            .try_open_made_in(
+                sim.entropy(),
+                || sim.config(),
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: recorded,
+                    plan: PlanFrom::config(),
+                },
+            )
+            .expect("the session opens");
+        assert_eq!(
+            recorded.releases.load(Ordering::SeqCst),
+            0,
+            "CONTROL: an open session holds its block"
+        );
+        drop(engine);
         recorded.given_back_once();
     });
 }
@@ -3693,12 +3730,15 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     let region = SimEngine::open_region(dialer_rows(), held).expect("the engine's places lay out");
     let at_open = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
     region.admit(&config).expect("the region admits its own");
+    // The tables of the region's own shape, a client of datagrams alone: a shape that may open a
+    // stream lays out the Requests its reader keeps too, which the region holds none of.
     let tables = ArenaPlan::planned(
         crate::arena::PlanShape::dial_only(
             caps::MAX_STATIC_CONNECT,
             1024,
             &SessionPolicy::defaults(),
-        ),
+        )
+        .datagrams_only(),
         &SessionLimits::BUILD,
     )
     .expect("the build lays a client out");
@@ -4611,4 +4651,52 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
     assert!(plan
         .rows()
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
+}
+
+/// The plan of an open of a config reads the counts the open reserves by and the config's shape
+/// over the links it opens on, a stream's or a datagram's alone, of the config and nothing else;
+/// a config whose links' handles are past the address space is refused by the plan, before
+/// anything is taken. Turned red by a plan that counts other than the reads the open made of the
+/// config (`crate::engine::plan_session`), or by a shape not read over the links' streams.
+#[test]
+fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
+    let plan_of = |config: &CoopConfig<crate::open_source::Counted>, streams: bool| {
+        crate::engine::plan_session(
+            config,
+            &SessionPolicy::defaults(),
+            &crate::OpenKeyIds::none(),
+            #[cfg(feature = "link-settings")]
+            &wz_session_core::link_settings::LinkStatements::new(),
+            streams,
+        )
+    };
+    let (config, _, _) = super::client_config().counted();
+    let plan = plan_of(&config, true).expect("a client's config is admitted");
+    assert_eq!(plan.wait_room, crate::engine::read_wait_room(&config));
+    assert_eq!(Some(plan.handles), crate::arena::handles_of(&config));
+    #[cfg(feature = "group")]
+    assert_eq!(
+        plan.group_rows,
+        crate::arena::group_rows(config.groups.len())
+    );
+    assert_eq!(
+        plan.shape,
+        PlanShape::of(&config),
+        "CONTROL: links that open a stream"
+    );
+    let datagrams = plan_of(&config, false).expect("a client's config is admitted");
+    assert_eq!(datagrams.shape, PlanShape::of(&config).datagrams_only());
+
+    let (past, _, _) = CoopConfig {
+        listen: std::vec![std::string::String::from("tcp/127.0.0.1:0")],
+        max_faces: usize::MAX,
+        ..super::client_config()
+    }
+    .counted();
+    assert!(matches!(
+        plan_of(&past, true),
+        Err(crate::OpenError::Arena(
+            crate::arena::ArenaRefused::TooLarge
+        ))
+    ));
 }

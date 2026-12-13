@@ -1074,6 +1074,12 @@ pub type KeyexprBuf = crate::bounded::BoundedString<{ crate::caps::MAX_KEYEXPR_B
 #[cfg(feature = "session-fixed-storage")]
 pub type KeyexprBuf = KeyexprRow;
 
+/// Whether [`KeyexprBuf`] is a fixed buffer, which refuses a keyexpr past its bound
+/// ([`KeyexprPastBound`]): on the fixed backing, and in a build whose session's storage is fixed
+/// at its open whatever the backing.
+pub const KEYEXPR_BUF_IS_FIXED: bool =
+    crate::bounded::ENFORCES_CAPACITY || cfg!(feature = "session-fixed-storage");
+
 /// The keyexpr a wireexpr names is longer than [`KeyexprBuf`] holds, on a build
 /// whose bounded backing is fixed. Never answered on the growable backing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

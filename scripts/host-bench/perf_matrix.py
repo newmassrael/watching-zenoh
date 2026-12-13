@@ -67,12 +67,14 @@ committed rows.
         trace, else committed for both, the sides that lack their own named (`pair_layout`); the record written to
         OUT, which `run --run-text-record` takes and refuses when its sides differ (`layout_refusal`), and the word
         printed
-    perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB
+    perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB [--turn-on CAP[,CAP...]] [--first-link]
         arm W of the parity matrix's pico family (scripts/pico-compare.sh parity pico): wz-capi-pico-lib for
         configs/ORIGINAL_defconfig alone, its features and its limits and policies from the one resolver
         (`wz_config.configuration_of`, `capability_cost_gate.case_limits`), with STDLIB (`bench-stdlib`), built as
         the size gate builds the case of that form, as `wz-arm` builds its own; its library copied to
-        DIR/lib-W, its log to DIR/build-wz.log, and two lines naming the build printed for the run's record
+        DIR/lib-W, its log to DIR/build-wz.log, and two lines naming the build printed for the run's record.
+        With --turn-on, each capability CAP turned on over that configuration (`wz_config.with_capabilities`),
+        to read the instructions a build-chosen capability saves before a profile carries it
     perf_matrix.py pico-sys-include REPORT
         the include directory of the one zenoh-pico-sys build cargo's JSON REPORT names
     perf_matrix.py resident-text RESULT LIBRARY [ARM]
@@ -468,6 +470,10 @@ USAGE_KEYS = ("peak_rss_kib",)
 USAGE_PREFIX = "perf_probe usage "
 #: The lines a probe prints of its resident set by mapping, when PERF_SMAPS=1 asks (perf_probe.c).
 SMAPS_PREFIX = "perf_probe smaps "
+#: The lines a probe prints of what it reserves, by mapping and by the library's parts, when PERF_RESERVE_MAP=1
+#: asks (perf_probe.c), and the moments it reads the mappings at, in order.
+MAP_PREFIX = "perf_probe map "
+MAP_STAGES = ("start", "open", "ran")
 #: The line a role prints of the heap blocks its window obtained, under the heap shim (perf_probe.c).
 HEAP_KEYS = ("blocks", "messages")
 HEAP_PREFIX = "perf_probe heap "
@@ -569,10 +575,11 @@ def fields(text: str, role: str, keys: tuple[str, ...]) -> dict[str, str] | None
 
 def last_words(text: str) -> str:
     """What a program said last, for the reason of a lost cell: its last line before the usage line it ends
-    with (USAGE_PREFIX), its resident set by mapping (SMAPS_PREFIX) and its heap blocks (HEAP_PREFIX), or that
-    line when it said nothing else."""
+    with (USAGE_PREFIX), its resident set by mapping (SMAPS_PREFIX), its reservation (MAP_PREFIX) and its heap
+    blocks (HEAP_PREFIX), or that line when it said nothing else."""
     lines = [line for line in text.splitlines() if line.strip()]
-    said = [line for line in lines if not line.startswith((USAGE_PREFIX, SMAPS_PREFIX, HEAP_PREFIX))] or lines
+    ends = (USAGE_PREFIX, SMAPS_PREFIX, MAP_PREFIX, HEAP_PREFIX)
+    said = [line for line in lines if not line.startswith(ends)] or lines
     return said[-1][:160] if said else "nothing"
 
 
@@ -587,6 +594,8 @@ class Usage:
     smaps: dict | None = None
     #: The heap blocks its role's window obtained and the messages it counted there (`heap_of`), under the shim.
     heap: dict | None = None
+    #: What it reserved was made of (`reserve_map`), when the run asked with PERF_RESERVE_MAP=1.
+    reserved: dict | None = None
 
 
 def peak_rss_kib(text: str) -> int | None:
@@ -883,6 +892,84 @@ def smaps_figures(client: dict | None, server: dict | None) -> dict:
     return figures
 
 
+def reserve_map(text: str) -> dict | None:
+    """What a program printed of what it reserves (perf_probe.c, PERF_RESERVE_MAP=1): its mappings at each stage
+    (MAP_STAGES) it reached, and the parts its library states, the most bytes first; None when it printed none."""
+    stages: dict[str, list[dict]] = {}
+    parts: list[dict] = []
+    for line in text.splitlines():
+        if not line.startswith(MAP_PREFIX):
+            continue
+        kind, _, rest = line[len(MAP_PREFIX):].partition(" ")
+        head, _, name = rest.partition("name=")
+        words = dict(w.split("=", 1) for w in head.split() if "=" in w)
+        if kind == "region" and words.get("stage") in MAP_STAGES and "name=" in rest:
+            stages.setdefault(words["stage"], []).append(
+                {"start": words["start"], "size_kib": int(words["size_kib"]), "rss_kib": int(words["rss_kib"]),
+                 "name": name.strip()})
+        elif kind == "part" and "name=" in rest:
+            parts.append({"of": words["of"], "bytes": int(words["bytes"]), "count": int(words["count"]),
+                          "entry": int(words["entry"]), "basis": words["basis"], "name": name.strip()})
+    if not stages:
+        return None
+    return {"stages": stages, "parts": sorted(parts, key=lambda part: -part["bytes"])}
+
+
+def mapping_growth(before: list[dict], after: list[dict]) -> list[tuple[str, int, int, int]]:
+    """What the mappings grew by between two stages: for each size of a part (`smaps_class`) that is new or larger,
+    the part, how many there are, the KiB each reserves past what it reserved, and the KiB of them all that are
+    resident past what was; the most reserved first. A mapping is its start's, so one the host merged with its
+    neighbour reads as that neighbour's growth."""
+    was = {region["start"]: region for region in before}
+    grown: dict[tuple[str, int], list[int]] = {}
+    for region in after:
+        old = was.get(region["start"], {"size_kib": 0, "rss_kib": 0})
+        size, resident = region["size_kib"] - old["size_kib"], region["rss_kib"] - old["rss_kib"]
+        if size or resident:
+            row = grown.setdefault((smaps_class(region["name"]), size), [0, 0])
+            row[0] += 1
+            row[1] += resident
+    return sorted(((part, count, size, resident) for (part, size), (count, resident) in grown.items()),
+                  key=lambda row: (-row[1] * row[2], row[0], -row[3]))
+
+
+#: The sides of a cell by what their session does on a transport of links: the server listens, the client dials.
+MAP_SIDES = (("server", "listening"), ("client", "dialling"))
+
+
+def reserve_map_lines(cells: list[dict]) -> list[str]:
+    """What each arm's reservation is made of, from the first measured repetition of an arm on a transport that
+    asked: each side's mappings as each stage made them, their sums, and the library's parts."""
+    out: list[str] = []
+    seen: set[tuple] = set()
+    for cell in cells:
+        key = (cell["transport"], cell["arm"])
+        if cell.get("status") != "measured" or key in seen:
+            continue
+        for side, does in MAP_SIDES:
+            reading = cell["figures"].get(f"reserve_map_{side}")
+            if not reading:
+                continue
+            seen.add(key)
+            out.append(f"reserved by mapping: {cell['arm']} {cell['transport']} {side} ({does}), "
+                       f"{cell['workload']} of {cell['size']} bytes")
+            before: list[dict] = []
+            for stage in MAP_STAGES:
+                regions = reading["stages"].get(stage)
+                if regions is None:
+                    continue
+                out.append(f"  {stage}: {sum(r['size_kib'] for r in regions)} KiB reserved, "
+                           f"{sum(r['rss_kib'] for r in regions)} KiB resident")
+                for part, count, size, resident in mapping_growth(before, regions):
+                    out.append(f"    {part:<16} {count:>3} x {size:>7} KiB reserved {resident:>7} KiB resident")
+                before = regions
+            for part in reading["parts"]:
+                if part["bytes"]:
+                    out.append(f"    {part['of']:<8} {part['bytes'] / 1024:>9.1f} KiB = {part['count']} x "
+                               f"{part['entry']} B  {part['name']} ({part['basis']})")
+    return out
+
+
 # -- which code of a library a run holds resident (docs/size/win-budget/rss.md, R3) ------------------------------
 
 #: A demangled name with no path is one of the pico ABI's C doors when it carries a door's prefix.
@@ -1056,10 +1143,10 @@ def usage_of(proc: Process) -> Usage:
     child is not that figure: Linux keeps the resident set a process had before its exec as a floor of it,
     and the child is a copy of this runner until it executes the program."""
     text = proc.text()
-    rss, smaps, heap = peak_rss_kib(text), smaps_of(text), heap_of(text)
+    said = (peak_rss_kib(text), smaps_of(text), heap_of(text), reserve_map(text))
     if proc.rusage is None:
-        return Usage(0.0, 0.0, rss, smaps, heap)
-    return Usage(proc.rusage.ru_utime, proc.rusage.ru_stime, rss, smaps, heap)
+        return Usage(0.0, 0.0, *said)
+    return Usage(proc.rusage.ru_utime, proc.rusage.ru_stime, *said)
 
 
 def process_figures(client: Usage, server: Usage) -> dict:
@@ -1069,6 +1156,8 @@ def process_figures(client: Usage, server: Usage) -> dict:
                "rss_kib_client": client.rss_kib, "rss_kib_server": server.rss_kib, "rss_kib": both}
     figures.update(smaps_figures(client.smaps, server.smaps))
     figures.update(heap_figures(client.heap, server.heap))
+    figures.update({f"reserve_map_{side}": usage.reserved for side, usage in (("client", client), ("server", server))
+                    if usage.reserved is not None})
     return figures
 
 
@@ -2131,7 +2220,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     rows = summarize(cells)
     doc = {"schema": SCHEMA, "record": record, "metrics": METRICS, "cells": cells, "summary": rows}
     (run / "perf.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    (run / "report.txt").write_text("\n".join(report_lines(rows)) + "\n", encoding="utf-8")
+    (run / "report.txt").write_text("\n".join(report_lines(rows) + reserve_map_lines(cells)) + "\n", encoding="utf-8")
     print(f"perf-matrix: {sum(c['status'] == 'measured' for c in cells)} measured, "
           f"{sum(c['status'] == 'lost' for c in cells)} lost, "
           f"{sum(c['status'] == 'not-applicable' for c in cells)} not applicable; {run}/perf.json", flush=True)
@@ -2684,14 +2773,41 @@ def cmd_pair_layout(head: pathlib.Path, base: pathlib.Path, out: pathlib.Path) -
     return 0
 
 
-def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str) -> int:
+def turn_on_list(text: str) -> list[str]:
+    """The capabilities `--turn-on` names, comma-separated; an empty name or one named twice is refused
+    (Refused), as a list the run's record would read otherwise than its build."""
+    names = text.split(",") if text else []
+    if any(not name for name in names) or len(set(names)) != len(names):
+        raise Refused(f"--turn-on {text!r} names an empty capability or one twice")
+    return names
+
+
+def preset_arm_words(shape: str, turn_on: tuple[str, ...], first: bool) -> str:
+    """The end of the preset arm's record line: the size gate's case `shape` it is built as and how it differs from
+    that case. The two ways are apart (one picks the capabilities compiled, the other the link's layout), so an arm
+    may have both, and then the line names both."""
+    return (f"(the size gate's {shape}{', its first link, no run laid out' if first else ''})"
+            + (f", capabilities turned on over the preset: {','.join(turn_on)}" if turn_on else ""))
+
+
+def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple[str, ...] = (),
+                   first: bool = False) -> int:
     """Arm W of the parity matrix (docs/upstream-parity.md section 5b) for the pico family: wz-capi-pico-lib for
     configs/<original>_defconfig alone, its features from the one resolver's configuration
     (`wz_config.configuration_of`), with `stdlib`, built as the size gate builds the case of that form
     (`bench_case`, `capability_cost_gate.case_build` in the gate's `build_env`), and so under the limits and
     policies of that same configuration (`capability_cost_gate.case_limits`, `wz_config.build_of`), so the
     parity's size and memory cells read the library a release ships unless told another form; its library copied
-    to OUT/lib-W and its build's log to OUT/build-wz.log. The two lines it prints are the run record's."""
+    to OUT/lib-W and its build's log to OUT/build-wz.log. The two lines it prints are the run record's.
+    With `turn_on`, each of those capabilities is turned on over the configuration
+    (`wz_config.with_capabilities`), one it cannot turn on refused unbuilt, and the first line names them.
+
+    `first` builds the case's first link (`capability_cost_gate.first_link`): the same compilation, its functions
+    left where the linker puts them in `.text`, with no run-text list moving them to an output section of their own.
+    A callgrind profile of the laid-out library names no object, file or line in any function the list moves to
+    `.text.run`, though the line tables hold them (a run of 2026-12-12: every function the list names read `???`,
+    every one it leaves read by its lines); the first link's profile reads them all. Its instructions are the
+    laid-out library's: the list moves code and changes none."""
     import capability_cost_gate as cost
     import wz_config
 
@@ -2700,10 +2816,13 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str) -> int:
         return 2
     decl = wz_config.load_decl()
     try:
-        named = wz_config.resolved_features(decl, "pico", wz_config.configuration_of("pico", []))
+        kconf = wz_config.with_capabilities(decl, wz_config.configuration_of("pico", []), list(turn_on))
+        named = wz_config.resolved_features(decl, "pico", kconf)
         engine = wz_config.statement_engine("pico")
         wz_config.engine_stdlib(engine, stdlib)
         case = bench_case("W", engine, stdlib, named)
+        if first:
+            case = cost.first_link(case)
         env, _ = cost.build_env()
         plan = cost.case_build(case, env)
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
@@ -2721,7 +2840,7 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str) -> int:
     shutil.copy2(plan.lib, lib / plan.lib.name)
     print(f"wz_build={built_as(case)}; stdlib {stdlib}, profile {case.profile}, "
           f"cargo configuration {list(case.cargo_configs) or 'none'}, linker arguments {list(plan.link_args)} "
-          f"(the size gate's {shape_name(engine, stdlib)})", flush=True)
+          f"{preset_arm_words(shape_name(engine, stdlib), turn_on, first)}", flush=True)
     print(f"wz_build_env={' '.join(plan.limits)}", flush=True)
     return 0
 
@@ -4608,6 +4727,44 @@ def cmd_selftest() -> int:
            not any(n.startswith("smaps_") for n in process_figures(Usage(1.0, 0.5, 4000, read_smaps), server)))
     expect("a lost cell's last words are not its resident set by part",
            last_words(smaps_text) == "perf_probe sub received=500")
+    mapped = ("perf_probe map region stage=start start=10 size_kib=132 rss_kib=8 name=[heap]\n"
+              "perf_probe map region stage=start start=20 size_kib=8 rss_kib=4 name=/r/lib-X/libwz_capi_pico.so\n"
+              "perf_probe map part of=plan bytes=5242880 count=1 entry=5242880 basis=- name=the session's block\n"
+              "perf_probe sub received=500\n"
+              "perf_probe map region stage=open start=10 size_kib=132 rss_kib=12 name=[heap]\n"
+              "perf_probe map region stage=open start=20 size_kib=8 rss_kib=4 name=/r/lib-X/libwz_capi_pico.so\n"
+              "perf_probe map region stage=open start=30 size_kib=8192 rss_kib=16 name=\n"
+              "perf_probe map region stage=open start=40 size_kib=8192 rss_kib=8 name=\n"
+              "perf_probe map region stage=open start=50 size_kib=5120 rss_kib=100 name=\n"
+              "perf_probe map part of=session bytes=4160000 count=10000 entry=416 basis=MAX_PENDING_QUERIES name=gets\n"
+              "perf_probe map region stage=open start=60 siz")
+    drawn = reserve_map(mapped)
+    expect("a reservation is read by stage and by the library's parts, the most bytes first, a line cut short left out",
+           drawn is not None and sorted(drawn["stages"]) == ["open", "start"]
+           and [len(drawn["stages"][s]) for s in ("start", "open")] == [2, 5]
+           and [p["name"] for p in drawn["parts"]] == ["the session's block", "gets"]
+           and drawn["parts"][1]["count"] == 10000 and drawn["parts"][1]["basis"] == "MAX_PENDING_QUERIES", drawn)
+    expect("a stage's mappings are read as what grew since the one before: the ones of a size together, the most "
+           "reserved first, one that only took pages with no size",
+           drawn is not None and mapping_growth(drawn["stages"]["start"], drawn["stages"]["open"])
+           == [("anonymous", 2, 8192, 24), ("anonymous", 1, 5120, 100), ("heap", 1, 0, 4)]
+           and mapping_growth([], []) == [])
+    drawing = process_figures(Usage(1.0, 0.5, 4000), Usage(0.25, 0.125, 6000, reserved=drawn))
+    expect("a cell keeps each side's reservation that was asked for, and no word of the one that was not",
+           drawing.get("reserve_map_server") is drawn and "reserve_map_client" not in drawing
+           and numbers(drawing) == numbers(process_figures(Usage(1.0, 0.5, 4000), Usage(0.25, 0.125, 6000))))
+    drawn_cells = [{"arm": "X", "transport": "tcp", "batching": False, "workload": "thr", "size": size, "rep": 1,
+                    "status": "measured", "figures": drawing} for size in (8, 64)]
+    told = reserve_map_lines(drawn_cells)
+    expect("the report says what an arm's reservation is made of once for a transport, and nothing where no run asked",
+           [line for line in told if line.startswith("reserved by mapping: ")]
+           == ["reserved by mapping: X tcp server (listening), thr of 8 bytes"]
+           and any("open: 21644 KiB reserved, 140 KiB resident" in line for line in told)
+           and any("10000 x 416 B  gets (MAX_PENDING_QUERIES)" in line for line in told)
+           and reserve_map_lines([{**drawn_cells[0], "figures": {}}]) == []
+           and reserve_map_lines([{**drawn_cells[0], "status": "lost", "figures": {}}]) == []
+           and reserve_map("perf_probe usage peak_rss_kib=3100\n") is None, told)
+    expect("what a program said last is read past its reservation", last_words(mapped) == "perf_probe sub received=500")
     started, control, held = started_peak_rss()
     expect("control: the maxrss of a reaped child carries the resident set of the runner that started it",
            control >= held)
@@ -5011,6 +5168,17 @@ def cmd_selftest() -> int:
            bare.features == "os-host,link-udp" and bare.profile == cases["pico-client-coop-nostd"].profile
            and bare.cargo_configs == cases["pico-client-coop-nostd"].cargo_configs and bare.id == "perf-W"
            and shape_name("coop", "nostd") == "pico-client-coop-nostd")
+    unlaid = cost.first_link(bare)
+    expect("the preset arm's first link is its case with the run-text configuration alone left out",
+           cost.RUN_TEXT_CONFIG in bare.cargo_configs and cost.RUN_TEXT_CONFIG not in unlaid.cargo_configs
+           and [c for c in bare.cargo_configs if c != cost.RUN_TEXT_CONFIG] == list(unlaid.cargo_configs)
+           and (unlaid.profile, unlaid.features, unlaid.image) == (bare.profile, bare.features, bare.image)
+           and inspect.signature(cmd_preset_arm).parameters["first"].default is False)
+    expect("the preset arm's record names its first link and the capabilities turned on, both when it has both",
+           preset_arm_words("S", (), False) == "(the size gate's S)"
+           and preset_arm_words("S", (), True) == "(the size gate's S, its first link, no run laid out)"
+           and preset_arm_words("S", ("a", "b"), True)
+           == "(the size gate's S, its first link, no run laid out), capabilities turned on over the preset: a,b")
     levels = cost.capi_library_build.LEVELS
     moved_to = next(name for name, level in levels.items() if level.profile != bare.profile)
     moved = bench_case("W", "coop", "nostd", ["os-host", "link-udp"], level=moved_to)
@@ -5029,6 +5197,11 @@ def cmd_selftest() -> int:
         not_pico = cmd_preset_arm(pathlib.Path("."), "zenoh-c", "nostd")
     expect("the parity's preset arm is built for an original of the pico ABI only, and refuses another unbuilt",
            not_pico == 2 and "no original built through the pico ABI" in said.getvalue())
+    expect("--turn-on names each capability once, in its order; none is no list, and an empty or twice-named one "
+           "is refused",
+           turn_on_list("a,b") == ["a", "b"] and turn_on_list("") == []
+           and refused_call(lambda: turn_on_list("a,,b")) and refused_call(lambda: turn_on_list("a,a"))
+           and refused_call(lambda: turn_on_list(",")))
     # A ship rule of the selftest's own: reading a real one runs cargo metadata.
     ship = cost.ShipRule(cost.SHIP_ARGS_DIR / "selftest.args", ())
     bare_plan = cost.case_build(bare, {}, "x86_64-unknown-linux-gnu",
@@ -6306,8 +6479,15 @@ def main(argv: list[str]) -> int:
         preset.add_argument("--out", required=True)
         preset.add_argument("--original", required=True)
         preset.add_argument("--stdlib", required=True, choices=STDLIBS)
+        preset.add_argument("--turn-on", default="")
+        preset.add_argument("--first-link", action="store_true")
         asked = preset.parse_args(argv[2:])
-        return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib)
+        try:
+            turn_on = tuple(turn_on_list(asked.turn_on))
+        except Refused as error:
+            print(f"perf-matrix: NOT-MEASURED, {error}", flush=True)
+            return 2
+        return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib, turn_on, asked.first_link)
     if len(argv) in (4, 5) and argv[1] == "resident-text":
         return cmd_resident_text(pathlib.Path(argv[2]), pathlib.Path(argv[3]), argv[4] if len(argv) == 5 else "W")
     if len(argv) in (3, 4) and argv[1] == "run-text-check":

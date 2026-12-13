@@ -499,6 +499,27 @@ enum Command {
     HoldCache(&'static [u8]),
 }
 
+/// The name [`Seen::declaration_order`] gives the declaration `body`: its kind, as zenoh names it,
+/// and `other` for a kind no test of the order reads.
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "push", feature = "listen", wz_initial_final)
+))]
+fn declaration_kind(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> &'static str {
+    use wz_codecs::declare::DeclareViewVariant as V;
+    match body {
+        V::CodecZenohDeclKexpr(_) => "keyexpr",
+        V::CodecZenohUndeclKexpr(_) => "undeclare-keyexpr",
+        V::CodecZenohDeclSubscriber(_) => "subscriber",
+        V::CodecZenohUndeclSubscriber(_) => "undeclare-subscriber",
+        V::CodecZenohDeclQueryable(_) => "queryable",
+        V::CodecZenohDeclToken(_) => "token",
+        V::CodecZenohUndeclToken(_) => "undeclare-token",
+        V::CodecZenohDeclFinal(_) => "final",
+        _ => "other",
+    }
+}
+
 /// What reached the router.
 #[derive(Default)]
 struct Seen {
@@ -514,6 +535,13 @@ struct Seen {
     /// The place among the declarations of each `DeclareFinal` of the initial interest the router
     /// was told: the count of declarations that had arrived with it, itself included.
     initial_finals: Vec<usize>,
+    /// The kind of every declaration the router was told, in the one order they arrived
+    /// (`declaration_kind`): what a test reads the whole wire order of a session's declarations by.
+    #[cfg(all(
+        feature = "liveliness",
+        any(feature = "push", feature = "listen", wz_initial_final)
+    ))]
+    declaration_order: Vec<&'static str>,
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
@@ -647,6 +675,10 @@ struct Seen {
     /// out, in the order they arrived.
     #[cfg(feature = "query")]
     consolidations: Vec<Option<u64>>,
+    /// The QoS each query the session asked carried, the wire's default where it left the
+    /// extension out, in the order they arrived.
+    #[cfg(feature = "query")]
+    request_qos: Vec<wz_session_core::sample::QosLevel>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
     #[cfg(all(
         feature = "advanced",
@@ -1112,6 +1144,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     let mut seen = counted.lock().unwrap();
                     if let Some(declare) = record.declare() {
                         seen.declares += 1;
+                        #[cfg(all(
+                            feature = "liveliness",
+                            any(feature = "push", feature = "listen", wz_initial_final)
+                        ))]
+                        seen.declaration_order.push(declaration_kind(&declare.body));
                         match &declare.body {
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(
                                 subscriber,
@@ -1347,6 +1384,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 &request.keyexpr.body,
                             );
                         seen.request_wire.push((id, rest.map(str::to_owned)));
+                        seen.request_qos.push(
+                            wz_session_core::sample::extract_qos_in(
+                                wz_session_core::ext_view::walked(request.extensions.as_option()),
+                            )
+                            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
+                        );
                         if let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) =
                             &request.body
                         {
@@ -2151,6 +2194,7 @@ fn client_config() -> CoopConfig {
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,
+        interest_timeout: None,
         namespace: None,
         gossip: None,
         node: None,
@@ -5342,7 +5386,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &TWO_PLACES;
 
     fn lent_from(
-        lend: &mut wz_session_core::bounded::TableLender<'_>,
+        lend: &mut wz_session_core::bounded::Placer<'_>,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
@@ -5507,10 +5551,7 @@ impl Drop for OrderedPlaces {
 impl wz_capi_port::AbiPlaces for OrderedPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
-    fn lent_from(
-        _: &mut wz_session_core::bounded::TableLender<'_>,
-        _: &wz_capi_port::KindRows,
-    ) -> Self {
+    fn lent_from(_: &mut wz_session_core::bounded::Placer<'_>, _: &wz_capi_port::KindRows) -> Self {
         Self
     }
 
@@ -6858,6 +6899,9 @@ mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod listener_heap;
+// What a put sent under promises of its faces' room allocates.
+#[cfg(wz_promises)]
+mod promised_put_heap;
 // What a session allocates when it listens on a port again after its open.
 #[cfg(all(feature = "listen", feature = "listen-in-background"))]
 mod relisten_heap;
@@ -7037,6 +7081,17 @@ mod host_unixsock;
 ))]
 #[cfg(feature = "push")]
 mod host_app;
+// A publish to one node that falls back to its groups, over a program that carries a stream
+// beside the groups, the sessions stepped by the test's turns on the simulated world's clock.
+#[cfg(all(
+    unix,
+    feature = "publish-fallback",
+    feature = "app-transport",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "threads"
+))]
+mod publish_fallback;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(
     feature = "push",

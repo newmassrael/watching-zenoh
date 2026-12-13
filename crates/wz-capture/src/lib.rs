@@ -183,12 +183,15 @@ pub use wz_app_frame::transfer_protocol;
 pub mod transfer_ledger;
 #[cfg(test)]
 mod transfer_ledger_tests;
+// One receiver's part of a transfer, on the machine a sender keeps for it.
+#[cfg(feature = "dissect")]
+pub mod transfer_part;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_row_tests;
 #[cfg(test)]
 mod transfer_rule_tests;
 // What a capture says of the transfers two endpoints of one protocol made on a link.
-#[cfg(all(test, feature = "transfer-endpoint"))]
+#[cfg(all(test, feature = "transfer-endpoint", feature = "dissect"))]
 mod transfer_endpoint_tests;
 pub use wz_app_frame::segment_sender;
 #[cfg(test)]
@@ -632,6 +635,10 @@ mod publisher_fields_capture_fixture;
 // that.
 #[cfg(test)]
 mod raweth_capture_fixture;
+// The check every tracked capture above is held to, and where it keeps what the encoders emit
+// for the bless command (`scripts/bless-captures.sh`): no test writes a tracked file.
+#[cfg(test)]
+mod golden;
 // What a record's time is and how finely it is kept: the stamp a record behind
 // a hole in a byte stream takes, and the nanosecond clock beside the
 // millisecond one.
@@ -8440,6 +8447,18 @@ impl Dissection {
         )
     }
 
+    /// How long a message takes from the capture to each end of each list's flow
+    /// and one back ([`tcp_facts::TcpFacts::round_trips_ns`]), one per list of
+    /// [`Self::message_lists_with_origin`] and in its order. Only a connection's
+    /// opening says it, so every other list's is unknown.
+    pub(crate) fn list_round_trips_ns(&self) -> Vec<Option<[Option<u64>; 2]>> {
+        self.per_list(
+            |f| f.ingest.tcp_facts().round_trips_ns(),
+            |_| [None, None],
+            None,
+        )
+    }
+
     /// One value per list of [`Self::message_lists_with_origin`], in its
     /// order, read off the table the list came out of: `stream` of the k-th
     /// stream flow for the k-th `Stream` list, `datagram` of a datagram flow
@@ -15821,13 +15840,13 @@ mod datagram_tests {
     /// (296 tracked against 260 emitted — measured as exactly the `Fragment`
     /// packet record) while every default-feature lane, the pre-push capture
     /// gate included, stayed green. The sharper face of the same defect is
-    /// the REFRESHER: run in a lean build it would have silently shrunk the
-    /// shipped sample to whatever that build could name.
+    /// a bless of what a lean build emitted: it would have shrunk the shipped
+    /// sample to whatever that build could name.
     ///
     /// So the artifact draws from here and the censuses draw from below. The
     /// coupling that made the split worth keeping is untouched in both
     /// directions: a MID added to this list is demanded of all three framings
-    /// AND joins the tracked capture on the next refresh.
+    /// AND joins the tracked capture at the next bless.
     pub(crate) fn transport_vocabulary() -> Vec<(&'static str, Vec<u8>)> {
         use wz_session_core::wire_const as wc;
 

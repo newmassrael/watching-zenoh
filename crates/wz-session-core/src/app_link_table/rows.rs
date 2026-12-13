@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::mem::{align_of, size_of};
 use core::ptr::NonNull;
 
-use super::{Lender, Link, LinkHandle, Row};
+use super::{Lender, Link, LinkHandle, LinkQueueMemory, Row};
 
 /// The head of a run of rows a session lent, at the start of the storage, its rows after it.
 pub(super) struct Run {
@@ -23,6 +23,9 @@ pub(super) struct Run {
     len: usize,
     /// The run lent before this one, which the table reaches through this one.
     next: Option<NonNull<Run>>,
+    /// The memory the run's links take their queues of as each takes its row, and give them back
+    /// to when it is free again; `None` where the queues lie in the storage after the rows.
+    memory: Option<&'static dyn LinkQueueMemory>,
 }
 
 impl Run {
@@ -119,6 +122,26 @@ impl Rows {
         self.heap.push(row);
     }
 
+    /// The memory the links of `lender`'s run take their queues of, where it gives each link its
+    /// own; `None` where they lie in its storage, and for a lender with no run.
+    pub(super) fn memory_of(&self, lender: Lender) -> Option<&'static dyn LinkQueueMemory> {
+        Self::runs(self.lent).find_map(|run| {
+            // SAFETY: a linked run's head, written by `Rows::lend`, its storage lent until its
+            // withdraw unlinks it.
+            let head = unsafe { run.as_ref() };
+            (head.lender == lender).then_some(head.memory).flatten()
+        })
+    }
+
+    /// The rows of every lent run, free and held alike.
+    pub(super) fn lent_len(&self) -> usize {
+        Self::runs(self.lent)
+            // SAFETY: a linked run's head, written by `Rows::lend`, its storage lent until its
+            // withdraw unlinks it.
+            .map(|run| unsafe { run.as_ref() }.len)
+            .sum()
+    }
+
     /// The rows of the heap the table has room for before it must grow.
     pub(super) fn heap_room(&self) -> usize {
         self.heap.capacity()
@@ -130,7 +153,8 @@ impl Rows {
     }
 
     /// Lay `len` rows of `lender`'s in the storage at `base`, the link of row `at` made by
-    /// `link(at)`, after a head that links them into the table. No row is laid for a `len` of 0.
+    /// `link(at)`, after a head that links them into the table, whose links take their queues of
+    /// `memory` where it is one. No row is laid for a `len` of 0.
     ///
     /// # Safety
     /// `base` is aligned to [`crate::bounded::ARENA_ALIGN`] and reaches `Run::ROWS_AT` bytes and
@@ -141,6 +165,7 @@ impl Rows {
         base: NonNull<u8>,
         lender: Lender,
         len: usize,
+        memory: Option<&'static dyn LinkQueueMemory>,
         mut link: impl FnMut(usize) -> Link,
     ) {
         if len == 0 {
@@ -166,6 +191,7 @@ impl Rows {
                 lender,
                 len,
                 next: self.lent,
+                memory,
             });
         }
         self.lent = Some(run);
@@ -189,7 +215,10 @@ impl Rows {
             slot = &mut head.next;
         };
         // SAFETY: the run was linked until now, its head and rows written by `Rows::lend`.
-        let (rows, len) = (unsafe { Run::rows(run) }, unsafe { run.as_ref() }.len);
+        let (rows, len, memory) = unsafe {
+            let head = run.as_ref();
+            (Run::rows(run), head.len, head.memory)
+        };
         for at in 0..len {
             // SAFETY: row `at` is below the run's length; each is read or dropped once, here,
             // and the run is unlinked, so nothing reaches it after.
@@ -200,7 +229,10 @@ impl Rows {
                 } else {
                     let mut moved = row.read();
                     moved.lent = None;
-                    moved.link.let_go_of_storage();
+                    match memory {
+                        Some(memory) => moved.link.give_back_block(memory),
+                        None => moved.link.let_go_of_storage(),
+                    }
                     self.heap.push(moved);
                 }
             }
@@ -214,8 +246,15 @@ impl Drop for Rows {
     fn drop(&mut self) {
         for run in Self::runs(self.lent) {
             // SAFETY: the run is linked, every row of it written, and the table, which goes, is
-            // the one reach of it.
-            unsafe { core::ptr::drop_in_place(Run::slice(run)) };
+            // the one reach of it; a block a link took of the run's memory goes back first.
+            unsafe {
+                if let Some(memory) = run.as_ref().memory {
+                    for row in &mut *Run::slice(run) {
+                        row.link.give_back_block(memory);
+                    }
+                }
+                core::ptr::drop_in_place(Run::slice(run));
+            }
         }
     }
 }

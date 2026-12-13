@@ -16,6 +16,7 @@ use crate::e2e_row_tests::{Link, Wire, LINKS};
 use crate::fields_json::RowCoordinates;
 use crate::payload::formats::FormatMap;
 use crate::transfer_ledger::{NoKey, Side, State};
+use crate::transfer_part::EndedAs;
 use crate::transfer_protocol::Role;
 use crate::transfer_row_tests::{all, member, word};
 use crate::transfers_json::{transfers_json, transfers_since_json, TransfersMemory};
@@ -271,6 +272,282 @@ fn a_transfer_is_given_up_with_its_last_receiver() {
     assert_eq!(at(&wide[0], "abort/given_up_by"), "sender");
 }
 
+/// What `key` says of each receiver of the one row of `play`.
+fn receivers(play: &mut Play, key: &str) -> Vec<String> {
+    let rows = play.rows();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    (0..count(&rows[0], "receivers"))
+        .map(|of| at(&rows[0], &format!("receivers/{of}/{key}")))
+        .collect()
+}
+
+/// What each receiver's part came to is one word, said once: `open` while it has
+/// come to nothing yet.
+#[test]
+fn what_a_receivers_part_came_to_is_one_word() {
+    let mut play = Play::new(Link::Tcp);
+    for to in 1..=5 {
+        play.say(OFFER, 1, to, 4);
+    }
+    assert_eq!(receivers(&mut play, "ended_as"), ["open"; 5]);
+    play.say(ANSWER, 1, 1, ACCEPTED).say(ANSWER, 1, 2, NO_ROOM);
+    play.say(ANSWER, 1, 3, BUSY).say(ANSWER, 1, 4, ACCEPTED);
+    play.say(ANSWER, 1, 5, ACCEPTED);
+    let open = ["open", "refused", "busy", "open", "open"];
+    assert_eq!(receivers(&mut play, "ended_as"), open);
+    play.say_as(ABORT, 1, 7, 4, LATE, false);
+    play.say_as(ABORT, 1, 7, 5, LATE, true);
+    play.pieces(1, &[0, 1])
+        .say(END, 1, 0, 0)
+        .say(END_ANSWER, 1, 1, ACCEPTED);
+    let over = ["released", "refused", "busy", "aborted", "aborted"];
+    assert_eq!(receivers(&mut play, "ended_as"), over);
+    assert_eq!(receivers(&mut play, "reopened"), ["0"; 5]);
+
+    // What comes after changes none of them.
+    play.say(ANSWER, 1, 2, ACCEPTED).say(ANSWER, 1, 3, BUSY);
+    play.say_as(ABORT, 1, 7, 1, LATE, true);
+    play.say(END_ANSWER, 1, 4, ACCEPTED);
+    assert_eq!(receivers(&mut play, "ended_as"), over);
+}
+
+/// A receiver that says at the end that it does not have the message is not one
+/// that refused the transfer.
+#[test]
+fn an_end_refused_is_a_message_not_received() {
+    let mut play = Play::new(Link::Tcp);
+    play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, ACCEPTED);
+    play.pieces(1, &[0]).say(END, 1, 0, 0);
+    assert_eq!(receivers(&mut play, "ended_as"), ["open"]);
+    play.say(END_ANSWER, 1, 1, NO_ROOM);
+    assert_eq!(receivers(&mut play, "ended_as"), ["not_received"]);
+}
+
+/// Which of the two it was is not to be read off `answer` and `end_answer`:
+/// both may be refusals, and neither, for each holds the last word of its kind.
+#[test]
+fn the_word_a_receiver_ended_by_is_the_first_that_ended_it() {
+    let read = |said: &[(u8, u8)]| {
+        let mut play = Play::new(Link::Tcp);
+        play.say(OFFER, 1, 1, 4);
+        for (kind, word) in said {
+            play.say(*kind, 1, 1, *word);
+        }
+        let row = &play.rows()[0];
+        [
+            "ended_as",
+            "answer/roles/3/called",
+            "end_answer/roles/3/called",
+        ]
+        .map(|key| at(row, &format!("receivers/0/{key}")))
+    };
+    let (no, yes) = (NO_ROOM, ACCEPTED);
+    for (said, want) in [
+        (
+            [(ANSWER, no), (END_ANSWER, no)],
+            ["refused", "no_room", "no_room"],
+        ),
+        (
+            [(END_ANSWER, no), (ANSWER, no)],
+            ["not_received", "no_room", "no_room"],
+        ),
+        ([(ANSWER, no), (ANSWER, yes)], ["refused", "accepted", "-"]),
+        (
+            [(END_ANSWER, no), (END_ANSWER, yes)],
+            ["not_received", "-", "accepted"],
+        ),
+    ] {
+        assert_eq!(read(&said), want, "{said:?}");
+    }
+}
+
+/// A piece names no receiver: of a transfer only its pieces were seen of, the
+/// row says that no offer was seen and has no receiver to say it of.
+#[test]
+fn a_piece_with_no_offer_seen_is_a_row_with_no_receiver() {
+    let mut play = Play::new(Link::Tcp);
+    play.pieces(1, &[0]);
+    let doc = play.document(&text_of(FULL));
+    let said = r#""offer":null,"offer_seen":false,"receivers":[],"unlisted":0"#;
+    assert!(doc.contains(said), "{doc}");
+}
+
+/// [`FULL`] with no word of a receiver's for the end.
+fn quiet() -> String {
+    let answer = concat!(
+        r#""end_answer":{"when":{"kind":4},"roles":{"id":"id","sender":"by","receiver":"to","#,
+        r#""result":"word"}},"#
+    );
+    assert_eq!(FULL.matches(answer).count(), 1);
+    FULL.replace(answer, "")
+}
+
+/// Where the protocol has no word for the end of a receiver, the sender's is
+/// the last there is.
+#[test]
+fn a_protocol_with_no_answer_to_the_end_leaves_a_receiver_sent() {
+    let mut play = Play::new(Link::Tcp);
+    play.moved(1).say(END, 1, 0, 0);
+    let row = &rows(&play.document(&text_of(&quiet())))[0];
+    assert_eq!(at(row, "receivers/0/ended_as"), "sent");
+    assert_eq!(at(row, "receivers/1/ended_as"), "busy");
+}
+
+/// A sender that names no receiver gives the transfer up with each that is
+/// still in it.
+#[test]
+fn an_abort_for_every_receiver_ends_each_still_in_it() {
+    let wide = FULL.replace(
+        r#""sender":"by","receiver":"to","reason""#,
+        r#""sender":"by","reason""#,
+    );
+    let mut play = Play::new(Link::Tcp);
+    play.say(OFFER, 1, 3, 4).say(ANSWER, 1, 3, NO_ROOM);
+    play.moved(1).say(ABORT, 1, 0, LATE);
+    let row = &rows(&play.document(&text_of(&wide)))[0];
+    let ended = [0, 1, 2].map(|of| at(row, &format!("receivers/{of}/ended_as")));
+    assert_eq!(ended, ["refused", "aborted", "aborted"]);
+}
+
+/// A busy receiver offered again under the same id is open again in the same
+/// transfer; offered under another it is another transfer.
+#[test]
+fn a_busy_receiver_offered_again_is_open_again() {
+    let mut play = Play::new(Link::Tcp);
+    play.say(OFFER, 1, 1, 4).say(OFFER, 1, 1, 4);
+    play.say(ANSWER, 1, 1, BUSY).say(ANSWER, 1, 1, BUSY);
+    let said = |play: &mut Play| {
+        (
+            receivers(play, "ended_as")[0].clone(),
+            receivers(play, "reopened")[0].clone(),
+        )
+    };
+    let read = |word: &str, times: &str| (String::from(word), String::from(times));
+    assert_eq!(said(&mut play), read("busy", "0"));
+    play.say(OFFER, 1, 1, 4).say(OFFER, 1, 1, 4);
+    assert_eq!(said(&mut play), read("open", "1"));
+    play.say(ANSWER, 1, 1, BUSY).say(OFFER, 1, 1, 4);
+    play.say(ANSWER, 1, 1, ACCEPTED);
+    assert_eq!(said(&mut play), read("open", "2"));
+    play.pieces(1, &[0, 1])
+        .say(END, 1, 0, 0)
+        .say(END_ANSWER, 1, 1, ACCEPTED);
+    assert_eq!(said(&mut play), read("released", "2"));
+
+    // The id counts on: the busy receiver's part stays as it was there.
+    let mut play = Play::new(Link::Tcp);
+    play.moved(1)
+        .say(OFFER, 2, 2, 4)
+        .say(ANSWER, 2, 2, ACCEPTED);
+    let rows = play.rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(at(&rows[0], "receivers/1/ended_as"), "busy");
+    assert_eq!(at(&rows[1], "receivers/0/ended_as"), "open");
+    assert_eq!(at(&rows[1], "receivers/0/reopened"), "0");
+}
+
+/// A receiver comes to one end in a transfer. An offer of one whose receivers
+/// have all refused is of another transfer under the id; while another is still
+/// in it, it is the same one said again.
+#[test]
+fn a_refusal_is_the_one_end_of_its_receiver() {
+    let mut play = Play::new(Link::Tcp);
+    play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, NO_ROOM);
+    // The offer to the next receiver is not the first one's again.
+    play.say(OFFER, 1, 2, 4).say(OFFER, 1, 1, 4);
+    assert_eq!(receivers(&mut play, "ended_as"), ["refused", "open"]);
+    play.say(ANSWER, 1, 2, NO_ROOM);
+    assert_eq!(receivers(&mut play, "ended_as"), ["refused", "refused"]);
+    assert_eq!(receivers(&mut play, "reopened"), ["0", "0"]);
+
+    play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, ACCEPTED);
+    let rows = play.rows();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(at(&rows[0], "receivers/0/ended_as"), "refused");
+    assert_eq!(at(&rows[0], "state"), "offered");
+    assert_eq!(count(&rows[1], "receivers"), 1);
+    assert_eq!(at(&rows[1], "receivers/0/ended_as"), "open");
+}
+
+/// An offer its sender repeated before it can have heard the refusal is the one
+/// refused again, whatever the receiver says to it; one that follows by the
+/// round trip of the link is of another transfer.
+#[test]
+fn an_offer_that_crossed_its_refusal_is_the_one_refused() {
+    let mut play = Play {
+        wire: Wire::opened_by_high(5_000_000),
+        ms: 10,
+    };
+    play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, NO_ROOM);
+    let refused = play.ms;
+    play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, ACCEPTED);
+    assert_eq!(receivers(&mut play, "ended_as"), ["refused"]);
+    assert_eq!(receivers(&mut play, "reopened"), ["0"]);
+    assert_eq!(at(&play.rows()[0], "offer/times"), "2");
+
+    // Counted from the first refusal, which the sender has heard by now.
+    play.ms = refused + 4;
+    play.say(OFFER, 1, 1, 4);
+    let rows = play.rows();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(at(&rows[0], "offer/times"), "2");
+    assert_eq!(at(&rows[1], "offer/times"), "1");
+    assert_eq!(at(&rows[1], "receivers/0/ended_as"), "open");
+}
+
+/// What this capture did not see is said to be unseen, and what a later
+/// message says of the steps before it is read from that message.
+#[test]
+fn an_offer_not_seen_is_said_to_be_so() {
+    let mut play = Play::new(Link::Tcp);
+    play.say(END_ANSWER, 1, 1, ACCEPTED);
+    let row = &play.rows()[0];
+    assert_eq!(at(row, "offer_seen"), "false");
+    assert_eq!(at(row, "receivers/0/offer_seen"), "false");
+    assert_eq!(at(row, "receivers/0/ended_as"), "released");
+
+    // One receiver's offer says nothing of another's.
+    let mut play = Play::new(Link::Tcp);
+    play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 2, BUSY);
+    play.say_as(ABORT, 1, 7, 2, LATE, false);
+    assert_eq!(at(&play.rows()[0], "offer_seen"), "true");
+    assert_eq!(receivers(&mut play, "offer_seen"), ["true", "false"]);
+    assert_eq!(receivers(&mut play, "ended_as"), ["open", "aborted"]);
+
+    // An offer that names no receiver is every receiver's.
+    let open = FULL.replace(
+        r#""sender":"by","receiver":"to","total""#,
+        r#""sender":"by","total""#,
+    );
+    let mut play = Play::new(Link::Tcp);
+    play.say(OFFER, 1, 0, 4);
+    play.say(ANSWER, 1, 1, BUSY).say(ANSWER, 1, 2, NO_ROOM);
+    play.say(OFFER, 1, 0, 4);
+    let row = &rows(&play.document(&text_of(&open)))[0];
+    for (path, said) in [
+        ("receivers/0/offer_seen", "true"),
+        ("receivers/0/ended_as", "open"),
+        ("receivers/0/reopened", "1"),
+        ("receivers/1/offer_seen", "true"),
+        ("receivers/1/ended_as", "refused"),
+        ("receivers/1/reopened", "0"),
+    ] {
+        assert_eq!(at(row, path), said, "{path} of {row:?}");
+    }
+
+    // A protocol with no offer has none to see.
+    let flat = concat!(
+        r##"#flat={"name":"flat","transfer":{"layouts":{"chunk":{"record":["##,
+        r#"{"name":"id","bytes":1},{"name":"at","bytes":1},{"name":"size","bytes":1}]}},"#,
+        r#""channels":{"pieces":{"layout":"chunk","classes":{"piece":{"roles":{"id":"id","#,
+        r#""offset":"at","total":"size"}}}}},"total_max":16}}"#,
+        "\ndemo/flat=flat@pieces"
+    );
+    let mut play = Play::new(Link::Tcp);
+    play.wire.put(true, None, "demo/flat", &[5, 0, 2, b'a']);
+    assert_eq!(at(&rows(&play.document(flat))[0], "offer_seen"), "null");
+}
+
 /// What is said of another sender's transfer under the same number is not
 /// taken for this one's.
 #[test]
@@ -470,6 +747,10 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
     play.wire
         .put(true, None, "demo/ctl", &[OFFER, 6, 7, 1, 4, 8, 6, 100]);
     play.pieces(6, &[0, 1]).pieces(7, &[0, 1]);
+    // One its receiver refused.
+    play.say(OFFER, 8, 1, 4).say(ANSWER, 8, 1, NO_ROOM);
+    // One whose receiver says at the end that it does not have the message.
+    play.say(OFFER, 9, 1, 4).say(END_ANSWER, 9, 1, NO_ROOM);
     // One whose messages say the rest of the numbers.
     let flat = concat!(
         r#"{"name":"flat","transfer":{"layouts":{"chunk":{"record":[{"name":"id","bytes":1},"#,
@@ -493,6 +774,9 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
     let mut play = Play::new(Link::Tcp);
     play.moved(1).say(ABORT, 1, 0, LATE);
     docs.push(play.document(&text_of(&wide)));
+    let mut play = Play::new(Link::Tcp);
+    play.moved(1).say(END, 1, 0, 0);
+    docs.push(play.document(&text_of(&quiet())));
     // The same words on a datagram link, the sender at its other end, and
     // over the other family of addresses.
     let mut play = Play::new(Link::Udp);
@@ -542,6 +826,7 @@ fn the_documents_are_their_revision() {
         words
     };
     assert_eq!(words("state"), sorted(&State::ALL.map(State::word)));
+    assert_eq!(words("ended_as"), sorted(&EndedAs::ALL.map(EndedAs::word)));
     assert_eq!(words("given_up_by"), sorted(&Side::ALL.map(Side::word)));
     assert_eq!(words("target_cause"), sorted(&NoKey::ALL.map(NoKey::word)));
     let roles = words("role");

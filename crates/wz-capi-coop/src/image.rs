@@ -20,7 +20,7 @@ use core::alloc::Layout;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 
-use wz_runtime_coop::kept::{Kept, SharedClaim, SharedPlace};
+use wz_runtime_coop::kept::{Kept, KeptHold, SharedClaim, SharedPlace};
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::Arena;
 use wz_session_core::bounded::{ZeroEmpty, ARENA_ALIGN};
@@ -214,10 +214,13 @@ fn take_tail(
     memory: &'static dyn ArenaMemory,
 ) -> Result<(NonNull<u8>, ImageTail), ArenaRefused> {
     let (base, at) = take_block(head, Some(bytes), memory)?;
-    let hold = ImageHold { kept: base.cast() };
     // SAFETY: the count is live (the head's, held until the state's owner lets go), so this one is
-    // taken for the arena.
-    unsafe { hold.kept.as_ref() }.retain();
+    // taken for the arena; its last holder gives the block back to a memory that is `Sync`
+    // (`ArenaMemory`), which any thread may.
+    let hold = unsafe {
+        base.cast::<Kept>().as_ref().retain();
+        KeptHold::of(base.cast())
+    };
     // SAFETY: the arena starts `at` bytes into the block, inside it (`Layout::extend`).
     let at = unsafe { NonNull::new_unchecked(base.as_ptr().add(at)) };
     Ok((
@@ -237,14 +240,16 @@ fn take_tail(
 /// `head` is the head of a block [`take_block`] reserved for it, its count of one holder this
 /// call's to hand on, its state zero and its engine's place free, and nothing else reaches the two.
 unsafe fn taken<S: ZeroEmpty, E>(head: NonNull<ImageHead<S, E>>) -> Taken<S, E> {
-    let hold = ImageHold { kept: head.cast() };
+    // SAFETY: the caller's: the count of one holder is this call's to hand on, and its last holder
+    // gives the block back to a memory that is `Sync` (`ArenaMemory`).
+    let hold = unsafe { KeptHold::of(head.cast()) };
     // SAFETY: the caller's: both places lie inside the head, so neither is null; the engine's is
     // claimed once, here, and takes a count of its own (`SharedClaim::in_place`).
     unsafe {
         let at = head.as_ptr();
         let engine = SharedClaim::in_place(
             NonNull::new_unchecked(addr_of_mut!((*at).engine)),
-            hold.kept,
+            hold.kept(),
         );
         Taken {
             state: ImageState {
@@ -256,40 +261,13 @@ unsafe fn taken<S: ZeroEmpty, E>(head: NonNull<ImageHead<S, E>>) -> Taken<S, E> 
     }
 }
 
-/// One count of an image's holders, given back when this is dropped; the last gives the block
-/// back.
-pub(crate) struct ImageHold {
-    kept: NonNull<Kept>,
-}
-
-impl ImageHold {
-    /// The count, for a value placed in the block that takes one of its own (a runtime's span).
-    #[cfg(not(wz_on_use))]
-    pub(crate) fn kept(&self) -> NonNull<Kept> {
-        self.kept
-    }
-}
-
-// SAFETY: the count is atomic, and its last release gives the block back to a memory that is
-// `Sync` (`ArenaMemory`), from whichever thread lets go last.
-unsafe impl Send for ImageHold {}
-// SAFETY: a shared hold hands out nothing but the count's place, as above.
-unsafe impl Sync for ImageHold {}
-
-impl Drop for ImageHold {
-    fn drop(&mut self) {
-        // SAFETY: the hold's count, given back once, here.
-        unsafe { Kept::release(self.kept) }
-    }
-}
-
 /// The session's state in its image, owned here: dropped in place when this is, before the count
 /// it holds is given back. It holds the pointer and never a reference to the whole `S`: what
 /// lies in it is reached by fields projected from [`Self::as_ptr`].
 pub(crate) struct ImageState<S: ZeroEmpty> {
     at: NonNull<S>,
     /// Held for its drop alone, after the state's.
-    _hold: ImageHold,
+    _hold: KeptHold,
 }
 
 impl<S: ZeroEmpty> ImageState<S> {
@@ -307,7 +285,7 @@ impl<S: ZeroEmpty> ImageState<S> {
 }
 
 // SAFETY: the owner holds the `S` at its pointer, which nothing else reaches, as a `Box` holds its
-// value, and a count of the block (`ImageHold`).
+// value, and a count of the block (`KeptHold`).
 unsafe impl<S: ZeroEmpty + Send> Send for ImageState<S> {}
 // SAFETY: a shared owner hands out nothing but its pointer, as above.
 unsafe impl<S: ZeroEmpty + Sync> Sync for ImageState<S> {}
@@ -328,7 +306,7 @@ pub(crate) struct ImageTail {
     at: NonNull<u8>,
     bytes: usize,
     zeroed: bool,
-    hold: ImageHold,
+    hold: KeptHold,
 }
 
 #[cfg(not(wz_on_use))]
@@ -341,7 +319,7 @@ impl ImageTail {
 
     /// The arena over the tail's bytes, lending them as the memory gave them (`Arena::over_zeroed`)
     /// where it gave them zero, and the count of the block that keeps them.
-    pub(crate) fn into_arena(self) -> (Arena, ImageHold) {
+    pub(crate) fn into_arena(self) -> (Arena, KeptHold) {
         let Self {
             at,
             bytes,
@@ -690,9 +668,9 @@ mod tests {
         );
         let at = tail.at();
         let (mut arena, hold) = tail.into_arena();
-        let mut lend = wz_session_core::bounded::TableLender::new(&mut arena);
+        let mut lend = wz_session_core::bounded::Placer::over(&mut arena);
         let _cells = lend.byte_cells(1024, 3);
-        lend.finish().expect("the arena holds the table");
+        lend.whole().expect("the arena holds the table");
         assert!(arena.high_water() > 3 * 1024, "the table was lent");
         let record = wz_session_core::byte_cells::LentByteCells::RECORD_BYTES;
         assert!(
