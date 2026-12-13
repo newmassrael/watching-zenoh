@@ -6677,6 +6677,10 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
     _runci_leg app-transport-doors -- _runci_guarded_test "C1mc app-transport-doors" \
         cargo test -p wz-capi-pico --features "$features,object-pool,config-limits,config-policy,interest-answer,link-event-cause" --test wz_capi_pico_it -- files::app_transport_doors:: --test-threads=1
+    # The same group opened in a build that carries `multicast-declarations`, whose rows hold
+    # another shape of it: the put and the get still cross it.
+    _runci_leg app-transport-group-declarations -- _runci_guarded_test "C1mc app-transport-group-declarations" \
+        cargo test -p wz-capi-pico --features "$features,object-pool,multicast-declarations" --test wz_capi_pico_it -- files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get --test-threads=1
     _runci_legs_close
 }
 
