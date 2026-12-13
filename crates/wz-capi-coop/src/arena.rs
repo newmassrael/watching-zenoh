@@ -185,6 +185,8 @@ use wz_session_core::app_link_table::LinkQueueMemory;
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
 use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
+#[cfg(feature = "commit-rows")]
+use wz_session_core::late_commit::CommitDoor;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_links_lent)]
@@ -4329,6 +4331,17 @@ pub trait ArenaMemory: Sync {
         false
     }
 
+    /// [`Self::reserve`] for an owner that commits a part of the block only as it uses it
+    /// (`commit-rows`): the block and the door its pages are committed by, none of them committed
+    /// yet, or no door where the memory gives its blocks whole, as every memory does that says
+    /// nothing here. A memory that hands a door out says its blocks zero
+    /// ([`Self::reserves_zeroed`]), as its pages are once they are committed. Given back by
+    /// [`Self::release`], whatever was committed.
+    #[cfg(feature = "commit-rows")]
+    fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        self.reserve(layout).map(|block| (block, None))
+    }
+
     /// The memory each link over a program's transport takes its queues of as it takes its row,
     /// where this memory gives each link its own: the open then reserves the rows of the links'
     /// table and no queue (`ArenaPlan::reserved_over`), and a link refused a block is refused
@@ -4385,6 +4398,16 @@ impl ArenaMemory for HostPages {
             return None;
         }
         wz_host_sync::pages::reserve(layout.size())
+    }
+
+    /// Addresses alone, their pages committed through the host's own call.
+    #[cfg(feature = "commit-rows")]
+    fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        if layout.align() > wz_host_sync::pages::ALIGN {
+            return None;
+        }
+        let block = wz_host_sync::pages::reserve_addresses(layout.size())?;
+        Some((block, Some(wz_host_sync::pages::commit)))
     }
 
     fn reserves_zeroed(&self) -> bool {
@@ -4760,7 +4783,13 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(0, bytes, memory)?;
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(
+            0,
+            bytes,
+            #[cfg(wz_rows_late)]
+            false,
+            memory,
+        )?;
         Ok(Self::over(tail))
     }
 

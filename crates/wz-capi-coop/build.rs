@@ -238,6 +238,13 @@ fn main() {
     if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
     }
+    // Whether a session commits the rows past its tables' guaranteed counts as they are first used
+    // (`commit-rows`): where its open places its tables, as a table that takes its memory on use
+    // reserves none.
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
+    if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_COMMIT_ROWS") {
+        println!("cargo:rustc-cfg=wz_rows_late");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
     match link_supply(&policy) {

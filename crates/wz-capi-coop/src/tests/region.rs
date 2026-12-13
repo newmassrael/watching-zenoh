@@ -105,6 +105,8 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     let (Taken { state, engine }, rows, tail) = crate::image::take_with_arena::<Region, ()>(
         crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
         bytes,
+        #[cfg(wz_rows_late)]
+        false,
         &OPENED,
     )
     .expect("the host has it");
@@ -185,7 +187,14 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
         Arena::span(core::mem::size_of::<ImageHead<Region, ()>>()).expect("an image in the space");
     let rows = crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>();
     assert_eq!(
-        crate::image::take_with_arena::<Region, ()>(rows, bytes, &NoMemory).err(),
+        crate::image::take_with_arena::<Region, ()>(
+            rows,
+            bytes,
+            #[cfg(wz_rows_late)]
+            false,
+            &NoMemory
+        )
+        .err(),
         Some(ArenaRefused::NoMemory {
             bytes: head + Arena::span(rows).expect("rows in the space") + bytes,
         })

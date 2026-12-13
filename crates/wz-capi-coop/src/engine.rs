@@ -15707,6 +15707,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.memory.rows::<Abi>(each);
     }
 
+    /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the rows of its
+    /// tables past the count its open guaranteed (`OPEN_COMMITTED_ROWS`) that no slot has reached yet
+    /// (`commit-rows`). Zero for a session whose open committed all it reserved, as every one does
+    /// without that feature. It only falls for the engine's whole life.
+    #[cfg(feature = "memory-rows")]
+    pub fn waiting_bytes(&self) -> usize {
+        self.memory.waiting_bytes()
+    }
+
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
     /// a holder of the engine reaches it through its hold for the length of one use.
     #[cfg(feature = "node-clock")]
