@@ -1365,7 +1365,7 @@ impl Declarer<EngineHold> for PlainEntities {
             self.existing(),
             announced_on,
             order,
-            self.links,
+            wz_session_core::link_restriction::EntityLinks::of(self.links),
         )
         .map(|declared| declared.id)
         .map_err(entity_refused)

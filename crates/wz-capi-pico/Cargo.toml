@@ -592,6 +592,18 @@ link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
 # `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
 # the engine, which carries nothing of its own for it.
 entity-link-table = ["switch-doors"]
+# `entity-link-rules`: the `link_rule` member of the options of the subscriber's, the queryable's,
+# the querier's and the publisher's declaring doors, how an entity's set is read (`ZEXT_LINK_RULE_*`,
+# `wz-session-core`'s `LinkRule`): the links of the set and the peers a table names as two conditions
+# that must both hold, the registered peers alone, or a subscriber that hears every link while it is
+# declared to its set alone. wz's own; a set is `switch-doors`', which it implies, and the cooperative
+# engine reads the rule with its own `entity-link-rules`. Without it a rule stated is refused by name.
+entity-link-rules = [
+    "switch-doors",
+    "wz-session-core/entity-link-rules",
+    "wz-capi-port/entity-link-rules",
+    "wz-capi-coop?/entity-link-rules",
+]
 # `peer-slots`: `zext_config_set_peer_slots`, a table of a config that gives a node, by its zid, a
 # slot of its own besides its link's, so a set naming the slot reaches that node alone. wz's own
 # and part of the unstable surface; a set is `switch-doors'`, which it implies, and the
@@ -1599,6 +1611,7 @@ pinning-lock = [
     "matching-links",
     "link-set-reads",
     "entity-link-table",
+    "entity-link-rules",
     "e2e-supervision",
     "e2e-sender",
     "e2e-receiver",

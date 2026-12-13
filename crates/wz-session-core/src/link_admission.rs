@@ -177,8 +177,10 @@ pub fn judge_second_link_by(
 /// has an acceptor admit, in two orders, a link the other end's acceptor then supersedes: a face
 /// up and closed at once. With the question, in none
 /// (`book_tests::the_initiators_question_keeps_every_admitted_link_up`). It is this node's
-/// extension, asked only where the session states the `link-admission` policy, which the
-/// zenoh-pico preset leaves off: such a session sends the OpenSyn on every InitAck, as upstream.
+/// extension, asked of every link where the session states the `link-admission` policy. Where
+/// it leaves it off, as the zenoh-pico preset does, a session sends the OpenSyn on every InitAck,
+/// as upstream, but on its dial role's: that one is asked whether an established link holds the
+/// node the InitAck names, and closed there if one does ([`LinkAdmission::open_dial_role`]).
 ///
 /// A link that a node refuses then carries nothing in either direction, because the acceptor
 /// that admitted it is answered by an initiator that closes before it declares anything. The same
@@ -206,6 +208,14 @@ pub trait LinkAdmission: Send + Sync {
     /// A link `dialled` (or taken off a port) begins its handshake. The token names it in the
     /// calls below.
     fn open(&self, dialled: bool) -> u64;
+    /// [`Self::open`] for the link the node's dial role dials, which yields to an established
+    /// link to the node it reaches whatever else the admission judges: what the dial role dials
+    /// for is a session with that node, and one that stands needs no second link. An admission
+    /// that judges every link alike answers as [`Self::open`] does for a dialled link, the
+    /// default.
+    fn open_dial_role(&self) -> u64 {
+        self.open(true)
+    }
     /// The link `token` learned the zid of its remote. `true` admits it to the node.
     fn reserve(&self, token: u64, remote_zid: &[u8]) -> bool;
     /// [`Self::reserve`] for a link that ran the multilink extension with its remote: another
@@ -279,8 +289,28 @@ impl LinkLease {
         Self::opened(Authority::Placed(authority), dialled)
     }
 
+    /// [`Self::placed`], opened for the link the node's dial role dials where `dial_role`
+    /// ([`LinkAdmission::open_dial_role`]), which this node dialled whatever `dialled` says.
+    pub fn placed_as(
+        authority: crate::placed::PlacedRef<dyn LinkAdmission>,
+        dialled: bool,
+        dial_role: bool,
+    ) -> Self {
+        let authority = Authority::Placed(authority);
+        let token = if dial_role {
+            authority.admission().open_dial_role()
+        } else {
+            authority.admission().open(dialled)
+        };
+        Self::with_token(authority, token)
+    }
+
     fn opened(authority: Authority, dialled: bool) -> Self {
         let token = authority.admission().open(dialled);
+        Self::with_token(authority, token)
+    }
+
+    fn with_token(authority: Authority, token: u64) -> Self {
         Self {
             authority,
             token,
@@ -346,6 +376,9 @@ struct LinkRow {
     token: u64,
     /// Whether this node dialled the link.
     dialled: bool,
+    /// Whether the link yields to an established link to its node whatever the table judges:
+    /// the dial role's ([`LinkBook::open_dial_role`]).
+    yields: bool,
     /// The remote's zid as [`row_key`] keys it, once the handshake has named it and the link was
     /// admitted.
     zid: Option<[u8; CREDENTIAL_ZID_BYTES]>,
@@ -488,6 +521,12 @@ fn rival_says(
 /// established from then on. The initiator's reservation (at the InitAck) is a claim that the
 /// rival acceptor of the same node respects, and it is established at [`LinkBook::confirm`].
 ///
+/// A node whose `link-admission` policy is off judges none of this ([`LinkBook::judge_links`]):
+/// each link is admitted as it comes, but the one its dial role dials, which is refused at its
+/// InitAck where a link to the same node is established. The dial role dials for a session with
+/// the node; one that stands is not dialled a second link, which a node that keeps one link to
+/// each node would cut and the dial role dial again for as long as the session stood.
+///
 /// # Its rows
 ///
 /// A table made with a bound reserves its rows when it is made, as many as the node may hold
@@ -513,6 +552,10 @@ pub struct LinkBook {
     /// grows. An unbounded one holds every link opened.
     rows: Quota,
     links: Vec<LinkRow>,
+    /// Whether every link is judged by the rule above, the node's `link-admission` policy on;
+    /// off, only the dial role's link is asked about, and refused by an established link to its
+    /// node alone ([`Self::judge_links`]).
+    judges: bool,
 }
 
 #[cfg(feature = "alloc")]
@@ -544,7 +587,16 @@ impl LinkBook {
             next_token: 1,
             rows,
             links: Vec::new(),
+            judges: true,
         }
+    }
+
+    /// Judge every link by the rule above where `judges`, the node's `link-admission` policy;
+    /// otherwise each link is admitted as it comes, as each link zenoh-pico's peer accepts or
+    /// dials is a peer of its own, but the dial role's, which yields to an established link to the
+    /// node it reaches ([`Self::open_dial_role`]). A table judges every link until told.
+    pub fn judge_links(&mut self, judges: bool) {
+        self.judges = judges;
     }
 
     /// The bytes each row the table reserves takes.
@@ -557,6 +609,17 @@ impl LinkBook {
     /// the room it reserved, never past it, and is not grown here; a table with no bound grows by
     /// the row, and gives no row when the heap refuses it.
     pub fn open(&mut self, dialled: bool) -> u64 {
+        self.open_row(dialled, false)
+    }
+
+    /// See [`LinkAdmission::open_dial_role`]: a dialled link that yields to an established link
+    /// to its node, whether or not the table judges every link.
+    pub fn open_dial_role(&mut self) -> u64 {
+        self.open_row(true, true)
+    }
+
+    /// The row of a link `dialled` (or not) that `yields` (or not), as [`Self::open`] writes it.
+    fn open_row(&mut self, dialled: bool, yields: bool) -> u64 {
         let held = self.links.len();
         if !self.rows.admits(held.saturating_add(1)) {
             return NO_ROW;
@@ -572,6 +635,7 @@ impl LinkBook {
         row.write(LinkRow {
             token,
             dialled,
+            yields,
             zid: None,
             state: LinkState::Handshaking,
             #[cfg(feature = "transport-multilink")]
@@ -598,11 +662,11 @@ impl LinkBook {
         if remote_zid.is_empty() {
             return true;
         }
-        let Some(way) = self
+        let Some((way, yields)) = self
             .links
             .iter()
             .find(|link| link.token == token)
-            .map(|link| (link.dialled, joins(link)))
+            .map(|link| ((link.dialled, joins(link)), link.yields))
         else {
             return true;
         };
@@ -610,20 +674,33 @@ impl LinkBook {
         let Some(key) = row_key(remote_zid) else {
             return true;
         };
-        let ranks = Ranks::of(self.order, &self.local_zid, remote_zid);
-        let says = |rival: &LinkRow| rival_says(ranks, rival, token, way, &key);
-        // Every rival is read before any is superseded: a link that is refused changes nothing.
-        if self
-            .links
-            .iter()
-            .any(|rival| says(rival) == Some(SecondLink::Refuse))
+        if self.judges {
+            let ranks = Ranks::of(self.order, &self.local_zid, remote_zid);
+            let says = |rival: &LinkRow| rival_says(ranks, rival, token, way, &key);
+            // Every rival is read before any is superseded: a link that is refused changes
+            // nothing.
+            if self
+                .links
+                .iter()
+                .any(|rival| says(rival) == Some(SecondLink::Refuse))
+            {
+                return false;
+            }
+            for rival in self.links.iter_mut() {
+                if says(rival) == Some(SecondLink::Replace) {
+                    rival.state = LinkState::Superseded;
+                }
+            }
+        } else if yields
+            && self.links.iter().any(|held| {
+                held.token != token
+                    && held.zid.as_ref() == Some(&key)
+                    && held.state == LinkState::Established
+                    // A link of the session the multilink extension joins holds no rival.
+                    && !(way.1 && joins(held))
+            })
         {
             return false;
-        }
-        for rival in self.links.iter_mut() {
-            if says(rival) == Some(SecondLink::Replace) {
-                rival.state = LinkState::Superseded;
-            }
         }
         if let Some(link) = self.row_mut(token) {
             link.zid = Some(key);
@@ -723,6 +800,13 @@ impl<R: Runtime> LinkRegistry<R> {
         })
     }
 
+    /// The admission judging every link where `judges`, the node's `link-admission` policy, and
+    /// otherwise asking only the dial role's link ([`LinkBook::judge_links`]).
+    pub fn judging(self, judges: bool) -> Self {
+        R::with_mutex_mut(&self.book, |book| book.judge_links(judges));
+        self
+    }
+
     /// How many links the table holds, in every state.
     pub fn len(&self) -> usize {
         R::with_mutex_mut(&self.book, |book| book.len())
@@ -747,6 +831,10 @@ impl<R: Runtime> core::fmt::Debug for LinkRegistry<R> {
 impl<R: Runtime> LinkAdmission for LinkRegistry<R> {
     fn open(&self, dialled: bool) -> u64 {
         R::with_mutex_mut(&self.book, |book| book.open(dialled))
+    }
+
+    fn open_dial_role(&self) -> u64 {
+        R::with_mutex_mut(&self.book, |book| book.open_dial_role())
     }
 
     fn reserve(&self, token: u64, remote_zid: &[u8]) -> bool {
@@ -1567,5 +1655,115 @@ mod book_tests {
             recorded, 2,
             "CONTROL: acceptors judging alone close an admitted link in two orders"
         );
+    }
+
+    /// The table of the node `local_zid` whose `link-admission` policy is off.
+    fn judging_none(local_zid: &[u8]) -> LinkBook {
+        let mut node = book(local_zid);
+        node.judge_links(false);
+        node
+    }
+
+    /// With its policy off a node refuses its dial role's link at the InitAck where a link to the
+    /// same node is established, whichever way that link went, and admits every other link beside
+    /// it, dialled or taken, as each link of zenoh-pico's peer is a peer of its own. Turned red by
+    /// a dial role's link admitted beside an established one, or by a table that judges every link
+    /// with the policy off (`LinkBook::reserve`).
+    #[test]
+    fn judging_none_only_the_dial_role_yields_to_an_established_link() {
+        for held_dialled in [true, false] {
+            let mut node = judging_none(&LOW);
+            let held = node.open(held_dialled);
+            assert!(node.reserve(held, &HIGH));
+            assert!(node.confirm(held));
+            let dial_role = node.open_dial_role();
+            assert!(
+                !node.reserve(dial_role, &HIGH),
+                "held dialled={held_dialled}: the dial role yields to the established link"
+            );
+            for dialled in [true, false] {
+                let other = node.open(dialled);
+                assert!(
+                    node.reserve(other, &HIGH) && node.confirm(other),
+                    "held dialled={held_dialled}, dialled={dialled}: admitted beside it"
+                );
+            }
+        }
+    }
+
+    /// With its policy off the dial role's link is refused by an established link to its node
+    /// alone: it is admitted beside a link to the node still in its handshake, whose crossing the
+    /// faces settle once both are up, and neither is superseded; beside a link to the node that
+    /// was let go of; and beside a link established to another node. Turned red by a dial role
+    /// that yields to a link in its handshake, which leaves two nodes that dialled each other at
+    /// once with a link closed at each end, or by a released or foreign link read as holding the
+    /// node.
+    #[test]
+    fn judging_none_the_dial_role_is_refused_by_an_established_link_alone() {
+        let mut node = judging_none(&LOW);
+        let crossing = node.open(true);
+        assert!(node.reserve(crossing, &HIGH));
+        let dial_role = node.open_dial_role();
+        assert!(
+            node.reserve(dial_role, &HIGH),
+            "beside a link in its handshake"
+        );
+        assert!(node.confirm(dial_role));
+        assert!(node.confirm(crossing), "nothing is superseded");
+
+        let mut node = judging_none(&LOW);
+        let held = node.open(false);
+        assert!(node.reserve(held, &HIGH));
+        node.release(held);
+        let dial_role = node.open_dial_role();
+        assert!(node.reserve(dial_role, &HIGH), "beside a link let go of");
+
+        let mut node = judging_none(&LOW);
+        let held = node.open(false);
+        assert!(node.reserve(held, &[0x03, 0x00]));
+        let dial_role = node.open_dial_role();
+        assert!(
+            node.reserve(dial_role, &HIGH),
+            "beside a link to another node"
+        );
+    }
+
+    /// CONTROL of the two above: a table that judges every link, its policy on, judges the dial
+    /// role's link as any link it dialled, in each order of a link it holds or crosses. Turned red
+    /// by a dial role's link judged apart under the policy on.
+    #[test]
+    fn judging_every_link_the_dial_roles_is_judged_as_any_dialled_link() {
+        // What the table answers a link that comes after one `rival_dialled` (or taken), which
+        // is established where `established`, the node's zid `local` and the remote's `remote`.
+        let answer = |dial_role: bool,
+                      rival_dialled: bool,
+                      established: bool,
+                      local: &[u8],
+                      remote: &[u8]| {
+            let mut node = book(local);
+            let rival = node.open(rival_dialled);
+            assert!(node.reserve(rival, remote));
+            if established {
+                assert!(node.confirm(rival));
+            }
+            let link = if dial_role {
+                node.open_dial_role()
+            } else {
+                node.open(true)
+            };
+            node.reserve(link, remote) && node.confirm(link)
+        };
+        for rival_dialled in [true, false] {
+            for established in [true, false] {
+                for (local, remote) in [(&LOW, &HIGH), (&HIGH, &LOW)] {
+                    assert_eq!(
+                        answer(true, rival_dialled, established, local, remote),
+                        answer(false, rival_dialled, established, local, remote),
+                        "rival dialled={rival_dialled}, established={established}, \
+                         local {local:?}: the dial role's link is judged apart"
+                    );
+                }
+            }
+        }
     }
 }

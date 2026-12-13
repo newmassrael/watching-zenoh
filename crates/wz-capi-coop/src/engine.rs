@@ -214,6 +214,7 @@ use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::link_restriction::LinkRestriction;
 #[cfg(feature = "link-sets")]
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
+use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
@@ -10131,6 +10132,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         self.let_go_at.set(None);
     }
 
+    /// The row an entity's statement `links` makes: its set, read by its rule against the slots
+    /// the session's table of peers gives (`link_sets::of_entity`), read once at the declaration
+    /// as the table stands from the open.
+    fn entity_links(&self, links: EntityLinks) -> RowLinks {
+        #[cfg(feature = "entity-link-rules")]
+        {
+            link_sets::of_entity(links, link_sets::table_of(self.peer_slots))
+        }
+        #[cfg(not(feature = "entity-link-rules"))]
+        {
+            link_sets::of_set(links.set())
+        }
+    }
+
     /// Whether the session tells its faces' peers itself what it declares, puts and asks: not once
     /// the engine's router is made (`Session::route_faces`), which speaks for the session on
     /// every face as its local face, so a face's peer is told one node's declarations under one
@@ -10716,7 +10731,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Judge the join of the group of the config's row `at` (`joined`) as the open judges a port
     /// it could not listen on: a group the stack did not join, or whose link did not open, is
     /// passed over where the session goes on without it (`Self::goes_on_without`), what the open
-    /// still dials or joins past it counted as ahead; any other refusal is the open's.
+    /// still dials (`LinkPlan::dial_walks`) or joins past it counted as ahead; any other refusal
+    /// is the open's.
     #[cfg(feature = "group")]
     fn group_judged(&self, at: usize, joined: Result<(), OpenError>) -> Result<(), OpenError>
     where
@@ -10977,8 +10993,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let Err(refused) = joined else {
             return Ok(());
         };
-        let ahead = self.engine.transport.endpoints.dials() > 0
-            || at.saturating_add(1) < self.engine.config.groups.len();
+        // The dial role's walk is ahead of a group whatever it walks: the endpoints the config
+        // lists, or those of the node it looks up, which the open has written none of yet.
+        let ahead = self.dial_walks() || at.saturating_add(1) < self.engine.config.groups.len();
         if matches!(refused, OpenError::Group(_))
             && self.goes_on_without(Without::Listen(None), ahead)
         {
@@ -14221,6 +14238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_session_core::limit_binding::Quota::at_most(link_rows),
             )
             .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
+            .judging(policy.link_admission())
         };
         #[cfg(feature = "link-admission")]
         let admission = held.place(admission)?;
@@ -17611,8 +17629,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retract: RetractAs,
         // The links the entity is limited to: its row keeps them, and only the faces they admit
         // are told it, and no group but where they reach the groups (`link_sets`). The key its own
-        // declaration names is declared on them.
-        links: LinkRestriction,
+        // declaration names is declared on them, the row made of them once, with the rule they are
+        // read by (`EngineHalf::entity_links`).
+        links: EntityLinks,
         // An entity's order lies in the caller's place, which the tables take it from into the
         // row: what they refuse is left there, for the caller to let go of after the lock. What a
         // write filter's order does not take into its row is let go of after the lock, as is a
@@ -17630,6 +17649,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let closed = refused_at(&naming, Declined::Closed);
         if self.is_closing() {
             return Err(closed);
+        }
+        // A rule this build reads not is refused by name before anything is taken, as a set the
+        // session does not honour is.
+        if link_sets::refuses_rule(links) {
+            return Err(refused_at(
+                &naming,
+                Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links),
+            ));
         }
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
         let counted = unmade
@@ -17737,7 +17764,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     given: wire.declared(),
                     given_own: wire.own_declared(),
                     given_hands: wire.hands_own(),
-                    links: link_sets::of_set(links),
+                    links: core.engine.entity_links(links),
                     restricted: links.is_restricted(),
                     numbered: matches!(order, RowOrder::WriteFilter { .. }),
                     retract,
@@ -18035,7 +18062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn declare_filter_on(
         &self,
         filter: wz_capi_port::FilterOrder<'_>,
-        links: LinkRestriction,
+        links: EntityLinks,
     ) -> Result<Declared<FilterId>, Declined> {
         let wz_capi_port::FilterOrder {
             plane,
@@ -18458,6 +18485,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 filtered,
                 #[cfg(feature = "transport-shm")]
                 shm,
+                #[cfg(feature = "entity-link-rules")]
+                links: self.ruled_legs(query),
                 ..GetAsked::query(query)
             },
             #[cfg(feature = "liveliness-get")]
@@ -18477,6 +18506,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let issued = self.ask_legs(ask.keyexpr, ask.wire, asked_for, token, callback, &ended);
         self.end_gets(ended.get());
         issued
+    }
+
+    /// The faces a query that states a rule of its links is asked of (`entity-link-rules`): its
+    /// set read by the rule against the session's table of peers, as an entity's row is
+    /// (`EngineHalf::entity_links`); a query of no rule, or on a closed session, by its set.
+    #[cfg(all(feature = "query", feature = "entity-link-rules"))]
+    fn ruled_legs(&self, query: &QueryAsk<'_>) -> RowLinks {
+        let stated = query.link_statement();
+        if !stated.states_rule() {
+            return link_sets::of_set(query.links);
+        }
+        self.live().map_or(link_sets::of_set(query.links), |core| {
+            core.0.engine.entity_links(stated)
+        })
     }
 
     /// The issue of a get's legs, of either kind ([`GetAsked`]): a query's Requests and a
@@ -20646,7 +20689,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         wire: WireKey,
         naming: StatedNaming,
-        links: LinkRestriction,
+        links: EntityLinks,
         order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         // A kind this build keeps no row of, which another crate of the build turned on in the
@@ -20948,7 +20991,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keyexpr,
             wire,
             StatedNaming::given(retraction),
-            LinkRestriction::Any,
+            EntityLinks::ANY,
             order,
         )
         .map_err(declined)
@@ -20962,6 +21005,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         wire: WireKey,
         links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        self.declare_entity_on_links(keyexpr, wire, links.into(), retraction, order)
+    }
+
+    /// Declare an entity on a set of links read by a rule ([`SessionApi::declare_entity_on_links`]).
+    // A rule is read where the build reads rules, and refused by name otherwise
+    // (`Self::declare_row`).
+    pub fn declare_entity_on_links(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: EntityLinks,
         retraction: Option<RetractionKey>,
         order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, Declined> {
@@ -21239,7 +21296,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 destination,
                 schema,
             },
-            LinkRestriction::Any,
+            EntityLinks::ANY,
         )
     }
 
@@ -21250,6 +21307,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         filter: wz_capi_port::FilterOrder<'_>,
         links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        self.declare_write_filter_on_links(filter, links.into())
+    }
+
+    /// The session's [`SessionApi::declare_write_filter_on_links`]: as the set's, the row made of
+    /// the set read by its rule.
+    pub fn declare_write_filter_on_links(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: EntityLinks,
     ) -> Result<Declared<FilterId>, Declined> {
         if links.is_restricted() && self.refuses_links() {
             return Err(Declined::NotHonoured(
@@ -22030,15 +22097,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::acquire_keyexpr_on`].
-    // Out of line: a door declaring a key keeps only its own work, the declaration under the
-    // session's take being the engine's.
-    #[inline(never)]
+    #[inline]
     pub fn acquire_keyexpr_on(
         &self,
         keyexpr: &str,
         links: LinkRestriction,
     ) -> Result<KeyHold, Declined> {
-        if links.is_restricted() && self.refuses_links() {
+        self.acquire_keyexpr_on_links(keyexpr, links.into())
+    }
+
+    /// The session's [`SessionApi::acquire_keyexpr_on_links`]: the key told to the faces the row
+    /// of `links` admits (`EngineHalf::entity_links`); a rule this build reads not refused by
+    /// name, as a set the session does not honour is.
+    // Out of line: a door declaring a key keeps only its own work, the declaration under the
+    // session's take being the engine's.
+    #[inline(never)]
+    pub fn acquire_keyexpr_on_links(
+        &self,
+        keyexpr: &str,
+        links: EntityLinks,
+    ) -> Result<KeyHold, Declined> {
+        if (links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links) {
             return Err(Declined::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links,
             ));
@@ -22046,7 +22125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The declaration a new key was made in, which a refusal at a plan's write takes back.
         let mut made = None;
         let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
-            let set = link_sets::of_set(links);
+            let set = core.engine.entity_links(links);
             let mut told = KeyTold::default();
             let declared = match key_step(core, |tables, usable| {
                 tables.declare_own(keyexpr, set, usable, &mut told)
@@ -23304,6 +23383,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[inline(always)]
+    fn declare_entity_on_links(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: EntityLinks,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        Session::declare_entity_on_links(self, keyexpr, wire, links, retraction, order)
+    }
+
+    #[inline(always)]
     fn filter_key_loan(
         &self,
         id: FilterId,
@@ -23392,6 +23483,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links: LinkRestriction,
     ) -> Result<Declared<FilterId>, Declined> {
         Session::declare_write_filter_on_link_set(self, filter, links)
+    }
+
+    #[inline(always)]
+    fn declare_write_filter_on_links(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: EntityLinks,
+    ) -> Result<Declared<FilterId>, Declined> {
+        Session::declare_write_filter_on_links(self, filter, links)
     }
 
     #[inline(always)]
@@ -23883,7 +23983,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(always)]
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
-        Session::acquire_keyexpr_on(self, keyexpr, LinkRestriction::Any)
+        Session::acquire_keyexpr_on_links(self, keyexpr, EntityLinks::ANY)
     }
 
     #[inline(always)]
@@ -23902,6 +24002,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links: LinkRestriction,
     ) -> Result<KeyHold, Declined> {
         Session::acquire_keyexpr_on(self, keyexpr, links)
+    }
+
+    #[inline(always)]
+    fn acquire_keyexpr_on_links(
+        &self,
+        keyexpr: &str,
+        links: EntityLinks,
+    ) -> Result<KeyHold, Declined> {
+        Session::acquire_keyexpr_on_links(self, keyexpr, links)
     }
 
     #[inline(always)]

@@ -263,6 +263,7 @@ mod restart {
     ///
     #[test]
     fn a_restarted_peer_that_dials_back_while_its_old_dialler_redials_keeps_one_transport() {
+        let _program = crate::programs::admit();
         restart_rounds(&[(c"link-admission", c"on")], true);
     }
 
@@ -272,13 +273,13 @@ mod restart {
     /// puts.
     #[test]
     fn a_restarted_peer_that_dials_back_opens_the_one_transport_its_old_dialler_dials_no_more() {
+        let _program = crate::programs::admit();
         restart_rounds(&[(c"no-redial", c"on")], false);
     }
 
     /// Eight rounds of the restart, `a` opened under the policies `stated` names, each `(policy,
     /// value)`, which have it dial the node it lost again when `redials`, and no more otherwise.
     fn restart_rounds(stated: &[(&CStr, &CStr)], redials: bool) {
-        let _program = crate::programs::admit();
         // The zids are stated: the restarted node's is lower than `a`'s on the even rounds and
         // higher on the odd ones, which is the rule's two arms (a link refused, a held link
         // replaced) where both ends dial, and admits the one link whichever end holds the lower

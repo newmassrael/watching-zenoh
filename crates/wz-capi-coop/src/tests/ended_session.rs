@@ -426,7 +426,7 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
                 interest: InterestRule::Aggregated,
                 destination: Locality::Remote,
                 schema: None,
-                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                links: wz_session_core::link_restriction::EntityLinks::ANY,
                 node: None,
             })
             .expect("declared");

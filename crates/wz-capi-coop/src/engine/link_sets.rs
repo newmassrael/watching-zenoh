@@ -23,7 +23,7 @@
 use wz_capi_port::StatementNotHonoured;
 #[cfg(feature = "link-sets")]
 use wz_session_core::link_restriction::{peer_slot_of, LinkSlot, PeerSlotRow};
-use wz_session_core::link_restriction::{FaceLink, LinkRestriction, RowLinks};
+use wz_session_core::link_restriction::{EntityLinks, FaceLink, LinkRestriction, RowLinks};
 #[cfg(feature = "query")]
 use wz_session_core::query_parts::QueryAsk;
 
@@ -117,6 +117,36 @@ pub(super) fn of_set(links: LinkRestriction) -> RowLinks {
     }
 }
 
+/// The row an entity's statement `links` makes on a session whose table of peers gives the slots
+/// `table` holds: its set, split once into the links the session numbers and the peers the table
+/// names, and read by its rule (`RowLinks::ruled`).
+#[cfg(feature = "entity-link-rules")]
+pub(super) fn of_entity(links: EntityLinks, table: u64) -> RowLinks {
+    RowLinks::ruled(links.set(), links.rule(), table)
+}
+
+/// The slots the rows of a table of peers give, one bit each.
+#[cfg(feature = "entity-link-rules")]
+pub(super) fn table_of(rows: &[PeerSlotRow]) -> u64 {
+    rows.iter()
+        .filter_map(|row| LinkSlot::new(row.slot))
+        .fold(0, |table, slot| table | (1u64 << slot.get()))
+}
+
+/// Whether this build refuses the rule `links` states: one that reads no rule refuses every
+/// rule by name, which another crate of the build may let the statement carry.
+pub(super) fn refuses_rule(links: EntityLinks) -> bool {
+    #[cfg(feature = "entity-link-rules")]
+    {
+        let _ = links;
+        false
+    }
+    #[cfg(not(feature = "entity-link-rules"))]
+    {
+        links.states_rule()
+    }
+}
+
 /// Whether `links` reaches the group in `row` of the session's list of groups: whether it names
 /// the group's slot, as a face's is tested.
 #[cfg(feature = "group")]
@@ -176,7 +206,14 @@ pub(super) fn numbered_by_session(slot: LinkSlot, ports: usize, groups: usize) -
 /// handshake read; its second name taken away where no row names the node, or no node is named.
 #[cfg(feature = "link-sets")]
 pub(super) fn named_by_peer(link: FaceLink, rows: &[PeerSlotRow], peer: Option<&[u8]>) -> FaceLink {
-    link.with_peer(peer.and_then(|zid| peer_slot_of(rows, zid)))
+    let slot = peer.and_then(|zid| peer_slot_of(rows, zid));
+    // A node the handshake named that no row names is told apart from no node named at all,
+    // which a rule reads apart (`RowLinks::ruled`).
+    #[cfg(feature = "entity-link-rules")]
+    if slot.is_none() && peer.is_some_and(|zid| !zid.is_empty()) {
+        return link.with_unregistered_peer();
+    }
+    link.with_peer(slot)
 }
 
 /// The link of the face whose row is `row`, as its making said it ([`set_face_link`]).
@@ -206,14 +243,15 @@ pub(super) fn refused_of_query(
     query: &QueryAsk<'_>,
     refuses_links: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
+    let stated = query.link_statement();
     #[cfg(feature = "link-sets")]
-    let links_refused = query.links.is_restricted() && refuses_links();
+    let links_refused = stated.is_restricted() && refuses_links();
     #[cfg(not(feature = "link-sets"))]
     let links_refused = {
         let _ = refuses_links;
-        query.links.is_restricted()
+        stated.is_restricted()
     };
-    if links_refused {
+    if links_refused || refuses_rule(stated) {
         return Err(StatementNotHonoured::Links);
     }
     if cfg!(not(feature = "get-to-peer")) && query.target_peer.is_some() {
@@ -292,9 +330,68 @@ mod tests {
         let port = FaceLink::of(slot(1));
         let named = named_by_peer(port, &rows, Some(&[0xc1, 0xc1, 0xc1, 0xc1, 0][..]));
         assert_eq!((named.slot(), named.peer_slot()), (slot(1), slot(9)));
-        assert_eq!(named_by_peer(named, &rows, Some(&[0xc2][..])), port);
         assert_eq!(named_by_peer(named, &rows, None), port);
-        assert_eq!(named_by_peer(port, &[], Some(&[0xc1; 4][..])), port);
+        #[cfg(not(feature = "entity-link-rules"))]
+        {
+            assert_eq!(named_by_peer(named, &rows, Some(&[0xc2][..])), port);
+            assert_eq!(named_by_peer(port, &[], Some(&[0xc1; 4][..])), port);
+        }
+        #[cfg(feature = "entity-link-rules")]
+        {
+            let unregistered = named_by_peer(named, &rows, Some(&[0xc2][..]));
+            assert!(unregistered.names_unregistered_peer());
+            assert_eq!(
+                (unregistered.slot(), unregistered.peer_slot()),
+                (slot(1), None)
+            );
+            assert!(named_by_peer(port, &[], Some(&[0xc1; 4][..])).names_unregistered_peer());
+            assert_eq!(
+                named_by_peer(named, &rows, Some(&[][..])),
+                port,
+                "an empty zid names no node"
+            );
+        }
+    }
+
+    /// The row an entity's statement makes splits its set against the session's table of peers
+    /// once: a set of a port and a registered peer under the two conditions admits that peer on
+    /// that port and no other registered one, and the table's slots are read off its rows. Turned
+    /// red by `table_of` that reads no row, or `of_entity` that drops the rule.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn an_entitys_row_reads_its_set_by_its_rule_against_the_table() {
+        use wz_session_core::link_restriction::LinkRule;
+        let row = |byte: u8, at: u8| {
+            let mut row = PeerSlotRow {
+                zid_len: 1,
+                slot: at,
+                ..PeerSlotRow::default()
+            };
+            row.zid[0] = byte;
+            row
+        };
+        let rows = [row(0xc1, 9), row(0xc2, 10)];
+        assert_eq!(table_of(&rows), (1 << 9) | (1 << 10));
+        assert_eq!(table_of(&[]), 0);
+        let rule = LinkRule::of_bits(LinkRule::PATH_AND_PEERS, false).expect("a rule");
+        let set = LinkRestriction::only([1, 9]).expect("two slots");
+        let made = of_entity(EntityLinks::ruled(set, rule), table_of(&rows));
+        let port = FaceLink::of(slot(1));
+        assert!(made.admits(port.with_peer(slot(9))));
+        assert!(
+            !made.admits(port.with_peer(slot(10))),
+            "another registered peer"
+        );
+        assert!(made.admits(port.with_unregistered_peer()));
+        assert!(
+            !made.admits(FaceLink::of(slot(2)).with_peer(slot(9))),
+            "another port"
+        );
+        assert!(
+            of_set(set).admits(FaceLink::of(slot(2)).with_peer(slot(9))),
+            "CONTROL: read with no rule, the peer's name alone admits it"
+        );
+        assert!(!refuses_rule(EntityLinks::ruled(set, rule)));
     }
 
     /// A set reaches the faces of its slots and no other; no set reaches every face. Turned red by

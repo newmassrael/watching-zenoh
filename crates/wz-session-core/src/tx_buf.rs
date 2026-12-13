@@ -517,27 +517,32 @@ where
         self.buf.len().saturating_sub(self.start)
     }
 
-    /// The u64 form's bytes: a u32 runs out of bits before either width's continuation cap, so
-    /// the two forms write the same VLE, and one body writes both.
+    /// The sink's one VLE write at this width ([`Self::write_vle_inner`]).
     fn write_vle_u32(&mut self, v: u32) -> Result<(), CodecError> {
-        self.write_vle_u64(u64::from(v))
+        self.write_vle_inner(u64::from(v), 32)
     }
 
-    /// The u64 form's bytes, as for the u32 form: a u16 runs out of bits before its cap too.
+    /// The sink's one VLE write at this width ([`Self::write_vle_inner`]).
     fn write_vle_u16(&mut self, v: u16) -> Result<(), CodecError> {
-        self.write_vle_u64(u64::from(v))
+        self.write_vle_inner(u64::from(v), 16)
     }
 
-    // Out of line, so the narrower forms are a call to this body and not a copy of the encoder at
-    // each width. The whole VLE in one append, or refused whole. Encoded by the codec crate's one
-    // out-of-line loop, and not by the trait's writer, whose encoder works the length out apart and
-    // walks it again, which cost a frame's sequence number some sixty instructions more. The loop
-    // is a call here, as there: each buffer type a sink is made over holds its own copy of this
-    // body.
-    #[inline(never)]
+    /// The sink's one VLE write at this width ([`Self::write_vle_inner`]).
     fn write_vle_u64(&mut self, v: u64) -> Result<(), CodecError> {
+        self.write_vle_inner(v, 64)
+    }
+
+    // The one VLE write of the sink, for every width and for the codec's write over a sink of no
+    // known type, which reaches this through the trait: a value of `max_bits` or fewer runs out of
+    // bits before the ninth byte at every width under 64, so the 64-bit encoding is every width's,
+    // and the width is not read. The whole VLE in one append, or refused whole. Encoded by the
+    // codec crate's one out-of-line loop, and not by the trait's provided writer, whose encoder
+    // works the length out apart and walks it again: a second encoder in the image. Out of line,
+    // so each width is a call here and each buffer type a sink is made over holds one copy.
+    #[inline(never)]
+    fn write_vle_inner(&mut self, value: u64, _max_bits: u32) -> Result<(), CodecError> {
         let mut out = [0u8; wz_codecs::vle::VLE_LEN];
-        let len = wz_codecs::vle::encode_zint_out(&mut out, v);
+        let len = wz_codecs::vle::encode_zint_out(&mut out, value);
         self.write_bytes(out.get(..len).unwrap_or(&out))
     }
 }
@@ -579,6 +584,71 @@ mod tests {
         let mut storage = [0u8; 3];
         let mut buf = SliceTxBuf::new(&mut storage);
         assert!(TxSink::over(&mut buf).write_vle_u64(0x1000_0005).is_err());
+        assert!(
+            buf.as_slice().is_empty(),
+            "nothing of a refused VLE is written"
+        );
+    }
+
+    /// Every VLE write a sink offers writes the bytes the codec's slice sink writes at the same
+    /// width: each width form, the write that takes the width, and the codec's out-of-line write
+    /// over a sink of no known type, at each length boundary of the width and at the ninth byte.
+    /// Turned red by one of them encoding apart from the others and differing at a boundary, or
+    /// by the write that takes the width writing part of a VLE the buffer has no room for.
+    #[test]
+    fn every_vle_write_of_a_sink_writes_the_codec_bytes_at_its_width() {
+        use sce_forge_runtime::codec::SliceSink;
+        let widths: [(u32, &[u64]); 3] = [
+            (16, &[0, 0x7F, 0x80, 0x3FFF, 0x4000, 0xFFFF]),
+            (
+                32,
+                &[
+                    0,
+                    0x7F,
+                    0x80,
+                    0x1F_FFFF,
+                    0x20_0000,
+                    0x0FFF_FFFF,
+                    0x1000_0000,
+                    0xFFFF_FFFF,
+                ],
+            ),
+            (64, &[0, 0x80, (1 << 56) - 1, 1 << 56, 1 << 63, u64::MAX]),
+        ];
+        let mut compared = 0usize;
+        for (width, values) in widths {
+            for &v in values {
+                let mut reference = [0u8; 16];
+                let mut codec = SliceSink::new(&mut reference);
+                codec.write_vle_inner(v, width).unwrap();
+                let len = codec.position();
+                for form in 0..3 {
+                    let mut storage = [0u8; 16];
+                    let mut buf = SliceTxBuf::new(&mut storage);
+                    let mut sink = TxSink::over(&mut buf);
+                    let written = match (form, width) {
+                        (0, 16) => sink.write_vle_u16(u16::try_from(v).unwrap()),
+                        (0, 32) => sink.write_vle_u32(u32::try_from(v).unwrap()),
+                        (0, _) => sink.write_vle_u64(v),
+                        (1, _) => sink.write_vle_inner(v, width),
+                        _ => sce_forge_runtime::cold::put_vle(&mut sink, v, width),
+                    };
+                    written.unwrap();
+                    assert_eq!(
+                        buf.as_slice(),
+                        &reference[..len],
+                        "form {form} of {v:#x} at {width} bits"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 3 * (6 + 8 + 6));
+        let mut storage = [0u8; 3];
+        let mut buf = SliceTxBuf::new(&mut storage);
+        assert!(TxSink::over(&mut buf)
+            .write_vle_inner(0x1000_0005, 32)
+            .is_err());
         assert!(
             buf.as_slice().is_empty(),
             "nothing of a refused VLE is written"

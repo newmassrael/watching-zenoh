@@ -26,7 +26,7 @@ use core::ops::Deref;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
 use wz_session_core::key_gate::EntityKind;
-use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
+use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
@@ -307,6 +307,23 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         self.declare_entity_on_wire(keyexpr, wire, retraction, order)
     }
 
+    /// [`Self::declare_entity_on_link_set`] of a statement that may read its set by a rule
+    /// (`entity-link-rules`): the entity's row admits a face as the rule reads the set. The
+    /// provided answer is an engine's that reads no rule: a statement of one is refused as a set
+    /// it cannot honour ([`Refusal::NotHonoured`]), nothing declared, and one of none is the call
+    /// of the set's.
+    fn declare_entity_on_links(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: EntityLinks,
+        retraction: Option<RetractionKey>,
+        order: EntityOrder<Self::Callbacks>,
+    ) -> Result<Declared<EntityRow>, Refusal> {
+        LinksNotHonoured::unless_unruled(links)?;
+        self.declare_entity_on_link_set(keyexpr, wire, links.set(), retraction, order)
+    }
+
     /// Tell `sink` whether anything a write filter on `plane` counts matches `keyexpr`, now and
     /// each time that changes: a peer's subscriber, or its queryable (only a complete one when
     /// `plane` requires it); with `count_local`, the session's own too. It counts what that
@@ -525,6 +542,18 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
             schema,
         } = filter;
         self.declare_write_filter(plane, keyexpr, wire, ask, destination, schema)
+    }
+
+    /// [`Self::declare_write_filter_on_link_set`] of a statement that may read its set by a rule
+    /// (`entity-link-rules`), as [`Self::declare_entity_on_links`] is an entity's: the
+    /// provided answer refuses a rule, and makes the set's call for none.
+    fn declare_write_filter_on_links(
+        &self,
+        filter: FilterOrder<'_>,
+        links: EntityLinks,
+    ) -> Result<Declared<FilterId>, Refusal> {
+        LinksNotHonoured::unless_unruled(links)?;
+        self.declare_write_filter_on_link_set(filter, links.set())
     }
 
     /// Whether this engine asks the Interest of a write filter whose entity is limited to a set of
@@ -1343,6 +1372,19 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     ) -> Result<KeyHold, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.acquire_keyexpr(keyexpr)
+    }
+
+    /// [`Self::acquire_keyexpr_on`] for the key step of an entity whose statement may read its set
+    /// by a rule (`entity-link-rules`): the key is told to the faces the entity's row admits, as
+    /// the rule reads the set. The provided answer refuses a rule, and makes the set's call for
+    /// none.
+    fn acquire_keyexpr_on_links(
+        &self,
+        keyexpr: &str,
+        links: EntityLinks,
+    ) -> Result<KeyHold, Refusal> {
+        LinksNotHonoured::unless_unruled(links)?;
+        self.acquire_keyexpr_on(keyexpr, links.set())
     }
 }
 
