@@ -573,6 +573,157 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
     });
 }
 
+/// Each record a face hands looks the face up once, whatever its entry reads and writes of the
+/// face under the session's lock: a peer's reply is read and admitted to its get over one lookup
+/// (`Dispatch::reply_face`) and its Final over none, a peer's query is pinned over one, and a
+/// peer's token is lent and its Declare handed to the planes over one
+/// (`ControlParts::dispatch_declare_record`), as is a token that answers a pending liveliness
+/// get, admitted to it with no lookup more (`Dispatch::admit_token`), and the snapshot's Final.
+/// The CONTROL is that each record reached its callback. Turned red by an entry that looks the
+/// face up again for a later step of its hand: the reply's admission, the Declare's planes, or a
+/// token's admission.
+#[cfg(all(feature = "std", feature = "queryable", feature = "liveliness-get"))]
+#[test]
+fn each_lent_record_looks_its_face_up_once() {
+    use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/k/**", b"r"));
+        let queries = Arc::new(AtomicUsize::new(0));
+        let tokens = Arc::new(AtomicUsize::new(0));
+        let asked = queries.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/q/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, _row, _queryable| {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        let told = tokens.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+                        told.fetch_add(1, Ordering::Relaxed);
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see the declarations", || {
+            router.seen(|s| s.declares >= 1 && s.interests >= 1)
+        });
+        sim.rest(&engine);
+
+        let replies = Arc::new(AtomicUsize::new(0));
+        let into = replies.clone();
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/k/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(
+                    &super::get::remote_get()
+                        .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
+                        .ask(),
+                ),
+            },
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                into.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        let looked = engine.face_lookups();
+        sim.reads_until(&engine, "the reply", || {
+            replies.load(Ordering::Relaxed) == 1
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            engine.face_lookups() - looked,
+            1,
+            "a reply and its Final looked their face up other than once"
+        );
+
+        let looked = engine.face_lookups();
+        router.send(Command::Query(3, "demo/q/a"));
+        sim.reads_until(&engine, "the query", || {
+            queries.load(Ordering::Relaxed) == 1
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            engine.face_lookups() - looked,
+            1,
+            "a query looked its face up other than once"
+        );
+
+        let looked = engine.face_lookups();
+        router.send(Command::DeclareToken(4, "demo/t/a"));
+        sim.reads_until(&engine, "the token", || tokens.load(Ordering::Relaxed) == 1);
+        sim.rest(&engine);
+        assert_eq!(
+            engine.face_lookups() - looked,
+            1,
+            "a token's Declare looked its face up other than once"
+        );
+
+        router.send(Command::HoldToken(10, "demo/snap/a"));
+        sim.reads_until(&engine, "the router to hold its token", || {
+            router.seen(|s| s.held == 1)
+        });
+        sim.rest(&engine);
+        let alive = Arc::new(AtomicUsize::new(0));
+        let into = alive.clone();
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/snap/**",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Tokens {
+                    timeout_ms: 0,
+                    told: DeadlineTold::Reply,
+                },
+            },
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                into.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        let looked = engine.face_lookups();
+        // The callback holds the count's other handle until the snapshot's Final ends it.
+        sim.reads_until(&engine, "the snapshot's token and its end", || {
+            Arc::strong_count(&alive) == 1
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            alive.load(Ordering::Relaxed),
+            1,
+            "CONTROL: the snapshot was answered by the token the router holds"
+        );
+        assert_eq!(
+            engine.face_lookups() - looked,
+            2,
+            "a token answering a snapshot and the snapshot's Final looked their face up other \
+             than once each"
+        );
+    });
+}
+
 /// The records of one frame are handed in the frame's order whatever their kinds, each by its
 /// kind's arm of the one dispatch (`DirectSink::on_record`): a Push, a Request and a Push carried by one frame reach
 /// the subscriber, the queryable and the subscriber again in that order, each callback with the

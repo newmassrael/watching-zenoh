@@ -16280,6 +16280,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (alone, lookups, fanned)
     }
 
+    /// How often a face's tables were looked up since the open (`DispatchCounts::lookups`): what
+    /// a test of the lookups one record's hand makes counts.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "queryable",
+        feature = "liveliness-get"
+    ))]
+    pub(crate) fn face_lookups(&self) -> u64 {
+        self.lock().0.delivery.counts.lookups()
+    }
+
     /// The lent Responses and ResponseFinals the session's links handed to the pending gets alone
     /// (`Dispatch::dispatch_reply`).
     #[cfg(all(test, feature = "std", feature = "query"))]
