@@ -95,7 +95,8 @@
                           node, and the session dials again: what it dials for is the session
                           with the node, which stands, so it stands by, once its departure is
                           told with `face-departures`, at once without it. Raised only with
-                          `link-dial-walk`.
+                          `link-dial-walk` and `session-unicast-accept`: a build that takes no
+                          face beside the dial role's has no other face to hold its node.
     departure.held      - the departure of a link that ended so is told: stand by. Present only
                           with `face-departures`.
     link.ended          - the established link ended, and the session dials none again.
@@ -211,10 +212,15 @@
          session holds, as zenoh's runtime dials only the endpoints of a session that closed
          (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(`). With
          `face-departures` the lost link's departure is told first, as for a loss. -->
-    <transition event="link.held" target="Departing" sce:requires="face-departures">
+    <transition event="link.held" target="Departing"
+                sce:requires="all(face-departures, link-dial-walk, session-unicast-accept)">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
-    <transition event="link.held" target="Held" sce:requires="link-dial-walk">
+    <!-- Held is there with `link-dial-walk`, and only a build that takes faces beside the dial
+         role's (`session-unicast-accept`) has another face to hold its node: the hold is the
+         two together, wherever it is named. -->
+    <transition event="link.held" target="Held"
+                sce:requires="all(link-dial-walk, session-unicast-accept)">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <transition event="link.ended" target="Closed">
@@ -259,7 +265,8 @@
   <state id="Departing" sce:requires="face-departures">
     <transition event="departure.told" target="Dialing" sce:requires="link-dial-walk"/>
     <transition event="departure.told" target="Idle"/>
-    <transition event="departure.held" target="Held" sce:requires="link-dial-walk"/>
+    <transition event="departure.held" target="Held"
+                sce:requires="all(link-dial-walk, session-unicast-accept)"/>
     <transition event="link.close" target="Closed"/>
   </state>
 
