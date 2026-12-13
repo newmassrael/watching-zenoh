@@ -553,7 +553,10 @@
  *     "transfer_message":{"protocol":"handover-a",
  *                "matched_rule":{"index":2,"pattern":"demo/ctl/part"},
  *                "channel":"pieces","class":"piece",
+ *                "id_count":N,"id_sender":N,
  *                "roles":[{"role":"id","value":N,"called":null},...],
+ *                "answered_as":null,"offer_seen":true,
+ *                "target_keyexpr":"demo/pose","target_cause":null,
  *                "fault":null,"place":"continuing",
  *                "missing_ranges":[[from,to],...],"out_of_order":false,
  *                "overlap":false,"ended_transfers":[...],"joined":null}
@@ -586,6 +589,22 @@
  * `ended_transfers` read as in a `segment`; only a piece has them, but for the
  * transfer an offer ended by beginning it anew.
  *
+ * Since revision 102 (row-facts 43) the block also says what its numbers come
+ * to. `id_count` and `id_sender` are the two halves of the `id`: the number its
+ * counting bits hold, and the one the other bits hold, which are the sender's
+ * own. Both are `null` on a message that states no id, and `id_sender` for a
+ * protocol that leaves the sender no bits. `answered_as` is what an `answer` or
+ * an `end_answer` comes to, whatever the protocol calls its result: `accepted`,
+ * `busy` (to be asked again) or `refused` (any other result, among them one the
+ * protocol does not name); `null` on every other class. An `end_answer` is never
+ * `busy`, and one whose protocol states no result in it is `accepted`.
+ * `offer_seen` is whether an offer of the message's transfer had been seen,
+ * itself among them: `false` says this capture did not see one, `null` that the
+ * protocol has none (or that the payload is no message of the channel).
+ * `target_keyexpr` is the key the transfer's message is read under as far as
+ * the rows up to this one say, or `null` with its `target_cause` as in `joined`
+ * below; both are `null` where the protocol names no targets.
+ *
  * A transfer is told by the flow its messages travelled, the direction its
  * sender's did, the protocol and the number. `joined` is the message, on the
  * piece that completed it:
@@ -604,6 +623,7 @@
  * protocol. The verdicts of a live handle are made once, in capture order.
  *
  * @values fields class
+ * @values fields answered_as
  * @values fields role
  * @values fields fault
  * @values fields target_cause
@@ -1973,7 +1993,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":100,"key":"kind","values":[...],
+ *     {"name":"fields","revision":102,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -2007,6 +2027,7 @@
  * @carries census sender_end passenger
  * @carries fields announced_version passenger
  * @carries fields answer passenger
+ * @carries fields answered_as passenger
  * @carries fields basis passenger
  * @carries fields batch_header passenger
  * @carries fields body passenger
@@ -4210,11 +4231,13 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * says of each message which transfer it is of; this says of each transfer
  * what became of it:
  *
- *     {"document":{"name":"transfers","revision":2},"ok":true,
+ *     {"document":{"name":"transfers","revision":3},"ok":true,
  *      "transfers":[{"flow":{...},"sender_end":"a","protocol":"handover-a",
  *         "id":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
- *         "offer":SAID,
- *         "receivers":[{"receiver":N,"answer":SAID,"end_answer":SAID,
+ *         "offer":SAID,"offer_seen":true,
+ *         "receivers":[{"receiver":N,"offer_seen":true,
+ *                       "ended_as":"released","reopened":0,
+ *                       "answer":SAID,"end_answer":SAID,
  *                       "abort":null,"abort_answer":null},...],
  *         "unlisted":0,"end":SAID,"abort":null,
  *         "judged":{"pieces":N,"repeated_pieces":N,"faulty_pieces":N,
@@ -4249,6 +4272,31 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * whether that, or the time since its last one, is longer than the lease its
  * messages state (`null` where they state none).
  *
+ * WHAT A RECEIVER'S PART CAME TO is one word, `ended_as`, since revision 3,
+ * read off the machine a sender keeps for each receiver:
+ *
+ *     `open`        nothing yet
+ *     `busy`        it was busy and has not been offered the transfer again
+ *     `refused`     it refused the transfer, or at the end the message
+ *     `aborted`     the transfer was given up with it, by either side
+ *     `released`    it said it has the message
+ *     `sent`        the sender said it sent every piece, in a protocol whose
+ *                   receivers do not answer that
+ *
+ * `busy` is the one a later message moves: a receiver that then takes the
+ * transfer is `open` again and comes to another end. `reopened` counts how
+ * often it was offered the transfer again after it was busy, 0 where never; an
+ * answer that says another such offer was not seen counts it. Every other end
+ * is the one end of that receiver in that row: an offer, under the same id, of
+ * a transfer every receiver refused, to one of them, is another row. A time
+ * that ran out and a link that went are the sender's own to know, so a receiver
+ * lost that way stays `open`.
+ *
+ * `offer_seen` is whether this capture saw an offer, of the transfer on the row
+ * and to that receiver (by its number, or naming none) on each receiver:
+ * `false` says it saw none, so what went before its first message is unknown,
+ * and `null` that the protocol has no offer.
+ *
  * `state` is how far it came, one word:
  *
  *     `offered`     offered or answered, and no piece seen
@@ -4271,6 +4319,7 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * not read, WZ_DISSECT_ERR_INVALID_ARG for a caller's bug, and no string with
  * any of them. The document is a `char*` released by wz_dissect_string_free.
  *
+ * @values transfers ended_as
  * @values transfers family
  * @values transfers given_up_by
  * @values transfers link
@@ -4278,6 +4327,7 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * @values transfers sender_end
  * @values transfers state
  * @values transfers target_cause
+ * @carries transfers ended_as passenger
  * @carries transfers family passenger
  * @carries transfers given_up_by passenger
  * @carries transfers link passenger
@@ -7432,7 +7482,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":100,"key":"state",
+ *     "value_families":[{"name":"fields","revision":102,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -9187,7 +9237,7 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
  * `window.through_seq` the last document gave you; where `window.whole` is
  * true, replace what you hold.
  *
- *     {"document":{"name":"transfers","revision":2},"ok":true,
+ *     {"document":{"name":"transfers","revision":3},"ok":true,
  *      "window":{"after_seq":C,"through_seq":T,"whole":false},
  *      "transfers":[{"row_id":R,"change_seq":S,"flow":{...},"list_id":L,
  *                    ...},...],
@@ -9846,6 +9896,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  *
  * @values row_facts announced_version
  * @values row_facts answer
+ * @values row_facts answered_as
  * @values row_facts basis
  * @values row_facts batch_header
  * @values row_facts body
@@ -9904,6 +9955,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @values row_facts zenoh
  * @carries row_facts announced_version passenger
  * @carries row_facts answer passenger
+ * @carries row_facts answered_as passenger
  * @carries row_facts basis passenger
  * @carries row_facts batch_header passenger
  * @carries row_facts body passenger

@@ -64,7 +64,7 @@ const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 /// built for; of the runtime, which items of a face's session and of the transport's state the
 /// engine implements and writes; of the session core, the Interests it answers and keeps; of the
 /// open plan, which capabilities' keys the reader of a document reads.
-pub(crate) const STATEMENTS: [Statement; 49] = [
+pub(crate) const STATEMENTS: [Statement; 50] = [
     // A face's session reads what its link counted, and its parts keep that count, where the
     // runtime asks it of them: another crate of the graph can ask the runtime for it while this
     // crate's `resource-snapshot` is off (`src/engine/direct.rs`, `KernelCount`).
@@ -90,6 +90,15 @@ pub(crate) const STATEMENTS: [Statement; 49] = [
     Statement {
         var: "DEP_WZ_RUNTIME_COOP_HEAP_WAITS",
         cfg: None,
+        asked_by: Asker::Nobody,
+    },
+    // A face's row owns the word its links count their promises of room in and lends it to each
+    // link it places, where the runtime's links promise room (`src/engine/direct.rs`,
+    // `DirectFace::promises`): another crate of the graph can turn the runtime's on while this
+    // crate's features that promise are off, and a row lends it then too.
+    Statement {
+        var: "DEP_WZ_RUNTIME_COOP_ROOM_PROMISES",
+        cfg: Some("wz_runtime_room_promises"),
         asked_by: Asker::Nobody,
     },
     Statement {

@@ -222,7 +222,8 @@ name`) and those name, transitively.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
-`sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole.
+`sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole; a string or a
+comment that spells one is no code, so it does not (`_code_of`).
 
 Every unit runs through the planner (`scripts/lib/runci_plan.py --layer <id>`), and what it reads
 there, the hosted workflows and the dispatch script, a lane holds as its spec's `unit` and
@@ -318,6 +319,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 import weakref
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
@@ -2972,11 +2974,11 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
 _NO_VALUE = frozenset({"store_true", "store_false", "store_const", "append_const", "count", "help", "version"})
 #: The argparse calls that parse a command line: given no list, the script's own.
 _PARSES = frozenset({"parse_args", "parse_known_args", "parse_intermixed_args", "parse_known_intermixed_args"})
-#: What calls a function, or reads or sets a name, by a name no code spells: a script that holds
-#: one is read whole.
+#: What calls a function, or reads or sets a name, by a name no code spells: a script whose code
+#: holds one (`_code_of`) is read whole.
 _UNREAD_MODES = ("__dict__", "vars(", "globals()", "sys.modules", "eval(", "exec(")
-#: What sets an option of argparse by a way no call site shows: a script that holds one has no
-#: argparse option a call site decides.
+#: What sets an option of argparse by a way no call site shows: a script whose code holds one has
+#: no argparse option a call site decides.
 _UNREAD_OPTIONS = ("set_defaults", "fromfile_prefix_chars", "Namespace(", "setattr(")
 
 
@@ -2987,6 +2989,35 @@ def _spelled_re(words: tuple[str, ...]) -> re.Pattern[str]:
 
 _UNREAD_MODE = _spelled_re(_UNREAD_MODES)
 _UNREAD_OPTION = _spelled_re(_UNREAD_OPTIONS)
+#: The tokens that open and close an f-string where `tokenize` splits one (Python 3.12 and later);
+#: None before, where an f-string is one STRING token.
+_FSTRING_START = getattr(tokenize, "FSTRING_START", None)
+_FSTRING_END = getattr(tokenize, "FSTRING_END", None)
+
+
+def _code_of(text: str) -> str:
+    """`text` with each comment and each string but an f-string blanked, line ends as LF: what a
+    search for a word its code spells reads. A string the code hands on (to `python -c`, a
+    message) and a comment call nothing, and a call that runs a string's text in this process is
+    itself a word the search finds (`eval(`, `exec(`). An f-string is kept whole, strings and
+    comments in its fields too, since those fields are code. The text itself when `tokenize` refuses it."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    starts = [0, *(m.end() for m in re.finditer("\n", text))]
+    kept: list[str] = []
+    at = inside = 0
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == _FSTRING_START:
+                inside += 1
+            elif tok.type == _FSTRING_END:
+                inside -= 1
+            elif inside == 0 and (tok.type == tokenize.COMMENT or (
+                    tok.type == tokenize.STRING and "f" not in re.match(r"[A-Za-z]*", tok.string).group(0).lower())):
+                kept += [text[at:starts[tok.start[0] - 1] + tok.start[1]], " "]
+                at = starts[tok.end[0] - 1] + tok.end[1]
+    except (tokenize.TokenError, SyntaxError):
+        return text
+    return "".join([*kept, text[at:]])
 
 
 class PyOptions(NamedTuple):
@@ -3020,7 +3051,7 @@ def py_options(text: str) -> PyOptions | None:
     nothing to decide when it has neither. None, no run of it read apart, when code may call a
     function by a name no code spells (`_UNREAD_MODES`) or change its command line, or the text
     does not parse. Kept by the text (`TEXTS_STORE`)."""
-    if _UNREAD_MODE.search(text):
+    if _UNREAD_MODE.search(text) and _UNREAD_MODE.search(_code_of(text)):
         return None
     return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
                       lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued),
@@ -3146,7 +3177,8 @@ def _read_py_options(text: str) -> PyOptions | None:
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
-    decided = not _UNREAD_OPTION.search(text) and _argv_seams(module, line) is not None
+    decided = (not (_UNREAD_OPTION.search(text) and _UNREAD_OPTION.search(_code_of(text)))
+               and _argv_seams(module, line) is not None)
     tuples = _string_tuples(module)
     loops = _loop_strings(module, tuples)
     for node in parsed.nodes if decided else []:
@@ -3798,23 +3830,33 @@ def _interpreter(word: str, shell: str) -> bool:
 _ARRAY_WORDS = re.compile(r'\$\{(\w+)\[@\]\+"\$\{\1\[@\]\}"\}|"\$\{(\w+)\[@\]\}"')
 
 
-def _array_variants(line: str, shell: str) -> list[str]:
-    """`line` once for each list of words an array it expands may hold (`_ARRAY_WORDS`), where every
-    binding of the array in `shell` is a list of literal words and none adds to it (`+=`, an
-    element assigned): the computed word is each list it can be. `line` alone where one is not."""
-    m = _ARRAY_WORDS.search(line)
-    if m is None:
-        return [line]
-    name = m.group(1) or m.group(2)
+@functools.lru_cache(maxsize=None)
+def _array_lists(shell: str, name: str) -> tuple[str, ...] | None:
+    """The lists of words the array `name` of a shell text may hold, each joined as a command takes
+    it, where every binding of it is a list of literal words and none adds to it (`+=`, an element
+    assigned); None where one is not. Read once for a text: finding an array's bindings reads the
+    whole text, and the runner's has hundreds of lines that expand one, read for each script."""
     body = executed(shell)
     bound = _bindings(body, name)
     added = re.search(rf"(?<![\w$]){re.escape(name)}(?:\[[^\]\n]*\])?\+=|(?<![\w$]){re.escape(name)}\[[^\]\n]*\]=",
                       body)
     if added or not bound or any(b is None or any("$" in w or "`" in w for w in b) for b in bound):
+        return None
+    return tuple(dict.fromkeys(" ".join(words) for words in bound if words is not None))
+
+
+def _array_variants(line: str, shell: str) -> list[str]:
+    """`line` once for each list of words an array it expands may hold (`_ARRAY_WORDS`,
+    `_array_lists`): the computed word is each list it can be. `line` alone where one is not read."""
+    m = _ARRAY_WORDS.search(line)
+    if m is None:
+        return [line]
+    lists = _array_lists(shell, m.group(1) or m.group(2))
+    if lists is None:
         return [line]
     out: list[str] = []
-    for words in bound:
-        out += _array_variants(line[:m.start()] + " ".join(words) + line[m.end():], shell)
+    for words in lists:
+        out += _array_variants(line[:m.start()] + words + line[m.end():], shell)
     return list(dict.fromkeys(out))
 
 
@@ -7569,8 +7611,19 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     if ctx.tree.tree not in _ASKS:
         _ASKS[ctx.tree.tree] = runci_plan.planner_asks(ctx.text, doors=_doors(ctx))
     entry = ctx.decls.get(lane)
+    hosted = ctx.hosted.get(lane)
+    image = runci_plan.tree_image(ctx.tree.text(BX_TOML) or "") if hosted is not None and hosted.image else None
     return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part,
-                           None if entry is None else entry.resources)
+                           None if entry is None else entry.resources, image)
+
+
+def _locked_image(ctx: Ctx, image: dict) -> str:
+    """The line of the tree's lock that a unit's `image` selects, as the tree holds it; empty when
+    the lock has none, and the unit then runs on the machine (docs/build-image.md)."""
+    import image_lock
+
+    line, _ = image_lock.select_line(ctx.tree.text(image["lock"]) or "", tuple(image["select"]))
+    return "" if line is None else " ".join(line.columns)
 
 
 class _Record(dict):
@@ -7613,16 +7666,20 @@ def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, de
     a = analyse(ctx, lane, part)
     entry = ctx.decls[lane]
     hosted = ctx.hosted.get(lane)
+    unit = _unit(ctx, lane, part)
     spec = {
         "lane": lane,
         "part": part,
         "fn": ctx.dispatch[lane],
         "decl": lane_decl.canonical(entry),
-        "unit": _unit(ctx, lane, part),
+        "unit": unit,
         "hosted": None if hosted is None else {"env": hosted.env, "prep": [[e, argv] for e, argv in hosted.prep]},
         "runci": a.runci,
         "scripts": sorted([p, oid] for p, oid in a.scripts.items()),
     }
+    if "image" in unit:
+        # The plan line names the image by its lock, so the line the lock holds is the environment.
+        spec["image"] = _locked_image(ctx, unit["image"])
     inputs = _whole_tree(ctx.tree) if a.opaque else _listing(ctx.tree, a)
     return _Record({
         "schema": SCHEMA,
@@ -7885,7 +7942,8 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                                     tables.get("packages"), parted, listed, tables.get("tools"),
                                     doors=_doors(ctx), modules_by_lane=tables.get("modules"),
                                     resources_by_lane={lane: e.resources for lane, e in ctx.decls.items()
-                                                       if e.resources is not None})
+                                                       if e.resources is not None},
+                                    image=runci_plan.tree_image(ctx.tree.text(BX_TOML) or ""))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -10103,6 +10161,13 @@ def selftest() -> int:
         expect(case["case"], (got_options, got_reads) == (case["options"], case["reads"]), (got_options, got_reads))
     expect("the reach table holds a case of each answer",
            {c["options"] for c in reach["cases"]} == {True, False} and len(reach["cases"]) >= 10, len(reach["cases"]))
+    sample = 'a = "\u00fc"  # vars(x)\r\nb = f"{eval(\'y\')}"\nc = rb"globals()" "sys.modules"\nexec(z)\n'
+    code = _code_of(sample)
+    # Red if a plain string or a comment keeps a word of `_UNREAD_MODES`, if an f-string's field or
+    # the code itself loses one, or if a text the tokenizer refuses is not searched as written.
+    expect("a comment and a plain string are blanked, an f-string and the code are kept",
+           (_UNREAD_MODE.findall(code), "\r" in code, _code_of("x = '\neval(y)\n"))
+           == (["eval(", "exec("], False, "x = '\neval(y)\n"), code)
     rows = python_refs('import subprocess\n\n\ndef roles(home):\n    found = (("checkout", "/c"), ("cargo", home))\n'
                        '    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\n'
                        'if ["cargo", "build"] == argv():\n    pass\n')
@@ -10308,6 +10373,15 @@ def selftest() -> int:
                        ('a=("$x")\npython3 scripts/lib/reader.py "${a[@]}"\n', None)):
         got_modes = call_modes(site, where, opts)
         expect(f"the modes of {site.strip()!r}", got_modes == want, got_modes)
+    # Red if each line that expands an array, or each script asked of the text, reads the array's
+    # bindings again: each reading is one of the whole text.
+    expanding = "a=(--audit)\n" + 'python3 scripts/lib/reader.py "${a[@]}"\n' * 3 + 'echo "${a[@]}"\n'
+    misses = _array_lists.cache_info().misses
+    got_modes = [call_modes(expanding, p, opts) for p in (where, "scripts/lib/other.py")]
+    expect("an array of a text is read once, whatever lines expand it and whatever script is asked",
+           got_modes == [frozenset({frozenset({"audit"})}), None]
+           and _array_lists.cache_info().misses == misses + 1,
+           (got_modes, _array_lists.cache_info().misses - misses))
     expect("a script whose options cannot be read runs in every mode", call_modes("python3 x.py --audit\n", "x.py", None) is None)
     # Red if an interpreter a variable holds is not read off its bindings in the whole file: a
     # function of a library that runs a script through it would read every mode of the script.
@@ -12582,6 +12656,30 @@ def selftest() -> int:
         expect("--tests prints one package|target|prefix line per module",
                (shown.returncode, shown.stdout) == (0, "core|mods|files::t::\n"), (shown.returncode, shown.stdout,
                                                                                   shown.stderr[-400:]))
+    # Red if a unit whose hosted job runs in the build image is keyed without the line its lock
+    # holds (its plan line names only the lock), if a unit on the runner is keyed by the lock, or if
+    # a line for another variant moves the unit.
+    with Fixture() as fxi:
+        imaged_ci = _CI_FIXTURE.replace("      - run: bash scripts/run-ci.sh --layer C\n", "") + (
+            "  image:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo the lock\n"
+            "  cost:\n    needs: image\n    runs-on: ubuntu-22.04\n"
+            "    container: ${{ " + runci_plan.IMAGE_CONTAINER + " }}\n"
+            "    steps:\n      - run: bash scripts/run-ci.sh --layer C\n")
+        lock = "scripts/image/image.lock"
+        bx_image = f'[image]\nlock = "{lock}"\nselect = ["noble", "build"]\nrepository = "images/x"\n'
+        built = f"noble build {'a' * 64} sha256:{'b' * 64}\n"
+        other = f"noble reference {'c' * 64} sha256:{'d' * 64}\n"
+        i0 = fxi.commit({**FIXTURE, WORKFLOWS[0]: imaged_ci, BX_TOML: bx_image, lock: "# no line\n"},
+                        lane_graph.FIXTURE_LINKS)
+        i1 = fxi.commit({lock: "# no line\n" + built})
+        i2 = fxi.commit({lock: "# no line\n" + built + other})
+
+        def di(rev: str, lane: str) -> str:
+            return digest(fxi.root, rev, lane, env_reader=reader)
+
+        expect("a unit in the build image is keyed by the line its lock holds", di(i0, "C") != di(i1, "C"))
+        expect("a unit on the runner is not keyed by the image's lock", di(i0, "G") == di(i1, "G"))
+        expect("a line for another variant does not move a unit in the image", di(i1, "C") == di(i2, "C"))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

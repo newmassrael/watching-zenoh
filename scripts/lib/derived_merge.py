@@ -143,6 +143,25 @@ pattern there may not cover a path another merge covers. --check holds both list
 this tree derives, read off git and the declaration, so a new workspace or a new generated file is
 not left to git's text merge unseen.
 
+## The tools of a generator
+
+A generator may fail without a program that is neither python, git nor the account's Rust: both
+resolve a library's build with the pinned kconfiglib, and an integrator's account that lacked it
+returned every item whose generated files met another's as a conflict. `GENERATORS` names the
+tools of bx.toml each one fails without. bx builds a tool in the integrator's account when its
+`needed_by` names a hook, before each git command that may run the hook, so --check holds the tool
+that gives the hooks each such program (`HOOK_TOOLS`) to a hook `git merge` runs, where the drivers
+run, to pre-push, whose gate 0m makes a pushed merge again at the pins of the pushed tree, and to the
+version the runs' tool pins. The other way round, a tool whose `needed_by` names a generator's
+script is one `GENERATORS` gives it. A tool a generator comes to call that neither names is found by
+neither: its first run without it says so.
+
+A hook's PATH begins with the directory of each tool named for it, so a tool whose directory holds a
+python has every script the hooks call run by that python: a venv named so had pre-commit end on a
+module the account's python3 has and the venv's does not. --check refuses such a tool
+(`hook_path_findings`), by its `path` anywhere and by what stands beside it where the machine holds
+it, and names the modules the hooks' scripts would lose.
+
 ## Interface
 
     Malformed                       a ValueError: a text that is no lock this merge reads
@@ -169,8 +188,10 @@ not left to git's text merge unseen.
     python3 scripts/lib/derived_merge.py --selftest
     python3 scripts/lib/derived_merge.py --check       .gitattributes and [land.merge.derived]
                                                        name exactly the files this tree derives,
-                                                       and the table gives each generated file
-                                                       to the program that writes it
+                                                       the table gives each generated file to
+                                                       the program that writes it, and bx.toml
+                                                       gives the integrator each tool the table
+                                                       names
     python3 scripts/lib/derived_merge.py --merge O A B P [--marker-size=N]
                                                        a text merge left with markers of N
                                                        characters (7)
@@ -192,6 +213,7 @@ which the person committed stale) or a refusal cargo gives the person's own tree
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import hashlib
 import importlib
@@ -214,7 +236,8 @@ from typing import Iterator
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, clean_env, git, glob_regex, links_beside  # noqa: E402
 import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, laid out in a tree)
-from wz_config import read_decl_toml  # noqa: E402
+from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, read_decl_toml, tool_entry,  # noqa: E402
+                       tool_prefix)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -258,20 +281,37 @@ _REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "G
 class Generator:
     """A program of the merged tree that writes derived files: `argv` from the root of a tree, the
     paths it writes (`writes`, globs; empty for every derived file no other generator's globs
-    match), and the generators a run of it runs too (`covers`)."""
+    match), the generators a run of it runs too (`covers`), and the tools of bx.toml a run of it
+    fails without (`tools`, `tool_findings`)."""
     name: str
     argv: tuple[str, ...]
     writes: tuple[str, ...] = ()
     covers: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
 
 
 #: The generators, in the order a merge runs them. wz_config.py --write writes the package
 #: fixtures after its own files (`write_package_fixtures`), so a merge that runs it does not run
 #: wz_package.py again.
 GENERATORS = (
-    Generator("wz_config", (WZ_CONFIG, "--write"), covers=("wz_package",)),
-    Generator("wz_package", (WZ_PACKAGE, "--write-fixtures"), (f"{FIXTURES}/synthetic/**", f"{FIXTURES}/index.json")),
+    Generator("wz_config", (WZ_CONFIG, "--write"), covers=("wz_package",), tools=(KCONFIG_TOOL,)),
+    Generator("wz_package", (WZ_PACKAGE, "--write-fixtures"), (f"{FIXTURES}/synthetic/**", f"{FIXTURES}/index.json"),
+              tools=(KCONFIG_TOOL,)),
 )
+
+#: The entry of bx.toml that gives the repository's hooks what a generator's tool gives its runs, where
+#: it is another one: a hook's tool heads the hook's PATH, and a run's does not.
+HOOK_TOOLS = {KCONFIG_TOOL: KCONFIG_HOOK_TOOL}
+#: The name of an interpreter a hook's script would run by, were it first on the hook's PATH.
+PYTHON = re.compile(r"python[0-9.]*")
+
+#: Where git finds the repository's hooks (`core.hooksPath`), from the root of a tree.
+HOOKS_DIR = ".githooks"
+#: The hooks a `git merge` runs (githooks(5)). bx gives a git command the tools of the hooks it runs
+#: before the command starts, so a tool one of these names is there when the merge runs its drivers.
+MERGE_HOOKS = ("pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-merge")
+#: The hook whose gate 0m makes a pushed merge again with the drivers, on the pushed tree's pins.
+PUSH_HOOK = "pre-push"
 
 
 def generator_of(path: str) -> Generator:
@@ -1262,6 +1302,121 @@ def generator_findings(generated: dict[str, str]) -> list[str]:
             for p, name in sorted(generated.items()) if generator_of(p).name != name]
 
 
+def tool_names(bx_text: str) -> list[str]:
+    """Every tool a bx.toml text declares for the platform the integrator runs on."""
+    return re.findall(rf"(?m)^\[(?:platform\.{re.escape(BX_PLATFORM)}\.)?tools\.([^\].]+)\]$", bx_text)
+
+
+def tool_findings(bx_text: str, hooks: frozenset[str]) -> list[str]:
+    """Where the integrator's account may lack a tool the driver's generators fail without (the
+    module's docstring, "The tools of a generator"). `hooks` are the hooks the tree has. ValueError
+    where a tool's table does not read."""
+    needed = {name: frozenset(_strings(tool_entry(bx_text, name) or {}, "needed_by", f"tools.{name}"))
+              for name in tool_names(bx_text)}
+    out: list[str] = []
+    for generator in GENERATORS:
+        script = pathlib.PurePosixPath(generator.argv[0]).name
+        for name in sorted(set(generator.tools) - set(needed)):
+            out.append(f"{BX_TOML}: {script} fails without {name}, and no [tools.{name}] declares it")
+        for name in sorted(set(generator.tools) & set(needed)):
+            if script not in needed[name]:
+                out.append(f"{BX_TOML}: {script} fails without {name}, and needed_by of [tools.{name}] does not "
+                           f"name {script}")
+        for name in sorted(n for n, by in needed.items() if script in by and n not in generator.tools):
+            out.append(f"{BX_TOML}: needed_by of [tools.{name}] names {script}, and GENERATORS gives "
+                       f"{generator.name} no such tool")
+    for run in sorted({t for g in GENERATORS for t in g.tools} & set(needed)):
+        name = HOOK_TOOLS.get(run, run)
+        if name not in needed:
+            out.append(f"{BX_TOML}: no [tools.{name}] gives the hooks what [tools.{run}] gives a run, so the landing "
+                       f"queue's integrator merges the generated files without it")
+            continue
+        ran, hooked = tool_entry(bx_text, run) or {}, tool_entry(bx_text, name) or {}
+        for key in ("version_file", "version_pattern"):
+            if ran.get(key) != hooked.get(key):
+                out.append(f"{BX_TOML}: {key} of [tools.{name}] is not that of [tools.{run}], so a merge may derive by "
+                           f"another version than a run")
+        for what, names in (("git merge runs the merge drivers with", MERGE_HOOKS),
+                            ("gate 0m makes a merge again in", (PUSH_HOOK,))):
+            here = [f"{HOOKS_DIR}/{h}" for h in names if h in hooks]
+            if not needed[name] & set(here):
+                out.append(f"{BX_TOML}: needed_by of [tools.{name}] names no hook {what} "
+                           f"({', '.join(here) or f'{HOOKS_DIR} has none'}), so the landing queue's integrator is "
+                           f"not given it there, and a merge of the generated files fails")
+    return out
+
+
+def hook_scripts(root: pathlib.Path) -> list[str]:
+    """The python scripts of scripts/lib the tree's hooks call, by their module names."""
+    return sorted({m for hook in hooks_here(root)
+                   for line in (root / HOOKS_DIR / hook).read_text(encoding="utf-8").splitlines()
+                   if not line.lstrip().startswith("#") for m in re.findall(r"\bscripts/lib/(\w+)\.py\b", line)})
+
+
+def hook_modules(root: pathlib.Path) -> list[str]:
+    """The modules the tree's hooks need beyond python's own: what the scripts they call import, at
+    any depth, that neither python nor a script of the tree gives."""
+    lib, seen, outside = root / "scripts" / "lib", set(), set()
+    ours = {p.stem for p in (root / "scripts").rglob("*.py")}
+    todo = hook_scripts(root)
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        source = lib / f"{name}.py"
+        if not source.is_file():
+            if name not in sys.stdlib_module_names and name not in ours:
+                outside.add(name)
+            continue
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                todo += [a.name.partition(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                todo.append(node.module.partition(".")[0])
+    return sorted(outside)
+
+
+def python_lacks(python: pathlib.Path, modules: list[str]) -> list[str]:
+    """Those of `modules` the interpreter `python` does not find."""
+    asks = "import importlib.util as u, sys; print(*[m for m in sys.argv[1:] if u.find_spec(m) is None])"
+    run = subprocess.run([str(python), "-I", "-c", asks, *modules], capture_output=True, text=True, check=False)
+    return run.stdout.split() if run.returncode == 0 else list(modules)
+
+
+def hook_path_findings(bx_text: str, root: pathlib.Path) -> list[str]:
+    """Where a tool bx puts first on a hook's PATH (the directory of its `path`) brings a python the
+    hook's scripts would run by: by the name of its `path`, and by what stands beside it on a machine
+    that holds the tool."""
+    out: list[str] = []
+    for name in tool_names(bx_text):
+        entry = tool_entry(bx_text, name) or {}
+        if not any(by.startswith(f"{HOOKS_DIR}/") for by in _strings(entry, "needed_by", f"tools.{name}")):
+            continue
+        path = entry.get("path")
+        if not isinstance(path, str):
+            raise ValueError(f"[tools.{name}] has no path")
+        place = tool_prefix({**entry, "prefix_link": path}, lambda p: (root / p).read_text(encoding="utf-8")).parent
+        beside = sorted(p for p in place.iterdir() if PYTHON.fullmatch(p.name) and os.access(p, os.X_OK)) \
+            if place.is_dir() else []
+        if not beside and not PYTHON.fullmatch(pathlib.PurePosixPath(path).name):
+            continue
+        modules = hook_modules(root)
+        lacks = python_lacks(beside[0], modules) if beside else modules
+        out.append(f"{BX_TOML}: [tools.{name}] is named for a hook and its path {path} puts a python first on the "
+                   f"hook's PATH, so every script the hooks call runs by it"
+                   + (f", and it {'has' if beside else 'is declared with'} no {', '.join(lacks)}, which they import"
+                      if lacks else ""))
+    return out
+
+
+def hooks_here(root: pathlib.Path) -> frozenset[str]:
+    """The hooks of the tree at `root` git would run: the executable files of its hooks directory."""
+    place = root / HOOKS_DIR
+    return frozenset(p.name for p in place.iterdir() if p.is_file() and os.access(p, os.X_OK)) \
+        if place.is_dir() else frozenset()
+
+
 def check(root: pathlib.Path = ROOT) -> list[str]:
     try:
         generated = generated_paths(root)
@@ -1269,10 +1424,16 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
     except ValueError as err:
         return [f"what this tree derives does not read: {err}"]
     try:
-        bx = merge_table((root / BX_TOML).read_text(encoding="utf-8"))
+        bx_text = (root / BX_TOML).read_text(encoding="utf-8")
+        bx = merge_table(bx_text)
     except ValueError as err:
         return [f"{BX_TOML}: [land.merge.{BX_MERGE}] does not read: {err}"]
-    return generator_findings(generated) + declaration_findings(derived, attributed_paths(root, derived), bx)
+    try:
+        tools = tool_findings(bx_text, hooks_here(root)) + hook_path_findings(bx_text, root)
+    except ValueError as err:
+        tools = [f"{BX_TOML}: the tools of the generators and the hooks do not read: {err}"]
+    return (generator_findings(generated) + declaration_findings(derived, attributed_paths(root, derived), bx)
+            + tools)
 
 
 # --- the replay -----------------------------------------------------------------------------------
@@ -2064,6 +2225,112 @@ def selftest() -> int:
            generator_findings({corpus: "wz_config", "deploy/Kconfig": "wz_config"})
            == [f"{corpus}: wz_config writes it, but GENERATORS gives it to wz_package"])
 
+    both = ["wz_config.py", "wz_package.py"]
+
+    def tools_bx(name: str = KCONFIG_TOOL, hook: str = KCONFIG_HOOK_TOOL, runs: list[str] | None = None,
+                 by: list[str] | None = None, pin: str = "pin.txt") -> str:
+        head = f"[platform.{BX_PLATFORM}.tools."
+        named = [".githooks/commit-msg", ".githooks/pre-push"] if by is None else by
+        return (f"{head}zig]\nneeded_by = [\"abi-file\"]\n\n"
+                f"{head}{name}]\nversion_file = \"pin.txt\"\nneeded_by = {json.dumps(both if runs is None else runs)}\n\n"
+                f"{head}{hook}]\nversion_file = \"{pin}\"\nneeded_by = {json.dumps(named)}\n\n"
+                "[land]\nremote = \"origin\"\n")
+
+    here = frozenset({"commit-msg", "pre-commit", "pre-push"})
+    expect("a tool named for the generators, the merge's hook and the push's has no finding",
+           tool_findings(tools_bx(), here) == [], tool_findings(tools_bx(), here))
+    for name, bx_tools_text, hooks, words in (
+        # The state the integrator returned items in: the runs given the tool, the hooks not.
+        ("no tool for the hooks", tools_bx(hook="other"), here, [f"no [tools.{KCONFIG_HOOK_TOOL}] gives the hooks"]),
+        ("a tool no hook of a merge is given", tools_bx(by=[".githooks/pre-push"]), here,
+         ["git merge runs the merge drivers with (.githooks/commit-msg)"]),
+        ("a tool the push's hook is not given", tools_bx(by=[".githooks/commit-msg"]),
+         here, ["gate 0m makes a merge again in (.githooks/pre-push)"]),
+        # A hook git does not find is one it never runs, so bx gives its tools to no command.
+        ("a hook named that the tree does not have", tools_bx(), frozenset({"pre-push"}), [".githooks has none"]),
+        ("a pre-commit hook, which git merge does not run",
+         tools_bx(by=[".githooks/pre-commit", ".githooks/pre-push"]), here,
+         ["git merge runs the merge drivers with"]),
+        ("the hooks' tool at another pin", tools_bx(pin="other.txt"), here,
+         [f"version_file of [tools.{KCONFIG_HOOK_TOOL}] is not that of [tools.{KCONFIG_TOOL}]"]),
+        ("a generator the tool does not name", tools_bx(runs=["wz_config.py"]), here, ["does not name wz_package.py"]),
+        ("a tool no table declares", tools_bx(name="other", runs=["x.py"]), here,
+         [f"wz_config.py fails without {KCONFIG_TOOL}", f"wz_package.py fails without {KCONFIG_TOOL}"]),
+        ("a tool for a generator the table does not give it",
+         tools_bx() + '\n[tools.more]\nneeded_by = ["wz_package.py"]\n', here,
+         ["[tools.more] names wz_package.py, and GENERATORS gives"]),
+    ):
+        got = tool_findings(bx_tools_text, hooks)
+        expect(f"found: {name}", len(got) == len(words) and all(w in g for w, g in zip(words, got)), got)
+    with tempfile.TemporaryDirectory(prefix="wz-derived-hooks-") as held:
+        place = pathlib.Path(held, HOOKS_DIR)
+        expect("a tree with no hooks directory has no hook", hooks_here(pathlib.Path(held)) == frozenset())
+        place.mkdir()
+        for name, mode in (("commit-msg", 0o755), ("pre-push", 0o644)):
+            (place / name).write_text("", encoding="utf-8")
+            (place / name).chmod(mode)
+        # Red if a file git would not run counts as a hook.
+        expect("a hook git does not run is none", hooks_here(pathlib.Path(held)) == frozenset({"commit-msg"}))
+    with tempfile.TemporaryDirectory(prefix="wz-derived-path-") as held:
+        tree, tools = pathlib.Path(held, "tree"), pathlib.Path(held, "tools")
+        for name, text in ((f"{HOOKS_DIR}/pre-commit", "# scripts/lib/said.py\npython3 -I scripts/lib/a.py --check\n"),
+                           ("scripts/lib/a.py", "import os\nimport b\n"), ("scripts/lib/said.py", "import never\n"),
+                           ("scripts/lib/b.py", "def f():\n    import wz_no_such_module\n    from sub import x\n"),
+                           ("scripts/other/sub.py", ""), ("pin.txt", "v==1.2\n")):
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(text, encoding="utf-8")
+        (tree / HOOKS_DIR / "pre-commit").chmod(0o755)
+        # Red if an import inside a function, or one of an imported script, is not read, or if a
+        # script a hook's comment names counts as one it calls.
+        expect("the modules of the hooks' scripts", hook_modules(tree) == ["wz_no_such_module"], hook_modules(tree))
+
+        def path_bx(path: str, by: str) -> str:
+            return (f"[platform.{BX_PLATFORM}.tools.t]\nversion_file = \"pin.txt\"\nversion_pattern = 'v==([0-9.]+)'\n"
+                    f"path = \"{tools}/{path}\"\nneeded_by = [\"{by}\"]\n")
+
+        # The state pre-commit ended on "No module named 'yaml'" in: a venv's python named for a hook.
+        got = hook_path_findings(path_bx("{version}/bin/python", ".githooks/pre-commit"), tree)
+        expect("a hook's tool that is a python is refused before any machine holds it, with the modules it loses",
+               len(got) == 1 and "is declared with no wz_no_such_module" in got[0], got)
+        expect("a run's tool may be a python",
+               hook_path_findings(path_bx("{version}/bin/python", "gate.py"), tree) == [])
+        beside = path_bx("{version}/bin/tool", ".githooks/pre-commit")
+        expect("a hook's tool of another name is not refused unseen", hook_path_findings(beside, tree) == [])
+        (tools / "1.2" / "bin").mkdir(parents=True)
+        (tools / "1.2" / "bin" / "tool").write_text("", encoding="utf-8")
+        expect("a hook's tool alone in its directory has no finding", hook_path_findings(beside, tree) == [])
+        (tools / "1.2" / "bin" / "python3").symlink_to(sys.executable)
+        got = hook_path_findings(beside, tree)
+        # Red if what stands beside the tool on the machine is not looked at.
+        expect("a python beside a hook's tool is found where the machine holds it",
+               len(got) == 1 and "it has no wz_no_such_module" in got[0], got)
+        expect("a module the interpreter has is not among those it lacks",
+               python_lacks(pathlib.Path(sys.executable), ["json", "wz_no_such_module"]) == ["wz_no_such_module"])
+
+        # The install of the hooks' kconfiglib over a venv made with nothing in it: the program
+        # bx.toml names is there, alone in its directory, and runs the venv's python with the arguments
+        # it is given, through the link a machine reaches it by.
+        entry = tool_entry((ROOT / BX_TOML).read_text(encoding="utf-8"), KCONFIG_HOOK_TOOL) or {}
+        scripts, prefix = pathlib.Path(held, "install", "scripts"), pathlib.Path(held, "prefix")
+        scripts.mkdir(parents=True)
+        shutil.copy(ROOT / "scripts/provision-kconfiglib-hooks.sh", scripts)
+        (scripts / "provision-kconfiglib.sh").write_text(
+            f'{shlex.quote(sys.executable)} -m venv --without-pip "$KCONFIG_PREFIX"\n', encoding="utf-8")
+        subprocess.run(["bash", str(scripts / "provision-kconfiglib-hooks.sh")], check=True,
+                       env={**os.environ, "KCONFIG_PREFIX": str(prefix)})
+        link = pathlib.Path(held, "link")
+        link.symlink_to(prefix, target_is_directory=True)
+        door = link / str(entry.get("path", "")).removeprefix(str(entry.get("prefix_link")) + "/")
+        expect("the hooks' kconfiglib stands alone in the directory its path names",
+               door.is_file() and [p.name for p in door.parent.iterdir()] == [door.name], door)
+        said = subprocess.run([str(door), "-I", "-c", "import os, sys; print(os.path.realpath(sys.prefix), sys.argv[1])",
+                               "a b"], capture_output=True, text=True, check=False)
+        expect("and runs the venv's python", (said.returncode, said.stdout) == (0, f"{prefix.resolve()} a b\n"), said)
+        # The fault of a venv's bin there, and its absence at the door.
+        expect("a hook's PATH headed by the venv's bin finds its python, headed by the door none",
+               shutil.which("python3", path=str(link / "bin")) is not None
+               and shutil.which("python3", path=str(door.parent)) is None)
+
     # git's own merge of two branches that each turn on a switch and write the package fixtures
     # again: the generators are the fixture's, each run counted.
     package = '''import os, pathlib
@@ -2194,7 +2461,8 @@ def main(argv: list[str]) -> int:
         print(f"derived_merge: FAIL {line}")
     if findings:
         return 1
-    print("derived_merge: PASS -- .gitattributes and [land.merge.derived] name every derived file")
+    print("derived_merge: PASS -- .gitattributes and [land.merge.derived] name every derived file, and the "
+          "integrator is given every tool the generators fail without")
     return 0
 
 

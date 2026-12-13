@@ -18,6 +18,12 @@ to the run that saw it go, read from the hosted runs, the rows of `deploy/red-la
   each read as `commit_verdict.observe` reads it at the commit it judged. A lane step's verdict is
   its lane's (`<lane>`), a job unit's is `job:<job id>` (`red_lanes.JOB`). The fingerprint of an
   observation is the digest the run's plan gave the unit (a reused pass has its source's).
+- **Parts.** A hosted job runs a lane parted by its legs (`runci_plan.LEG_PARTED`) whole, and the
+  fleet judges it by part (`<lane>:<part>`). Its step is read as a verdict of each part: a pass
+  of every part when green, and when red, from the legs its job's log names as failed
+  (`runci_plan.failed_legs`), a fail of their parts and a pass of the rest (`by_parts`). A part
+  that turns red under a lane already red so opens a row of its own. A red step whose failed legs
+  the log does not name whole stays the lane's.
 - **Main's order.** The first-parent commits of `HEAD`, oldest first. A run that judged a commit
   off that line says nothing here.
 - **Claims.** Each commit of main whose trailer says `Repays: <unit>` (`red_lanes.repays_of`), placed
@@ -128,6 +134,8 @@ class Seen(NamedTuple):
     when: str
     #: the API's id of the job (its check run), for its annotations; None for a reused pass
     job_id: int | None = None
+    #: of a part of a lane parted by its legs (`by_parts`), the legs of it that failed
+    legs: tuple[str, ...] = ()
 
 
 class Life(NamedTuple):
@@ -294,6 +302,8 @@ def sheriff(text: str | None, order: list[str], seen: dict[str, list[Seen]], cla
             evidence["line"] = str(more["line"])[:LINE_MAX]
         if more.get("tests"):
             evidence["tests"] = list(more["tests"])[:red_lanes.TESTS_MAX]
+        if first.legs:
+            evidence["legs"] = list(first.legs)[:red_lanes.LEGS_MAX]
         row = {"lane": unit, "digest": digest, "tip": tip, "culprit": None,
                "since": (first.when[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", first.when) else today.isoformat()),
                "source": "hosted", "evidence": evidence}
@@ -492,6 +502,57 @@ def observations(read, unit_ids: dict[tuple[str, str], str] | None = None) -> li
     return out
 
 
+def by_parts(s: Seen, parts: dict[str, list[str]] | None, failed: list[str] | None) -> list[Seen]:
+    """What a step of a lane parted by its legs (`runci_plan.LEG_PARTED`) says of each part, the
+    unit the fleet judges it by (`<lane>:<part>`, `runci_plan.leg_parts`): a hosted job runs the
+    lane whole, and a red step kept as the lane's would hide a part that turns red under it. A
+    green step is a pass of the lane and of each part. A red one is a fail of each part a failed
+    leg (`failed`, `runci_plan.failed_legs`) belongs to and a pass of every other, since a
+    ledger runs each leg whatever its siblings did; one whose failed legs are not known whole, or
+    name a leg no part holds, stays the lane's. Each keeps the step's fingerprint: the lane's
+    digest moves whenever a part's does, so it never takes a fail for a pass at new inputs, though
+    a pass may wait for a digest the part alone would not have moved."""
+    if not parts:
+        return [s]
+    if s.verdict == PASS:
+        return [s] + [s._replace(unit=f"{s.unit}:{p}") for p in parts]
+    owner = {leg: p for p, legs in parts.items() for leg in legs}
+    if not failed or any(leg not in owner for leg in failed):
+        return [s]
+    return [s._replace(unit=f"{s.unit}:{p}", verdict=FAIL if any(owner[leg] == p for leg in failed) else PASS,
+                       legs=tuple(leg for leg in failed if owner[leg] == p)) for p in parts]
+
+
+def part_reader(log_of: Callable[[int], str | None],
+                show: Callable[[str, str], str | None]) -> Callable[[Seen], list[Seen]]:
+    """`by_parts` over the runs read: each lane's parts read from the dispatch script at the
+    commit judged, and the failed legs from the log of the job that ran the red step (`log_of`,
+    by the job's id; None when it cannot be read), each read once."""
+    import runci_plan
+
+    parts_at: dict[str, dict[str, dict[str, list[str]]]] = {}
+    logs: dict[int, str | None] = {}
+
+    def split(s: Seen) -> list[Seen]:
+        if s.unit not in runci_plan.LEG_PARTED:
+            return [s]
+        if s.commit not in parts_at:
+            text = show(s.commit, str(runci_plan.RUNCI))
+            parts_at[s.commit] = {lane: runci_plan.leg_parts(body)
+                                  for lane, body in runci_plan.lane_bodies(text).items()
+                                  if lane in runci_plan.LEG_PARTED} if text else {}
+        parts = parts_at[s.commit].get(s.unit)
+        failed = None
+        if s.verdict == FAIL and parts and s.job_id is not None:
+            if s.job_id not in logs:
+                logs[s.job_id] = log_of(s.job_id)
+            log = logs[s.job_id]
+            failed = runci_plan.failed_legs(log, s.unit) if log is not None else None
+        return by_parts(s, parts, failed)
+
+    return split
+
+
 def read_runs(root: Path, repo: str, since: dt.date, order: list[str]) -> tuple[dict[str, list[Seen]], list[str]]:
     """Every unit's observations in the finished runs of main since the day, and what could not be
     read of a single run. Unread when the run lists cannot be read."""
@@ -504,6 +565,14 @@ def read_runs(root: Path, repo: str, since: dt.date, order: list[str]) -> tuple[
     nights = show(order[-1], commit_verdict.NIGHTS) if order else None
     dispatched = commit_verdict.kinds_of(nights) if nights else {}
     pos = set(order)
+
+    def log_of(job_id: int) -> str | None:
+        try:
+            return commit_verdict.gh_fetch(f"repos/{repo}/actions/jobs/{job_id}/logs").decode("utf-8", "replace")
+        except commit_verdict.Unreadable:
+            return None
+
+    split = part_reader(log_of, show)
     seen: dict[str, list[Seen]] = {}
     unread: list[str] = []
     for wf in lane_verdicts.WORKFLOWS:
@@ -537,7 +606,8 @@ def read_runs(root: Path, repo: str, since: dt.date, order: list[str]) -> tuple[
                 unread.append(f"run {run.get('id')}: {err}")
                 continue
             for s in observations(read):
-                seen.setdefault(s.unit, []).append(s)
+                for each in split(s):
+                    seen.setdefault(each.unit, []).append(each)
     return seen, unread
 
 
@@ -1161,6 +1231,47 @@ def selftest() -> int:
     expect("a reading that fails lands its note, and a reading after it lands the note's going",
            unread_msg[2:] == ["- the runs could not be read: Unread: gh: HTTP 401"]
            and land_message(after, got).splitlines()[-1].startswith("- the runs read again"), unread_msg)
+
+    # Red when a red step of a lane parted by its legs is kept as one unit while its log names the
+    # legs that failed: a part that turns red under a lane already red would open no row. Red too
+    # when a log that does not name them whole, or names a leg no part holds, is read as a split.
+    ledger_text = ("layer_c0_x() {\n    _runci_legs_open C0\n    _runci_leg a -- true\n"
+                   "    _runci_leg a.check --after a -- true\n    _runci_leg b -- true\n"
+                   "    _runci_leg c -- true\n    _runci_legs_close\n}\n")
+    parts = {"a": ["a", "a.check"], "b": ["b"], "c": ["c"]}
+    c0_fail = s(c[1], FAIL, unit="C0", run=5)
+    split = by_parts(c0_fail, parts, ["a.check", "c"])
+    expect("a red step of a parted lane is a verdict of each of its parts, red where a leg failed",
+           [(x.unit, x.verdict, x.digest, x.job_id) for x in split]
+           == [("C0:a", FAIL, red_d, 905), ("C0:b", PASS, red_d, 905), ("C0:c", FAIL, red_d, 905)], split)
+    expect("a red step whose failed legs are not known whole stays the lane's",
+           by_parts(c0_fail, parts, None) == [c0_fail] and by_parts(c0_fail, parts, []) == [c0_fail]
+           and by_parts(c0_fail, parts, ["a", "nosuch"]) == [c0_fail] and by_parts(c0_fail, None, ["a"]) == [c0_fail])
+    c0_pass = s(c[2], PASS, unit="C0", run=6)
+    expect("a green step of a parted lane is a pass of the lane and of each part",
+           [(x.unit, x.verdict) for x in by_parts(c0_pass, parts, None)]
+           == [("C0", PASS), ("C0:a", PASS), ("C0:b", PASS), ("C0:c", PASS)])
+    expect("each part a red step splits into keeps the legs of it that failed, and a passing one none",
+           [x.legs for x in split] == [("a.check",), (), ("c",)], [x.legs for x in split])
+    opened = sheriff(None, c, {"C0:a": [split[0]], "C0:b": [split[1]]}, {}, dt.date(2026, 12, 10),
+                     lambda *_: False, {"C0"}, None, lambda o: {})
+    part_rows = {r["lane"]: r for r in red_lanes.load(opened.text)[0]}
+    expect("the sheriff opens a row of the red part alone, naming the legs it failed",
+           sorted(part_rows) == ["C0:a"] and part_rows["C0:a"]["evidence"].get("legs") == ["a.check"], part_rows)
+    asked: list[int] = []
+
+    def log_of(job_id: int) -> str | None:
+        asked.append(job_id)
+        return "runci legs failed: C0 b\nrunci legs closed: C0 1\n"
+
+    reader = part_reader(log_of, lambda rev, path: (
+        f"{ledger_text}run_layer C0 layer_c0_x || overall=1\n"
+        if path == "scripts/run-ci.sh" else None))
+    got = reader(c0_fail) + reader(s(c[1], FAIL, unit="C0", run=5)) + reader(s(c[1], FAIL, unit="Z8"))
+    expect("the reader splits a parted lane's red by the legs its job's log names, reading the log once",
+           [(x.unit, x.verdict) for x in got]
+           == [("C0:a", PASS), ("C0:b", FAIL), ("C0:c", PASS)] * 2 + [("Z8", FAIL)] and asked == [905],
+           (got, asked))
 
     print(f"red-life selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0

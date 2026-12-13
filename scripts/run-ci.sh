@@ -1578,6 +1578,14 @@ _runci_legs_close() {
     fi
     echo "  ${_rl_lane} FAIL: ${_rl_failed} of ${_rl_total} leg(s) failed:" \
          "${_RUNCI_LEGS_FAILED[*]-}" >&2
+    # A line a failed leg, then their count: a reader of a log in which the lane ran whole (a
+    # hosted job) says which of its parts failed from these (runci_plan.py failed_legs), and a log
+    # that lost a line or the count says no set at all rather than a short one.
+    local _rl_leg
+    for _rl_leg in ${_RUNCI_LEGS_FAILED[@]+"${_RUNCI_LEGS_FAILED[@]}"}; do
+        echo "runci legs failed: ${_rl_lane} ${_rl_leg}" >&2
+    done
+    echo "runci legs closed: ${_rl_lane} ${_rl_failed}" >&2
     if (( _rl_skipped > 0 )); then
         local _rl_s _rl_list=""
         for _rl_s in "${_RUNCI_LEGS_SKIPPED[@]}"; do
@@ -1688,6 +1696,10 @@ _runci_legs_selftest() {
     _rl_expect "the close fails once and names every red" \
         "close=1 verdict=failed legs red Bad dup later nosep; 2 skipped" "$_rl_out"
     _rl_expect "the siblings ran" "2 of 9 leg(s) passed" "$_rl_out"
+    _rl_expect "each red is a line of its own" "runci legs failed: FX red" "$_rl_out"
+    _rl_expect "a malformed leg is one too" "runci legs failed: FX nosep" "$_rl_out"
+    _rl_expect "and the reds are counted" "runci legs closed: FX 5" "$_rl_out"
+    _rl_refuse "a skipped leg is no red" "runci legs failed: FX after-red" "$_rl_out"
 
     # A clean ledger closes green with its derived evidence line.
     _rl_out="$( {
@@ -1701,6 +1713,7 @@ _runci_legs_selftest() {
     _rl_expect "a clean ledger closes green" "close=0 verdict=" "$_rl_out"
     _rl_expect "with its evidence" "FX: OK (2 ledger leg(s)" "$_rl_out"
     _rl_refuse "and no red" "FAIL" "$_rl_out"
+    _rl_refuse "nor a count of reds" "runci legs closed" "$_rl_out"
 
     # What `run_layer` refuses: an open ledger at return, a red close under a
     # 0, a leg with no ledger, and a ledger with no leg.
@@ -5265,6 +5278,10 @@ layer_c0_test_discipline() {
     # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
     # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
     _runci_leg pico_windows_fuzz.selftest -- python3 scripts/lib/pico_windows_fuzz.py --selftest
+    # The size verdict of a tip (scripts/size-verdict.sh) runs on a session's own two trees and in
+    # no lane; its judgement of the receipts, by section and by the tools that built them, is held
+    # here by its selftest.
+    _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
@@ -5287,6 +5304,11 @@ layer_c0_test_discipline() {
     # the vendored tree, its scenarios to each other, and its readers and verdict on synthetic input.
     # A text read, no build; the runs themselves need a library, a router and a compiler.
     _runci_leg pico_upstream_programs.selftest -- python3 scripts/lib/pico_upstream_programs.py --selftest
+    # The run of those programs a Windows machine of the fleet makes (bx.toml
+    # [commands.pico-upstream-windows]): the caller's arguments, the package it picks, and the router
+    # and tools it looks for held to the ones bx.toml installs. Its verdict of the library needs that
+    # host; what this leg reads is text, so a commit that moves a pin or a tool is judged here.
+    _runci_leg pico_upstream_windows_run.selftest -- python3 scripts/lib/pico_upstream_windows_run.py --selftest
     # Wald's sequential test on failure rates, which that runner judges a scenario its host is declared
     # not to carry with: its bounds, its steps and its refusals on synthetic samples.
     _runci_leg sequential_rates.selftest -- python3 scripts/lib/sequential_rates.py --selftest
@@ -5333,6 +5355,11 @@ layer_c0_test_discipline() {
     # Item 861 -- its BINDGEN_FREE arm drives the same code over fixtures first.
     _runci_leg apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py --selftest
     _runci_leg apt_package_census --after apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py
+    # The build image's census (scripts/image/, docs/build-image.md), the same SET shape held
+    # against the image: every package a lane names is in the image or left out by name, every
+    # package of the image has a reason, and the lock's line was written from the recipe as it is.
+    _runci_leg image_lock.selftest -- python3 scripts/lib/image_lock.py --selftest
+    _runci_leg image_lock --after image_lock.selftest -- python3 scripts/lib/image_lock.py --check
     # A `cargo test <filter>` exits 0 having selected nothing, and the lane's
     # summed decline reading cannot see one zero-selecting leg beside legs that
     # ran. Every filtered run is wrapped in `_runci_guarded_test`, which holds it
@@ -5598,6 +5625,9 @@ layer_c0_test_discipline() {
     # The text of a built library by crate, which a bisection of a profile's library reads at each
     # commit it builds: its crate attribution, its difference and its plan on synthetic input.
     _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
+    # The size verdict of a tip against its base (scripts/size-verdict.sh): its verdict of
+    # synthetic receipts and its plans over synthetic stores of receipts.
+    _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
@@ -11774,15 +11804,16 @@ layer_c1pc_capi_pico_engines() {
 # builds it for Windows after a change lands. A file of the library compiled for Windows alone,
 # in a profile's feature set (the single-threaded arm's, which compiles none of the multi-threaded
 # arm's modules), is compiled by neither before then. `--type-check-release` checks each profile
-# a release ships for x86_64-pc-windows-msvc, whose standard library `rust-toolchain.toml`
-# installs, with the packager's own composition of the library's build and no link.
+# a release ships for x86_64-pc-windows-msvc and i686-pc-windows-msvc, whose standard libraries
+# `rust-toolchain.toml` installs, with the packager's own composition of the library's build and
+# no link.
 layer_c1pw_pico_windows_release_check() {
     bash scripts/provision-kconfiglib.sh || return 1
     python3 scripts/lib/pico_windows_package.py --type-check-release || {
         echo "  C1pw FAIL: a release profile's library does not compile for Windows" >&2
         return 1
     }
-    _runci_lane_did C1pw 1 "check of each release profile's library for x64 Windows, its debug and release builds"
+    _runci_lane_did C1pw 1 "check of each release profile's library for x64 and x86 Windows, its debug and release builds"
 }
 
 # ─── Layer C1pd — each release profile's DLL, linked on Linux and read ─────
@@ -13893,6 +13924,58 @@ layer_z8_upstream_suite() {
     _runci_legs_close
 }
 
+# ─── Layer Z8c — upstream's own tests against the family on the cooperative engine ──────────
+#
+# Layer Z8's test bridge with the family's `zenoh` on the cooperative engine
+# (`z8_upstream_suite.py measure --engine coop`): the same files, dealt into the same shards, graded
+# against a table of their own, `docs/z8-expected-coop.tsv`, which holds what that engine does. It is
+# a lane of its own so that a row of one engine moves neither the other's verdict nor its key. A
+# measurement reads the graph of each row before it compiles any, and one whose `zenoh` is not the
+# cooperative engine's alone fails the lane with nothing measured; the report names its engine and
+# the gate grades it against that engine's table alone. The examples bridge runs the default arm
+# only, in Layer Z8.
+#
+# The fleet's planner runs a shard of the rows with `WZ_Z8C_PART`, a hosted matrix with
+# `WZ_Z8C_SHARD` of `WZ_Z8C_SHARDS`; unset, the lane runs every row.
+layer_z8c_upstream_suite_coop() {
+    # Opt-in on a machine, as Layer Z8 is and for its reasons.
+    if [[ "$ONLY_LAYER" != "Z8c" && "${WZ_RUN_LAYER_Z8C:-0}" -ne 1 ]]; then
+        _runci_skip not-asked "Layer Z8c SKIP (opt-in: needs the network and an hour; --layer Z8c or WZ_RUN_LAYER_Z8C=1)"
+        return 0
+    fi
+    local part="${WZ_Z8C_PART:-}"
+    if [[ -n "${WZ_Z8C_SHARD:-}${WZ_Z8C_SHARDS:-}" ]]; then
+        if [[ -z "${WZ_Z8C_SHARD:-}" || -z "${WZ_Z8C_SHARDS:-}" ]]; then
+            echo "  Z8c FAIL: WZ_Z8C_SHARD and WZ_Z8C_SHARDS name a shard together, and only one is set" >&2
+            return 1
+        fi
+        if [[ -n "$part" ]]; then
+            echo "  Z8c FAIL: WZ_Z8C_PART ($part) and WZ_Z8C_SHARD/WZ_Z8C_SHARDS both name the part to run" >&2
+            return 1
+        fi
+        part="shard-${WZ_Z8C_SHARD}-of-${WZ_Z8C_SHARDS}"
+    fi
+    local names
+    names="$(bash scripts/wz-verify.sh z8_expectation_gate --names --engine coop)" || return 1
+    if [[ -n "$part" ]]; then
+        # The names are words by construction, so they are left to split.
+        # shellcheck disable=SC2086
+        names="$(python3 scripts/lib/z8_upstream_suite.py part-rows --engine coop --part "$part" $names)" || return 1
+        echo "Layer Z8c: part $part runs ${names:-no row of the table}"
+    fi
+    # With no name `measure` runs every file, and a part that ran none would be a pass of nothing.
+    if [[ -z "$names" ]]; then
+        echo "  Z8c FAIL: ${part:-the lane} holds no row of docs/z8-expected-coop.tsv" >&2
+        return 1
+    fi
+    _runci_legs_open Z8c || return 1
+    # The names are words by construction (file stems), so they are left to split.
+    # shellcheck disable=SC2086
+    _runci_leg measure -- python3 scripts/lib/z8_upstream_suite.py measure --engine coop $names
+    _runci_leg expectation --after measure -- python3 scripts/lib/z8_expectation_gate.py --engine coop --check "${Z8_OUT:-$WZ_ARTIFACTS/target/z8-suite-coop}/report.tsv"
+    _runci_legs_close
+}
+
 # ─── Layer Zpu — zenoh-pico's own programs on the library, on Linux ─────────
 #
 # zenoh-pico's API tests, its other test programs, its examples and its test scripts on the POSIX
@@ -14440,6 +14523,31 @@ layer_c1nh_no_heap_after_open() {
     _runci_legs_close
 }
 
+# The build a lane gives the environment `wz_config.py --resolve-stand-in-env` resolves: the family's
+# zenoh on the cooperative engine with the features of the cooperative arm of pico-compare.sh's Rust
+# examples (`parity_stand_in_env`), compiled under that environment. A policy it states of code the
+# build lacks, or a default its allowances leave out, stops the compile (`default_is_allowed` of the
+# session core's generated policies); `wz_config.py --check` reads the same of the environment alone,
+# and this is the compiler's word on it, which no other lane asks of that environment.
+_c1cn_stand_in_build() {
+    local feats resolved
+    local -a env_lines=()
+    if ! feats="$(python3 scripts/lib/z8_upstream_suite.py examples-features --arm wz --engine coop)"; then
+        echo "  C1cn FAIL: the features of the family's zenoh on the cooperative engine were not read" >&2
+        return 1
+    fi
+    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-stand-in-env core wz-zenoh "$feats")"; then
+        echo "  C1cn FAIL: configs/zenoh_defconfig gave no environment for zenoh with $feats" >&2
+        return 1
+    fi
+    [[ -z "$resolved" ]] || mapfile -t env_lines <<<"$resolved"
+    (cd crates && env "${env_lines[@]}" cargo check -p zenoh --no-default-features --features "$feats" \
+        --target-dir "$WZ_ARTIFACTS/crates/target/stand-in" --quiet) || {
+        echo "  C1cn FAIL: zenoh with $feats does not compile under the environment it is given" >&2
+        return 1
+    }
+}
+
 # ─── Layer C1cn — every crate LINTS CLEAN behind its non-default ────
 #                 features
 #
@@ -14527,6 +14635,9 @@ layer_c1cn_nondefault_features() {
         # Decision D2 of docs/session-lifecycle-intent.md: the builds the lifecycle
         # guard refuses, which no other lane makes.
         _runci_leg lifecycle-channel-guard-gate -- bash scripts/lib/lifecycle-channel-guard-gate.sh
+        # The stand-in build reads zenoh's defconfig on the one pinned Kconfig interpreter.
+        _runci_leg provision-kconfiglib -- bash scripts/provision-kconfiglib.sh
+        _runci_leg stand-in-build.coop --after provision-kconfiglib -- _c1cn_stand_in_build
     fi
     _runci_legs_close
 }
@@ -19157,6 +19268,17 @@ layer_c2_cargo_clippy() {
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
         _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
+    # The session core in three forms far narrower than the workspace's default set, which turns the
+    # key expression wildcards and the link sets on for every member: the slot profile's group with
+    # no heap, a QoS handshake alone, and a group whose one declaration plane is the token's. An item
+    # left without a use, or a use left without its item, where those defaults are off stands in none
+    # of the sets above, and the lanes that build such forms (C1bb, C1ax, C1g) run after the push.
+    _runci_leg clippy-session-core-slot-group -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-slot,session-multicast,codec-join,codec-frame,codec-close,reassembly,transport-fragmentation --quiet -- -D warnings
+    _runci_leg clippy-session-core-extqos -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-extqos,codec-init-body,codec-push,codec-close --quiet -- -D warnings
+    _runci_leg clippy-session-core-token-group -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --quiet -- -D warnings
     _runci_leg zephyr-images-clippy -- _c2_zephyr_images
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
@@ -19330,16 +19452,24 @@ layer_c4_preset_matrix() {
 # must SELECT a runtime; the crate IS one) plus the facade-only forwarding markers
 # `keyexpr-literal` / `transport-keepalive`. Link is transport-link-tcp, matching the crate base
 # and every wz-e2e-* binary. handshake-only (empty extras) is build-guarded at the facade too.
+#
+# The same set is built again on `facade-coop`, the host's cooperative engine in the runtime's
+# place: the facade's features name the parts of that engine a build carries, and no other lane
+# builds it with a part left out or through the facade at all.
 layer_c4b_facade_subset_matrix() {
     local i
-    local -a planes features
+    local -a planes features coop_planes coop_features
     _c4b_build() {
         (cd crates && cargo build -p wz --no-default-features --features "$1" --quiet)
     }
     _runci_forms_into planes features consumer-planes facade-unicast || return 1
+    _runci_forms_into coop_planes coop_features consumer-planes facade-coop || return 1
     _runci_legs_open C4b || return 1
     for i in "${!features[@]}"; do
         _runci_leg "${planes[i]}" -- _c4b_build "${features[i]}"
+    done
+    for i in "${!coop_features[@]}"; do
+        _runci_leg "coop.${coop_planes[i]}" -- _c4b_build "${coop_features[i]}"
     done
     _runci_legs_close
 }
@@ -22424,10 +22554,17 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # closed after a call that returned) and prints its counts; a put is held to no allocation; a
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
+    # Run in two forms: the fewest capabilities the legs need, and the preset's default build,
+    # whose tables are taken at their first row (`tables-on-use`), so a link the heap has no room
+    # for meets the default's own allocations at the open. Both name the library's threads
+    # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread \
+        --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread,thread-names \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    _runci_leg allocation-faults-default -- _runci_guarded_test "S allocation faults, default build" \
+        cargo test -p wz-capi-pico --features app-transport,thread-names \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one
@@ -26474,7 +26611,7 @@ layer_e6h_adminspace_config_hotreload() {
         wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
         _runci_leg wz-storage-host-config-hotreload-pico --after demo -- _runci_guarded_test "E6h config-hotreload storage and volume lifecycles" \
             cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # R2787 — the storage manager's DECLARATIVE document, written by a pico client
         # below `@/<zid>/peer/config/plugins/storage_manager/`. A SECOND build, and it
         # must come after the test above: the storage host applies a config-key write
@@ -26484,14 +26621,14 @@ layer_e6h_adminspace_config_hotreload() {
         _runci_leg demo-zenoh-config-clippy -- _e6h_cargo clippy -p wz-ap-demo --features adminspace-config-hotreload,zenoh-config -- -D warnings
         wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
         _runci_leg wz-storage-host-plugins-section-pico --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-plugins-section-pico" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # A `--config` file ALONE hosts the storage it declares and binds the endpoint
         # it names (a peer-mode document that declares a storage selects the storage
         # host). Same binary as the test above, for the same reason, and its clients
         # are the demo itself, so it needs no pico CLI.
         wz_test_args wz-integration-tests wz_storage_host_from_config_alone
         _runci_leg wz-storage-host-from-config-alone --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-from-config-alone" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # §5.23 `adminspace-core` — the config's `metadata`, served by this same
         # build's storage host from a `--config` FILE and compared byte for byte with
         # what a stock zenohd serves for the same value. Same binary as the test
@@ -26499,7 +26636,42 @@ layer_e6h_adminspace_config_hotreload() {
         # zenohd is the one this job's Layer Z provisions.
         wz_test_args wz-integration-tests wz_storage_host_metadata_matches_zenohd
         _runci_leg wz-storage-host-metadata-matches-zenohd --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-metadata-matches-zenohd" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
+        # The cooperative engine's storage host (`--coop-engine --storage-host`, the storage
+        # manager a plugin of its node): each leg above in its `coop_engine` form, on a THIRD
+        # build that comes after the legs above for the reason the second one does. Named
+        # `--exact` one per invocation, like E13c, so a rename fails the lane.
+        _runci_leg demo-coop -- _e6h_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+        wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
+        _runci_leg coop.wz-storage-host-config-hotreload-volume-lifecycle-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
+        _runci_leg coop.wz-storage-host-config-hotreload-state-flip-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
+        _runci_leg coop.wz-storage-host-plugins-section-drives-the-storage-manager-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_plugins_section_drives_the_storage_manager_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_plugins_section_drives_the_storage_manager_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
+        _runci_leg coop.wz-storage-host-plugins-section-from-a-config-file-serves-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_plugins_section_from_a_config_file_serves_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_plugins_section_from_a_config_file_serves_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_from_config_alone
+        _runci_leg coop.wz-storage-host-from-a-config-file-alone-hosts-its-storage-and-applies-its-listen-endpoint-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_metadata_matches_zenohd
+        _runci_leg coop.wz-storage-host-serves-its-config-metadata-as-zenohd-does-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine"
     fi
     _runci_legs_close
 }
@@ -26543,7 +26715,21 @@ layer_e6i_storage_host_adminspace_read_deny() {
     else
         wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
         _runci_leg read-deny-to-pico-zget --after demo -- _runci_guarded_test "E6i read-deny-to-pico-zget" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --skip coop_engine
+        # The same three legs on the cooperative engine's storage host, whose admin space is the
+        # zenoh crate's, in their `coop_engine` forms on a build of their own after the one above.
+        _runci_leg demo-coop -- _e6i_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+        local e6i_leg
+        for e6i_leg in \
+            wz_storage_host_adminspace_read_deny_seen_by_pico_z_get_coop_engine \
+            wz_storage_host_adminspace_read_permit_flips_over_the_wire_coop_engine \
+            wz_storage_host_refuses_a_config_write_without_the_permit_coop_engine; do
+            wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
+            _runci_leg "coop.${e6i_leg//_/-}" --after demo-coop -- _runci_guarded_test "E6i cooperative $e6i_leg" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+                --exact "${WZ_TEST_PREFIX}$e6i_leg"
+        done
     fi
     _runci_legs_close
 }
@@ -26584,7 +26770,15 @@ layer_e6j_admin_permit_per_get_one_session() {
     wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
     _runci_leg permit-read-per-get-on-one-session --after demo,admin-probe -- _runci_guarded_test "E6j permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet
+        -- --ignored --quiet --skip coop_engine
+    # The same script on the cooperative engine's storage host, on a build of its own after the
+    # one above (one demo path for every feature set).
+    _runci_leg demo-coop -- _e6j_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+    wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
+    _runci_leg coop.permit-read-per-get-on-one-session --after demo-coop,admin-probe -- _runci_guarded_test "E6j cooperative permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}wz_storage_host_admin_read_permit_is_resolved_per_get_not_per_connection_coop_engine"
     _runci_legs_close
 }
 
@@ -30630,6 +30824,7 @@ run_layer C1tw layer_c1tw_twin_jobs || overall=1
 run_layer C1uw layer_c1uw_unwind_frames_in_the_debug_file || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
+run_layer Z8c layer_z8c_upstream_suite_coop || overall=1
 run_layer Zpu layer_zpu_pico_upstream_linux || overall=1
 run_layer C1co layer_c1co_pico_client_dials_a_listener || overall=1
 run_layer C1p32 layer_c1p32_pico_i686 || overall=1

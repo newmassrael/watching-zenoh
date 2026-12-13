@@ -8727,6 +8727,100 @@ mod unicast_transport {
         );
     }
 
+    /// A read of the deadlines holds the application layer's wake where it is the nearest of them,
+    /// the lease's standing: an established session's due read at the wake's old due holds the
+    /// wake as moved, not the lease's or the keep-alive's further deadline. CONTROL: the session is
+    /// established, its lease armed, and the due its timers hold lies past the wake. Turned red by
+    /// a read that writes the lease's deadline over the wake it began from.
+    #[test]
+    fn a_read_holds_the_wake_where_it_is_nearer_than_the_lease() {
+        use crate::drive::step_session;
+        use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        for event in [
+            E::OutboundStart,
+            E::LinkOpened,
+            E::InitAckReceived,
+            E::OpenAckReceived,
+        ] {
+            step_session(&mut engine, event);
+        }
+        assert!(
+            actions.link.lease_armed(),
+            "CONTROL: Established armed the lease"
+        );
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        let mut no_events = |_: IterationEvent<'_, '_>| {};
+        transport.on_time(&mut engine, &*actions, 0, &mut no_events);
+        let held = actions.link.wait_due_ms();
+        assert!(
+            held > 20 && held != crate::due_word::DUE_READ_ANEW,
+            "CONTROL: the established session held no due within 20 ms, and held {held}"
+        );
+        actions.set_app_wake_deadline_ms(Some(9));
+        actions.set_app_wake_deadline_ms(Some(20));
+        transport.on_time(&mut engine, &*actions, 9, &mut no_events);
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            20,
+            "the read at the wake's old due holds the wake as moved"
+        );
+    }
+
+    /// An owner about to wait reads the due where it is to be read anew, and judges nothing: before
+    /// any turn the due is the first of the deadlines, not now; where a deadline is reached the
+    /// due is left to be read anew, now, by the turn that judges it, and the wake is left unspent.
+    /// CONTROL: the word alone reads as due at once. Turned red by a due read from the word alone,
+    /// or by a read that holds a reached deadline, or spends it.
+    #[test]
+    fn an_owner_about_to_wait_reads_the_due_in_place() {
+        use crate::due_word::DUE_READ_ANEW;
+
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        actions.set_app_wake_deadline_ms(Some(30));
+        assert_eq!(
+            crate::transport_timers::due_ms(&*actions, 5),
+            Some(5),
+            "CONTROL: the word alone is due at once"
+        );
+        assert_eq!(
+            transport.due_ms(&mut engine, &*actions, 5),
+            Some(30),
+            "read in place, the first deadline"
+        );
+        assert_eq!(actions.link.wait_due_ms(), 30, "and held");
+        actions.link.rearm();
+        assert_eq!(
+            transport.due_ms(&mut engine, &*actions, 30),
+            Some(30),
+            "a reached deadline is due now"
+        );
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            DUE_READ_ANEW,
+            "left to be read anew by the turn"
+        );
+        assert_eq!(
+            actions.app_wake_deadline_ms(),
+            Some(30),
+            "and nothing judged: the wake unspent"
+        );
+    }
+
     /// A datagram handed to the transport is read after the application layer's deadline is raised,
     /// and the receive counts the path it took. Turned red by an `on_datagram` that reads the
     /// datagram first, leaves the deadline out, or dispatches past the receive's count.
@@ -8863,6 +8957,70 @@ mod unicast_transport {
                 "the Close reads as a refused link exactly on a link its node admits"
             );
         }
+    }
+
+    /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
+    /// as the peer's ending the link, the handshake's end as the peer's Close, and a cause told
+    /// before the Close keeps its place, a handshake's end then read as its link lost; with none
+    /// told it reads as unanswered. Turned red by a Close that is not marked (the mark
+    /// `step_session` writes for `PeerClose`), a cause that reads the mark into itself, a Close
+    /// told over an earlier cause, or a told cause read as no end.
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
+    #[test]
+    fn a_peers_close_is_kept_as_why_its_link_ended() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::transport_refusal::HandshakeLoss;
+
+        for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::Unanswered,
+                "CONTROL: none told"
+            );
+            let close = [wz_codecs::wire_const::T_MID_CLOSE, reason];
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                &close,
+                &*actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::ClosedByPeer,
+                "{reason}"
+            );
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
+            );
+        }
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
+        let close = [wz_codecs::wire_const::T_MID_CLOSE, 0];
+        let mut reader = crate::drive::DatagramReader::new();
+        let _ = crate::drive::dispatch_datagram(
+            &close,
+            &*actions,
+            &mut engine,
+            &mut reader,
+            0,
+            &mut |_: IterationEvent<'_, '_>| {},
+        );
+        assert_eq!(
+            actions.handshake_loss(),
+            HandshakeLoss::LinkLost,
+            "the first cause is kept"
+        );
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
     }
 
     /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive

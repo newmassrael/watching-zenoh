@@ -191,9 +191,11 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
+    "prepared-group-puts",
     "concurrent-reads",
     "reassembly-router",
     "engine-rows",
+    "thread-names",
     "multicast-beside-unicast",
     "push",
 ]
@@ -245,6 +247,13 @@ driven-reader = ["threads"]
 # same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
 # with a read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
+# `thread-names`: the threads the engine starts (its read task, a team's owners) named by their
+# role and their count (`wz-platform`'s `thread-names`), as zenoh names each thread of its
+# runtimes. On in this crate's own build and named by the C ABIs' capability of the same name
+# (deploy/wz-config.toml), which the zenoh-pico preset leaves off: without it a thread keeps the
+# name of the thread that started it, as zenoh-pico's tasks do, and the library links no name of a
+# role. Only a build with threads beside the program's calls starts any, so it asks for `threads`.
+thread-names = ["threads", "wz-platform/thread-names"]
 # `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
 # chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
 # fragment left unread while no chain buffer is free), lent to the link's receive for each step.
@@ -505,6 +514,10 @@ router = [
     # A group the session joins is a face of its router (`group`), the engine naming what the
     # group is sent through.
     "wz-router-core/router-multicast-faces",
+    # A node passes a current interest of its south on to its gateway and ends it once that
+    # answers, or at the bound it states (`NodeAsk::interest_timeout`). Without it a client's
+    # interest is ended from the node's own tables, before its gateway has said what it knows.
+    "wz-router-core/routing-interest-pending-gc",
     # The router tells the nodes it federates with what each member of its group declared, so
     # it reads each member's keyexprs apart, as the tokio engine's group face does.
     "multicast-declarations",
@@ -877,6 +890,13 @@ handshake-sieve = [
 # Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
 # its form either way. Nothing the receive does for a message changes.
 face-send-places = []
+# A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
+# of the session taken but the place it is sent under: each group row's own where each face has its
+# place (`face-send-places`), or the session's send lock where every face shares it and the
+# session's transport is its groups (`build.rs`, `wz_prepared_group_puts`). Without it each put to
+# the groups is decided by a take of the session, and the keep, its facts and the send from them are
+# not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
+prepared-group-puts = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
@@ -1565,11 +1585,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # (`tests::host_ws`, `tests::host_unixsock`). On Windows a read team's owners wait on ports of their
 # own (`owner-ports`), as the presets with `read-team` build them.
 wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream", "owner-ports"] }
-# A test binary is one process whose tests open their sessions beside each other, each with its
-# read team and its owners, as a zenoh preset's process opens as many as it needs: the host's pool
-# of threads takes that preset's size (`limits-zenoh`), where the declared default of one word ran
-# out under sixteen tests at once and refused the threads their owners asked for.
-wz-host-sync = { path = "../wz-host-sync", features = ["limits-zenoh"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }

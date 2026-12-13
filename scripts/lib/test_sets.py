@@ -122,10 +122,12 @@ is the least whose heaviest job, dealt as the jobs deal the units the legs and t
 fits what a job holds (`CENSUS_BUDGET`); a unit no run has timed is planned at the largest of its
 kind, so a record that some units never reached does not give a count that leaves them unreached
 again. A count in force is kept while it lies between the least that fits the budget and the
-least that fits `CENSUS_SHRINK` of it, so a reading's jitter does not move it. `--check` holds the
-file to that rule and the workflow's census job to the file: its `WZ_CENSUS_SHARDS`, its shard list
-and the timeout the budget is of. A change of the legs that moves the count writes it with
-`--census-shards --write` and gives the job the same count.
+least that fits `CENSUS_SHRINK` of it, so a reading's jitter does not move it. The workflow states
+no count: its plan job reads the file of the commit it judges (`--census-shards --list --rev REV`,
+the shards as a JSON list) and the census job takes its matrix from that output and its
+`WZ_CENSUS_SHARDS` from its own rows (`strategy.job-total`), so a change that moves the count moves
+the file alone, which the landing queue derives. `--check` holds the file to that rule and the
+workflow's census job to that form and to the timeout the budget is of.
 
 Usage:
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
@@ -133,7 +135,7 @@ Usage:
     test_sets.py --harvest RUN [--base REF] [--pending DIR]
     test_sets.py --pend-kept REV [--pending DIR]
     test_sets.py --timed LAYER --tier TIER [--same-tier]
-    test_sets.py --census-shards [--write]
+    test_sets.py --census-shards [--write | --list [--rev REV]]
     test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --check [--tree :]
     test_sets.py --selftest
@@ -784,11 +786,19 @@ CENSUS_SHRINK = 0.85
 SHARDS_DIR = RECORD_DIR / "shards"
 SHARDS_HEADER = ("# How many jobs the census of a layer runs on a tier: \"<tier>\" = \"<jobs>\"",
                  "# (scripts/lib/test_sets.py, \"The census's jobs\"). Written by the landing queue's",
-                 "# test-sets action; the workflow's census job states the same count.")
+                 "# test-sets action; the workflow's plan job reads it for the census job's matrix.")
 _SHARDS_FILE = f"deploy/test-sets/shards/{CENSUS_LAYER}.txt"
+SHARDS_FILE = _SHARDS_FILE
+#: The census job's form: its matrix is the plan job's output `CENSUS_OUTPUT`, which the plan job's
+#: step writes with `CENSUS_LIST_CALL` from the commit it judges, and its count is its own rows'.
+CENSUS_OUTPUT = "census_shards"
+CENSUS_LIST_CALL = "scripts/lib/test_sets.py --census-shards --list"
+CENSUS_MATRIX = "${{ fromJSON(needs.plan.outputs.%s) }}" % CENSUS_OUTPUT
+CENSUS_COUNT = "${{ strategy.job-total }}"
 _WORKFLOWS = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
 _JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-_CENSUS_COUNT = re.compile(r'^\s+WZ_CENSUS_SHARDS:\s*"?([^"\s]*)"?\s*$')
+_CENSUS_COUNT = re.compile(r'^\s+WZ_CENSUS_SHARDS:\s*(.*?)\s*$')
+_SHARD_LIST = re.compile(r"^\s+shard:\s*(.*?)\s*$")
 
 
 def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
@@ -850,9 +860,9 @@ def census_count(units: list[tuple[str, str, list[str]]], rows: dict[str, int],
     return count, heaviest(count)
 
 
-def census_jobs(path: str, text: str) -> list[tuple[str, str, int | None, str | None, int | None]]:
-    """The jobs of a workflow that state a census count: (job, its `WZ_CENSUS_SHARDS`, its
-    `timeout-minutes`, its matrix's `shard` list as written, its first line), read from the text."""
+def census_jobs(path: str, text: str) -> list[tuple[str, str, int | None, str | None, int]]:
+    """The jobs of a workflow that state a census count: (job, its `WZ_CENSUS_SHARDS` as written,
+    its `timeout-minutes`, its matrix's `shard` as written, its first line), read from the text."""
     lines = text.split("\n")
     out = []
     for number, line in enumerate(lines):
@@ -865,11 +875,47 @@ def census_jobs(path: str, text: str) -> list[tuple[str, str, int | None, str | 
         block = lines[start:end]
         minutes = next((int(m.group(1)) for b in block
                         if (m := re.match(r"^\s+timeout-minutes:\s*(\d+)\s*$", b))), None)
-        listed = next((m.group(1) for b in block if (m := re.match(r"^\s+shard:\s*\[([^\]]*)\]\s*$", b))),
-                      None)
+        listed = next((m.group(1) for b in block if (m := _SHARD_LIST.match(b))), None)
         job = _JOB.match(lines[start])
-        out.append((job.group(1) if job else "?", stated.group(1), minutes, listed, start + 1))
+        out.append((job.group(1) if job else "?", stated.group(1).strip("\"'"), minutes, listed, start + 1))
     return out
+
+
+def stated_census_count(text: str) -> int | None:
+    """The count the shards file `text` states, or None when it is not in its form: one row,
+    `"<CENSUS_TIER>" = "<jobs>"`, a count of at least one."""
+    try:
+        table = row_table.parse(text)
+    except ValueError:
+        return None
+    stated = table.values().get(CENSUS_TIER, "")
+    if [row.key for row in table.rows] != [CENSUS_TIER] or not stated.isdigit() or not stated.isascii():
+        return None
+    return int(stated) if int(stated) >= 1 else None
+
+
+def census_rows(text: str) -> list[int] | None:
+    """The shards the census job's matrix takes from the shards file `text`: 0 to its count less one."""
+    count = stated_census_count(text)
+    return None if count is None else list(range(count))
+
+
+def census_rows_at(root: pathlib.Path, rev: str | None) -> list[int] | str:
+    """`census_rows` of the shards file of commit `rev` (the checkout's file for None), or why it
+    cannot be read."""
+    if rev is None:
+        path = root / _SHARDS_FILE
+        if not path.is_file():
+            return f"{_SHARDS_FILE} is not there"
+        text = path.read_text(encoding="utf-8")
+    else:
+        shown = subprocess.run(["git", "show", f"{rev}:{_SHARDS_FILE}"], cwd=root, capture_output=True,
+                               text=True, check=False)
+        if shown.returncode != 0:
+            return f"{_SHARDS_FILE} of {rev} does not read: {shown.stderr.strip()}"
+        text = shown.stdout
+    rows = census_rows(text)
+    return rows if rows is not None else f"{_SHARDS_FILE}: its one row is not \"{CENSUS_TIER}\" = \"<jobs>\""
 
 
 def census_shards_of(files: dict[str, str]) -> tuple[int, float, int] | str:
@@ -878,13 +924,7 @@ def census_shards_of(files: dict[str, str]) -> tuple[int, float, int] | str:
     for rel in (LEGS_TABLE, CENSUS_WEIGHTS):
         if rel not in files:
             return f"{rel} is not there to derive the census's count from"
-    held = None
-    if _SHARDS_FILE in files:
-        try:
-            held_text = row_table.parse(files[_SHARDS_FILE]).values().get(CENSUS_TIER, "")
-        except ValueError:
-            held_text = ""
-        held = int(held_text) if held_text.isdigit() and held_text.isascii() else None
+    held = stated_census_count(files[_SHARDS_FILE]) if _SHARDS_FILE in files else None
     timed_rows = fold_times(*(times_rows(text) for rel, text in sorted(files.items())
                               if rel == f"deploy/test-sets/times/{CENSUS_LAYER}.txt"
                               or (rel.startswith(f"deploy/test-sets/pending/times/{CENSUS_LAYER}.")
@@ -904,7 +944,8 @@ def render_shards(count: int) -> str:
 def census_shard_findings(files: dict[str, str]) -> list[str]:
     """The census's count of jobs: the shards file states the count its derivation keeps
     (`census_count`, held to the count it states), and the one workflow job that states a census
-    count states the same, lists exactly that many shards and has the timeout the budget is of."""
+    count takes its shards from the plan job's reading of that file and its count from its own
+    rows, and has the timeout the budget is of."""
     jobs = [(rel, *job) for rel in sorted(files) if _WORKFLOWS.match(rel)
             for job in census_jobs(rel, files[rel])]
     if _SHARDS_FILE not in files and not jobs:
@@ -914,16 +955,10 @@ def census_shard_findings(files: dict[str, str]) -> list[str]:
         return [f"{jobs[0][0]}:{jobs[0][5]}: the census job {jobs[0][1]} states a count of shards and "
                 f"{_SHARDS_FILE} derives none: {write}"]
     findings = []
-    try:
-        table = row_table.parse(files[_SHARDS_FILE])
-    except ValueError as err:
-        return [f"{_SHARDS_FILE}: {err}"]
-    stated = table.values()
-    if [row.key for row in table.rows] != [CENSUS_TIER] or not stated[CENSUS_TIER].isdigit() \
-            or not stated[CENSUS_TIER].isascii() or int(stated[CENSUS_TIER]) < 1:
+    count = stated_census_count(files[_SHARDS_FILE])
+    if count is None:
         return [f"{_SHARDS_FILE}: its one row is \"{CENSUS_TIER}\" = \"<jobs>\", a count of at least one: "
                 f"{write}"]
-    count = int(stated[CENSUS_TIER])
     derived = census_shards_of(files)
     if isinstance(derived, str):
         findings.append(f"{_SHARDS_FILE}: {derived}")
@@ -932,8 +967,7 @@ def census_shard_findings(files: dict[str, str]) -> list[str]:
         if want != count:
             findings.append(f"{_SHARDS_FILE}: states {count} census job(s), and the record and the legs "
                             f"derive {want}, the heaviest planned at {heaviest:.0f} s of the "
-                            f"{CENSUS_BUDGET:.0f} s a job holds ({units} units): {write}, and give the "
-                            "census job that count")
+                            f"{CENSUS_BUDGET:.0f} s a job holds ({units} units): {write}")
         elif heaviest > CENSUS_BUDGET:
             findings.append(f"{_SHARDS_FILE}: a census unit alone is planned at {heaviest:.0f} s, past the "
                             f"{CENSUS_BUDGET:.0f} s a job holds, and no count of jobs fits it: split its legs")
@@ -942,13 +976,15 @@ def census_shard_findings(files: dict[str, str]) -> list[str]:
                         f"{_SHARDS_FILE} is the count of one")
     for rel, job, shards, minutes, listed, line in jobs:
         where = f"{rel}:{line}: the census job {job}"
-        if shards != str(count):
-            findings.append(f"{where} states WZ_CENSUS_SHARDS {shards!r}, and {_SHARDS_FILE} states "
-                            f"{count}: set it, and its matrix's shard list, to that count")
-        if listed is None or [w.strip() for w in listed.split(",")] != [str(n) for n in range(count)]:
-            shown = "no shards" if listed is None else f"its shards as [{listed}]"
-            findings.append(f"{where} lists {shown}, not the {count} of {_SHARDS_FILE}, "
-                            f"0 to {count - 1}")
+        # A count or a list written in the workflow is a second copy of the file's, which two
+        # changes of the legs each move, and then neither merges.
+        if shards != CENSUS_COUNT:
+            findings.append(f"{where} states WZ_CENSUS_SHARDS {shards!r}, not {CENSUS_COUNT}: the count is "
+                            f"its own rows', which the plan job reads from {_SHARDS_FILE}")
+        if listed != CENSUS_MATRIX:
+            shown = "no shards" if listed is None else f"its shards as {listed}"
+            findings.append(f"{where} lists {shown}, not {CENSUS_MATRIX}: the plan job's reading of "
+                            f"{_SHARDS_FILE} ({CENSUS_LIST_CALL})")
         if minutes is None or minutes * 60 != CENSUS_JOB_SECONDS:
             findings.append(f"{where} has timeout-minutes {minutes}, and the count is derived for a job "
                             f"of {CENSUS_JOB_SECONDS // 60} minutes (CENSUS_JOB_SECONDS)")
@@ -1928,7 +1964,7 @@ def selftest() -> int:
            "that fits its tighter share (5); any other gives way to the least",
            held_counts == [4, 4, 4, 5, 4], held_counts)
     workflow = ("jobs:\n  census:\n    name: census\n    timeout-minutes: 30\n    strategy:\n      matrix:\n"
-                "        shard: [0, 1, 2, 3, 4]\n    env:\n      WZ_CENSUS_SHARDS: \"5\"\n"
+                f"        shard: {CENSUS_MATRIX}\n    env:\n      WZ_CENSUS_SHARDS: {CENSUS_COUNT}\n"
                 "      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n  other:\n    runs-on: x\n")
     census_files = {LEGS_TABLE: legs_text, CENSUS_WEIGHTS: "wz-c 30\n",
                     f"deploy/test-sets/times/{CENSUS_LAYER}.txt": render_times(census_times),
@@ -1937,18 +1973,33 @@ def selftest() -> int:
            census_shard_findings(census_files) == [], census_shard_findings(census_files))
     expect("a tree with no census count and no job that states one has nothing to hold",
            census_shard_findings({LEGS_TABLE: legs_text}) == [])
+    # Red if the workflow may state the count again (a literal count or shard list, the copy two
+    # changes of the legs each moved), or if a count the derivation does not keep, another timeout or
+    # a second job passes.
+    literal = workflow.replace(CENSUS_MATRIX, "[0, 1, 2, 3, 4]").replace(CENSUS_COUNT, '"5"')
     drifted = [census_shard_findings(dict(census_files, **change)) for change in (
         {_SHARDS_FILE: render_shards(4)},
-        {".github/workflows/n.yml": workflow.replace("2, 3, 4]", "2, 3]")},
+        {".github/workflows/n.yml": literal},
         {".github/workflows/n.yml": workflow.replace("timeout-minutes: 30", "timeout-minutes: 20")},
-        {".github/workflows/n.yml": workflow + "  again:\n    env:\n      WZ_CENSUS_SHARDS: \"5\"\n"})]
-    expect("a count the derivation does not keep, a job that states another, a shard list that is "
-           "not the count's, another timeout and a second job are each named",
-           len(drifted[0]) == 3 and "derive 5" in drifted[0][0] and "states WZ_CENSUS_SHARDS '5'" in drifted[0][1]
-           and "not the 4 of" in drifted[0][2]
-           and len(drifted[1]) == 1 and "lists its shards as [0, 1, 2, 3]" in drifted[1][0]
+        {".github/workflows/n.yml": workflow + f"  again:\n    env:\n      WZ_CENSUS_SHARDS: {CENSUS_COUNT}\n"})]
+    expect("a count the derivation does not keep, a literal count or shard list in the workflow, another "
+           "timeout and a second job are each named",
+           len(drifted[0]) == 1 and "derive 5" in drifted[0][0]
+           and len(drifted[1]) == 2 and "states WZ_CENSUS_SHARDS '5'" in drifted[1][0]
+           and "lists its shards as [0, 1, 2, 3, 4]" in drifted[1][1]
            and len(drifted[2]) == 1 and "timeout-minutes 20" in drifted[2][0]
            and any(f.startswith("2 workflow job(s)") for f in drifted[3]), drifted)
+    # Red if the plan job's reading names other shards than the count in force, or reads a file out
+    # of its form as some count.
+    # Red if the plan job's reading of a commit is not that commit's file, or a commit it cannot
+    # read gives some count rather than why.
+    at_head, at_none = census_rows_at(ROOT, "HEAD"), census_rows_at(ROOT, "0" * 40)
+    expect("the plan job reads a commit's shards file, and says why of a commit it cannot read",
+           isinstance(at_head, list) and at_head == list(range(len(at_head))) and len(at_head) >= 1
+           and isinstance(at_none, str) and "does not read" in at_none, (at_head, at_none))
+    expect("the shards the plan job reads are 0 to the count less one, and a file out of its form none",
+           census_rows(render_shards(3)) == [0, 1, 2] and census_rows("x\n") is None
+           and census_rows(render_shards(3).replace('"3"', '"0"')) is None, census_rows(render_shards(3)))
     unwritten = {k: v for k, v in census_files.items() if k != _SHARDS_FILE}
     expect("a job that states a census count with no count derived is named, with the command",
            len(census_shard_findings(unwritten)) == 1
@@ -2057,6 +2108,10 @@ def main(argv: list[str]) -> int:
                       help="print the count of jobs the census derives, held to the count in force")
     p.add_argument("--write", action="store_true",
                    help="with --census-shards: write that count to its file")
+    p.add_argument("--list", action="store_true",
+                   help="with --census-shards: print the shards of the count in force, a JSON list "
+                        "(the census job's matrix, which the plan job writes)")
+    p.add_argument("--rev", help="with --census-shards --list: read the count of this commit")
     p.add_argument("--plan", action="store_true",
                    help="with --bootstrap: print each leg's listing command and list nothing")
     p.add_argument("--tier", help="with --timed: the class of machine the seconds are of")
@@ -2094,6 +2149,20 @@ def main(argv: list[str]) -> int:
         return harvest(args.harvest, args.base, args.pending or PENDING_DIR)
     if args.bootstrap:
         return bootstrap(args.bootstrap, plan=args.plan)
+    if args.census_shards and args.list:
+        if args.write:
+            print("test-sets: --list prints the count in force and writes nothing; drop --write",
+                  file=sys.stderr)
+            return 2
+        rows = census_rows_at(ROOT, args.rev)
+        if isinstance(rows, str):
+            print(f"test-sets: FAIL {rows}", file=sys.stderr)
+            return 1
+        print(json.dumps(rows, separators=(",", ":")))
+        return 0
+    if args.list or args.rev:
+        print("test-sets: --list and --rev go with --census-shards", file=sys.stderr)
+        return 2
     if args.census_shards:
         derived = census_shards_of(census_texts(ROOT))
         if isinstance(derived, str):

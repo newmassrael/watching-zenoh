@@ -23,7 +23,7 @@ use core::ptr::NonNull;
 use wz_capi_port::{AbiPlaces, KindRows, PlaceRow, PlacesPer};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
-use wz_session_core::bounded::TableLender;
+use wz_session_core::bounded::Placer;
 use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::session_tables::EntityKind;
 
@@ -399,7 +399,7 @@ impl PicoPlaces {
 impl AbiPlaces for PicoPlaces {
     const ROWS: &'static [PlaceRow] = &ROWS;
 
-    fn lent_from(lend: &mut TableLender<'_>, rows: &KindRows) -> Self {
+    fn lent_from(lend: &mut Placer<'_>, rows: &KindRows) -> Self {
         Self::of(ROWS.map(|row| Table {
             cells: row.lend(lend, rows),
             #[cfg(feature = "tables-on-use")]

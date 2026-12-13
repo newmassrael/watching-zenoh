@@ -52,9 +52,34 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
-    zenoh_pico_cli_binary, ChildGuard, PortReservation,
+    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring,
+    zenoh_pico_cli_binary, ChildGuard, DemoRun, PortReservation, COOP_ENGINE, COOP_RUN, TOKIO_RUN,
 };
+
+/// The config key below `<root>/config` a client writes to move the host's read permit: wz's
+/// `admin-read` intent on the tokio host, upstream's own key on the cooperative node, whose
+/// configuration is upstream's document and whose admin space reads the permit off it per query.
+fn read_permit_key(run: DemoRun) -> &'static str {
+    if run.args.contains(&COOP_ENGINE) {
+        "adminspace/permissions/read"
+    } else {
+        "admin-read"
+    }
+}
+
+/// Poll `<root>/**` with a fresh pico `z_get` until whether it is served is `served`, for up to
+/// 10 s, and return the last output: the cooperative node logs no line when a write moves its
+/// permit, so the move is observed where a client observes it.
+fn served_until(z_get: &Path, root: &str, addr: &str, served: bool) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let out = pico_get_output(z_get, &format!("{root}/**"), addr);
+        if pico_replied_under(&out, root) == served || std::time::Instant::now() >= deadline {
+            return out;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
 
 /// R2374 — one one-shot pico `z_get` over `keyexpr`, returning what it decoded up
 /// to its terminating Final.
@@ -134,7 +159,22 @@ fn pico_replied_under(out: &str, root: &str) -> bool {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features adminspace-config-hotreload,adminspace-read + zenoh-pico z_get CLI); Layer E6i runs via --ignored"]
 fn wz_storage_host_adminspace_read_deny_seen_by_pico_z_get() {
-    let demo = wz_ap_demo_binary();
+    read_deny_seen_by_pico(TOKIO_RUN);
+}
+
+/// The denied read gate on the cooperative engine's storage host, whose admin space is the zenoh
+/// crate's: it answers a query with the Final alone while `adminspace/permissions/read` is false.
+// The demo of this form is built without `adminspace-read`, the feature the atom is.
+// wz-proves: none -- built without the atom's feature; the gate is the zenoh crate's admin space
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,zenoh-config + zenoh-pico z_get CLI); Layer E6i runs via --ignored"]
+fn wz_storage_host_adminspace_read_deny_seen_by_pico_z_get_coop_engine() {
+    read_deny_seen_by_pico(COOP_RUN);
+}
+
+/// The denied read gate's script on `run`'s storage host.
+fn read_deny_seen_by_pico(run: DemoRun) {
+    let demo = (run.demo)();
     // This fixture drives a flag the storage-host run-mode gained THIS round, and a
     // demo older than the sources would not parse it — it would serve its admin
     // surface as before while the run looked like a configuration the test chose.
@@ -154,7 +194,7 @@ fn wz_storage_host_adminspace_read_deny_seen_by_pico_z_get() {
 
     let mut h_child = ChildGuard::wrap(
         "wz-ap-demo storage host (--storage-host --no-admin-read)",
-        Command::new(&demo)
+        run.command(&demo)
             .arg("--storage-host")
             .arg(&addr)
             .arg("--no-admin-read")
@@ -320,7 +360,21 @@ fn wz_storage_host_adminspace_read_deny_seen_by_pico_z_get() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features adminspace-config-hotreload,adminspace-read,adminspace-write + zenoh-pico z_get/z_put CLIs); Layer E6i runs via --ignored"]
 fn wz_storage_host_adminspace_read_permit_flips_over_the_wire() {
-    let demo = wz_ap_demo_binary();
+    read_permit_flips_over_the_wire(TOKIO_RUN);
+}
+
+/// The permit moved over the wire on the cooperative engine's storage host, by upstream's key.
+// wz-proves: none -- built without the atom's feature; the permit is the zenoh crate's configuration
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,zenoh-config + zenoh-pico z_get/z_put CLIs); Layer E6i runs via --ignored"]
+fn wz_storage_host_adminspace_read_permit_flips_over_the_wire_coop_engine() {
+    read_permit_flips_over_the_wire(COOP_RUN);
+}
+
+/// The permit flip's script on `run`'s storage host.
+fn read_permit_flips_over_the_wire(run: DemoRun) {
+    let coop = run.args.contains(&COOP_ENGINE);
+    let demo = (run.demo)();
     // This drives `--config-write-permit` on a run-mode that gained it THIS round;
     // an older binary would ignore the flag, deny every write, and the failure would
     // read as "the permit never moved" rather than "the binary is stale".
@@ -341,7 +395,7 @@ fn wz_storage_host_adminspace_read_permit_flips_over_the_wire() {
     // twin test below shows the same PUT refused.
     let mut h_child = ChildGuard::wrap(
         "wz-ap-demo storage host (--storage-host --config-write-permit)",
-        Command::new(&demo)
+        run.command(&demo)
             .arg("--storage-host")
             .arg(&addr)
             .arg("--config-write-permit")
@@ -401,24 +455,24 @@ fn wz_storage_host_adminspace_read_permit_flips_over_the_wire() {
     // ── REVOKE over the wire, then GET again ──
     pico_put(
         &z_put,
-        &config_key_write(&root, "admin-read"),
+        &config_key_write(&root, read_permit_key(run)),
         "false",
         &addr,
     );
-    let after_revoke = match wait_for_substring(
-        &mut h_reader,
-        "adminspace config-write: read permit set to false",
-        Duration::from_secs(10),
-    ) {
-        Ok(c) => c,
-        Err(c) => {
+    let revoked = if coop {
+        served_until(&z_get, &root, &addr, false)
+    } else {
+        if let Err(c) = wait_for_substring(
+            &mut h_reader,
+            "adminspace config-write: read permit set to false",
+            Duration::from_secs(10),
+        ) {
             let _ = h_child.child_mut().kill();
             let _ = h_child.child_mut().wait_bounded();
             panic!("the host never applied the admin-read revoke\n--- host ---\n{c}");
         }
+        pico_get_output(&z_get, &format!("{root}/**"), &addr)
     };
-    let _ = after_revoke;
-    let revoked = pico_get_output(&z_get, &format!("{root}/**"), &addr);
     assert!(
         !pico_replied_under(&revoked, &root),
         "a GET issued AFTER the wire revoked the permit must be denied; the handler \
@@ -428,20 +482,24 @@ fn wz_storage_host_adminspace_read_permit_flips_over_the_wire() {
     // ── RE-GRANT over the wire, then GET again ──
     pico_put(
         &z_put,
-        &config_key_write(&root, "admin-read"),
+        &config_key_write(&root, read_permit_key(run)),
         "true",
         &addr,
     );
-    if let Err(c) = wait_for_substring(
-        &mut h_reader,
-        "adminspace config-write: read permit set to true",
-        Duration::from_secs(10),
-    ) {
-        let _ = h_child.child_mut().kill();
-        let _ = h_child.child_mut().wait_bounded();
-        panic!("the host never applied the admin-read re-grant\n--- host ---\n{c}");
-    }
-    let regranted = pico_get_output(&z_get, &format!("{root}/**"), &addr);
+    let regranted = if coop {
+        served_until(&z_get, &root, &addr, true)
+    } else {
+        if let Err(c) = wait_for_substring(
+            &mut h_reader,
+            "adminspace config-write: read permit set to true",
+            Duration::from_secs(10),
+        ) {
+            let _ = h_child.child_mut().kill();
+            let _ = h_child.child_mut().wait_bounded();
+            panic!("the host never applied the admin-read re-grant\n--- host ---\n{c}");
+        }
+        pico_get_output(&z_get, &format!("{root}/**"), &addr)
+    };
     let _ = h_child.child_mut().kill();
     let _ = h_child.child_mut().wait_bounded();
     assert!(
@@ -474,7 +532,21 @@ fn wz_storage_host_adminspace_read_permit_flips_over_the_wire() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features adminspace-config-hotreload,adminspace-read,adminspace-write + zenoh-pico z_get/z_put CLIs); Layer E6i runs via --ignored"]
 fn wz_storage_host_refuses_a_config_write_without_the_permit() {
-    let demo = wz_ap_demo_binary();
+    a_config_write_is_refused_without_the_permit(TOKIO_RUN);
+}
+
+/// The write gate on the cooperative engine's storage host, which refuses the write of upstream's
+/// permit key in upstream's words.
+// wz-proves: none -- built without the atom's feature; the gate is the zenoh crate's admin space
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,zenoh-config + zenoh-pico z_get/z_put CLIs); Layer E6i runs via --ignored"]
+fn wz_storage_host_refuses_a_config_write_without_the_permit_coop_engine() {
+    a_config_write_is_refused_without_the_permit(COOP_RUN);
+}
+
+/// The refused write's script on `run`'s storage host.
+fn a_config_write_is_refused_without_the_permit(run: DemoRun) {
+    let demo = (run.demo)();
     assert_demo_binary_newer_than_sources(&demo);
     let z_get = zenoh_pico_cli_binary("z_get");
     let z_put = zenoh_pico_cli_binary("z_put");
@@ -490,7 +562,7 @@ fn wz_storage_host_refuses_a_config_write_without_the_permit() {
     // NO `--config-write-permit`: default-DENY, which is zenoh's `PermissionsConf`.
     let mut h_child = ChildGuard::wrap(
         "wz-ap-demo storage host (--storage-host, no write permit)",
-        Command::new(&demo)
+        run.command(&demo)
             .arg("--storage-host")
             .arg(&addr)
             .env("RUST_LOG", "info")
@@ -532,7 +604,7 @@ fn wz_storage_host_refuses_a_config_write_without_the_permit() {
 
     pico_put(
         &z_put,
-        &config_key_write(&root, "admin-read"),
+        &config_key_write(&root, read_permit_key(run)),
         "false",
         &addr,
     );

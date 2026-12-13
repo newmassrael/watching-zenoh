@@ -647,6 +647,10 @@ struct Seen {
     /// out, in the order they arrived.
     #[cfg(feature = "query")]
     consolidations: Vec<Option<u64>>,
+    /// The QoS each query the session asked carried, the wire's default where it left the
+    /// extension out, in the order they arrived.
+    #[cfg(feature = "query")]
+    request_qos: Vec<wz_session_core::sample::QosLevel>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
     #[cfg(all(
         feature = "advanced",
@@ -1347,6 +1351,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 &request.keyexpr.body,
                             );
                         seen.request_wire.push((id, rest.map(str::to_owned)));
+                        seen.request_qos.push(
+                            wz_session_core::sample::extract_qos_in(
+                                wz_session_core::ext_view::walked(request.extensions.as_option()),
+                            )
+                            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
+                        );
                         if let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) =
                             &request.body
                         {
@@ -5342,7 +5352,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &TWO_PLACES;
 
     fn lent_from(
-        lend: &mut wz_session_core::bounded::TableLender<'_>,
+        lend: &mut wz_session_core::bounded::Placer<'_>,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
@@ -5507,10 +5517,7 @@ impl Drop for OrderedPlaces {
 impl wz_capi_port::AbiPlaces for OrderedPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
-    fn lent_from(
-        _: &mut wz_session_core::bounded::TableLender<'_>,
-        _: &wz_capi_port::KindRows,
-    ) -> Self {
+    fn lent_from(_: &mut wz_session_core::bounded::Placer<'_>, _: &wz_capi_port::KindRows) -> Self {
         Self
     }
 
