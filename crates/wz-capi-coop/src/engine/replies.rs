@@ -25,9 +25,15 @@ use wz_session_core::declare::liveliness_get::token_reply;
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// Hand `reply`, read under `held` for face `face`, to the get it answers: admitted to the
-    /// get's row under the lock, and handed to its callback by the call that admission began once
-    /// the lock is let go of.
+    /// Hand the reply of the Response `record` of face `face` lends, under `held`, to the get it
+    /// answers: read where its frame lies (or into its owned projection, for one the lent form
+    /// does not represent), admitted to the get's row under the lock, and handed to its callback
+    /// by the call that admission began once the lock is let go of. The face is looked up once for
+    /// the read and the admission (`Dispatch::reply_face`). A face the face table no longer holds,
+    /// and a record that is no Response, hand nothing.
+    // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
+    // holds no kind's room.
+    #[inline(never)]
     pub(super) fn hand_reply(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
@@ -35,35 +41,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_group_senders)] sender: Option<
             wz_session_core::multicast_peer_lost::MulticastPeerId,
         >,
-        reply: &ReplyRef<'_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         // Named before the admission, which may hold the reply for its get's consolidation and
         // hand it out at the get's end, with what it held.
         #[cfg(feature = "link-peer")]
-        let linked = ReplyRef {
-            link_peer: link_peer_of(&held.0.faces, face),
-            ..*reply
+        let link_peer = link_peer_of(&held.0.faces, face);
+        let mut room = wz_session_core::reply::ReplyRoom::default();
+        let mut hand = held.0.hand();
+        let Some(mut found) = hand.reply_face(face) else {
+            return;
+        };
+        let past;
+        let projected;
+        let reply = match found.lend(record, &mut room) {
+            // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
+            // the pump the read holds through it, `room` stays in this frame, and the face's peer
+            // is neither written nor let go of while it runs (`replies`).
+            Ok(Some(reply)) => {
+                past = unsafe { super::past_the_lock(reply, record) };
+                past.record()
+            }
+            Ok(None) => return,
+            Err(wz_session_core::driver_loop::OwedToProjection) => {
+                projected = found.project(record);
+                match &projected {
+                    Some(reply) => reply.record(),
+                    None => return,
+                }
+            }
         };
         #[cfg(feature = "link-peer")]
-        let reply = &linked;
+        let reply = ReplyRef { link_peer, ..reply };
         // Completed before the admission, which holds a reply it holds back with the stack it
         // was admitted with.
         #[cfg(feature = "pubsub-ts-stack")]
-        let arrived = held.0.hand().arrived_stack(reply);
+        let arrived = found.arrived_stack(&reply);
         #[cfg(feature = "pubsub-ts-stack")]
-        let completed = ReplyRef {
+        let reply = ReplyRef {
             ts_stack: arrived.as_ref().or(reply.ts_stack),
-            ..*reply
+            ..reply
         };
-        #[cfg(feature = "pubsub-ts-stack")]
-        let reply = &completed;
-        let call = held.0.hand().admit_reply(
-            face,
+        let call = found.admit(
             #[cfg(wz_group_senders)]
             sender,
-            reply,
+            &reply,
         );
-        self.hand_admitted(held, call, reply);
+        self.hand_admitted(held, call, &reply);
     }
 
     /// Let `held` go, then hand `reply` to the get its admission under `held` began `call` on:
