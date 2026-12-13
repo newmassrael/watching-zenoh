@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read the package tools' environment by name, and judge the leg records apart from C0s.
+'''
+changes = '''
+- fix(legs): Judge the gate's leg records in a module of its own.
+- fix(pico-package): Read a build's source variable by its name.
+'''
+verification = '''
+- selftests of nondefault_legs, nondefault_records, pico_windows_package; the record check over 959 legs; static gates
+'''
+carry = '''
+- lane_digest --check is run beside the landing
+'''

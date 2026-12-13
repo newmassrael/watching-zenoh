@@ -4271,6 +4271,10 @@ layer_c0_test_discipline() {
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
     _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
+    # What the gate's script hands that planner for each leg, held to the same table, so a row it
+    # refuses is found here and not by the run of the legs.
+    _runci_leg nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --selftest
+    _runci_leg nondefault_records --after nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --check
     # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
     # workspace, whose build scripts rustc compiles and runs.
     _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
