@@ -28,7 +28,9 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, HandedSession, Sim, StandIn, SESSION_HOST};
+#[cfg(any(feature = "push", feature = "interest-answer"))]
+use super::sim::each_seed;
+use super::sim::{HandedSession, Sim, StandIn, SESSION_HOST};
 use super::{client_config, config_zid, Command};
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
 use super::{sim::STAND_IN_AT, CatchAll};
@@ -141,7 +143,7 @@ fn the_client_asks(
 /// that names its key by the sender's mapping resolved in the receiver's, an aggregated Interest
 /// answered with nothing, or a link that drops its peer's Interest under the policy on
 /// (`lent_interest`).
-#[cfg(feature = "interest-answer")]
+#[cfg(all(feature = "push", feature = "interest-answer"))]
 #[test]
 fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
     let policy = answering();
@@ -333,6 +335,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
 /// default. No `DeclareFinal` and no declaration name Interest 2. The CONTROL is the client's put
 /// after the Interest, which the listener hears, so the Interest was read and not lost on the way.
 /// Turned red by an answer that reaches a link that answers none.
+#[cfg(feature = "push")]
 #[test]
 fn a_listener_that_answers_no_interest_leaves_a_pico_clients_filter_unanswered() {
     each_seed(|seed| {

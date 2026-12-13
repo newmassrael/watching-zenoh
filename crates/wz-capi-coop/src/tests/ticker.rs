@@ -286,6 +286,7 @@ fn a_stopped_job_does_not_run_again() {
 /// A job runs outside the session's lock: what it does, a publish here, takes that lock and
 /// goes out on the link.
 #[test]
+#[cfg(feature = "push")]
 fn a_job_may_publish_on_the_session_it_runs_on() {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::Held);

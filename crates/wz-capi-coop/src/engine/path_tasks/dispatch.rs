@@ -196,7 +196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(held) = self.live() {
                 let mut fan = PinnedFanOut::new(record.keyexpr, came.class).through(came.link);
                 let reached = self.pin_and_call(held, Walk::Sample(&record, &mut fan), false);
-                #[cfg(test)]
+                #[cfg(all(test, feature = "push"))]
                 if reached > 0 {
                     self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
                 }

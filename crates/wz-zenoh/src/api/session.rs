@@ -8701,8 +8701,8 @@ mod tests {
         }
     }
 
-    /// Each refusal an engine gives a publication is worded for it, naming its key: the size, and
-    /// a statement the engine does not carry out, named.
+    /// Each refusal an engine gives a publication is worded for it, naming its key: the size, a
+    /// statement the engine does not carry out, named, and an engine built without the Push.
     #[test]
     fn each_refusal_of_a_publication_names_it() {
         use wz_capi_port::{FanoutError, StatementNotHonoured};
@@ -8719,6 +8719,9 @@ mod tests {
         assert!(refused.contains("demo/stated"), "{refused}");
         assert!(refused.contains("nothing was sent"), "{refused}");
         assert!(refused.contains("multi-route-atomic-tx"), "{refused}");
+        let no_push = port_glue::publish_error(FanoutError::NoPush, &publication).to_string();
+        assert!(no_push.contains("demo/stated"), "{no_push}");
+        assert!(no_push.contains("without the Push"), "{no_push}");
     }
 
     #[test]

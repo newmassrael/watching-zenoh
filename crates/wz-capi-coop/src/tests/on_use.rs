@@ -117,6 +117,7 @@ fn an_objects_key_is_a_copy_of_its_own_and_refused_past_the_sessions_bound() {
 /// a registry whose subscribers' table refuses its first row (a table counted none), or by a
 /// receive that does not reach a table of the on-use policy.
 #[test]
+#[cfg(feature = "push")]
 fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
     let sim = Sim::new(SEED);
     let (router, engine) = opened(&sim);

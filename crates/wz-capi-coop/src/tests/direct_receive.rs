@@ -13,19 +13,32 @@
 //! the world's stand-in, a lease and a deadline are the session's clock, which the test moves, and
 //! what a test finds absent or counts it finds once the session rests (`Sim::rest`).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(any(
+    feature = "push",
+    all(feature = "query", feature = "queryable", feature = "liveliness")
+))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+#[cfg(any(feature = "push", feature = "query", feature = "queryable"))]
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{FilterPlane, SessionDrive, SubscriberSink, WireKey};
+#[cfg(any(feature = "push", all(feature = "queryable", feature = "std")))]
+use wz_capi_port::SubscriberSink;
+use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
+#[cfg(any(feature = "push", all(feature = "queryable", feature = "std")))]
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, EngineHold};
+use crate::CoopConfig;
+#[cfg(any(feature = "push", feature = "query", feature = "queryable"))]
+use crate::EngineHold;
 
 /// The samples of a batch of `COUNT` the router sends on `demo/in`.
+#[cfg(feature = "push")]
 const COUNT: u8 = 3;
 
 /// A peer's reply is handed to the get it answers by the read itself, with the session free. The
@@ -213,7 +226,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// CONTROL is every count before the records. Turned red by the hand-out's queryable arm making
 /// no call for a query's walk (`Walk::Query` in `Session::call_pinned`), a query's pin that
 /// begins a call on a subscriber's row, or a Push's that begins one on a queryable's.
-#[cfg(feature = "queryable")]
+#[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn one_hand_out_hands_a_query_and_a_sample_each_to_its_own_kind() {
     each_seed(|seed| {
@@ -426,7 +439,10 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 /// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
 /// session again for a kind (a lookup and a read each under a take of its own), or that reads a
 /// kind as nothing.
-#[cfg(all(feature = "query", feature = "queryable", feature = "liveliness"))]
+#[cfg(all(
+    feature = "push",
+    all(feature = "query", feature = "queryable", feature = "liveliness")
+))]
 #[test]
 fn every_lent_kind_is_read_under_one_take_of_the_session() {
     use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
@@ -640,6 +656,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
 /// that takes the session (a put, a declaration) never waits on the read that called it. Turned
 /// red by a read that hands a record out while it holds the session.
 #[test]
+#[cfg(feature = "push")]
 fn a_callback_runs_with_the_session_free() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -683,6 +700,7 @@ fn a_callback_runs_with_the_session_free() {
 /// did. Turned red by a read that hands the records of a frame out on rows it looked up before
 /// the first callback ran and reads no undeclaration after.
 #[test]
+#[cfg(feature = "push")]
 fn the_second_record_of_a_frame_sees_what_the_first_callback_did() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -734,6 +752,7 @@ fn the_second_record_of_a_frame_sees_what_the_first_callback_did() {
 /// is still being handed out. Turned red by a put refused or held back while a frame is lent, or
 /// by a frame whose records after the put are lost.
 #[test]
+#[cfg(feature = "push")]
 fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -799,6 +818,7 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
 /// link in its own call (`Session::wait_leg` and the link's send), which turns of the world
 /// alone never bring to the router.
 #[test]
+#[cfg(feature = "push")]
 fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -861,6 +881,7 @@ fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
 /// by the read that was under way. Turned red by a read from inside a callback that receives
 /// again while the link lends the frame being handed out.
 #[test]
+#[cfg(feature = "push")]
 fn a_read_from_a_callback_reads_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -928,6 +949,7 @@ fn a_read_from_a_callback_reads_nothing() {
 /// links go twice (or the link its read still lends at once, which a second letting go is the
 /// sign of).
 #[test]
+#[cfg(feature = "push")]
 fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -991,6 +1013,7 @@ fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
 /// callback runs after the close. Turned red by a close that lets the router's ids go while the
 /// callback that closed holds a key read off them.
 #[test]
+#[cfg(feature = "push")]
 fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1038,7 +1061,7 @@ fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
 /// session: a record it read would be handed to a callback inside another. The CONTROL is the
 /// put, which reaches the subscriber. Turned red by a read that steps the link from inside a
 /// delivery other than a read's.
-#[cfg(feature = "local-subscriber")]
+#[cfg(all(feature = "push", feature = "local-subscriber"))]
 #[test]
 fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
     each_seed(|seed| {
@@ -1087,7 +1110,7 @@ fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
 /// and the put counts both. The CONTROL is the first subscriber, handed the sample. Turned red by
 /// a delivery that passes over a row it pinned once its subscriber was undeclared, or that holds
 /// the session while it calls.
-#[cfg(feature = "local-subscriber")]
+#[cfg(all(feature = "push", feature = "local-subscriber"))]
 #[test]
 fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
     each_seed(|seed| {
@@ -1156,6 +1179,7 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
 /// time, so the session is still the router's peer at the end and its last sample arrives. Turned
 /// red by a read that stays with its input and looks at its timers only once the link is quiet.
 #[test]
+#[cfg(feature = "push")]
 fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
     const LEASE_MS: u64 = 500;
     const STEP_MS: u64 = 10;
@@ -1219,7 +1243,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// the next read that waits (`Session::row_turn`), that still reads the clock for its wait
 /// (`link_wait`), or, on the kept set, that looks at the life all the same or never ends the set
 /// for a due (`Session::pass_on_kept`).
-#[cfg(feature = "query")]
+#[cfg(all(feature = "push", feature = "query"))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
     use wz_runtime_coop::ClockSource;
@@ -1332,6 +1356,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
 /// declaration that came before it. Turned red by a read that hands a Push out before the
 /// declaration ahead of it is applied, or that loses what follows the KeepAlive.
 #[test]
+#[cfg(feature = "push")]
 fn mixed_batch_is_dispatched_as_before() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1375,6 +1400,7 @@ fn mixed_batch_is_dispatched_as_before() {
 /// at none of them, since nothing it follows changed and nothing of it fell due. Turned red by a
 /// step that runs its bookkeeping whatever its ledger says, at every batch.
 #[test]
+#[cfg(feature = "push")]
 fn a_steady_stream_runs_no_bookkeeping_per_batch() {
     const BATCHES: usize = 100;
 
@@ -1432,7 +1458,7 @@ static LONG: [u8; 2_500] = [0x5A; 2_500];
 /// lies is no record, and nothing the bookkeeping follows changes. CONTROL: every message reaches
 /// the subscriber whole. Turned red by a fragment told to the face's tables (`DirectSink::fragment`
 /// left to its default), which counts as a write of them and owes the bookkeeping at the next look.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "push", feature = "query"))]
 #[test]
 fn a_stream_of_fragmented_messages_runs_no_bookkeeping() {
     const MESSAGES: usize = 20;
@@ -1604,6 +1630,7 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
 /// read: the read steps the link itself. Turned red by a read that stops the walk of a frame at
 /// each record and reads the rest of it again at a later take.
 #[test]
+#[cfg(feature = "push")]
 fn a_frame_of_n_records_is_read_in_one_take() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1652,6 +1679,7 @@ fn a_frame_of_n_records_is_read_in_one_take() {
 /// held: a debug build fails, a release build owes it and sends no retraction), or by a retraction
 /// told twice.
 #[test]
+#[cfg(feature = "push")]
 fn an_undeclaration_inside_the_reads_step_is_told_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1703,6 +1731,7 @@ fn an_undeclaration_inside_the_reads_step_is_told_once() {
 /// is left owed for a later read. Turned red by a lap handed no wire inside the step
 /// (`Session::live_on_link`), which tells nothing, or by a redeclare that counts no face.
 #[test]
+#[cfg(feature = "push")]
 fn a_redeclare_inside_the_reads_step_is_told() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1865,6 +1894,7 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// skips the dial role's row (`PumpRows::iter`), or a leg that reaches no face (where each face's
 /// leg is sent apart, a take that finds no face up, `Session::faces_reached`).
 #[test]
+#[cfg(feature = "push")]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1937,6 +1967,7 @@ fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_i
 /// waits for no step and no callback. Turned red by a step that holds the send place while it
 /// hands records out (`Session::walk` lending the place): the try finds it held.
 #[test]
+#[cfg(feature = "push")]
 fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -2198,7 +2229,10 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 /// reads that gather such a wait, and the waits on the kept set after it. Turned red by a set kept
 /// with an entry that asks for room (`KeptWaits::settle`), whose every wait the stream's room ends
 /// at once.
-#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[cfg(all(
+    feature = "push",
+    all(feature = "threads", any(feature = "listen", feature = "group"))
+))]
 #[test]
 fn a_wait_for_room_is_not_kept_past_the_write_owed() {
     const READS: usize = 4;
@@ -2256,7 +2290,10 @@ fn a_wait_for_room_is_not_kept_past_the_write_owed() {
 /// wait, so the clock stands still from the put to the write. CONTROL: the put's bytes owed as it
 /// returns. Turned red by a write left owed that wakes no reader (`FaceSite::tell_written`), whose
 /// rest goes out once the wait spent its bound.
-#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[cfg(all(
+    feature = "push",
+    all(feature = "threads", any(feature = "listen", feature = "group"))
+))]
 #[test]
 fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
     use std::rc::Rc;
@@ -2343,6 +2380,7 @@ fn a_read_waits_for_the_due_its_faces_hold() {
 /// every record of the burst is handed out, and the burst holds more records than its reads may
 /// read the clock.
 #[test]
+#[cfg(feature = "push")]
 fn a_message_reads_no_clock() {
     const BURST: u8 = 32;
     // A read's wait, its quiet pass and its look at the face's life.

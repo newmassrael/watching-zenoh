@@ -83,7 +83,8 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 /// message), a statement the engine does not carry out (a set of links) wz's
 /// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
 /// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
-/// than the link's queue), and any other refusal the generic error. A blocking publication its
+/// than the link's queue), and a publication to an engine built without the Push, and any other
+/// refusal the generic error. A blocking publication its
 /// link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
 /// pico's failed send too, the code pico's stream write answers when the stream did not take the
 /// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
@@ -98,7 +99,7 @@ fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
         Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
-        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain) => {
+        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush) => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
         Err(_) => Z_ERR_GENERIC,
@@ -136,6 +137,11 @@ mod publish_code_tests {
             publish_code(Err(FanoutError::RetriedChain)),
             crate::result::ZEXT_ERR_UNSUPPORTED,
             "a retry refused on a link is the code of a statement not carried out"
+        );
+        assert_eq!(
+            publish_code(Err(FanoutError::NoPush)),
+            crate::result::ZEXT_ERR_UNSUPPORTED,
+            "an engine built without the Push does not carry out a publication"
         );
     }
 

@@ -1455,6 +1455,11 @@ pub enum FanoutError {
     /// face, and the retry ends with the pass; a face offered the publish earlier in the pass may
     /// have taken it.
     RetriedChain,
+    /// The engine was built without the Push, so it writes no publish at all: the answer an
+    /// engine gives that leaves the publishes of [`crate::SessionApi`] to their provided
+    /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
+    /// link or to a subscriber of the session.
+    NoPush,
 }
 
 impl From<StatementNotHonoured> for FanoutError {

@@ -76,11 +76,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "transport-tx-lend",
     "codec-keep-alive",
     "codec-close",
-    "codec-push",
     "codec-declare",
     "transport-fragmentation",
-    "pubsub-put",
-    "pubsub-delete",
     "pubsub-encoding",
     "pubsub-timestamp",
     "pubsub-attachment",
@@ -198,6 +195,7 @@ default = [
     "reassembly-router",
     "engine-rows",
     "multicast-beside-unicast",
+    "push",
 ]
 std = [
     "wz-capi-port/std",
@@ -483,6 +481,8 @@ gossip = [
 # reached from another host (`host-locators`), the list a Hello names, as upstream's network asks
 # its runtime for that one list.
 router = [
+    # The router forwards the Pushes of its faces and routes the session's own.
+    "push",
     "std",
     "threads",
     "listen",
@@ -868,6 +868,8 @@ app-transport = [
 # A session holds one group and no unicast link beside it unless `multicast-beside-unicast` is
 # named too.
 group = [
+    # A group's stage writes and reads the Pushes of its members.
+    "push",
     "wz-runtime-coop/group",
     "wz-session-control/group",
     "wz-session-mcu/transport-multicast",
@@ -1107,6 +1109,14 @@ liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
 # beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
 # and asks its peers alone, so the pico ABI names none and its engine carries neither.
 liveliness-to-self = ["liveliness"]
+# The Push: what a put or a delete writes and what a subscriber reads, and the put pipeline that
+# writes it (`engine::put`). A build that only asks, answers and keeps tokens leaves both out.
+push = [
+    "wz-capi-port/push",
+    "wz-session-core/codec-push",
+    "wz-session-core/pubsub-put",
+    "wz-session-core/pubsub-delete",
+]
 # The requesting end of a query: a get, the slots of its request (target, timeout,
 # consolidation, attachment, parameters, source info, value) and everything a reply carries back
 # to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.
@@ -1566,7 +1576,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # built without a kind an order of it, as another crate of a build may, and reads the refusal.
 # And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the tokio engine's tests take.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness", "test-groups"] }
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness", "test-groups", "push"] }
 
 [lints]
 workspace = true

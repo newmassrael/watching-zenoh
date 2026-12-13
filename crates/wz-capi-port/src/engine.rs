@@ -28,7 +28,7 @@ use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapsho
 use wz_session_core::key_gate::EntityKind;
 use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
-use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
+use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyOut};
 use wz_session_core::reply_sink::DeadlineTold;
@@ -43,8 +43,8 @@ use crate::declare_request::{
 };
 use crate::peers::PeerIdentity;
 use crate::{
-    BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    HoldRefused, KeyHold, LinksNotHonoured, MatchId, QueryRow, Refusal, Tick, TickerId, WireKey,
+    BatchStep, Declared, EntityRow, FilterId, FilterPlane, HoldRefused, KeyHold, LinksNotHonoured,
+    MatchId, QueryRow, Refusal, Tick, TickerId, WireKey,
 };
 use wz_session_core::decl_watch::{DeclPlane, DeclWatchKey};
 use wz_session_core::held_key::SessionKeys;
@@ -719,14 +719,21 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     }
 
     /// Publish `payload` on `keyexpr`, naming it on the wire as `wire` says, with `opts`. The
-    /// count of deliveries, or why nothing could have carried it.
+    /// count of deliveries, or why nothing could have carried it. The provided answer is
+    /// [`crate::FanoutError::NoPush`], nothing sent, for an engine built without the Push: a
+    /// feature adds what an engine must answer, never a method an engine of another crate's
+    /// build lacks.
+    #[cfg(feature = "push")]
     fn publish_on_wire_all(
         &self,
         keyexpr: &str,
         wire: &WireKey,
         payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError>;
+        opts: &wz_session_core::publish_options::PublishOptions,
+    ) -> Result<usize, crate::FanoutError> {
+        let _ = (keyexpr, wire, payload, opts);
+        Err(crate::FanoutError::NoPush)
+    }
 
     /// Send a plain Put on `keyexpr`, which the session's declaration `mapping_id` names whole,
     /// from `params`, to every link with no write filter asked: the plain way of an entity whose
@@ -735,13 +742,14 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// judges what it sends); the caller then sends it the general way
     /// ([`Self::publish_on_wire_all`]), which answers what `Some` would have. The provided answer
     /// is `None`, for an engine whose general way is its only one.
+    #[cfg(feature = "push")]
     fn put_plain_declared(
         &self,
         _keyexpr: &str,
         _mapping_id: wz_session_core::wire_id::ExprId,
         _payload: &[u8],
         _params: &PlainPutParams,
-    ) -> Option<Result<usize, FanoutError>> {
+    ) -> Option<Result<usize, crate::FanoutError>> {
         None
     }
 
@@ -757,25 +765,30 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// a segment holds: a peer that negotiated shared memory is sent the buffer's descriptor and
     /// any other the bytes it holds, and a subscriber of this session is handed the buffer. The
     /// provided answer is the bytes, which is right for an engine with no shared memory.
-    #[cfg(feature = "transport-shm")]
+    #[cfg(all(feature = "transport-shm", feature = "push"))]
     fn publish_shm_on_wire_all(
         &self,
         keyexpr: &str,
         wire: &WireKey,
         payload: wz_session_core::extshm::ShmSendHandle,
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
+        opts: &wz_session_core::publish_options::PublishOptions,
+    ) -> Result<usize, crate::FanoutError> {
         self.publish_on_wire_all(keyexpr, wire, payload.bytes(), opts)
     }
 
     /// Send a plain Put through write filter `filter` on its entity's key, as the filter's record
-    /// keeps it and names it on the wire, sent from `params`.
+    /// keeps it and names it on the wire, sent from `params`. The provided answer is
+    /// [`crate::FanoutError::NoPush`], nothing sent, as [`Self::publish_on_wire_all`]'s is.
+    #[cfg(feature = "push")]
     fn put_plain_filtered(
         &self,
         filter: FilterId,
         payload: &[u8],
         params: &PlainPutParams,
-    ) -> FilteredPut;
+    ) -> crate::FilteredPut {
+        let _ = (filter, payload, params);
+        crate::FilteredPut::Sent(Err(crate::FanoutError::NoPush))
+    }
 
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
     /// entity's put and delete go through. The filter's record keeps the entity's key and how the
@@ -786,13 +799,19 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// own (`FilteredWrite::Options`) goes the general way. A bare one brings nothing of its own
     /// but how it rides (`FilteredWrite::Bare`): it goes the plain way its filter's row keeps
     /// ([`SessionApi::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent, for the
-    /// caller to send it again with the options it is sent with the general way.
+    /// caller to send it again with the options it is sent with the general way. The provided
+    /// answer is [`crate::FanoutError::NoPush`], nothing sent, as [`Self::publish_on_wire_all`]'s
+    /// is.
+    #[cfg(feature = "push")]
     fn publish_filtered(
         &self,
         filter: FilterId,
         payload: &[u8],
-        write: FilteredWrite<'_>,
-    ) -> FilteredPut;
+        write: crate::FilteredWrite<'_>,
+    ) -> crate::FilteredPut {
+        let _ = (filter, payload, write);
+        crate::FilteredPut::Sent(Err(crate::FanoutError::NoPush))
+    }
 
     /// Whether the session has a transport to carry a batch window: a face, or a listener that
     /// takes one. This is zenoh-pico's `_z_transport_get_common` being non-NULL, which its three

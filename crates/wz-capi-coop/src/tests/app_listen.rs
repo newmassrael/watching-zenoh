@@ -1679,7 +1679,7 @@ mod under_way {
     /// counts the group among the links up. The CONTROL is the write before the join. Turned red
     /// by a write judged by the unicast faces alone (`Session::write_unlinked` reading
     /// `faces_up`), and by a report that counts no group (`Session::links_up`).
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "push", feature = "group"))]
     #[test]
     fn a_session_that_only_joins_a_group_takes_a_write_once_the_group_is_joined() {
         use wz_capi_port::WireKey;

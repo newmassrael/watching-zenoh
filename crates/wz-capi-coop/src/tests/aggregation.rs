@@ -97,6 +97,7 @@ fn publish(engine: &EngineHold<SimEngine>, keyexpr: &str) -> wz_capi_port::Filte
 /// where one stands (`Aggregation::join`), or by a retraction told while another subscriber
 /// stands on the aggregate (`Left::Shared` in `remove_row`).
 #[test]
+#[cfg(feature = "push")]
 fn subscribers_under_an_aggregate_are_declared_once_on_it_and_retracted_with_the_last() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
