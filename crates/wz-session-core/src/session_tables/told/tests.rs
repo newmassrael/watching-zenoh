@@ -187,16 +187,14 @@ impl<'t> OwedAs<'t> for Said<'t> {
 
 /// What the face at `at` is owed next.
 fn owed_to<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>, at: usize) -> Option<Owed> {
-    tables
-        .next_owed::<Said<'_>>(at, LINK, &mut 0)
-        .map(|(owed, _)| owed)
+    tables.next_owed::<Said<'_>>(at, LINK, &mut 0, &mut None)
 }
 
 /// What the face at `at` is told of what it is owed next.
 fn said_to(tables: &Tables, at: usize) -> Option<Said<'_>> {
-    tables
-        .next_owed(at, LINK, &mut 0)
-        .and_then(|(_, said)| said)
+    let mut said = None;
+    tables.next_owed(at, LINK, &mut 0, &mut said);
+    said
 }
 
 /// Tell the face at `at` everything it is owed, in order: what it was told.
@@ -230,9 +228,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
         DeclaredRow::of(filter.handle),
     ];
     let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
-        tables
-            .next_declared::<Said<'_>>(from, LINK, |table, _| wanted(table))
-            .map(|(row, _)| row)
+        tables.next_declared::<Said<'_>>(from, LINK, |table, _| wanted(table), &mut None)
     };
     let mut from = 0;
     let mut walked = std::vec::Vec::new();
@@ -971,8 +967,11 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
     {
         let mut from = 0;
         let mut walked = std::vec::Vec::new();
-        while let Some(found) = tables.next_declared::<Said<'_>>(&mut from, LINK, |_, _| true) {
-            walked.push(found);
+        let mut said = None;
+        while let Some(row) =
+            tables.next_declared::<Said<'_>>(&mut from, LINK, |_, _| true, &mut said)
+        {
+            walked.push((row, said));
             assert!(walked.len() < 64, "a walk that does not end");
         }
         let rows: std::vec::Vec<DeclaredRow> = walked.iter().map(|(row, _)| *row).collect();
@@ -1334,11 +1333,8 @@ fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
     let first = subscribe(&mut tables, "demo/on/a");
     let second = subscribe(&mut tables, "demo/on/b");
     let mut from = 0;
-    let next = |tables: &Tables, from: &mut usize| {
-        tables
-            .next_owed::<Said<'_>>(0, LINK, from)
-            .map(|(owed, _)| owed)
-    };
+    let next =
+        |tables: &Tables, from: &mut usize| tables.next_owed::<Said<'_>>(0, LINK, from, &mut None);
     assert_eq!(
         next(&tables, &mut from),
         Some(Owed::Declared(sub_row(&first))),
