@@ -5104,6 +5104,38 @@ mod tests {
             .is_none());
     }
 
+    /// A session that listens at the build's limits over the program's transport reserves at its
+    /// open the rows of its links' table and no queue for a link it has not accepted: a link's
+    /// queues are the link's once the program gives it, so what the open reserves does not grow
+    /// with the faces and handshakes the limits admit. Turned red by a plan that lays a queue out
+    /// for each link the limits admit (`ArenaPlan::lay_program_queues`).
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    #[test]
+    fn a_listener_reserves_no_queue_for_a_link_it_has_not_accepted() {
+        let limits = SessionLimits::defaults();
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let faces = admitted_faces(&limits).expect("the build admits its own faces");
+        let pending = admitted_handshakes(&limits).expect("the build admits its own handshakes");
+        let shape = PlanShape::listening(0, faces, pending, 1024, &policy);
+        let mut plan = ArenaPlan::planned(shape, &limits).expect("the build's limits are laid out");
+        plan.lay_program_queues(true);
+        let (rows, bare, queue) = plan.transport().program_queues;
+        let queue = queue.expect("the build bounds a link's queue");
+        let table = LentQueues::bytes(0, rows + bare, queue).expect("the rows alone");
+        let laid: usize = plan
+            .rows()
+            .filter(|row| row.name == ArenaPart::ProgramLinkQueues)
+            .map(|row| row.count * row.entry_bytes)
+            .sum();
+        assert!(
+            laid <= table,
+            "the open reserved {laid} bytes for the queues of {rows} links and {bare} ports, \
+             {} bytes a link, where the table's rows take {table}; the whole plan reserves {:?}",
+            LentQueues::row_bytes(queue),
+            plan.reserved_bytes()
+        );
+    }
+
     /// A plan whose session listens on `udp/` ports lays a cell out for each port beside one for
     /// each link, laid and lent alike, so a port listened on again after the open takes its cell
     /// of the table. CONTROL: a plan with no port lays one for each link alone. Turned red by a
