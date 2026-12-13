@@ -1179,7 +1179,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(test)]
         let holds = || {
             let takes = &self.engine.takes;
+            #[cfg(feature = "query")]
             let walked = takes.ended_walk_holds.load(Ordering::Relaxed);
+            #[cfg(not(feature = "query"))]
+            let walked = 0;
             takes.core.load(Ordering::Relaxed).wrapping_sub(walked)
         };
         #[cfg(test)]

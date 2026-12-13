@@ -2453,7 +2453,7 @@ const ENDED_LEFT: u64 = 1 << 32;
 
 /// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
 /// held it to hand out once the tables are let go: no other walk of the ended gets picks them
-/// ([`GetPick::Ended`]), so what a get held is handed by the thread that ended it, whatever gets
+/// ([`SessionTables::next_claimed`]), so what a get held is handed by the thread that ended it, whatever gets
 /// another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
 /// say whether it holds one get or more.
 #[must_use = "the gets named are handed out by no one else"]
@@ -2473,14 +2473,6 @@ impl EndedGets {
     const fn with_one(word: u32) -> u32 {
         word | ((word & 1) << 1) | 1
     }
-}
-
-/// Which gets a walk of the table reads ([`SessionTables::next_get`]), `R` the gets' callback.
-pub enum GetPick<'p, R> {
-    /// The gets of one claim, still to be handed out and retired.
-    Ended(EndedGets),
-    /// Every get, standing or ended, whose callback the test names: one asker's, or every one.
-    Of(&'p dyn Fn(&R) -> bool),
 }
 
 impl GetEnd {
@@ -7555,32 +7547,43 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .release_over(at.as_ptr().cast_const())
     }
 
-    /// The next get at or after `cursor` that `pick` names, and how it stands: what a walk that
-    /// ends gets reads, one get at a time, letting go of the session between two. A walk from
-    /// cursor `0` to `None` finds each such get once, and a get retired on the way is not found
-    /// again. A walk of a claim of one get reads no row past it.
-    // Out of line: the hand-out of the ended gets, a cancellation of an asker's gets and the close
-    // walk the table by this one body.
+    /// The next get at or after `cursor` whose callback `picks` names, standing or ended, and how it
+    /// stands: what a walk that ends the gets of one asker, or every one, reads, one get at a time,
+    /// letting go of the session between two. A walk from cursor `0` to `None` finds each such get
+    /// once, and a get retired on the way is not found again.
+    // Out of line: a cancellation of an asker's gets and the close walk the table by this one body.
     #[inline(never)]
     pub fn next_get(
         &self,
         cursor: &mut usize,
-        pick: GetPick<'_, F::Reply>,
+        picks: &dyn Fn(&F::Reply) -> bool,
     ) -> Option<(PendingGetHandle, GetEnd)> {
         loop {
             let (handle, row) = self.next_kept_pending_get(cursor)?;
-            let picked = match pick {
-                GetPick::Ended(EndedGets(claim)) => {
-                    let claimed =
-                        row.end != GetEnd::Standing && row.until == EndedGets::number(claim.get());
-                    if claimed && claim.get() & EndedGets::COUNT == 1 {
-                        *cursor = usize::MAX;
-                    }
-                    claimed
+            if picks(&row.callback) {
+                return Some((handle, row.end));
+            }
+        }
+    }
+
+    /// The next get of `claim` at or after `cursor`, still to be handed out and retired, and how it
+    /// ended: what the hand-out of a hold's ends walks as [`Self::next_get`] is walked. A walk of a
+    /// claim of one get reads no row past it.
+    // Apart from `next_get`, whose test is one a walk names: the hand-out of every get's end makes no
+    // call for it.
+    #[inline(never)]
+    pub fn next_claimed(
+        &self,
+        cursor: &mut usize,
+        claim: EndedGets,
+    ) -> Option<(PendingGetHandle, GetEnd)> {
+        let word = claim.0.get();
+        loop {
+            let (handle, row) = self.next_kept_pending_get(cursor)?;
+            if row.end != GetEnd::Standing && row.until == EndedGets::number(word) {
+                if word & EndedGets::COUNT == 1 {
+                    *cursor = usize::MAX;
                 }
-                GetPick::Of(picks) => picks(&row.callback),
-            };
-            if picked {
                 return Some((handle, row.end));
             }
         }
@@ -7600,7 +7603,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mark: impl Fn(&ReplyCallback<F>),
     ) -> Option<(PendingGetHandle, Removal<PendingGet<F, P>>)> {
         loop {
-            let (handle, _) = self.next_get(cursor, GetPick::Of(&picks))?;
+            let (handle, _) = self.next_get(cursor, &picks)?;
             if let Some(removal) = self.cancel_get(handle, &mark) {
                 return Some((handle, removal));
             }
@@ -7855,7 +7858,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
-    /// the tables ([`GetPick::Ended`]): called by every hold that may have ended one, so a claim
+    /// the tables ([`Self::next_claimed`]): called by every hold that may have ended one, so a claim
     /// holds what its own hold ended. `None` where none ended. No row is read: each get that ends
     /// keeps the number of the claim it ended under, and the gets that end after this are of the next.
     // Out of line: every hold that may end a get takes its ends through this one body.

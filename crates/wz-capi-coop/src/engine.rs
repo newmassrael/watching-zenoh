@@ -606,9 +606,7 @@ use {
     wz_session_core::reply_acceptance::ReplyAcceptance,
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
     wz_session_core::session_tables::EndedGets,
-    wz_session_core::session_tables::{
-        GetEnd, GetKind, GetPick, LegEnded, PendingGetAsk, PendingGetHandle,
-    },
+    wz_session_core::session_tables::{GetEnd, GetKind, LegEnded, PendingGetAsk, PendingGetHandle},
     wz_session_core::slot_map::Removal,
 };
 
@@ -6458,18 +6456,14 @@ fn next_get_to_end<Abi: EngineCallbacks>(
     cursor: &mut usize,
 ) -> Option<(PendingGetHandle, GetEnd)> {
     let owner = match ender {
-        GetsEnder::Owner(owner) => Some(owner),
-        GetsEnder::Close | GetsEnder::One(_) | GetsEnder::Ended(_) => None,
-    };
-    let picks = |row: &ReplyRow<Abi>| owner.is_none_or(|owner| row.owned_by(owner));
-    let pick: GetPick<'_, ReplyRow<Abi>> = match ender {
         GetsEnder::One(get) => {
             return (core::mem::replace(cursor, 1) == 0).then_some((get, GetEnd::Standing));
         }
-        GetsEnder::Ended(ended) => GetPick::Ended(ended),
-        GetsEnder::Owner(_) | GetsEnder::Close => GetPick::Of(&picks),
+        GetsEnder::Ended(ended) => return tables.next_claimed(cursor, ended),
+        GetsEnder::Owner(owner) => Some(owner),
+        GetsEnder::Close => None,
     };
-    tables.next_get(cursor, pick)
+    tables.next_get(cursor, &|row| owner.is_none_or(|owner| row.owned_by(owner)))
 }
 
 /// The gets a hold ended, in a build that asks none: no value of it is ever made.
@@ -16667,7 +16661,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = self.lock();
         let tables = tables(&core.0.app);
         let mut cursor = 0;
-        core::iter::from_fn(|| tables.next_get(&mut cursor, GetPick::Of(&|_| true)))
+        core::iter::from_fn(|| tables.next_get(&mut cursor, &|_| true))
             .any(|(_, end)| end != GetEnd::Standing)
     }
 
@@ -22910,13 +22904,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Request that arrives from a peer after the reading is ended by the close as every query
     /// is, since no call of the program's can hold it back.
     fn owes_the_program(&self, core: &EngineState<L, C, Abi>) -> bool {
-        tables(&core.app)
-            .next_get(
-                &mut 0,
-                wz_session_core::session_tables::GetPick::Of(&|_| true),
-            )
-            .is_some()
-            || self.holds_a_query()
+        tables(&core.app).next_get(&mut 0, &|_| true).is_some() || self.holds_a_query()
     }
 
     /// Whether the queryable plane holds a query the program has not answered; a build with no
