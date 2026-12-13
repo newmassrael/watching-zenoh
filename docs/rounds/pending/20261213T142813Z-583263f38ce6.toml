@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Mark in the group's own record a member that was let go for a gap, and tell it once as returning; write the MCU records that shrank.
+'''
+changes = '''
+- build(mcu): Record the MCU figures main and the group change read.
+- build(capi-pico): Leave the run-text list to its generator.
+- refactor(group): Tell a member's return after a gap by the row it left.
+- fix(capi-coop): Ask again for every member let go past the rows kept.
+'''
+verification = '''
+- 32 and 32 named tests on the merge, 84 in the core before it, four mutations each red in its own test; clippy in three forms on the merge; size 0/-1,726/-1,742 before it; 14 static gates
+'''
+carry = '''
+- the thumbv7em image is 12 bytes over its base and the thumbv7m image 4 under
+'''
