@@ -5383,6 +5383,12 @@
 "wz-node-time:observation:::fb53488b resource-snapshot" = ""
 "wz-node-time:observation:::fb53488b supervision" = ""
 
+# The time base called from several threads at once (`threads`): a watch's drop that waits for
+# another thread's wake, which a build one thread calls has none of.
+"wz-node-time:time_base:::05b7a956" = "wz-node-time|hook|time_base::|"
+"wz-node-time:time_base:::05b7a956 threads" = ""
+"wz-node-time:time_base:::05b7a956 time-base" = ""
+
 # The configuration reader's crate at every feature it has: the reader's tests that a capability
 # gates (the access-control compile, the interceptor and QoS sections, the link keys, the
 # session defaults, the gossip and scouting plans, the usrpwd dictionary file) are built by
