@@ -58,7 +58,7 @@ about = "a group (multicast) session: its join, its members, its step"
 id = "query"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "hold_leg", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
+wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
 pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query"]
 about = "gets, queries, queryables and their replies"
 

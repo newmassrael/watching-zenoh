@@ -125,7 +125,9 @@ get	P	entry	_z_parameters_has_anyke
 # the pending get registered: its leg or list node, its id, its deadline, the options read
 get	W	register	wz_capi_pico::get::issue_get
 get	W	register	wz_capi_pico::get::fan_get*
-get	W	register	*engine::Session<*>::hold_leg
+get	W	register	*engine::Session<*>::begin_issue
+get	W	register	*engine::Session<*>::settle_issue
+get	W	register	*engine::Session<*>::faces_reached
 get	W	register	*Lock*>::with::<*open_leg*
 get	W	register	*>::next_up_face
 get	W	register	*QueryOptionsOf>::*

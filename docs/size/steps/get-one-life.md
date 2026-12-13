@@ -378,3 +378,53 @@ Measured on the twin against `1851639c68`: -1,180 B.
 
 The policy of what a get held at its deadline stays pinned end to end by
 `wz-capi-pico`'s `a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says`.
+
+## 9. The row begun once, and the groups counted where they are written
+
+Row A4 of `docs/design/api-one-body-per-job.md` as it stood after G3: `hold_leg` began the row
+with the first leg and held each leg after it, the plan hold counted every group's members, and the
+group's write counted them again. Section 8 kept the first count, as a Final of another leg could
+end the get before its groups were asked.
+
+**The structure.** Four changes, each the deletion of a walk or of a hold:
+
+| what | before | now |
+|---|---|---|
+| the row | `hold_leg` per leg, its answer one of `LegHeld`'s kinds, the row begun by whichever leg came first | `Session::begin_issue`, once, in the first hold; a leg is `SessionTables::owe_leg` alone |
+| the groups | walked and counted in the first hold, counted again in the write's | counted once, in the hold that writes to them |
+| what holds the get until then | the groups' Finals | one leg of the issue's own, `registry::ISSUE_PLACE`: the last place of the get's column |
+| the end of the issue | a take-back hold, a hold for each group, and the end read in each | one loop: each round takes back the legs no link took, asks one group, and the last reads the end (`Session::settle_issue`) |
+| the links, where the faces share the send lock | `next_face_on` twice and each wire found again | `Session::faces_reached`, the body that reads a put's faces |
+
+**What the mark costs.** One place of the column: `LEG_FACES` counts it, so the column takes one
+bit more and no row a word more while the places fit the word they filled. It is owed where the
+session joined a group the get may reach, and let go of in the last round. A get of links alone
+owes it never and takes no hold for it.
+
+**What stays.** A member that joined between the first hold and the write is owed its Final, and one
+that left is not, as both are read in the hold that writes. A link's leg is one Final whatever the
+link, so it was never counted twice; it is still owed before the request leaves, as its answer can
+come before the writer takes the session again.
+
+| test | red if |
+|---|---|
+| `a_get_of_the_group_handed_out_between_its_issues_holds_is_answered_by_the_member` | the issue's own leg is not owed: the row owes nothing and is retired before its group is asked |
+| `a_get_of_the_group_a_member_joins_before_its_write_is_owed_the_joined_members_final` | the members are counted in the first hold |
+| `a_get_of_the_group_a_member_leaves_before_its_write_ends_with_the_members_left` | the members are counted in the first hold |
+| `a_get_cancelled_between_its_links_and_its_groups_asks_no_group` | a round asks a group for a get that no longer stands |
+
+**The targets.** Bytes, absolute: `get_on` 5,600, the DLL image (`pdef`) 472,400 and the API image
+(`api`) 579,400. Instructions: a get costs W 17,810 against P 11,836 (1.50, the release profile's
+`opprofile` at 8 B), and each layer's target is what zenoh-pico pays there
+(`docs/design/op-cost-declare-get-open.md` 15.1, whose W column is the last reading by layer, 14,584
+in all, and not that of 17,810):
+
+| layer | W, last by layer | target (P) | what closes it |
+|---|---:|---:|---|
+| the door | 745 | 172 | the request written once where the engine reads it (step 12) |
+| the issue around the send | 2,058 | 1,339 | this section |
+| the request's send | 2,619 | 2,148 | the send path (steps 8 and 9) |
+| the read's socket, frame walk and turn | 2,858 | 2,467 | the link's due a kept word (step 14) |
+| the decode of the reply and the Final | 1,849 | 1,599 | the response's own chain hook (step 15) |
+| the reply and the Final handed | 3,728 | 3,400 | the Final ends and hands in one hold (step 13) |
+| **an operation** | **14,584** | **11,836** | |
