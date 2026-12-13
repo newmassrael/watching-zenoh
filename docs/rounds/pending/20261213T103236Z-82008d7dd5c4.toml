@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Key a kept build of the cost gate by the tools that made it, so a changed compiler is never answered from another one's build.
+'''
+changes = '''
+- fix(size): Key kept builds by the tools that made them.
+'''
+verification = '''
+- selftests of the two modules, static gates; no crate changed
+'''
+carry = '''
+- none
+'''
