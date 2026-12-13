@@ -14938,6 +14938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many reads wait for the reader's seat now (`Session::seat_waiting`).
     #[cfg(all(
         test,
+        feature = "std",
         wz_leaders,
         feature = "listen",
         feature = "query",
@@ -14952,6 +14953,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ends them so.
     #[cfg(all(
         test,
+        feature = "std",
         wz_leaders,
         feature = "listen",
         feature = "query",
