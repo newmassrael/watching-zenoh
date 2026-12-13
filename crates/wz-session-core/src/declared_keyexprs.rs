@@ -35,14 +35,15 @@ use crate::wire_id::ExprId;
 use crate::wireexpr_resolve::{KeyexprOut, OwnMappingSpace};
 
 /// `$table`, the `ids` of a [`DeclaredKeyexprs`], lent `$keys`, its `keys`, by the
-/// [`PeerIds`] operation `$lend`: the one place the table is lent.
+/// [`PeerIds`] operation `$lend` and the arguments after the slot: the one place the table is
+/// lent.
 macro_rules! lent_ids {
-    ($table:expr, $keys:expr, $lend:ident) => {
+    ($table:expr, $keys:expr, $lend:ident $(, $arg:expr)*) => {
         // SAFETY: nothing attaches the table to a space (this type hands it none), so where its
         // rows would lie in one (the lent policy with `peer-row-pools`) its head names no row and
         // reads none in whatever space the keys name for any slot; every other policy keeps the
         // rows in the table itself and lends it nothing.
-        unsafe { PeerIds::$lend($table, $keys, PeerSlot::Aliases) }
+        unsafe { PeerIds::$lend($table, $keys, PeerSlot::Aliases $(, $arg)*) }
     };
 }
 
@@ -99,9 +100,7 @@ impl<P: Storage> DeclaredKeyexprs<P> {
 
     /// The key expression the session declared under `id`.
     pub fn literal(&self, id: ExprId) -> Option<&str> {
-        lent_ids!(&self.ids, &self.keys, lend_ref)
-            .find(u64::from(id))
-            .map(|key| key.as_str())
+        lent_ids!(&self.ids, &self.keys, find_lent, u64::from(id)).map(|key| key.as_str())
     }
 
     /// How many declarations are recorded.
