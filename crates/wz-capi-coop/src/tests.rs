@@ -2327,19 +2327,8 @@ fn open_with_policy(
 }
 
 /// The policies of a session that admits its links (`link-admission` on), which upstream leaves
-/// off. Its users are `one_face`, the listener's tests of `one_thread` and `multilink_join`.
-#[cfg(all(
-    feature = "link-admission",
-    any(
-        not(feature = "threads"),
-        all(feature = "query", feature = "queryable"),
-        all(
-            feature = "transport-multilink",
-            feature = "listen",
-            feature = "connectivity"
-        )
-    )
-))]
+/// off.
+#[cfg(feature = "link-admission")]
 fn admitting() -> wz_session_core::policy::SessionPolicy {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     policy
