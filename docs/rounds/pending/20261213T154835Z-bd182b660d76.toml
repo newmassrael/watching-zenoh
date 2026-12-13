@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Pass the namespace test the lent keys the engine now takes.
+'''
+changes = '''
+- test(session-core): Give the locked walk's namespace its table keys.
+'''
+verification = '''
+- session-core clippy all-features all-targets rc 0; 34 tests
+'''
+carry = '''
+- none
+'''

@@ -3594,9 +3594,10 @@ mod batch_walk_tests {
         let mut d = running::<4>();
         #[cfg(feature = "routing-namespace")]
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         #[cfg(not(feature = "routing-namespace"))]
         let _ = namespaced;
