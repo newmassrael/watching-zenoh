@@ -1682,6 +1682,13 @@ pub trait EventSink {
         false
     }
 
+    /// A take of whole units begins (`begun`) or ended: between the two this sink is handed what
+    /// the link already holds, one unit after another while it runs on ([`Self::runs_on`]), and
+    /// the link is neither read nor waited for. A host that keeps something from one unit to the
+    /// next lets go of it as the take ends. A sink around another that does not pass this on leaves
+    /// its host keeping nothing. Defaults to nothing.
+    fn takes_units(&mut self, _begun: bool) {}
+
     /// Walk the records of a payload lent where it lies (`walk`) into this sink, each handed
     /// before the next is decoded: how far the walk read, and whether it stopped before a record
     /// this sink took no further (`walk` allowing it). What every lent `Frame` and rejoined

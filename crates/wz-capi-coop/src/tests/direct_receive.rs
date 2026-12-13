@@ -1865,6 +1865,232 @@ fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
     });
 }
 
+/// Hand `router`'s `count` declarations to `sim` each in a unit of its own, with the session not
+/// stepped: its stream then holds them all whole, and the read's next take reads them one after
+/// another.
+#[cfg(all(feature = "push", feature = "threads", feature = "std"))]
+fn declares_backed_up(sim: &Sim, router: &super::sim::StandIn, first: u32, count: u32) {
+    for id in first..first + count {
+        router.send(Command::DeclareSubscriber(id, "demo/out"));
+        sim.turn();
+    }
+}
+
+/// A run of a peer's declarations is read under one take of the session's lock: each leaves its
+/// hold to the one after it in the same take of the link's input (`DirectSink::end_declare`). The
+/// CONTROL is that every declaration was read, in fewer takes of the link than there are units.
+/// With the run over nothing is held: the test's own calls take the lock. Turned red by a Declare
+/// that lets go of its hold with no thread waiting, or a receive that does not tell its sink where
+/// a take begins (`LinkSession::take_input`).
+#[test]
+#[cfg(all(
+    feature = "push",
+    feature = "threads",
+    feature = "std",
+    not(wz_one_lock)
+))]
+fn a_run_of_declarations_is_read_under_one_hold() {
+    use wz_session_core::driver_loop::RecordKind;
+
+    const UNITS: u32 = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: super::config_zid(0xd1),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&engine);
+        let read = || {
+            let takes = &engine.takes;
+            (
+                takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst),
+                takes.pump_reads.load(Ordering::SeqCst),
+                takes.core.load(Ordering::SeqCst),
+            )
+        };
+        let before = read();
+        declares_backed_up(&sim, &router, 1, UNITS);
+        sim.reads_until(&engine, "CONTROL: every declaration", || {
+            read().0 - before.0 == UNITS as usize
+        });
+        let after = read();
+        let (takes, holds) = (after.1 - before.1, after.2 - before.2);
+        assert!(
+            takes < UNITS as usize / 2,
+            "CONTROL: {takes} takes of the link read the {UNITS} units"
+        );
+        assert!(
+            holds < UNITS as usize / 2,
+            "the run's {UNITS} declarations took the session {holds} times in {takes} takes"
+        );
+        assert_eq!(engine.faces_up(), 1, "the session is free after the run");
+    });
+}
+
+/// A thread that comes to wait for the session in the middle of a run of declarations is let in at
+/// the end of the Declare it came beside, with the rest of the run still to read: how long its put
+/// waits is no matter of how many units the link holds. Sixty-four units are backed up, and the put
+/// comes beside the eighth, a put that may be dropped and one that may not. The CONTROL is that the
+/// run was read whole after it. Turned red by a Declare that keeps its hold whoever waits for it (`DirectSink::end_declare`,
+/// `RawMutex::is_awaited`), or a droppable put that tries the session again beside the run in place
+/// of waiting for it (`Session::live_to_publish`): the put then takes the session after the last
+/// unit.
+#[test]
+#[cfg(all(feature = "push", feature = "threads", feature = "std"))]
+fn a_put_beside_a_run_of_declarations_waits_for_no_more_than_one() {
+    use std::time::{Duration, Instant};
+    use wz_session_core::driver_loop::RecordKind;
+    use wz_session_core::qos::CongestionControl;
+
+    const UNITS: u32 = 64;
+    const BESIDE: usize = 8;
+    let puts = [CongestionControl::Drop, CongestionControl::Block];
+    each_seed(|seed| {
+        for congestion in puts {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+            let engine = sim.open_ip(CoopConfig {
+                zid: super::config_zid(0xd2),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            sim.rest(&engine);
+            let declared =
+                || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);
+            let before = declared();
+            declares_backed_up(&sim, &router, 1, UNITS);
+
+            let (go, told) = std::sync::mpsc::channel::<()>();
+            // The Declares whose end the read reached, each counted with the session held, and how
+            // many there were as the next hold after the eighth's was made.
+            let ended = Arc::new(AtomicUsize::new(0));
+            let let_in: Arc<Mutex<Option<(std::thread::ThreadId, usize)>>> = Arc::default();
+            let session = EngineHold::downgrade(&engine);
+            *engine.takes.at_declares_end.lock().unwrap() = Some(Box::new({
+                let (ended, let_in) = (ended.clone(), let_in.clone());
+                move || {
+                    if ended.fetch_add(1, Ordering::SeqCst) + 1 != BESIDE {
+                        return;
+                    }
+                    let engine = session.upgrade().expect("the session stands");
+                    *engine.takes.at_next_hold.lock().unwrap() = Some(Box::new({
+                        let (ended, let_in) = (ended.clone(), let_in.clone());
+                        move || {
+                            let by = std::thread::current().id();
+                            *let_in.lock().unwrap() = Some((by, ended.load(Ordering::SeqCst)));
+                        }
+                    }));
+                    let _ = go.send(());
+                    let until = Instant::now() + Duration::from_secs(10);
+                    while !engine.lock_is_awaited() && Instant::now() < until {
+                        std::thread::yield_now();
+                    }
+                }
+            }));
+            let putting: &super::sim::IpEngine = &engine;
+            let by = std::thread::scope(|scope| {
+                let put = scope.spawn(move || {
+                    told.recv().expect("the run reached its eighth unit");
+                    let opts = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(congestion);
+                    putting
+                        .publish_on_wire_all("demo/put", &WireKey::literal(), b"v", &opts)
+                        .expect("the put is accepted");
+                });
+                let by = put.thread().id();
+                sim.reads_until(&engine, "CONTROL: every declaration", || {
+                    declared() - before == UNITS as usize
+                });
+                put.join().expect("the put returned");
+                by
+            });
+            *engine.takes.at_declares_end.lock().unwrap() = None;
+            assert_eq!(
+                *let_in.lock().unwrap(),
+                Some((by, BESIDE)),
+                "who took the session next, and after how many of the run's units"
+            );
+            assert_eq!(
+                ended.load(Ordering::SeqCst),
+                UNITS as usize,
+                "CONTROL: each unit of the run ended a Declare of a take"
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                router.seen(|s| s
+                    .samples
+                    .iter()
+                    .filter(|(key, _)| key == "demo/put")
+                    .count()),
+                1,
+                "the router was sent the {congestion:?} put"
+            );
+        }
+    });
+}
+
+/// A run of declarations broken by each other thing a link's unit can be leaves the program's calls
+/// and the session's own sends the session free: a sample whose callback takes the session, a
+/// KeepAlive, and the peer's Close, each read in the take that kept a Declare's hold just before
+/// it. Turned red by a hold kept past the Declares (`DirectSink::record`,
+/// `EventSink::takes_units`): the callback's call would wait for the lock its own thread holds,
+/// which a debug build's ranks refuse.
+#[test]
+#[cfg(all(feature = "push", feature = "threads", feature = "std"))]
+fn a_run_of_declarations_holds_nothing_past_itself() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: super::config_zid(0xd3),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let faces = Arc::new(Mutex::new(Vec::new()));
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let faces = faces.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let up = session.upgrade().map_or(0, |engine| engine.faces_up());
+                        faces.lock().unwrap().push(up);
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        declares_backed_up(&sim, &router, 1, 3);
+        router.send(Command::Push("demo/in", b"one"));
+        sim.turn();
+        declares_backed_up(&sim, &router, 4, 3);
+        // A declaration, a push, a KeepAlive and a push on what was declared.
+        router.send(Command::DeclarePushKeepAlivePush(
+            9, "demo/in", b"two", b"three",
+        ));
+        sim.turn();
+        declares_backed_up(&sim, &router, 7, 3);
+        router.send(Command::Close);
+        sim.turn();
+        sim.reads_until(&engine, "the peer's close", || engine.faces_up() == 0);
+        assert_eq!(
+            *faces.lock().unwrap(),
+            [1, 1, 1],
+            "each sample's callback asked the session, which was free"
+        );
+    });
+}
+
 /// The records of one frame are read in one take of the link's input, each handed out as it is
 /// read: the read steps the link itself. Turned red by a read that stops the walk of a frame at
 /// each record and reads the rest of it again at a later take.

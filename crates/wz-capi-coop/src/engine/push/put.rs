@@ -5019,10 +5019,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the caller is told ([`FanoutError::HeldConduit`]), as pico's put fails when its held
     /// transmit lock drops it; behind a publish between its sends it tries the session again, and
     /// behind what is not a publish it waits for the session, blocked, since that holder holds no
-    /// send and lets go once its step is done. Either drop is the faces' it names alone, as each
-    /// of zenoh's transports drops on its own queue: the publish is still owed to the others
-    /// ([`face_send::ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
-    /// where it is taken (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
+    /// send and lets go once its step is done. Under either profile it waits so behind a read that
+    /// holds the session over a run of a peer's declarations (`declares_run`). Either drop is the
+    /// faces' it names alone, as each of zenoh's transports drops on its own queue: the publish is
+    /// still owed to the others ([`face_send::ToPublish::DroppedOn`], [`Self::hand_off`]). The take
+    /// is handed out as `live` makes it where it is taken (`deciding::Fresh::to_publish`), so no
+    /// caller rebuilds the answer.
     // Out of line: the loop that asks the faces for room is taken only when the session is held.
     #[inline(never)]
     pub(in crate::engine) fn live_to_publish<'s, T>(
@@ -5065,6 +5067,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(wz_send_lock)]
             drop(send);
+            // A read of a run of declarations waits on no face, and lets go for a thread asleep on
+            // the lock alone: a publish that tried again would try for as long as the run lasts.
+            #[cfg(all(feature = "threads", feature = "tx-held-wait"))]
+            if self.declares_run.load(Ordering::Relaxed) {
+                return self
+                    .live_to_send()
+                    .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
+            }
             let room =
                 self.rooms
                     .for_held(self.held_drop, self.holder(), self.wait_before_drop_us, leg);

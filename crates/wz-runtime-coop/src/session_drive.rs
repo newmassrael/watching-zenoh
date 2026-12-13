@@ -3715,7 +3715,10 @@ impl<
         let engine = &mut self.engine;
         // A unit of a link in its handshake is the last of its walk (`FaceRx::established`).
         let runs = actions.is_established();
-        link.lend(OnUnit::new(&mut |unit: &[u8]| {
+        if runs {
+            on_event.takes_units(true);
+        }
+        let took = link.lend(OnUnit::new(&mut |unit: &[u8]| {
             // Whether another record is taken is the session's sink's to say; whether the
             // datagram stays where it lies is the link's, read once for the datagram.
             let mut sink =
@@ -3737,7 +3740,11 @@ impl<
             if runs && on_event.runs_on() {
                 link.read_on();
             }
-        }))
+        }));
+        if runs {
+            on_event.takes_units(false);
+        }
+        took
     }
 }
 

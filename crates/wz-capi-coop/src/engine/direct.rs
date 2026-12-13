@@ -16,11 +16,12 @@
 //! and the Router its fragments are staged in) behind the lock the read holds while it steps the
 //! pump, and the send (the link's wire) in a place of its own that every send takes, whatever its
 //! thread. Each record the pump reads is dispatched under the session's lock, which is then let
-//! go of, and handed out to its callback before the next record is read. A callback so finds the
-//! session free and what the records before its own did, may send on the session while the link
-//! lends the frame it reads, and reads nothing when it reads the session: the face is held. A send
-//! never waits for a read's step, nor for a callback inside it: the step does not hold the send's
-//! place. A close from a callback ends the link's life and asks its
+//! go of, and handed out to its callback before the next record is read; a declaration that calls
+//! nothing leaves the lock to the next one of the same take (`DirectSink::end_declare`). A callback
+//! so finds the session free and what the records before its own did, may send on the session while
+//! the link lends the frame it reads, and reads nothing when it reads the session: the face is
+//! held. A send never waits for a read's step, nor for a callback inside it: the step does not hold
+//! the send's place. A close from a callback ends the link's life and asks its
 //! session to end; the pump goes once the read that steps it has returned from it.
 //!
 //! With `threads` the read task makes this read beside the program's calls, and a face's send place
@@ -716,6 +717,11 @@ struct DirectSink<
     /// Whether the unit being handed called the program, or staged a fragment, whose next may wait
     /// for a chain buffer: the take it came in then ends with it (`EventSink::runs_on`).
     loud: bool,
+    /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
+    /// the hold of a Declare that called nothing is kept for the record after it
+    /// (`Self::end_declare`).
+    #[cfg(feature = "threads")]
+    in_take: bool,
 }
 
 /// What the sink of a group's records holds beside a face's: the group's notes, which each event
@@ -763,6 +769,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(wz_push_runs)]
             kept_left: super::push::repeats::KEPT_A_FRAME,
             loud: false,
+            #[cfg(feature = "threads")]
+            in_take: false,
         }
     }
 
@@ -794,6 +802,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(wz_push_runs)]
             kept_left: 0,
             loud: false,
+            #[cfg(feature = "threads")]
+            in_take: false,
         }
     }
 
@@ -931,7 +941,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn take_session(&mut self) -> Option<LiveCore<'a, L, C, Abi>> {
         #[cfg(feature = "threads")]
-        if let Some(held) = self.held.take() {
+        if let Some(held) = self.take_held() {
             if self.engine.closed.load(Ordering::Acquire) {
                 return None;
             }
@@ -944,15 +954,80 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// for a wait in a group's receive, and for an arm that takes a send place before the
     /// session's lock, as every send on the place takes them, the step taking it again after it
     /// (`Self::take_again`).
-    #[cfg(all(
-        feature = "threads",
-        any(
-            feature = "group",
-            all(feature = "interest-answer", wz_plans, wz_face_places)
-        )
-    ))]
+    #[cfg(feature = "threads")]
     fn let_go(&mut self) {
-        self.held = None;
+        drop(self.take_held());
+    }
+
+    /// The hold the step is made under, no longer one kept between two declarations
+    /// (`Self::end_declare`).
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn take_held(&mut self) -> Option<super::CoreGuard<'a, L, C, Abi>> {
+        let held = self.held.take();
+        if held.is_some() {
+            self.tells_run(false);
+        }
+        held
+    }
+
+    /// Tell the publishes of other threads whether the hold this thread has is one of a run of
+    /// declarations, which waits on nothing and is let go of for a thread asleep on it
+    /// (`Session::live_to_publish`): told under the hold, and taken back before it is let go of.
+    /// Only a build whose droppable publish asks the faces for room behind another hold reads it.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn tells_run(&self, run: bool) {
+        #[cfg(all(feature = "push", feature = "tx-held-wait"))]
+        self.engine.declares_run.store(run, Ordering::Relaxed);
+        #[cfg(not(all(feature = "push", feature = "tx-held-wait")))]
+        let _ = run;
+    }
+
+    /// Begin the dispatch of a Declare under the hold its record took (`Self::tells_run`).
+    #[inline(always)]
+    fn begin_declare(&self) {
+        #[cfg(feature = "threads")]
+        if self.in_take {
+            self.tells_run(true);
+        }
+    }
+
+    /// End `held`, the hold a Declare was dispatched under and that called nothing of the program.
+    /// Within a take of units it is kept for the record after it, which takes it over
+    /// (`Self::take_session`), so a peer's run of declarations is read under one take of the lock
+    /// and what the session publishes is published as the run ends. Let go of before any other
+    /// record is handed (`Self::record`) and as the take ends (`EventSink::takes_units`), so it is
+    /// never held while the link is read. Asked after each Declare whether a thread waits for it,
+    /// which is then let in there: how long a send waits is no matter of how many units the link
+    /// holds. Whether the Declare ended a get, which is handed out here.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn end_declare(&mut self, mut held: LiveCore<'a, L, C, Abi>) -> bool {
+        #[cfg(all(test, feature = "std", feature = "push"))]
+        if self.in_take {
+            self.engine.takes.declare_ends();
+        }
+        if !self.in_take || held.is_awaited() {
+            self.tells_run(false);
+            return self.engine.end_held(held);
+        }
+        let ended = self.engine.ended_gets(&mut held.0);
+        if ended.is_none() {
+            self.held = Some(held.into_guard());
+            return false;
+        }
+        self.tells_run(false);
+        drop(held);
+        self.engine.end_gets(ended);
+        true
+    }
+
+    /// See the build with threads: one without has no lock to keep.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn end_declare(&mut self, held: LiveCore<'a, L, C, Abi>) -> bool {
+        self.engine.end_held(held)
     }
 
     /// Take the session's lock again where the step let go of it since: by the out-of-line take
@@ -1203,6 +1278,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.loud |= owed.called;
         if owed.watches && self.engine.owes_decl_watches() {
             self.loud = true;
+            // The program is told with the session free.
+            #[cfg(feature = "threads")]
+            self.let_go();
             self.engine.tell_decl_watches();
         }
     }
@@ -1440,9 +1518,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(not(feature = "liveliness"))]
             RecordKind::Declare => {
                 let mut held = held;
+                self.begin_declare();
                 self.engine
                     .dispatch_declare(&mut held, &self.records, record);
-                AfterRecord::watched(self.engine.end_held(held))
+                AfterRecord::watched(self.end_declare(held))
             }
             // The Interest's own arm: answered from the session's tables as it is read.
             #[cfg(all(feature = "interest-answer", not(all(wz_plans, wz_face_places))))]
@@ -1675,14 +1754,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn declare(
         &mut self,
-        mut held: LiveCore<'_, L, C, Abi>,
+        mut held: LiveCore<'a, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) -> bool {
         use super::registry::TokenLent;
         let face = self.records.face;
         let mut token = super::registry::TokenRoom::default();
+        self.begin_declare();
         self.engine
             .dispatch_declare(&mut held, &self.records, record, &mut token);
+        #[cfg(feature = "threads")]
+        if !matches!(token.lent, TokenLent::Nothing) {
+            self.tells_run(false);
+        }
         match token.lent {
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token(interest_id) => {
@@ -1699,7 +1783,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 );
                 true
             }
-            TokenLent::Nothing => self.engine.end_held(held),
+            TokenLent::Nothing => self.end_declare(held),
         }
     }
 }
@@ -1816,6 +1900,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // No callback but its own row's runs while a run's call is held.
         #[cfg(wz_push_runs)]
         self.run.end();
+        // The hold the Declare before it left is a Declare's to take over: another kind's arm takes
+        // the session as its own calls and send places need it. A step made under the lock hands
+        // its hold to every kind.
+        #[cfg(all(feature = "threads", not(wz_one_lock)))]
+        if self.in_take && record.kind() != RecordKind::Declare {
+            self.let_go();
+        }
         #[cfg(all(feature = "group", feature = "router"))]
         if let Some(group) = self
             .group
@@ -1986,6 +2077,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of the program are read a run of units to a take.
     fn runs_on(&mut self) -> bool {
         !core::mem::take(&mut self.loud) && self.reads_on()
+    }
+
+    // A step made under the lock keeps its hold past the take.
+    #[cfg(feature = "threads")]
+    fn takes_units(&mut self, begun: bool) {
+        self.in_take = begun;
+        #[cfg(not(wz_one_lock))]
+        if !begun {
+            self.let_go();
+        }
     }
 }
 
