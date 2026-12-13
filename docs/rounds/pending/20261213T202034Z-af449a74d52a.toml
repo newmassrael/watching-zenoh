@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build a peer that does not scout.
+'''
+changes = '''
+- build(test-sets): Write the census shards this tree derives.
+- feat(config): Build a peer that does not scout.
+- refactor(capi-coop): Hold a plan's start window apart from its scouting.
+'''
+verification = '''
+- named tests of five crates; config selftest 972; clippy; 14 static gates; size 0, 0, 0
+'''
+carry = '''
+- none
+'''
