@@ -47,7 +47,10 @@ fn live_keyexpr_alias_definition_ships_namespaced() {
     .expect("the heap has room");
     actions.enter_established();
 
-    actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+    actions.set_namespace(wz_session_core::namespace::Namespace::with_keys(
+        OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+        wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+    ));
 
     // Declare a keyexpr alias as the aliased high-level API requires the app to.
     actions

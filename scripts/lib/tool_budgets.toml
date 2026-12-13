@@ -1477,6 +1477,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."ship_image.py"]
+mem_mb = 512
+where = "local"
+
+[tool."ship_image.py --selftest"]
+mem_mb = 192
+where = "local"
+
 [tool."shipped_names.py"]
 mem_mb = 512
 where = "local"

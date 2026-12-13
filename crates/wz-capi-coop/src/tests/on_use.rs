@@ -333,9 +333,9 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
 /// A session whose tables take their memory on use lends its links the heap as where their
 /// buffers are taken, each link a receive buffer of the batch the session advertises and
 /// `LINK_TX_SLOTS` slots of it, as its tables would lend each link and as zenoh-pico's transport
-/// takes one buffer of each; a report of its memory reads that for each link it may hold, as no
-/// link shares a pool. Turned red by a transport lent tables on use, by a source of another size
-/// than the plan's batch (`TransportRows::counted`), or by a report that reads a receive pool a
+/// takes one buffer of each; `link_buffers` reads that for each link it may hold, as no link
+/// shares a pool. Turned red by a transport lent tables on use, by a source of another size
+/// than the plan's batch (`TransportRows::counted`), or by a reading of a receive pool a
 /// session on use holds none of (`LINKS_SHARE_POOLS`).
 #[cfg(not(wz_link_pipeline))]
 #[test]
@@ -440,7 +440,11 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
     };
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::None);
-    let config = sim.config();
+    // A session that dials and takes no face beside its dial role's: one link.
+    let config = crate::CoopConfig {
+        max_faces: 0,
+        ..sim.config()
+    };
     let region: &'static OpenRegion = Box::leak(Box::new(
         SimEngine::open_region(
             ArenaRegion::of(PlanShape::of(&config), config.limits)
@@ -462,6 +466,26 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
         "one block, the image's"
     );
     assert_eq!(engine.arena_bytes(), 0, "no arena is reserved");
+    #[cfg(feature = "memory-rows")]
+    {
+        let mut rows = Vec::new();
+        engine.memory_rows(&mut |row| rows.push(row));
+        let part = |name: &core::ffi::CStr| rows.iter().find(|row| row.part == name).copied();
+        assert_eq!(
+            part(c"session state").and_then(|row| row.total()),
+            Some(BLOCK.bytes.load(Ordering::SeqCst)),
+            "the block is the state's row"
+        );
+        assert_eq!(
+            part(c"declared key expressions").map(|row| row.count),
+            Some(wz_session_core::caps::MAX_DECLARED_KEYEXPRS),
+            "a table states the most rows it takes on use"
+        );
+        assert!(
+            part(c"link receive buffers").is_some_and(|row| row.count == 1),
+            "a client's one link: {rows:?}"
+        );
+    }
     let first = BLOCK.first.load(Ordering::SeqCst) as *const u8;
     assert!(!first.is_null(), "the block was given");
     #[cfg(wz_state_planes)]

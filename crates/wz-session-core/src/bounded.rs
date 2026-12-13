@@ -3405,6 +3405,14 @@ impl RowCounts {
         self
     }
 
+    /// The rows stated for `count`: none for one nothing stated.
+    pub const fn rows(&self, count: RowCount) -> usize {
+        match self.rows.split_at_checked(count as usize) {
+            Some((_, [rows, ..])) => *rows,
+            _ => 0,
+        }
+    }
+
     /// The rows `line` is lent: its count's, or its room where it is of the build's bound or
     /// every line is ([`Self::BOUND`]).
     pub const fn of(&self, line: &SeqPlace) -> usize {
@@ -3413,10 +3421,7 @@ impl RowCounts {
         }
         match line.count {
             RowCount::Bound => line.room as usize,
-            count => match self.rows.split_at_checked(count as usize) {
-                Some((_, [rows, ..])) => *rows,
-                _ => 0,
-            },
+            count => self.rows(count),
         }
     }
 }

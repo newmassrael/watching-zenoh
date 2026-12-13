@@ -5118,6 +5118,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .with(RowCount::EntityRows, Self::subscriber_rows(rows))
     }
 
+    /// The bytes one row of the table `count` counts takes, over that table's columns: what a
+    /// report of the tables' memory multiplies [`Self::row_counts`] by. `0` for a table these
+    /// keep none of, and for a count of no table of theirs.
+    pub const fn row_bytes(count: RowCount) -> usize {
+        match count {
+            RowCount::Keyexprs => <Keyexprs<P>>::ROW_BYTES,
+            RowCount::EntityRows => <Subscribers<F, P>>::ROW_BYTES,
+            RowCount::WriteFilters if <F::FilterPresence as Presence>::KEPT => {
+                <WriteFilters<P>>::ROW_BYTES
+            }
+            RowCount::PendingGets if <F::GetPresence as Presence>::KEPT => {
+                <PendingGets<F, P>>::ROW_BYTES
+            }
+            #[cfg(feature = "storage-profile")]
+            RowCount::HeldReplies => core::mem::size_of::<crate::reply_hold::HeldReply<P>>(),
+            _ => 0,
+        }
+    }
+
     /// Whether the one table of entities holds rows of `kind` at all: a subscriber's always, each
     /// other kind's where the tables keep it and the build lays its rows out. Read where a kind is
     /// named as data, so a build that keeps none of a kind leaves every path of it out.

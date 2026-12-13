@@ -323,6 +323,14 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
             kept,
         );
+        #[cfg(feature = "memory-rows")]
+        crate::held_memory::HeldMemory::write_at(
+            addr_of_mut!((*engine_at).memory),
+            state.block_bytes(),
+            plan,
+            #[cfg(feature = "app-transport")]
+            per_link.is_some(),
+        );
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
