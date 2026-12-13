@@ -8614,6 +8614,15 @@ mod unicast_transport {
         actions.set_app_wake_deadline_ms(Some(9));
         assert_eq!(
             crate::transport_timers::due_ms(&*actions, 0),
+            Some(0),
+            "a wake stated has the link's due read anew"
+        );
+        transport.on_time(&mut engine, &*actions, 0, &mut |_: IterationEvent<
+            '_,
+            '_,
+        >| {});
+        assert_eq!(
+            crate::transport_timers::due_ms(&*actions, 0),
             Some(9),
             "the session's deadline bounds the look"
         );
@@ -8656,7 +8665,7 @@ mod unicast_transport {
         let held = actions.link.wait_due_ms();
         assert!(
             held != DUE_READ_ANEW && held > 20,
-            "CONTROL: the step held a due of the transport's past 20 ms, and held {held}"
+            "CONTROL: the step held no due of the transport's within 20 ms, and held {held}"
         );
 
         actions.set_app_wake_deadline_ms(Some(9));

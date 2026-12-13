@@ -1182,7 +1182,8 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// session's clock (`u64::MAX`: none). The layer owns deadlines the transport does not know
     /// (a pending query's), and a loop whose link sleeps while the session is idle must wake no
     /// later than the earliest of them or the query ends late by as much as the sleep. Written by
-    /// the layer ([`Self::set_app_wake_deadline_ms`]), read by the pump when it budgets a wait.
+    /// the layer ([`Self::set_app_wake_deadline_ms`]), read by the link's timers with its other
+    /// deadlines into the link's due, the one word a wait reads.
     app_wake_deadline_ms: AtomicU64,
     /// R248 — monotonic outbound liveliness `token_id` allocator.
     /// Mirrors zenoh-pico's `_z_get_entity_id`
@@ -13427,9 +13428,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Tell the drive loop the earliest moment the application layer needs it awake, in this
     /// session's clock; `None` withdraws the request. Replaces the previous value: the layer
     /// states the earliest of ALL its deadlines each time, which keeps one writer per session.
+    ///
+    /// The wake lies in the link's due, which a wait reads alone, so a wake that changes has the
+    /// due read anew at the next step, which holds it with the transport's deadlines; one stated
+    /// again unchanged leaves the due as held.
     pub fn set_app_wake_deadline_ms(&self, deadline_ms: Option<u64>) {
-        self.app_wake_deadline_ms
-            .store(deadline_ms.unwrap_or(u64::MAX), Ordering::Relaxed);
+        let deadline_ms = deadline_ms.unwrap_or(u64::MAX);
+        if self
+            .app_wake_deadline_ms
+            .swap(deadline_ms, Ordering::Relaxed)
+            != deadline_ms
+        {
+            self.link.rearm();
+        }
     }
 
     /// Spend the application layer's deadline if it is due at `now_ms`: `true` once, after which
