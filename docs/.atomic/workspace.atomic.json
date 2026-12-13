@@ -9994,6 +9994,29 @@
       "carry_forward_bullets": [
         "the doors are read body by body next"
       ]
+    },
+    "Round 5807": {
+      "decision_summary": "Build and drive the host link tests in the forms that keep them.",
+      "changes_bullets": [
+        "docs(tests): Give the host link driver its system layer row.",
+        "test(legs): Run the engine's suite over pipelined links.",
+        "docs(census): Place the driver of the host link tests.",
+        "test(capi-coop): Give a pipelined link the one batch its tests fill.",
+        "test(legs): Run the engine where one thread steps, the whole lend.",
+        "test(capi-coop): Drive the host's link tests in the one-thread form.",
+        "test(capi-coop): Count the group table as the plan counts its groups.",
+        "test(capi-coop): Give a blocked put its room on the world's clock.",
+        "test(capi-coop): Build the host link tests where one thread steps."
+      ],
+      "verification_bullets": [
+        "92 named tests in three forms; clippy in eight forms; the static gates, the layer gate and the lock form gate"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "one leg waits for the Close left unwritten"
+      ]
     }
   },
   "inventory_entries": {
