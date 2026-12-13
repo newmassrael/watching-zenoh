@@ -851,6 +851,23 @@ def coop_default(manifest_text: str) -> list[str]:
     return [COOP_ENGINE_FEATURE if f == TOKIO_ENGINE_FEATURE else f for f in features]
 
 
+def engine_pair_findings(manifest_text: str) -> list[str]:
+    """Why the engine pair of the family's `zenoh` has no two builds to compare: the cooperative arm
+    is the default with its tokio engine moved to the cooperative one (`coop_default`), so where the
+    default names no tokio engine, as once the Rust API's engine swap has landed, both arms state one
+    feature set. A reading of the pair on such a tree compares a build with itself and judges no
+    engine; the pair is read on the tree before the swap. Empty where the two arms differ."""
+    default = dict(table_entries(manifest_text, "features")).get("default")
+    if default is None:
+        return ["the family's zenoh manifest states no default features"]
+    features = quoted(default)
+    if TOKIO_ENGINE_FEATURE in features:
+        return []
+    return [f"the family's zenoh default {features} names no {TOKIO_ENGINE_FEATURE}, so "
+            f"its default arm and its cooperative arm are one build and the engine pair compares a "
+            f"build with itself: read the pair on the tree before the Rust API's engine swap"]
+
+
 def examples_zenoh_features(engine: str) -> list[str]:
     """The features of the family's `zenoh` the `wz` arm of the examples builds on `engine`: its
     default, or that default with the engine moved to the cooperative one (`coop_default`). The
@@ -1794,6 +1811,8 @@ def selftest_argv() -> None:
     assert (args.command, args.arm, args.engine, args.names) == ("examples", "wz", "coop", []), args
     args = read(["examples-features", "--arm", "wz", "--engine", "coop"])
     assert (args.command, args.arm, args.engine, args.names) == ("examples-features", "wz", "coop", []), args
+    args = read(["engine-pair"])
+    assert (args.command, args.names) == ("engine-pair", []), args
     args = read(["--selftest"])
     assert args.selftest and args.command is None, args
 
@@ -1905,6 +1924,11 @@ def selftest() -> int:
         except SystemExit:
             continue
         raise AssertionError(f"a default with no tokio engine to move must be refused: {manifest!r}")
+    assert engine_pair_findings(
+        '[features]\ndefault = ["engine-tokio", "transport_tcp"]\nengine-tokio = []\n') == []
+    one_build = engine_pair_findings(
+        '[features]\ndefault = ["engine-coop", "transport_tcp"]\nengine-coop = []\n')
+    assert len(one_build) == 1 and "one build" in one_build[0], one_build
     moved = coop_default(ZENOH_MANIFEST.read_text(encoding="utf-8"))
     assert COOP_ENGINE_FEATURE in moved and TOKIO_ENGINE_FEATURE not in moved, moved
     assert examples_zenoh_features("coop") == moved and examples_zenoh_features("tokio") == ["default"]
@@ -2212,7 +2236,7 @@ def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, a
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?",
                     choices=("generate", "measure", "examples", "examples-features", "examples-run", "parts",
-                             "part-rows"))
+                             "part-rows", "engine-pair"))
     ap.add_argument("names", nargs="*")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--arm", choices=("stock", "wz"), help="examples: upstream's zenoh, or the family patched in")
@@ -2254,6 +2278,13 @@ def main() -> int:
             print(f"z8: {ROW_WEIGHTS.name}: {note}", file=sys.stderr)
         print(" ".join(rows))
         return 0
+    if args.command == "engine-pair":
+        # Whether the engine pair (arms W and C of the examples) is two builds on this tree: exit 0
+        # where it is, 2 with the reason where its two arms are one build.
+        findings = engine_pair_findings(ZENOH_MANIFEST.read_text(encoding="utf-8"))
+        for finding in findings:
+            print(f"z8: {finding}", file=sys.stderr)
+        return 2 if findings else 0
     if args.command == "examples-features":
         # What the wz arm builds of the family's zenoh, comma separated: the build its environment is
         # resolved for, which differs from the preset's where the engine differs.

@@ -1289,6 +1289,15 @@ derive_message = "docs: File the landed item's round, ABI numbers and test recor
 strategy       = "merge"
 window_max     = 1
 
+# THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
+# and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
+# of the clone's info/attributes for each path; a session's clone merges by .gitattributes, which
+# names it `wz-<name>`, and `python3 scripts/lib/merge_drivers.py --install` registers it there.
+# merge_drivers.py --check refuses a .gitattributes name or path that disagrees with these
+# tables, and with --clone (land preflight, pre-push gate 0d) a clone that does not merge a
+# declared path by the declared command. A merge .gitattributes names nowhere (the store's) is
+# the integrator's alone.
+#
 # THE STORE IS MERGED KEY BY KEY (bx RFC 0024, 4.5b). Under `strategy = "merge"` two items that each
 # mutate the atomic store meet in its main file, and the integrator used to settle that conflict by
 # keeping the tip's side whole: item 368 landed without the four inventory entries it added, and no
@@ -1353,7 +1362,7 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 # no longer declare) the legs' and the census's own checks judge on the merged tree. The replay of
 # the merges that met in the two tables before they were rows is the driver's --selftest.
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
-[land.merge.row-tables]
+[land.merge.row-table]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
@@ -1386,6 +1395,32 @@ paths  = [
     "docs/zenoh-logic-as-sce-kinds/files.md",
 ]
 driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
+
+# THE BUILD PROFILES ARE MERGED BY THEIR CONFIG_ KEYS. configs/profiles/*.conf are Kconfig fragments
+# a person writes, and items that each turn a switch on add a line at one place (the end of a group,
+# a door's entry in the comment list above the doors) and met there as a text conflict, which also
+# left every derived file of the merge to a person. scripts/lib/kconfig_fragment.py --merge makes
+# git's text merge and merges each conflict alone: lines both sides added at one place are kept,
+# ours then theirs, so the lines keep the order they were added in; assignments both sides changed
+# merge by key. A key both sides set differently, wherever its lines stand, and a comment both
+# sides rewrote return the item as a conflict. --check, a leg of scripts/run-ci.sh, holds the list
+# to the tracked profiles, and .gitattributes names the same driver as `wz-kconfig-fragment` for
+# a session's own clone. The replay of history's profile merges is the driver's --selftest.
+[land.merge.kconfig-fragment]
+paths  = [
+    "configs/profiles/host-c-peer.conf",
+    "configs/profiles/host-client-tcp-query.conf",
+    "configs/profiles/host-peer-admin-st.conf",
+    "configs/profiles/host-peer-admin.conf",
+    "configs/profiles/host-peer-all-st.conf",
+    "configs/profiles/host-peer-all.conf",
+    "configs/profiles/host-peer-ext-admin-st.conf",
+    "configs/profiles/host-peer-ext-admin.conf",
+    "configs/profiles/host-peer-ext.conf",
+    "configs/profiles/host-peer-raweth.conf",
+    "configs/profiles/host-peer.conf",
+]
+driver = "python3 scripts/lib/kconfig_fragment.py --merge %O %A %B %P --marker-size=%L"
 
 # THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
 # scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
@@ -1435,6 +1470,131 @@ paths  = [
     "deploy/Kconfig.capabilities",
     "deploy/Kconfig.limits",
     "deploy/Kconfig.policies",
+    "deploy/fixtures/manifests/index.json",
+    "deploy/fixtures/manifests/synthetic/android-bundled-runtime/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/android-bundled-runtime/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/android-bundled-runtime/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/android-bundled-runtime/lib/libc++_shared.so",
+    "deploy/fixtures/manifests/synthetic/android-bundled-runtime/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/android-bundled-runtime/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/files-artifact-byte-changed/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/files-artifact-byte-changed/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/files-artifact-byte-changed/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/files-artifact-byte-changed/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/files-artifact-byte-changed/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/files-artifact-byte-changed/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/files-artifact-missing/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/files-artifact-missing/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/files-artifact-missing/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/files-artifact-missing/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/files-artifact-missing/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/files-bundled-other-library/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/files-bundled-other-library/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/files-bundled-other-library/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/files-bundled-other-library/lib/libc++_shared.so",
+    "deploy/fixtures/manifests/synthetic/files-bundled-other-library/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/files-bundled-other-library/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/files-config-h-not-the-build/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/files-config-h-not-the-build/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/files-config-h-not-the-build/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/files-config-h-not-the-build/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/files-config-h-not-the-build/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/files-config-h-not-the-build/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/files-declaration-edited/bin/declared-node",
+    "deploy/fixtures/manifests/synthetic/files-declaration-edited/node/slot-answerer.toml",
+    "deploy/fixtures/manifests/synthetic/files-declaration-edited/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/files-header-missing/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/files-header-missing/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/files-header-missing/lib/libc++_shared.so",
+    "deploy/fixtures/manifests/synthetic/files-header-missing/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/files-header-missing/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/files-stray-file/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/files-stray-file/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/files-stray-file/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/files-stray-file/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/files-stray-file/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/files-stray-file/lib/stray.so",
+    "deploy/fixtures/manifests/synthetic/files-stray-file/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/host-declared-node/bin/declared-node",
+    "deploy/fixtures/manifests/synthetic/host-declared-node/node/slot-answerer.toml",
+    "deploy/fixtures/manifests/synthetic/host-declared-node/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/host-library-and-executable/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/host-library-and-executable/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/host-library-and-executable/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/host-library-and-executable/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/host-library-and-executable/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/host-library-and-executable/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/host-unsplit-bound/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/host-unsplit-bound/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/host-unsplit-bound/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/host-unsplit-bound/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/host-unsplit-bound/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/host-unsplit-bound/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-entry-missing/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-entry-missing/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-entry-missing/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-entry-missing/lib/libc++_shared.so",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-entry-missing/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-entry-missing/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-nothing-needs/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-nothing-needs/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-nothing-needs/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-nothing-needs/lib/libc++_shared.so",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-nothing-needs/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/manifest-bundled-nothing-needs/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/manifest-header-required-missing/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/manifest-header-required-missing/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/manifest-header-required-missing/lib/libc++_shared.so",
+    "deploy/fixtures/manifests/synthetic/manifest-header-required-missing/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/manifest-header-required-missing/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/manifest-input-nothing-built-from/bin/declared-node",
+    "deploy/fixtures/manifests/synthetic/manifest-input-nothing-built-from/node/slot-answerer.toml",
+    "deploy/fixtures/manifests/synthetic/manifest-input-nothing-built-from/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/manifest-path-leaves-directory/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/manifest-path-leaves-directory/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/manifest-path-leaves-directory/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/manifest-path-leaves-directory/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/manifest-path-leaves-directory/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/manifest-path-leaves-directory/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/manifest-pico-without-headers/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/manifest-pico-without-headers/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/manifest-pico-without-headers/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/manifest-unknown-schema/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/manifest-unknown-schema/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/manifest-unknown-schema/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/manifest-unknown-schema/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/manifest-unknown-schema/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/manifest-unknown-schema/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/shape-artifact-key-missing/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/shape-artifact-key-missing/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/shape-artifact-key-missing/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/shape-artifact-key-missing/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/shape-artifact-key-missing/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/shape-artifact-key-missing/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/shape-extra-key/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/shape-extra-key/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/shape-extra-key/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/shape-extra-key/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/shape-extra-key/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/shape-extra-key/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/shape-requires-also-may/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/shape-requires-also-may/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/shape-requires-also-may/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/shape-requires-also-may/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/shape-requires-also-may/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/shape-requires-also-may/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/shape-requires-not-the-bound/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/shape-requires-not-the-bound/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/shape-requires-not-the-bound/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/shape-requires-not-the-bound/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/shape-requires-not-the-bound/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/shape-requires-not-the-bound/wz-target-manifest.json",
+    "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/bin/wz-ap-demo",
+    "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/include/zenoh-pico.h",
+    "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/include/zenoh-pico/config.h",
+    "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/include/zext.h",
+    "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/lib/libwz_capi_pico.so",
+    "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/wz-target-manifest.json",
     "deploy/host-slot-node/Cargo.lock",
     "deploy/mcu-admin-node/Cargo.lock",
     "deploy/mcu-freertos-demo/Cargo.lock",
