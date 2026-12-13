@@ -3316,10 +3316,18 @@ pub(crate) struct Takes {
     pub(crate) owes_every_face: core::sync::atomic::AtomicBool,
     /// Set by a test so that a read that leads a pass whose wait found a link's input holds it in
     /// the seat until cleared (`direct`), before the pass claims a face.
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        feature = "std",
+        wz_leaders,
+        any(feature = "listen", feature = "group")
+    ))]
     pub(crate) holds_input_passes: core::sync::atomic::AtomicBool,
     /// Whether a pass was held so (`Takes::holds_input_passes`).
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        feature = "std",
+        wz_leaders,
+        any(feature = "listen", feature = "group")
+    ))]
     pub(crate) input_pass_held: core::sync::atomic::AtomicBool,
     /// The faces the seat gave to a thread of the read team (`owners`).
     #[cfg(wz_owners)]
@@ -15764,7 +15772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a put is kept for write filter `filter`'s entity, for its faces or its groups, read
     /// as a bare put of it reads one with nothing of the session held, for a test of which writes
     /// forget it.
-    #[cfg(all(test, wz_prepared_puts))]
+    #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) fn prepared_stands(&self, filter: FilterId) -> bool {
         // SAFETY: the test holds the filter's entity across the reads, as a put of it does.
         row_of(filter).is_some_and(|row| unsafe {
@@ -15775,7 +15783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter
     /// `filter` stands on: whether the plan stood as the hold was taken. The hold lets go on
     /// return.
-    #[cfg(all(test, wz_prepared_puts))]
+    #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) fn write_a_plan_stands_on(&self, filter: FilterId) -> bool {
         let core = self.lock();
         let stood = row_of(filter)
@@ -15875,7 +15883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `held` while the caller's thread holds the session's send lock: what a test of the
     /// send-lock form holds it with, to see a send wait for it and the session go on without it.
-    #[cfg(all(test, wz_send_lock))]
+    #[cfg(all(test, feature = "std", wz_send_lock))]
     pub(crate) fn holding_the_send_lock<R>(&self, held: impl FnOnce() -> R) -> R {
         let _send = self.send_held();
         held()
