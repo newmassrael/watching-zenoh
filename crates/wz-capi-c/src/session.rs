@@ -321,13 +321,15 @@ pub unsafe extern "C" fn wz_capi_c_config_device_requires(
 pub(crate) const STANDS_IN_FOR: Original = Original::ZenohC;
 
 /// What this library carries over its engine, read from the engine's own statement: the peer and
-/// router roles are this library's (`peer`, `router-node`), whatever its engine's crate was built
-/// with. Those features turn the engine's on, and another crate of the same build can turn them on
+/// router roles and what a peer does with its scouting group are this library's (`peer`,
+/// `router-node`, `peer-scouting`), whatever its engine's crate was built with. Those features turn the engine's on, and another crate of the same build can turn them on
 /// too (a test build's dependency, a program's other library), so a library built without the role
 /// still refuses it by its key and never listens.
 const fn library_carries(engine: EngineCarries) -> EngineCarries {
     EngineCarries {
         peer: cfg!(feature = "peer") && engine.peer,
+        scout_answer: cfg!(feature = "peer-scouting") && engine.scout_answer,
+        scout_autoconnect: cfg!(feature = "peer-scouting") && engine.scout_autoconnect,
         router_node: cfg!(feature = "router-node") && engine.router_node,
         ..engine
     }

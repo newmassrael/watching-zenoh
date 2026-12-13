@@ -3005,8 +3005,8 @@ pub struct Session<
     /// How often the subscribers' rows of the session's tables and their key gate moved, which a
     /// run of one publisher's Pushes stands on (`repeats`): declared after the state, whose tables
     /// move it, so it outlives the tables.
-    #[cfg(wz_push_runs)]
-    rows_moved: push::repeats::RowsMoved,
+    #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
+    rows_moved: push::rows_moved::RowsMoved,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -3900,6 +3900,29 @@ pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>
 
 #[cfg(test)]
 impl Takes {
+    /// The lent Pushes handed with nothing of the session read: those a read team read over what
+    /// it kept of the face, and those a link's read knew by their bytes. Built where a test of two
+    /// links that churn, or of two links of one face, counts them.
+    #[cfg(any(
+        all(wz_pushes_apart, feature = "query", feature = "queryable"),
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            any(wz_pushes_apart, wz_push_runs)
+        )
+    ))]
+    pub(crate) fn pushes_without_the_session(&self) -> usize {
+        #[cfg(wz_pushes_apart)]
+        let read_apart = self.pushes_apart.load(Ordering::SeqCst);
+        #[cfg(not(wz_pushes_apart))]
+        let read_apart = 0;
+        #[cfg(wz_push_runs)]
+        let repeated = self.repeats.load(Ordering::SeqCst);
+        #[cfg(not(wz_push_runs))]
+        let repeated = 0;
+        read_apart + repeated
+    }
+
     /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
     #[cfg(all(
         feature = "std",
@@ -5966,8 +5989,8 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type Published<Row> = push::published::PublishedTo<Row>;
     // Where a link's read hands the Pushes of one publisher as a run, the tables tell that the
     // rows a run stands on moved (`repeats`).
-    #[cfg(wz_push_runs)]
-    type Published<Row> = push::repeats::MovedTo;
+    #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
+    type Published<Row> = push::rows_moved::MovedTo;
     #[cfg(not(any(wz_pushes_apart, wz_push_runs)))]
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
@@ -11218,16 +11241,12 @@ fn fallback_group<
     node: wz_session_core::session_zid::SessionZid,
 ) -> Option<filter_scope::GroupPlaces> {
     use wz_session_core::peer_target::{fallback_leg, FallbackLeg};
-    // A face up whose peer declared nothing the write's filter counts still reaches the node,
-    // which then wants no copy: no group is sent one on its behalf.
+    // A face up whose peer declared nothing the write's filter counts, or whose gate is closed now,
+    // still reaches the node, which then is to have no copy: no group is sent one on its behalf.
+    let ungated = reach.whatever_its_gates();
     let face_up = state.faces.placed().any(|(_, place)| {
         reach.uses_link(place.row)
-            && reach.reaches_peer(|| {
-                place
-                    .face
-                    .facts(place.row)
-                    .and_then(|facts| facts.peer.as_ref())
-            })
+            && state.reaches_node(&ungated, place.face, place.row)
             && place.face.up_wire(place.row).is_some()
     });
     let faces = &state.faces;
@@ -11737,6 +11756,18 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     #[cfg(all(feature = "push", wz_links_lent))]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell>;
 
+    /// Whether `reach`, which asks the peer (`Reach::asks_peer`), takes its write to the node at the
+    /// far end of `face`, whose row is `row`: one it names, behind no gate closed as the write was
+    /// decided. The one reading of a face's node for a write or a get, which every walk of the
+    /// faces makes of each, and none of where the reach asks no peer.
+    #[cfg(wz_reach_asks_peer)]
+    fn reaches_node(
+        &self,
+        reach: &Reach<'_>,
+        face: &Face<C, L, Abi>,
+        row: &registry::RowHold,
+    ) -> bool;
+
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
     #[cfg(any(
         all(test, feature = "std"),
@@ -11808,18 +11839,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.engine.speaks_on_faces() {
             return None;
         }
+        #[cfg(wz_reach_asks_peer)]
+        let asks = reach.asks_peer();
         let reached = self
             .faces
             .placed()
             .filter(|(_, place)| {
-                place.face.up(place.row).is_some()
-                    && reach.face(place.row)
-                    && reach.reaches_peer(|| {
-                        place
-                            .face
-                            .facts(place.row)
-                            .and_then(|facts| facts.peer.as_ref())
-                    })
+                let goes = place.face.up(place.row).is_some() && reach.face(place.row);
+                #[cfg(wz_reach_asks_peer)]
+                let goes = goes && (!asks || self.reaches_node(&reach, place.face, place.row));
+                goes
             })
             .filter_map(|(at, place)| place.face.id(place.row).map(|id| HeldFace::new(at, id)))
             .filter(|face| after.is_none_or(|after| face.id() > after));
@@ -11893,28 +11922,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
-        let placed = self.faces.placed().filter(move |(_, place)| {
-            reach.face(place.row)
-                && reach.reaches_peer(|| {
-                    place
-                        .face
-                        .facts(place.row)
-                        .and_then(|facts| facts.peer.as_ref())
-                })
-        });
+        #[cfg(wz_reach_asks_peer)]
+        let asks = reach.asks_peer();
+        self.faces
+            .placed()
+            .filter(move |(_, place)| {
+                let goes = reach.face(place.row);
+                #[cfg(wz_reach_asks_peer)]
+                let goes = goes && (!asks || self.reaches_node(&reach, place.face, place.row));
+                goes
+            })
+            .filter_map(|(at, place)| Some((at, place.face.up_wire(place.row)?)))
+    }
+
+    // Out of line: the walks share this one body, and a write that asks no peer never enters it.
+    #[cfg(wz_reach_asks_peer)]
+    #[inline(never)]
+    fn reaches_node(
+        &self,
+        reach: &Reach<'_>,
+        face: &Face<C, L, Abi>,
+        row: &registry::RowHold,
+    ) -> bool {
+        let peer = face.facts(row).and_then(|facts| facts.peer.as_ref());
         // A gated publisher's put passes over the links whose gate was closed as it was decided,
         // read in the gates' own table.
         #[cfg(feature = "link-history-gate")]
-        let placed = placed.filter(move |(_, place)| {
-            self.engine.history_gates.passes(
-                reach.gate(),
-                place
-                    .face
-                    .facts(place.row)
-                    .and_then(|facts| facts.peer.as_ref()),
-            )
-        });
-        placed.filter_map(|(at, place)| Some((at, place.face.up_wire(place.row)?)))
+        let passes = self.engine.history_gates.passes(reach.gate(), peer);
+        #[cfg(not(feature = "link-history-gate"))]
+        let passes = true;
+        passes && reach.reaches_peer(|| peer)
     }
 
     #[cfg(feature = "queryable")]
@@ -15564,8 +15601,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             push::published::PublishedRows::init_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at).published
             )));
-            #[cfg(wz_push_runs)]
-            addr_of_mut!((*at).rows_moved).write(push::repeats::RowsMoved::new());
+            #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
+            addr_of_mut!((*at).rows_moved).write(push::rows_moved::RowsMoved::new());
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             #[cfg(test)]
@@ -15713,7 +15750,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 deliveries: _,
                 #[cfg(wz_pushes_apart)]
                     published: _,
-                #[cfg(wz_push_runs)]
+                #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
                     rows_moved: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
@@ -15741,7 +15778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = self.lock();
         #[cfg(wz_pushes_apart)]
         let told = self.published.told();
-        #[cfg(wz_push_runs)]
+        #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
         let told = self.rows_moved.told();
         tables_mut(&mut held.0.app).publish_rows_to(told);
     }
@@ -20299,7 +20336,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_reply(
         &self,
         answer: &query::answering::Answer,
-        parts: ReplyParts<'_>,
+        parts: &ReplyParts<'_>,
     ) -> Result<(), ReplyError> {
         let (generation, raised) = (answer.generation, &answer.raised);
         let fits = |core: &EngineState<L, C, Abi>| {
@@ -20322,7 +20359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             fits(&core.0)?;
             // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
             // a buffer of shared memory as its page, as it keeps the owned projection's.
-            let reply = wz_session_core::reply::LocalReplyView::new(parts);
+            let reply = wz_session_core::reply::LocalReplyView::new(*parts);
             let reply = reply.record();
             // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
             #[cfg(feature = "pubsub-ts-stack")]
@@ -20389,7 +20426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if !raised.get() {
                         raised.set(sink.hold_replies());
                     }
-                    sink.send_reply_parts(parts);
+                    sink.send_reply_parts(*parts);
                 });
             },
         };
@@ -20878,6 +20915,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .history_gates
             .gated_by(row_of(id), || core.engine.now_us());
+        #[cfg(feature = "link-history-gate")]
+        let reach = reach.gated(gate);
         // A filter of an entity that sends to its own session alone counts no peer's declaration.
         let counted = row.counts_peers();
         let mut links = wz_capi_port::FilterLinks::default();
@@ -20886,15 +20925,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             let goes_on = goes && reach.face(place.row);
-            #[cfg(feature = "link-history-gate")]
-            let goes_on = goes_on
-                && core.engine.history_gates.passes(
-                    gate,
-                    place
-                        .face
-                        .facts(place.row)
-                        .and_then(|facts| facts.peer.as_ref()),
-                );
+            #[cfg(wz_reach_asks_peer)]
+            let goes_on =
+                goes_on && (!reach.asks_peer() || core.reaches_node(&reach, place.face, place.row));
             links.note(
                 link_sets::face_link(place.row).slot(),
                 counted && declared.declared_on(place.row),

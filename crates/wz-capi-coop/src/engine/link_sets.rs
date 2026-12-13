@@ -184,22 +184,15 @@ pub(super) fn may_reach_a_group(links: RowLinks) -> bool {
 #[cfg(feature = "link-sets")]
 pub(super) fn numbered_by_session(slot: LinkSlot, ports: usize, groups: usize) -> bool {
     let link = Some(slot);
-    if dialled().slot() == link {
-        return true;
-    }
     #[cfg(feature = "listen")]
-    if (0..ports.min(PORT_SLOTS)).any(|row| taken(row).slot() == link) {
-        return true;
-    }
+    let port = (0..ports.min(PORT_SLOTS)).any(|row| taken(row).slot() == link);
     #[cfg(not(feature = "listen"))]
-    let _ = ports;
+    let (port, _) = (false, ports);
     #[cfg(feature = "group")]
-    if (0..groups.min(GROUP_SLOTS)).any(|row| group(row).slot() == link) {
-        return true;
-    }
+    let joined = (0..groups.min(GROUP_SLOTS)).any(|row| group(row).slot() == link);
     #[cfg(not(feature = "group"))]
-    let _ = groups;
-    false
+    let (joined, _) = (false, groups);
+    dialled().slot() == link || port || joined
 }
 
 /// `link` named besides by the slot `rows` gives the node `peer` names, the zid the face's

@@ -197,6 +197,13 @@ def depinfo_of(filename: str) -> list[str]:
     return out
 
 
+def script_output_of(out_dir: str) -> list[str]:
+    """Where what a build script printed may be, from the `OUT_DIR` cargo names: cargo keeps it
+    beside that directory, as `run/stdout`, or as `output` before 1.100. No message names it."""
+    unit = Path(out_dir).parent
+    return [str(unit / "run" / "stdout"), str(unit / "output")]
+
+
 def package_dir(package_id: str) -> str | None:
     """The directory of a path package from its cargo package id, either form; None for another."""
     m = re.search(r"path\+file://([^#)\s]+)", package_id)
@@ -237,7 +244,7 @@ def reads_of(messages: str, read: Callable[[str], str | None]) -> Reads:
                 env.update(seen)
         elif msg.get("reason") == "build-script-executed":
             out_dir = msg.get("out_dir")
-            text = read(str(Path(out_dir).parent / "output")) if out_dir else None
+            text = next((t for t in map(read, script_output_of(out_dir)) if t is not None), None) if out_dir else None
             if text is None:
                 unread.append(f"the output of the build script of {msg.get('package_id')}")
                 continue
@@ -507,6 +514,11 @@ def selftest() -> int:
     expect("the reads the key leaves out are named, and only they",
            left_out == ["file gen/hidden.rs", "file /usr/include/x.h (outside the checkout)", "variable WZ_MACHINE"]
            and not reads.unread, left_out)
+    # Red if what a build script printed is looked for where only another cargo keeps it: its rerun
+    # lines would be unread and no pass of a crate with a build script would be recorded.
+    moved = dict(disk)
+    moved["/t/debug/build/core-1/run/stdout"] = moved.pop("/t/debug/build/core-1/output")
+    expect("a build script's output is read where either cargo keeps it", reads_of(messages, moved.get) == reads)
     within = unkeyed(reads, "/r", frozenset({"crates/core/src/lib.rs", "crates/core/build.rs", "gen/hidden.rs"}),
                      ("vendor/sub",), ["/t", "/h/.cargo", "/usr"], ["WZ_GIVEN", "WZ_MACHINE"], real=lambda p: p)
     expect("a build that read only what its key lists is sound", within == [], within)

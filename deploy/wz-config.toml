@@ -1039,8 +1039,26 @@ kconfig = "WZ_CAP_PEER"
 os_needs = []
 upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-implies = ["scout"]
-help = "A listener, a router or a peer: the roles beyond the client. Off, z_open refuses them."
+# Not `scout`: zenoh-pico's `Z_FEATURE_UNICAST_PEER` and `Z_FEATURE_SCOUTING` are two switches, and
+# its peer without the second listens and dials as ever, where a session with no locator to open on
+# is refused as one whose scout found nobody (`vendor/zenoh-pico/src/net/session.c` @
+# `_Z_ERROR("Cannot scout as Z_FEATURE_SCOUTING was deactivated");`). What zenoh's peer does with
+# both is `peer-scouting`.
+implies = []
+help = "A listener, a router or a peer: the roles beyond the client, scouting or not. Off, z_open refuses them."
+
+# What joins the two above on zenoh's side: a node that listens answers the Scouts of its group
+# and connects to the nodes its own scouting finds (`scouting/multicast/listen` and
+# `autoconnect`). zenoh-pico's peer does neither, in a build with scouting or without it, so the
+# pico ABI has no such capability and a zenoh or zenoh-c build has it on.
+[[capability]]
+id = "peer-scouting"
+kconfig = "WZ_CAP_PEER_SCOUTING"
+os_needs = []
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = ["peer", "scout"]
+help = "A peer or a router found by scouting, which connects to the nodes its own scouting finds."
 
 # Open-debt item 913 — a UDP multicast group a peer joins. pico has it where both its transport
 # switch and its UDP multicast link switch are on, so the capability names the two. zenoh-c has

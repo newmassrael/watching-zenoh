@@ -33,7 +33,7 @@ use tokio::sync::Notify;
 use wz_host_sync::ThreadRole;
 use wz_open_plan::configured_zid::ZID_LENGTH;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
-#[cfg(feature = "scout")]
+#[cfg(feature = "node-scouting")]
 use wz_runtime_tokio::accept_loop::DialIntent;
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::accept_loop::{
@@ -70,7 +70,7 @@ use crate::faces::{CApiForwarder, GossipSetup};
 use crate::faces::{OpenShmClients, SessionResources, SharedSession, DIAL_FACE_ID};
 use crate::gossip::GossipPolicy;
 use crate::handoff::{handoff, Reporter};
-#[cfg(feature = "scout")]
+#[cfg(feature = "node-scouting")]
 use crate::scouting_node::{ScoutLink, ScoutingPlan};
 #[cfg(feature = "peer")]
 use crate::scouting_responder::{bind_responder, Advertised, LateLocators, Responder};
@@ -96,10 +96,10 @@ struct Dialer {
     clock: TokioTime,
     /// R3070 -- the trust material every dial is built from, kept so a locator the session
     /// FINDS (one no `dial_cfgs` entry was built for) is dialled the way a configured one is.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     tls: CapiTlsConfig,
     /// The layer of each link kind, under a found locator's own keys as under a configured one's.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     layer: LinkDefaults,
     /// What the node presents to a peer it dials (`transport/auth/usrpwd/{user,password}`),
     /// installed on every session this dialer opens before its first wire byte.
@@ -115,7 +115,7 @@ struct Dialer {
     admission: Option<Arc<dyn wz_session_core::link_admission::LinkAdmission>>,
     /// The transport the program supplies, kept so a locator the session FINDS is dialled over
     /// it as a configured one is.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     app: AppSlot,
 }
 
@@ -163,7 +163,7 @@ impl Dialer {
     /// node answers closes at its InitAck, before any OpenSyn, as upstream's `open_link` closes
     /// it; it is [`OpenError::LinkFailed`], as a link that does not open is. `expected` is the
     /// zid as the routing graph spells it, trimmed or not.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     async fn open_scouted(
         &self,
         locator: &str,
@@ -1509,7 +1509,7 @@ struct DriveContext {
     gate: Arc<ReadGate>,
     /// R3070 -- what the session does with multicast scouting, when it scouts at all: see
     /// [`OpenStance::scouting`].
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     scouting: Option<ScoutingPlan>,
     /// R3074 -- where the nodes a peer is told of are posted to be dialled, and the end the
     /// connector reads them from. Scouting posts the nodes a Hello names and the gossip plane
@@ -1591,9 +1591,9 @@ fn prepare_dial(
         params,
         offer: ctx.offer,
         clock: ctx.clock,
-        #[cfg(feature = "scout")]
+        #[cfg(feature = "node-scouting")]
         tls: links.tls.session.clone(),
-        #[cfg(feature = "scout")]
+        #[cfg(feature = "node-scouting")]
         layer: links.layer.clone(),
         auth: ctx.shared.node_auth().cloned(),
         #[cfg(feature = "routing-namespace")]
@@ -1604,7 +1604,7 @@ fn prepare_dial(
         } else {
             None
         },
-        #[cfg(feature = "scout")]
+        #[cfg(feature = "node-scouting")]
         app: ctx.app.clone(),
     });
     Some(DialSetup { scheduled, dialer })
@@ -1612,7 +1612,7 @@ fn prepare_dial(
 
 /// A client with nothing to dial scouts for the first node it can open a session to; one with an
 /// endpoint dials only that (R3070, upstream's `connect_first`).
-#[cfg(feature = "scout")]
+#[cfg(feature = "node-scouting")]
 fn client_scouting(
     scouting: Option<ScoutingPlan>,
     endpoints: &[String],
@@ -1643,7 +1643,7 @@ async fn drive_dial(
         let _ = ctx.tx.send(Err(OpenError::DriveFailed));
         return;
     };
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     let scouting = client_scouting(ctx.scouting, &endpoints, &ctx.zid);
     let DriveContext {
         shared,
@@ -1656,7 +1656,7 @@ async fn drive_dial(
     drive_client(
         endpoints,
         scheduled,
-        #[cfg(feature = "scout")]
+        #[cfg(feature = "node-scouting")]
         scouting,
         phase,
         dialer,
@@ -1891,7 +1891,7 @@ async fn bound_responder(
 /// second node.
 ///
 /// `policy` is the session's snapshot, which the scouting sockets are opened under.
-#[cfg(feature = "scout")]
+#[cfg(feature = "node-scouting")]
 async fn connect_first(
     plan: &ScoutingPlan,
     zid: &[u8],
@@ -1925,7 +1925,7 @@ async fn connect_first(
 
 /// Open a session to the node `intent` names, through the first of its locators that opens to
 /// that node, as upstream's `connect` walks them.
-#[cfg(feature = "scout")]
+#[cfg(feature = "node-scouting")]
 async fn dial_scouted(dialer: &Dialer, intent: &DialIntent) -> Option<OpenedSession> {
     for locator in &intent.locators {
         if let Ok(session) = dialer.open_scouted(locator, &intent.zid).await {
@@ -1944,7 +1944,7 @@ async fn dial_scouted(dialer: &Dialer, intent: &DialIntent) -> Option<OpenedSess
 async fn drive_client(
     endpoints: Vec<String>,
     scheduled: Vec<(String, RetryPolicy)>,
-    #[cfg(feature = "scout")] scouting: Option<(ScoutingPlan, Vec<u8>)>,
+    #[cfg(feature = "node-scouting")] scouting: Option<(ScoutingPlan, Vec<u8>)>,
     #[cfg(feature = "peer")] answer_after_connecting: Option<Responder>,
     phase: DialPhase,
     dialer: Arc<Dialer>,
@@ -1979,7 +1979,7 @@ async fn drive_client(
     // scouted one instead (`connect_first`), and nothing is re-dialled behind it: `rescheduled`
     // is empty because `endpoints` is, so a lost link ends the session as it would on the real
     // library, which scouts for no second node.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     let scouted = match &scouting {
         Some((plan, zid)) => Some(
             connect_first(plan, zid, &dialer, shared.session_policy())
@@ -1988,7 +1988,7 @@ async fn drive_client(
         ),
         None => None,
     };
-    #[cfg(not(feature = "scout"))]
+    #[cfg(not(feature = "node-scouting"))]
     let scouted: Option<Result<OpenedSession, ()>> = None;
     // A scouted connect that finds nobody is no link this session was told of; the connect
     // phase names why its last attempt failed, a phase cut off before any answered being a link
@@ -4641,8 +4641,8 @@ pub struct OpenStance {
     /// turned it off. A peer or router that has a plan dials what it finds beside its endpoints;
     /// a client with no endpoint scouts for the first node it can open to. A plan whose matcher
     /// is empty (a router's default) looks for nobody and is the same as `None`. A build without
-    /// the `scout` feature has no such field: it scouts for nothing.
-    #[cfg(feature = "scout")]
+    /// the `node-scouting` feature has no such field: it scouts for nothing.
+    #[cfg(feature = "node-scouting")]
     pub scouting: Option<ScoutingPlan>,
     /// R3073 -- whether a face this node reaches as a north-bound peer is ended with the
     /// `DeclareFinal` of the initial interest; see [`SessionResources::initial_interest`].
@@ -4753,16 +4753,17 @@ struct AppSlot;
 /// The slot of a role that carries no program transport, in either build: the one spelling a
 /// role written for both uses, so neither build constructs the other's shape. Its readers are the
 /// router node, which binds over the system's sockets alone, and the scouting tests, which build
-/// only with `scout` (a test build without it has no reader, and the constant would be dead).
+/// only with `node-scouting` (a test build without it has no reader, and the constant would be
+/// dead).
 #[cfg(all(
     feature = "app-transport",
-    any(feature = "router-node", all(test, feature = "scout"))
+    any(feature = "router-node", all(test, feature = "node-scouting"))
 ))]
 const NO_APP: AppSlot = None;
 /// See the constant of the same name.
 #[cfg(all(
     not(feature = "app-transport"),
-    any(feature = "router-node", all(test, feature = "scout"))
+    any(feature = "router-node", all(test, feature = "node-scouting"))
 ))]
 const NO_APP: AppSlot = AppSlot;
 
@@ -4939,7 +4940,7 @@ pub fn open_blocking(
         shm_clients,
         local_delivery,
         liveliness_to_self,
-        #[cfg(feature = "scout")]
+        #[cfg(feature = "node-scouting")]
         scouting,
         initial_interest,
         reply_keys,
@@ -5020,9 +5021,9 @@ pub fn open_blocking(
     // R3070 -- a session that scouts for nodes to connect to dials them with the dial role,
     // whether or not it was also told an endpoint, so the plan decides the route alongside the
     // endpoints: a router's empty one scouts for nobody and routes as before.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     let scouts = scouting.as_ref().is_some_and(ScoutingPlan::scouts);
-    #[cfg(not(feature = "scout"))]
+    #[cfg(not(feature = "node-scouting"))]
     let scouts = false;
     // A build without the `peer` feature is the client's: it opens to the endpoints it is told
     // of (or finds its router, with `scout`), and has no listener, no accept loop and no role
@@ -5258,7 +5259,7 @@ pub fn open_blocking(
                 link_conf,
                 offer,
                 gate: drive_gate.clone(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 scouting,
                 #[cfg(feature = "peer")]
                 dials: (dial_tx, dial_rx),
@@ -5787,7 +5788,7 @@ mod tests {
     /// open is `LinkFailed`; the same far end, dialled for the node it is, gets the OpenSyn. The
     /// far end answers every InitSyn with an InitAck from `FIXTURE_LISTENER_ZID` and reports the
     /// first frame the dialler sends after it.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     fn scouted_open_for(expected: &[u8]) -> (Result<(), OpenError>, Vec<u8>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use wz_session_wire_fixtures::craft_initack_wire_with_caps;
@@ -5868,7 +5869,7 @@ mod tests {
         })
     }
 
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     #[test]
     fn a_scouted_open_another_node_answers_closes_invalid_at_its_init_ack() {
         use wz_codecs::wire_const::T_MID_CLOSE;
@@ -5886,7 +5887,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     #[test]
     fn a_scouted_open_of_the_node_that_answers_goes_on_to_the_open() {
         use wz_codecs::wire_const::T_MID_OPEN;
@@ -6000,11 +6001,11 @@ mod tests {
                 .expect("entropy"),
                 offer: SessionOffer::universal(),
                 clock: TokioTime::new(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 tls: CapiTlsConfig::default(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6187,11 +6188,11 @@ mod tests {
                 .expect("entropy"),
                 offer: SessionOffer::universal(),
                 clock: TokioTime::new(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 tls: CapiTlsConfig::default(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6292,11 +6293,11 @@ mod tests {
                 .expect("entropy"),
                 offer: SessionOffer::universal(),
                 clock: TokioTime::new(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 tls: CapiTlsConfig::default(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]

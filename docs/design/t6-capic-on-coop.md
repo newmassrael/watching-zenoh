@@ -82,7 +82,8 @@ still on the tokio engine.
 | 24 | `local-subscriber` | yes | forwards | `wz-capi-coop/local-subscriber` | present |
 | 25 | `multicast-transport` | yes | forwards | `wz-capi-coop/group-host`, `multicast-beside-unicast` | present |
 | 26 | `os-host` |  | none | the cooperative engine (`wz-capi-coop`, `wz-runtime-posix`) | the engine |
-| 27 | `peer` | yes | forwards | `wz-capi-coop/listen`, `udp-listen`, `scout-answer`, `scout-autoconnect` | present |
+| 27 | `peer` | yes | forwards | `wz-capi-coop/listen`, `udp-listen`, `host-locators` | present |
+| 27b | `peer-scouting` | yes | forwards | `wz-capi-coop/scout-answer`, `scout-autoconnect` | present |
 | 28 | `query` | yes | forwards | `wz-capi-coop/query` | present |
 | 29 | `queryable` | yes | forwards | `wz-capi-coop/queryable`, `admin-space` | present |
 | 30 | `resource-snapshot` |  | forwards | `wz-capi-coop/resource-snapshot` | present |

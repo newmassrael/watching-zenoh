@@ -6049,6 +6049,8 @@ mod staged_replies {
     use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
     use crate::response_sink::ResponseSink as _;
     use crate::sample::QosLevel;
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    use crate::session_actions::SentReply;
 
     fn staged<'a>(keyexpr: &'a str, responder: Option<(&'a [u8], u32)>) -> ReplyParts<'a> {
         ReplyParts {
@@ -6184,7 +6186,7 @@ mod staged_replies {
         let (actions, _link) = established_bundle();
         let mut out = [0u8; 512];
         let written = actions
-            .write_reply_parts(refused, &mut out)
+            .write_reply_parts(&refused, SentReply::Own, &mut out)
             .expect("the Err in its place is written");
         assert_eq!(
             actions.unwritable_replies(),
@@ -6195,9 +6197,10 @@ mod staged_replies {
         let mut control_out = [0u8; 512];
         let err = control
             .write_reply_parts(
-                refused
+                &refused
                     .err_in_place()
                     .expect("an Err stands in a reply's place"),
+                SentReply::Own,
                 &mut control_out,
             )
             .expect("CONTROL: the Err is written");
@@ -6209,43 +6212,70 @@ mod staged_replies {
         );
         let mut small = [0u8; 4];
         assert_eq!(
-            control.write_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))), &mut small),
+            control.write_reply_parts(
+                &staged("demo/asked", Some((&[1, 2, 3, 4], 5))),
+                SentReply::Own,
+                &mut small
+            ),
             None,
             "a reply past the bytes it is handed"
         );
         assert_eq!(control.unwritable_replies(), 0, "is not counted");
     }
 
-    /// A send answers the parts that went to the link: the reply's own, the Err in the place of a
+    /// The Err in a reply's place is written for a sender that holds it in the bytes the Err of the
+    /// same envelope is written as, and counted nowhere, as the send that put it there counted the
+    /// reply.
+    ///
+    /// Turned red by a `write_reply_parts` that counts a reply whose Err went to the link.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_held_err_in_place_is_written_and_not_counted_again() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let err = refused
+            .err_in_place()
+            .expect("an Err stands in a reply's place");
+        let (actions, _link) = established_bundle();
+        let (mut out, mut control_out) = ([0u8; 512], [0u8; 512]);
+        let written = actions
+            .write_reply_parts(&refused, SentReply::ErrInPlace, &mut out)
+            .expect("the Err in its place is written");
+        let control = actions
+            .write_reply_parts(&err, SentReply::Own, &mut control_out)
+            .expect("CONTROL: the Err is written");
+        assert_eq!(
+            out[..written.len],
+            control_out[..control.len],
+            "the Err of the reply's envelope"
+        );
+        assert_eq!(actions.unwritable_replies(), 0, "and nothing is counted");
+    }
+
+    /// A send names what went to the link: the reply's own parts, the Err in the place of a
     /// reply whose own bytes it could not write, or none where the Err could not be written either,
     /// that reply counted once. What a caller holding a reply for its link holds.
     ///
-    /// Turned red by a `send_reply_or_err` that answers the refused reply's own parts, or counts a
+    /// Turned red by a `send_reply_or_err` that names the refused reply's own parts, or counts a
     /// reply and its Err twice.
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     #[test]
-    fn a_send_answers_the_parts_that_went_to_the_link() {
+    fn a_send_names_what_went_to_the_link() {
         let schema = [b's'; 300];
         let (actions, _link) = established_bundle();
-        let taken = actions.send_reply_or_err(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
-        assert!(
-            matches!(taken.map(|parts| parts.kind), Some(PartsKind::Reply { .. })),
+        assert_eq!(
+            actions.send_reply_or_err(&staged("demo/asked", Some((&[1, 2, 3, 4], 5)))),
+            Some(SentReply::Own),
             "a reply it writes goes as its own"
         );
-        let in_place = actions
-            .send_reply_or_err(past_its_schema(&schema))
-            .map(|parts| parts.kind);
-        assert!(
-            matches!(
-                in_place,
-                Some(PartsKind::Err { payload, .. }) if payload == ReplyParts::UNWRITABLE_PAYLOAD
-            ),
+        assert_eq!(
+            actions.send_reply_or_err(&past_its_schema(&schema)),
+            Some(SentReply::ErrInPlace),
             "the Err goes in the place of a reply it cannot write"
         );
-        assert!(
-            actions
-                .send_reply_or_err(staged("demo/asked", Some((&[], 1))))
-                .is_none(),
+        assert_eq!(
+            actions.send_reply_or_err(&staged("demo/asked", Some((&[], 1)))),
+            None,
             "neither the reply of no identity nor its Err"
         );
         assert_eq!(actions.unwritable_replies(), 2, "each counted once");
@@ -13223,9 +13253,8 @@ mod stray_init {
 
 /// A JOIN and a transport OAM, which a unicast session has no use for, as zenoh's established
 /// receive reads them (`io/zenoh-transport/src/unicast/universal/rx.rs` @
-/// `"Transport: {}. Message handling not implemented: {:?}",`): one read whole on an established
-/// session is read past, and one that does not decode, or that reaches the establishment, ends the
-/// link for a framing error.
+/// `Message handling`): one read whole on an established session is read past, and one that does not
+/// decode, or that reaches the establishment, ends the link for a framing error.
 // Asked for no handshake codec: a build that reads none reads these messages by the same rule.
 #[cfg(all(
     wz_frame_admission,

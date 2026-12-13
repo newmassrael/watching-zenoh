@@ -61,6 +61,7 @@ default = [
     "peer",
     "multicast-transport",
     "scout",
+    "peer-scouting",
     "query",
     "queryable",
     "liveliness",
@@ -116,15 +117,22 @@ default = [
 ]
 # The roles beyond the CLIENT: a session that listens, that accepts the sessions of others, that
 # is a peer or a router, and what those roles bring with them: the accept loop, the listener's
-# bind (with its late retry), the faces it serves, the peer's walk over several endpoints, the
-# answering of a Scout and the gossip that introduces the nodes of a mesh. A build without it
+# bind (with its late retry), the faces it serves, the peer's walk over several endpoints, and
+# the gossip that introduces the nodes of a mesh. A build without it
 # opens a session in client mode to the endpoints it dials (or finds, with `scout`), and refuses
-# a config that states a listener or a role it does not have.
+# a config that states a listener or a role it does not have. The drive of these roles names the
+# scouting of a node (`node-scouting`) and its responder whatever the build has; whether one
+# scouts, answers or connects to what it finds is the plan's, which holds no scouting in a build
+# without `scout` (`open_plan::TokioEngine`) and what the library over it leaves out of it.
 peer = [
-    "scout",
+    "node-scouting",
     "wz-runtime-tokio/session-unicast-accept",
     "wz-runtime-tokio/scouting-responder",
 ]
+# A peer or a router that answers the Scouts of its group and connects to the nodes its scouting
+# finds. The drive does both for any plan that asks, so this names the capability alone: a library
+# over this engine leaves them out of the plan where its own feature is off.
+peer-scouting = ["peer", "scout"]
 # A router node as a session a program holds (`drive::RouterState`): the router data plane of the
 # runtime (`RouterForwarder`) run by the face loop, with the listeners, the scouting responder and
 # the handshake of the roles above. `routing-token-tables` is the liveliness-token plane a router
@@ -141,8 +149,9 @@ router-node = ["open-plan", "peer", "query", "routing-namespace", "multicast-tra
 # scout, its fan-out over the interfaces, the reading of the answers, the plan the config
 # resolves to, and the dial a finding turns into (`routing-accept` is for `DialIntent`, the type
 # that dial is, and `zenoh-config` for the types the plan reads).
-scout = [
-    "link-udp",
+scout = ["link-udp", "node-scouting"]
+# The code `scout` and the roles of `peer` share, which is no capability of its own.
+node-scouting = [
     "dep:wz-routing-graph",
     "wz-runtime-tokio/routing-accept",
     "wz-runtime-tokio/codec-scout",

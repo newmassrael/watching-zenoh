@@ -79,8 +79,15 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
 
 /// The common name of the subject of the server certificate of [`tls_material`].
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 
@@ -88,8 +95,15 @@ pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
     tls_material_ending(None)
@@ -98,8 +112,15 @@ pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
 /// [`tls_material`] whose server's certificate ends at the Unix second `ends_at`, when one is
 /// given: with none, at the date the issuer gives a certificate it is told none for.
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) fn tls_material_ending(
     ends_at: Option<u64>,
@@ -7120,6 +7141,19 @@ mod group_rules;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// A session over the host's links driven as a program of its build drives it (`Driven`).
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            any(feature = "serial-host", feature = "unixpipe-host"),
+            target_os = "linux"
+        )
+    )
+))]
+mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;
@@ -7323,8 +7357,8 @@ mod let_go;
 mod key_table;
 #[cfg(feature = "push")]
 mod plain_put;
-// The Pushes of one publisher a link's read hands as a run.
 mod program_clock;
+// The Pushes of one publisher a link's read hands as a run.
 #[cfg(wz_push_runs)]
 mod push_runs;
 #[cfg(feature = "queryable")]
@@ -7467,20 +7501,16 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
 
 /// The Pushes of one publisher are handed as runs (`wz_push_runs`) by exactly the builds that name
 /// `push-runs` and whose read task steps a host's faces with the session's lock let go of, whether
-/// its faces share one send place (the send-lock form) or each keep one, but for a read team's and
-/// those whose faces join a second link. Turned red by a script that asks for each face's own send
-/// place, or that keeps the runs in a build without the switch.
+/// its faces share one send place (the send-lock form) or each keep one, a read team's build and one
+/// whose faces join a second link among them. Turned red by a script that asks for each face's own
+/// send place, that leaves either of those out, or that keeps the runs in a build without the
+/// switch.
 #[test]
 fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_the_session() {
     let steps_beside = cfg!(any(wz_send_lock, wz_face_places));
     assert_eq!(
         cfg!(wz_push_runs),
-        cfg!(all(
-            feature = "push",
-            feature = "push-runs",
-            not(feature = "read-team"),
-            not(wz_face_joins)
-        )) && steps_beside
+        cfg!(all(feature = "push", feature = "push-runs")) && steps_beside
     );
 }
 

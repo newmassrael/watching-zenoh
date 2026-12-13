@@ -116,11 +116,6 @@ pub const ALLOWED: &[Site] = &[
         "creator: the process's event log is laid when its instruments open, before any run-time document is read, so it resolves the build defaults",
     ),
     Site::new(
-        "crates/wz-replay/src/live.rs",
-        "resolve_policy",
-        "creator: resolves the snapshot (build defaults until a run-time document is read)",
-    ),
-    Site::new(
         "crates/wz-runtime-tokio-test-support/src/sessions.rs",
         "fixture_policy",
         "creator: resolves the snapshot (build defaults until a run-time document is read); a test fixture",

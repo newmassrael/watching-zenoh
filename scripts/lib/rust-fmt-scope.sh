@@ -464,29 +464,29 @@ _wz_fmt_selftest_arms() {
     # until the workspace excludes it: graded red first, then ungraded under the exclude,
     # which may span lines and name its path with a trailing slash. A package of a
     # workspace nested in an excluded directory stays its own workspace's.
-    mkdir -p ext/pkg/src ext/own/src || return 1
+    mkdir -p left-out/pkg/src left-out/own/src || return 1
     printf '[package]\nname = "pkg"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n' \
-        >ext/pkg/Cargo.toml
-    _wz_fmt_fixture gate-bad >ext/pkg/src/lib.rs
+        >left-out/pkg/Cargo.toml
+    _wz_fmt_fixture gate-bad >left-out/pkg/src/lib.rs
     printf '%s\n' '[workspace]' '' '[package]' 'name = "own"' 'version = "0.0.0"' \
-        'edition = "2021"' 'publish = false' >ext/own/Cargo.toml
-    _wz_fmt_fixture gate-bad >ext/own/src/lib.rs
+        'edition = "2021"' 'publish = false' >left-out/own/Cargo.toml
+    _wz_fmt_fixture gate-bad >left-out/own/src/lib.rs
     git add -A || return 1
     wz_fmt_scope_load ':' 'rust-fmt-scope selftest' || return 1
-    wz_fmt_grade ':' 'rust-fmt-scope selftest' <<<$'ext/pkg/src/lib.rs\next/own/src/lib.rs' || return 1
+    wz_fmt_grade ':' 'rust-fmt-scope selftest' <<<$'left-out/pkg/src/lib.rs\nleft-out/own/src/lib.rs' || return 1
     _wz_fmt_expect "a package under the workspace and one of a nested workspace, both red" \
         "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" \
-        "2|ext/pkg/src/lib.rs (edition 2021)"$'\n'"ext/own/src/lib.rs (edition 2021)"$'\n'
+        "2|left-out/pkg/src/lib.rs (edition 2021)"$'\n'"left-out/own/src/lib.rs (edition 2021)"$'\n'
     printf '%s\n' '[workspace]' 'members = ["fx", "e24", "inh"]' 'exclude = [' \
-        '    "ext/", # the excluded tree' ']' 'resolver = "2"' '' \
+        '    "left-out/", # the excluded tree' ']' 'resolver = "2"' '' \
         '[workspace.package]' 'edition = "2021"' >Cargo.toml
     git add -A || return 1
     wz_fmt_scope_load ':' 'rust-fmt-scope selftest' || return 1
     _wz_fmt_expect "the exclude is read from the root of the tree" "${WZ_FMT_EXCLUDED_DIRS}" \
-        "ext"$'\n'
-    wz_fmt_grade ':' 'rust-fmt-scope selftest' <<<$'ext/pkg/src/lib.rs\next/own/src/lib.rs' || return 1
+        "left-out"$'\n'
+    wz_fmt_grade ':' 'rust-fmt-scope selftest' <<<$'left-out/pkg/src/lib.rs\nleft-out/own/src/lib.rs' || return 1
     _wz_fmt_expect "the excluded package is ungraded, the nested workspace's still red" \
-        "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" "1|ext/own/src/lib.rs (edition 2021)"$'\n'
+        "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" "1|left-out/own/src/lib.rs (edition 2021)"$'\n'
 
     echo "rust-fmt-scope selftest: ${pass}/$((pass + fail)) arm(s) pass"
     ((fail == 0))

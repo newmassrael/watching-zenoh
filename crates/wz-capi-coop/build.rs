@@ -184,6 +184,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_program_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_filter_matches)");
     println!("cargo:rustc-check-cfg=cfg(wz_row_reaches)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reach_asks_peer)");
     println!("cargo:rustc-check-cfg=cfg(wz_hands_samples)");
     println!("cargo:rustc-check-cfg=cfg(wz_live_sends)");
     println!("cargo:rustc-check-cfg=cfg(wz_reached_faces)");
@@ -343,15 +344,8 @@ fn main() {
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
     // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
     // the program's calls steps a host's faces with the session's lock let go of. How a send holds
-    // its face (`face_places`, `send_lock`) is nothing to a run. A read team hands a Push with
-    // nothing of the session held instead, and a build whose faces join a second link keeps none,
-    // its peer naming keys over a link another read reads.
-    if pushes
-        && set("CARGO_FEATURE_PUSH_RUNS")
-        && (face_places || send_lock)
-        && !face_joins
-        && !set("CARGO_FEATURE_READ_TEAM")
-    {
+    // its face (`face_places`, `send_lock`) is nothing to a run.
+    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the take of its plan prepared it, with nothing of the session taken but
@@ -484,6 +478,14 @@ fn main() {
     // What a row's links reach (`Reach::new`): a put's, a get's and a filter's row.
     if pushes || queries || filter_links {
         println!("cargo:rustc-cfg=wz_row_reaches");
+    }
+    // A reach that turns on the node at a face's far end (`Reach::asks_peer`): a write or a get
+    // addressed to nodes, and a put a gate of its publisher's holds.
+    if set("CARGO_FEATURE_PUBLISH_TARGET")
+        || set("CARGO_FEATURE_GET_TO_PEER")
+        || set("CARGO_FEATURE_LINK_HISTORY_GATE")
+    {
+        println!("cargo:rustc-cfg=wz_reach_asks_peer");
     }
     // The session's state taken for a send under its lock (`Session::live_to_send`): a put's, each
     // send of a form that sends under that lock (`Session::live_on_link`), and the transport's
