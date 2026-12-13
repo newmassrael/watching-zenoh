@@ -121,6 +121,9 @@ pub struct QueryAsk<'a> {
     pub allowed_destination: crate::locality::Locality,
     /// The links the query may go out on (policy `entity-link-restriction`).
     pub links: crate::link_restriction::LinkRestriction,
+    /// How a face is read against [`Self::links`] (`entity-link-rules`): a querier's rule.
+    #[cfg(feature = "entity-link-rules")]
+    pub link_rule: crate::link_restriction::LinkRule,
     /// The one node the query is addressed to (policy `targeted-query`).
     pub target_peer: Option<crate::session_zid::SessionZid>,
     /// How a query addressed to [`Self::target_peer`] is asked when no link reaches that node.
@@ -150,6 +153,8 @@ impl<'a> QueryAsk<'a> {
         parts: QueryParts::PLAIN,
         allowed_destination: crate::locality::Locality::Any,
         links: crate::link_restriction::LinkRestriction::Any,
+        #[cfg(feature = "entity-link-rules")]
+        link_rule: crate::link_restriction::LinkRule::EITHER,
         target_peer: None,
         node_fallback: crate::peer_target::NodeFallback::Nothing,
         #[cfg(feature = "link-report")]
@@ -174,6 +179,18 @@ impl<'a> QueryAsk<'a> {
         };
         self.parts.value = Some((encoding, payload));
         self
+    }
+
+    /// What the query states of its links: its set, read by its rule where the build reads one.
+    pub const fn link_statement(&self) -> crate::link_restriction::EntityLinks {
+        #[cfg(feature = "entity-link-rules")]
+        {
+            crate::link_restriction::EntityLinks::ruled(self.links, self.link_rule)
+        }
+        #[cfg(not(feature = "entity-link-rules"))]
+        {
+            crate::link_restriction::EntityLinks::of(self.links)
+        }
     }
 
     /// Whether the query states a report of its sends, link by link: never in a build without

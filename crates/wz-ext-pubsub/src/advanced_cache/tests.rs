@@ -213,9 +213,9 @@ fn sample_matches_sn_holds_both_ends_of_a_range() {
 fn answer_from_ring_filters_and_replies() {
     let mut ring = VecDeque::new();
     for sn in 0..3u32 {
-        ring.push_back(CachedSample::new(
+        ring.push_back(record(
             "demo/k",
-            vec![sn as u8],
+            &[sn as u8],
             Some(SourceInfo::new(&[0x07], 9, sn)),
             TimestampHint::new(100 + sn as u64, &[1]).unwrap(),
             SampleKind::Put,
@@ -301,12 +301,13 @@ fn cached_delete_replays_on_the_del_arm() {
         } else {
             SampleKind::Put
         };
-        ring.push_back(CachedSample::new(
+        let payload = [sn as u8];
+        ring.push_back(record(
             "demo/k",
             if kind == SampleKind::Del {
-                Vec::new()
+                &[]
             } else {
-                vec![sn as u8]
+                &payload
             },
             Some(SourceInfo::new(&[0x07], 9, sn)),
             TimestampHint::new(100 + sn as u64, &[1]).unwrap(),
@@ -396,36 +397,33 @@ fn cached_delete_replays_on_the_del_arm() {
 /// something the codec discards.
 #[test]
 fn recovery_reply_carries_encoding_and_attachment() {
-    let enc = EncodingHint {
-        packed_id: 0x0B,
-        schema: Some(b"utf8".to_vec()),
-    };
     let mut ring = VecDeque::new();
     // sn 0: a Put carrying BOTH metadata fields.
-    ring.push_back(
-        CachedSample::new(
-            "demo/k",
-            vec![0xAA],
-            Some(SourceInfo::new(&[0x07], 9, 0)),
-            TimestampHint::new(100, &[1]).unwrap(),
-            SampleKind::Put,
-        )
-        .with_encoding(Some(enc.clone()))
-        .with_attachment(Some(b"side-band".to_vec())),
-    );
+    ring.push_back(HeapRecord::of(
+        &SampleBody {
+            encoding: Some(EncodingRef {
+                packed_id: 0x0B,
+                schema: Some(b"utf8"),
+            }),
+            attachment: Some(b"side-band"),
+            ..SampleBody::of("demo/k", &[0xAA], SampleKind::Put)
+        },
+        Some(&SourceInfo::new(&[0x07], 9, 0)),
+        &TimestampHint::new(100, &[1]).unwrap(),
+    ));
     // sn 1: a Put carrying NEITHER — the honest-absence arm, so a green
     // result cannot come from the recorder inventing a default.
-    ring.push_back(CachedSample::new(
+    ring.push_back(record(
         "demo/k",
-        vec![0xBB],
+        &[0xBB],
         Some(SourceInfo::new(&[0x07], 9, 1)),
         TimestampHint::new(101, &[1]).unwrap(),
         SampleKind::Put,
     ));
     // sn 2: a DELETE. Carries neither by construction (the wire's rule).
-    ring.push_back(CachedSample::new(
+    ring.push_back(record(
         "demo/k",
-        Vec::new(),
+        &[],
         Some(SourceInfo::new(&[0x07], 9, 2)),
         TimestampHint::new(102, &[1]).unwrap(),
         SampleKind::Del,
@@ -540,9 +538,9 @@ fn answer_from_ring_applies_time_filter() {
     let now = 100u64 << 32;
     let mut ring = VecDeque::new();
     for (i, secs) in [60u64, 80, 100].into_iter().enumerate() {
-        ring.push_back(CachedSample::new(
+        ring.push_back(record(
             "demo/k",
-            vec![i as u8],
+            &[i as u8],
             Some(SourceInfo::new(&[0x07], 9, i as u32)),
             TimestampHint::new(secs << 32, &[1]).unwrap(),
             SampleKind::Put,
@@ -584,9 +582,9 @@ fn answer_from_ring_reads_the_time_with_the_reader_named() {
     let now = 100u64 << 32;
     let mut ring = VecDeque::new();
     for (i, secs) in [30u64, 60, 100].into_iter().enumerate() {
-        ring.push_back(CachedSample::new(
+        ring.push_back(record(
             "demo/k",
-            vec![i as u8],
+            &[i as u8],
             Some(SourceInfo::new(&[0x07], 9, i as u32)),
             TimestampHint::new(secs << 32, &[1]).unwrap(),
             SampleKind::Put,
@@ -628,13 +626,11 @@ fn the_query_handler_reads_now_from_the_host_and_from_nothing_else() {
         ..CacheConfig::default()
     });
     for (i, secs) in [60u64, 80, 100].into_iter().enumerate() {
-        store.cache_sample(CachedSample::new(
-            "demo/k",
-            vec![i as u8],
+        store.retain(
+            SampleBody::of("demo/k", &[i as u8], SampleKind::Put),
             None,
-            TimestampHint::new(secs << 32, &[1]).unwrap(),
-            SampleKind::Put,
-        ));
+            &TimestampHint::new(secs << 32, &[1]).unwrap(),
+        );
     }
     let clock = Arc::new(AtomicU64::new(100u64 << 32));
     let host_clock = Arc::clone(&clock);
@@ -685,12 +681,13 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
     // One Put and one Del, so both reply arms are exercised.
     let mut ring = VecDeque::new();
     for (sn, kind) in [(0u32, SampleKind::Put), (1u32, SampleKind::Del)] {
-        ring.push_back(CachedSample::new(
+        let payload = [sn as u8];
+        ring.push_back(record(
             "demo/k",
             if kind == SampleKind::Del {
-                Vec::new()
+                &[]
             } else {
-                vec![sn as u8]
+                &payload
             },
             Some(SourceInfo::new(&[0x07], 9, sn)),
             TimestampHint::new(100 + sn as u64, &[1]).unwrap(),
@@ -779,54 +776,20 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
     }
 }
 
-/// A sample keeps what it retains until the ring lets the sample go — by
-/// eviction, which is when the reference library releases the key a cached
-/// sample held, and not before.
-#[test]
-fn a_sample_keeps_what_it_retains_until_the_ring_lets_it_go() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct Held(Arc<AtomicUsize>);
-    impl Drop for Held {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    let released = Arc::new(AtomicUsize::new(0));
-    let store = CacheStore::new(CacheConfig {
-        max_samples: 1,
-        ..CacheConfig::default()
-    });
-    let sample = |released: &Arc<AtomicUsize>| {
-        CachedSample::new(
-            "demo/k",
-            vec![1],
-            None,
-            TimestampHint::default(),
-            SampleKind::Put,
-        )
-        .keeping(Some(Retained::new(Arc::new(Held(Arc::clone(released))))))
-    };
-
-    store.cache_sample(sample(&released));
-    assert_eq!(
-        released.load(Ordering::SeqCst),
-        0,
-        "a sample in the ring holds what it retains"
-    );
-    store.cache_sample(sample(&released));
-    assert_eq!(
-        released.load(Ordering::SeqCst),
-        1,
-        "the evicted sample lets go of what it retained, and only that one"
-    );
-    drop(store);
-    assert_eq!(
-        released.load(Ordering::SeqCst),
-        2,
-        "dropping the store releases the sample still in it"
-    );
+/// The record a cache on the heap keeps of a sample of `kind` on `keyexpr` whose value is `payload`
+/// alone, sent with `source_info` and `timestamp`.
+fn record(
+    keyexpr: &str,
+    payload: &[u8],
+    source_info: Option<SourceInfo>,
+    timestamp: TimestampHint,
+    kind: SampleKind,
+) -> HeapRecord {
+    HeapRecord::of(
+        &SampleBody::of(keyexpr, payload, kind),
+        source_info.as_ref(),
+        &timestamp,
+    )
 }
 
 /// A put of eight bytes under `sn` and nothing else, as a publisher hands it to its cache.
@@ -1617,4 +1580,55 @@ fn a_chosen_time_filter_reads_and_holds_as_the_reader_it_names() {
     }
     assert!(held >= 8, "both readers held a range");
     assert!(as_pico.read("not a range", now).is_none());
+}
+
+/// A cache on the heap answers what a cache in chunks answers for the same samples: each reply's
+/// arm, key, payload, source, timestamp, encoding with its schema and attachment, in the same
+/// order and under the same `_sn` and `_max` filters, past an eviction, with a payload longer
+/// than a chunk. Turned red by a heap record whose parts are read at other offsets than written
+/// (a schema read as the payload), or that drops a part or a stamp the chunk record keeps.
+#[test]
+fn a_heap_cache_answers_as_a_cache_in_chunks_for_the_same_samples() {
+    let long = [0x5Au8; 40];
+    let bodies = [
+        numbered_body(&[0xA0, 0xA1]),
+        SampleBody::of("demo/k", &long, SampleKind::Put),
+        SampleBody::of("demo/k", &[], SampleKind::Del),
+        numbered_body(&long),
+        SampleBody::of("demo/k", &[0xB0], SampleKind::Put),
+    ];
+    let config = CacheConfig {
+        max_samples: 4,
+        ..CacheConfig::default()
+    };
+    let store = CacheStore::new(config);
+    let mut span = Span::of(32);
+    let rows = declared(&mut span, config.max_samples);
+    for (sn, body) in (0u32..).zip(bodies) {
+        let source = SourceInfo::new(&[0x07], 9, sn);
+        let time = TimestampHint::new(100 + u64::from(sn), &[1]).unwrap();
+        let copy = SampleBody {
+            encoding: body.encoding,
+            attachment: body.attachment,
+            ..SampleBody::of(body.keyexpr, body.payload, body.kind)
+        };
+        store.retain(copy, Some(&source), &time);
+        rows_put(&rows, &mut span, sn, body).expect("the span holds every sample");
+    }
+    for params in [
+        None,
+        Some(&b"_sn=2.."[..]),
+        Some(&b"_max=2"[..]),
+        Some(&b"_sn=1..3;_max=1"[..]),
+    ] {
+        let mut heap = Rec::default();
+        store.query_handler(|| 0)(&query(params), &mut heap);
+        let chunked = rows_answered(&rows, &mut span, params);
+        assert!(!heap.arms.is_empty(), "the query {params:?} is answered");
+        assert_eq!(heap.arms, chunked.arms, "the arms of {params:?}");
+        assert_eq!(heap.keyed, chunked.keyed, "the Puts of {params:?}");
+        assert_eq!(heap.sourced, chunked.sourced, "the sources of {params:?}");
+        assert_eq!(heap.dels, chunked.dels, "the Dels of {params:?}");
+        assert_eq!(heap.metas, chunked.metas, "the encodings of {params:?}");
+    }
 }

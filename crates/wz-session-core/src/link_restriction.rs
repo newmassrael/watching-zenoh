@@ -290,6 +290,25 @@ impl FaceLink {
         }
     }
 
+    /// This link whose handshake named a node no table of peers names: the face's second name is
+    /// none, as [`Self::with_peer`] of `None` leaves it, and the face is told apart from one whose
+    /// node is not named at all, which a row's [`LinkRule::REGISTERED_ONLY`] and a partial set of
+    /// peers read apart.
+    #[cfg(feature = "entity-link-rules")]
+    pub const fn with_unregistered_peer(self) -> Self {
+        Self {
+            code: self.code,
+            peer: UNREGISTERED_PEER,
+        }
+    }
+
+    /// Whether the link's handshake named a node that no table of peers names
+    /// ([`Self::with_unregistered_peer`]).
+    #[cfg(feature = "entity-link-rules")]
+    pub const fn names_unregistered_peer(self) -> bool {
+        self.peer == UNREGISTERED_PEER
+    }
+
     /// The slot a table of peers gives the node at the far end of the link, `None` for a link
     /// whose peer no table names.
     #[cfg(feature = "link-sets")]
@@ -313,30 +332,97 @@ impl FaceLink {
 /// The links a row of the application half may be reached through and told to: its entity's
 /// [`LinkRestriction`], kept in the row where several faces share the half (`link-sets`), so the
 /// selection of a delivery and of an answer to a peer reads it beside the row's locality. Without
-/// that feature the row holds no byte and admits every face.
+/// that feature the row holds no byte and admits every face. The set is kept as its mask and a
+/// byte of how the row reads it, so a rule (`entity-link-rules`) costs a row no byte: a row is
+/// as large with it as without.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RowLinks {
+    /// The slots of the set, one bit each; `0` for every link.
     #[cfg(feature = "link-sets")]
-    links: LinkRestriction,
+    mask: u64,
+    /// [`RESTRICTED`] for a set, the bits of its [`LinkRule`], and what [`Self::ruled`] read
+    /// of the set once: [`HAS_PATH`] and [`PEERS_OPEN`].
+    #[cfg(feature = "link-sets")]
+    how: u8,
 }
+
+/// A row's set names slots, and every link is not its reading.
+#[cfg(feature = "link-sets")]
+const RESTRICTED: u8 = 1 << 7;
+
+/// Under [`LinkRule::PATH_AND_PEERS`], the set names a slot the session numbers its own links
+/// by, so the link a face came through is a condition.
+#[cfg(feature = "entity-link-rules")]
+const HAS_PATH: u8 = 1 << 3;
+
+/// Under [`LinkRule::PATH_AND_PEERS`], the set names no peer a table gives, or every one: no
+/// condition on the peer.
+#[cfg(feature = "entity-link-rules")]
+const PEERS_OPEN: u8 = 1 << 4;
 
 impl RowLinks {
     /// Every link: the row of an entity that states no set.
     pub const ANY: Self = Self {
         #[cfg(feature = "link-sets")]
-        links: LinkRestriction::Any,
+        mask: 0,
+        #[cfg(feature = "link-sets")]
+        how: 0,
     };
 
-    /// The row of an entity restricted to `links`.
+    /// The row of an entity restricted to `links`, read by either name of a face.
     #[cfg(feature = "link-sets")]
     pub const fn of(links: LinkRestriction) -> Self {
-        Self { links }
+        match links {
+            LinkRestriction::Any => Self::ANY,
+            LinkRestriction::Only(mask) => Self {
+                mask,
+                how: RESTRICTED,
+            },
+        }
+    }
+
+    /// The row of an entity restricted to `links` read by `rule`, on a session whose table of
+    /// peers gives the slots `table` holds. What [`LinkRule::PATH_AND_PEERS`] reads of the set is
+    /// read once, here: whether it names a slot of the session's own links, and whether it names
+    /// no peer of the table or every one, either of which is no condition on the peer. The two
+    /// kinds of slot are apart (`judge_peer_slots`), so the set's mask answers both conditions.
+    #[cfg(feature = "entity-link-rules")]
+    pub const fn ruled(links: LinkRestriction, rule: LinkRule, table: u64) -> Self {
+        let row = Self::of(links);
+        let mut how = row.how | rule.bits();
+        if rule.path_and_peers() {
+            if row.how & RESTRICTED == 0 {
+                how |= PEERS_OPEN;
+            } else {
+                if row.mask & !table != 0 {
+                    how |= HAS_PATH;
+                }
+                let peers = row.mask & table;
+                if peers == 0 || peers == table {
+                    how |= PEERS_OPEN;
+                }
+            }
+        }
+        Self {
+            mask: row.mask,
+            how,
+        }
+    }
+
+    /// The rule the row reads its set by.
+    #[cfg(feature = "entity-link-rules")]
+    pub const fn rule(self) -> LinkRule {
+        LinkRule(self.how & LinkRule::KNOWN)
     }
 
     /// The restriction the row keeps.
     #[cfg(feature = "link-sets")]
     pub const fn restriction(self) -> LinkRestriction {
-        self.links
+        if self.how & RESTRICTED == 0 {
+            LinkRestriction::Any
+        } else {
+            LinkRestriction::Only(self.mask)
+        }
     }
 
     /// What a row keeps of `links`: the set where the build keeps sets, every link otherwise,
@@ -344,7 +430,7 @@ impl RowLinks {
     pub const fn keeping(links: LinkRestriction) -> Self {
         #[cfg(feature = "link-sets")]
         {
-            Self { links }
+            Self::of(links)
         }
         #[cfg(not(feature = "link-sets"))]
         {
@@ -357,7 +443,7 @@ impl RowLinks {
     pub const fn covers(self, other: Self) -> bool {
         #[cfg(feature = "link-sets")]
         {
-            self.links.covers(other.links)
+            self.restriction().covers(other.restriction())
         }
         #[cfg(not(feature = "link-sets"))]
         {
@@ -366,16 +452,27 @@ impl RowLinks {
         }
     }
 
+    /// Whether the set names the link of `slot`: every link for a row of no set, and no link
+    /// that has no slot for a set.
+    #[cfg(feature = "link-sets")]
+    const fn names(self, slot: Option<LinkSlot>) -> bool {
+        self.restriction().allows(slot)
+    }
+
     /// Whether the row may be reached through, and told to, the face of `face`: by the slot of
     /// its making or by the slot its peer is given (`FaceLink::with_peer`), so a set naming a
     /// port reaches every peer it took and one naming a peer's slot reaches that peer alone.
     #[inline]
     pub const fn admits(self, face: FaceLink) -> bool {
+        #[cfg(feature = "entity-link-rules")]
+        if self.rule().path_and_peers() {
+            return self.admits_both(face);
+        }
         #[cfg(feature = "link-sets")]
         {
-            self.links.allows(face.slot())
+            self.names(face.slot())
                 || match face.peer_slot() {
-                    Some(peer) => self.links.allows(Some(peer)),
+                    Some(peer) => self.names(Some(peer)),
                     None => false,
                 }
         }
@@ -384,6 +481,191 @@ impl RowLinks {
             let _ = (self, face);
             true
         }
+    }
+
+    /// Whether a sample that came in on the face of `face` is heard by the row: every face for a
+    /// row whose rule hears every link ([`LinkRule::HEAR_ALL`]), whose declaration alone is
+    /// limited to its set, else the faces it [`Self::admits`]. Read by the receive of a sample
+    /// alone; what the row is told to and answers through stays [`Self::admits`].
+    #[inline]
+    pub const fn hears(self, face: FaceLink) -> bool {
+        #[cfg(feature = "entity-link-rules")]
+        if self.rule().hears_all() {
+            return true;
+        }
+        self.admits(face)
+    }
+
+    /// [`Self::admits`] under [`LinkRule::PATH_AND_PEERS`]: the link the face came through, by
+    /// the slot of its making, and its peer, each a condition of its own that must hold. A peer
+    /// a table names is admitted where the set names no peer or names it; one no table names
+    /// wherever the row does not ask registered peers alone; a face whose node is not named at
+    /// all only where the set names no condition on the peer and the row does not ask
+    /// registered peers alone.
+    #[cfg(feature = "entity-link-rules")]
+    const fn admits_both(self, face: FaceLink) -> bool {
+        let path = self.how & HAS_PATH == 0 || self.names(face.slot());
+        let open = self.how & PEERS_OPEN != 0;
+        let registered_only = self.rule().registered_only();
+        let peer = match face.peer_slot() {
+            Some(slot) => open || self.names(Some(slot)),
+            None if face.names_unregistered_peer() => !registered_only,
+            None => open && !registered_only,
+        };
+        path && peer
+    }
+}
+
+/// What an entity states of its links: its set, and how a face is read against the set (a
+/// [`LinkRule`], `entity-link-rules`). With no rule the set reads as it does in every build, by
+/// either name of a face. What a declaration hands an engine, which makes the entity's row of it
+/// once ([`RowLinks::ruled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EntityLinks {
+    set: LinkRestriction,
+    #[cfg(feature = "entity-link-rules")]
+    rule: LinkRule,
+}
+
+impl EntityLinks {
+    /// Every link, read with no rule: an entity that states nothing.
+    pub const ANY: Self = Self::of(LinkRestriction::Any);
+
+    /// The set `set`, read with no rule.
+    pub const fn of(set: LinkRestriction) -> Self {
+        Self {
+            set,
+            #[cfg(feature = "entity-link-rules")]
+            rule: LinkRule::EITHER,
+        }
+    }
+
+    /// The set `set`, read by `rule`.
+    #[cfg(feature = "entity-link-rules")]
+    pub const fn ruled(set: LinkRestriction, rule: LinkRule) -> Self {
+        Self { set, rule }
+    }
+
+    /// The set stated.
+    pub const fn set(self) -> LinkRestriction {
+        self.set
+    }
+
+    /// This statement read on `set` in place of its own, its rule kept: the set a table gives an
+    /// entity that stated none, read as the entity stated.
+    pub const fn with_set(self, set: LinkRestriction) -> Self {
+        Self {
+            set,
+            #[cfg(feature = "entity-link-rules")]
+            rule: self.rule,
+        }
+    }
+
+    /// The rule the set is read by.
+    #[cfg(feature = "entity-link-rules")]
+    pub const fn rule(self) -> LinkRule {
+        self.rule
+    }
+
+    /// Whether a rule is stated: never in a build without `entity-link-rules`. An engine that
+    /// reads no rule refuses a statement of one by name, as it refuses a set it cannot honour.
+    pub const fn states_rule(self) -> bool {
+        #[cfg(feature = "entity-link-rules")]
+        {
+            self.rule.bits() != 0
+        }
+        #[cfg(not(feature = "entity-link-rules"))]
+        {
+            false
+        }
+    }
+
+    /// Whether the statement limits the entity: a set, or a rule that keeps the registered peers
+    /// alone, which narrows every link. A rule over every link that narrows nothing is no limit.
+    pub const fn is_restricted(self) -> bool {
+        #[cfg(feature = "entity-link-rules")]
+        if self.rule.registered_only() {
+            return true;
+        }
+        self.set.is_restricted()
+    }
+}
+
+impl From<LinkRestriction> for EntityLinks {
+    fn from(set: LinkRestriction) -> Self {
+        Self::of(set)
+    }
+}
+
+/// The second name of a face whose handshake named a node no table of peers names
+/// ([`FaceLink::with_unregistered_peer`]): past every slot's code, as no slot reaches it.
+#[cfg(feature = "entity-link-rules")]
+const UNREGISTERED_PEER: u8 = u8::MAX;
+
+/// How a row reads its set ([`RowLinks::ruled`]): a byte of bits, every bit clear for the
+/// reading without a rule, either name of a face admitting it.
+#[cfg(feature = "entity-link-rules")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct LinkRule(u8);
+
+/// Why a rule's bits are refused.
+#[cfg(feature = "entity-link-rules")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRuleError {
+    /// A bit no rule names.
+    Unknown(u8),
+    /// [`LinkRule::REGISTERED_ONLY`] without [`LinkRule::PATH_AND_PEERS`], whose peer condition
+    /// it narrows.
+    RegisteredOnlyAlone,
+    /// [`LinkRule::HEAR_ALL`] for an entity that hears no sample.
+    HearAllNotSubscriber,
+}
+
+#[cfg(feature = "entity-link-rules")]
+impl LinkRule {
+    /// Either name of a face admits it: the reading without a rule.
+    pub const EITHER: Self = Self(0);
+    /// The link a face came through and its peer are two conditions that must both hold.
+    pub const PATH_AND_PEERS: u8 = 1 << 0;
+    /// Of the peers, those a table names alone (with [`Self::PATH_AND_PEERS`]).
+    pub const REGISTERED_ONLY: u8 = 1 << 1;
+    /// A subscriber hears every link; its declaration alone goes to its set.
+    pub const HEAR_ALL: u8 = 1 << 2;
+
+    const KNOWN: u8 = Self::PATH_AND_PEERS | Self::REGISTERED_ONLY | Self::HEAR_ALL;
+
+    /// The rule of `bits`, for an entity that hears samples where `subscriber`, or why not.
+    pub const fn of_bits(bits: u8, subscriber: bool) -> Result<Self, LinkRuleError> {
+        if bits & !Self::KNOWN != 0 {
+            return Err(LinkRuleError::Unknown(bits & !Self::KNOWN));
+        }
+        if bits & Self::REGISTERED_ONLY != 0 && bits & Self::PATH_AND_PEERS == 0 {
+            return Err(LinkRuleError::RegisteredOnlyAlone);
+        }
+        if bits & Self::HEAR_ALL != 0 && !subscriber {
+            return Err(LinkRuleError::HearAllNotSubscriber);
+        }
+        Ok(Self(bits))
+    }
+
+    /// The rule's bits.
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Whether the link and the peer are two conditions ([`Self::PATH_AND_PEERS`]).
+    pub const fn path_and_peers(self) -> bool {
+        self.0 & Self::PATH_AND_PEERS != 0
+    }
+
+    /// Whether the peers a table names are the only peers admitted ([`Self::REGISTERED_ONLY`]).
+    pub const fn registered_only(self) -> bool {
+        self.0 & Self::REGISTERED_ONLY != 0
+    }
+
+    /// Whether the row hears every link ([`Self::HEAR_ALL`]).
+    pub const fn hears_all(self) -> bool {
+        self.0 & Self::HEAR_ALL != 0
     }
 }
 
@@ -648,6 +930,202 @@ mod tests {
 
     fn slot(n: u8) -> Option<LinkSlot> {
         LinkSlot::new(n)
+    }
+
+    /// A statement of no rule is its set, restricted as the set is; one of a rule is restricted
+    /// where the rule keeps the registered peers alone, whatever the set, and a rule that narrows
+    /// nothing over every link is no limit. Turned red by `EntityLinks::is_restricted` reading the
+    /// set alone, or `EntityLinks::states_rule` reading the set.
+    #[test]
+    fn an_entitys_statement_limits_it_by_its_set_or_by_a_rule_that_narrows() {
+        let one = LinkRestriction::only([1]).unwrap();
+        assert!(!EntityLinks::ANY.is_restricted());
+        assert!(!EntityLinks::ANY.states_rule());
+        assert!(EntityLinks::of(one).is_restricted());
+        assert!(!EntityLinks::from(one).states_rule());
+        assert_eq!(EntityLinks::from(one).set(), one);
+        #[cfg(feature = "entity-link-rules")]
+        {
+            let rule = |bits| LinkRule::of_bits(bits, true).expect("a rule");
+            let registered = rule(LinkRule::PATH_AND_PEERS | LinkRule::REGISTERED_ONLY);
+            let any = EntityLinks::ruled(LinkRestriction::Any, registered);
+            assert!(any.is_restricted() && any.states_rule());
+            let hearing = EntityLinks::ruled(LinkRestriction::Any, rule(LinkRule::HEAR_ALL));
+            assert!(!hearing.is_restricted() && hearing.states_rule());
+            assert_eq!(EntityLinks::ruled(one, registered).rule(), registered);
+        }
+    }
+
+    /// A face of the port in slot `port` whose node is the peer `peer`: a slot a table gives,
+    /// a node no table names (`Unregistered`), or no node named (`Unnamed`).
+    #[cfg(feature = "entity-link-rules")]
+    fn face(port: u8, peer: Peer) -> FaceLink {
+        let link = FaceLink::of(slot(port));
+        match peer {
+            Peer::Registered(n) => link.with_peer(slot(n)),
+            Peer::Unregistered => link.with_unregistered_peer(),
+            Peer::Unnamed => link,
+        }
+    }
+
+    #[cfg(feature = "entity-link-rules")]
+    #[derive(Clone, Copy)]
+    enum Peer {
+        Registered(u8),
+        Unregistered,
+        Unnamed,
+    }
+
+    /// A session whose table of peers gives slots 10 and 11.
+    #[cfg(feature = "entity-link-rules")]
+    const TABLE: u64 = (1 << 10) | (1 << 11);
+
+    #[cfg(feature = "entity-link-rules")]
+    fn rule(bits: u8) -> LinkRule {
+        LinkRule::of_bits(bits, true).expect("a rule")
+    }
+
+    /// With no rule a row reads its set as it always did, by either name of a face. Turned red
+    /// by `RowLinks::admits` reading the two conditions for a row of no rule.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn a_row_of_no_rule_admits_a_face_by_either_name() {
+        let set = LinkRestriction::only([1, 10]).unwrap();
+        let ruled = RowLinks::ruled(set, LinkRule::EITHER, TABLE);
+        for face in [
+            face(1, Peer::Unnamed),
+            face(2, Peer::Registered(10)),
+            face(1, Peer::Registered(11)),
+            face(2, Peer::Registered(11)),
+            face(2, Peer::Unregistered),
+        ] {
+            assert_eq!(ruled.admits(face), RowLinks::of(set).admits(face));
+        }
+        assert!(
+            ruled.admits(face(2, Peer::Registered(10))),
+            "by the peer's name"
+        );
+        assert!(!ruled.admits(face(2, Peer::Unregistered)));
+    }
+
+    /// Under PATH_AND_PEERS a set of a port and a peer admits that peer through that port, a
+    /// node no table names through it, and nothing else: another registered peer, a node not
+    /// named at all, the chosen peer through another port. Turned red by the arms of
+    /// `RowLinks::admits_both`, or a split in `RowLinks::ruled` that puts a peer's slot among
+    /// the links.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn a_partial_choice_of_peers_admits_them_and_every_unregistered_peer_on_its_links() {
+        let set = LinkRestriction::only([1, 10]).unwrap();
+        let row = RowLinks::ruled(set, rule(LinkRule::PATH_AND_PEERS), TABLE);
+        assert!(row.admits(face(1, Peer::Registered(10))));
+        assert!(row.admits(face(1, Peer::Unregistered)));
+        assert!(
+            !row.admits(face(1, Peer::Registered(11))),
+            "a peer not chosen"
+        );
+        assert!(
+            !row.admits(face(1, Peer::Unnamed)),
+            "no node named, under a partial choice"
+        );
+        assert!(
+            !row.admits(face(2, Peer::Registered(10))),
+            "the chosen peer, another link"
+        );
+        let only = RowLinks::ruled(
+            set,
+            rule(LinkRule::PATH_AND_PEERS | LinkRule::REGISTERED_ONLY),
+            TABLE,
+        );
+        assert!(only.admits(face(1, Peer::Registered(10))));
+        assert!(
+            !only.admits(face(1, Peer::Unregistered)),
+            "registered peers alone"
+        );
+        assert_eq!(
+            row.restriction(),
+            set,
+            "the set read back is the one stated"
+        );
+    }
+
+    /// A choice of no peer and a choice of every peer of the table are both no condition on the
+    /// peer: every registered peer, every unregistered one and a node not named at all, through
+    /// the set's links; REGISTERED_ONLY then keeps the registered peers alone. A set of peers
+    /// alone sets no condition on the link. Turned red by `RowLinks::ruled` keeping a choice of
+    /// every peer as a partial one, or by the `Unnamed` arm of `RowLinks::admits_both`.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn a_choice_of_no_peer_or_of_every_peer_is_no_condition_on_the_peer() {
+        let and = rule(LinkRule::PATH_AND_PEERS);
+        for set in [
+            LinkRestriction::only([1]).unwrap(),
+            LinkRestriction::only([1, 10, 11]).unwrap(),
+        ] {
+            let row = RowLinks::ruled(set, and, TABLE);
+            for peer in [
+                Peer::Registered(10),
+                Peer::Registered(11),
+                Peer::Unregistered,
+                Peer::Unnamed,
+            ] {
+                assert!(row.admits(face(1, peer)));
+                assert!(!row.admits(face(2, peer)), "another link");
+            }
+            let only = RowLinks::ruled(
+                set,
+                rule(LinkRule::PATH_AND_PEERS | LinkRule::REGISTERED_ONLY),
+                TABLE,
+            );
+            assert!(only.admits(face(1, Peer::Registered(11))));
+            assert!(!only.admits(face(1, Peer::Unregistered)));
+            assert!(!only.admits(face(1, Peer::Unnamed)));
+        }
+        let peers_alone = RowLinks::ruled(LinkRestriction::only([10]).unwrap(), and, TABLE);
+        assert!(
+            peers_alone.admits(face(2, Peer::Registered(10))),
+            "any link"
+        );
+        assert!(!peers_alone.admits(face(2, Peer::Registered(11))));
+    }
+
+    /// A row that hears every link hears a face its set does not admit, which it is still not
+    /// told to; a row of no such rule hears what it admits. Turned red by `RowLinks::hears`
+    /// returning `admits` for HEAR_ALL, or HEAR_ALL read by `admits`.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn a_subscriber_that_hears_every_link_is_declared_to_its_set_alone() {
+        let set = LinkRestriction::only([1]).unwrap();
+        let hearing = RowLinks::ruled(set, rule(LinkRule::HEAR_ALL), TABLE);
+        let other = face(2, Peer::Unnamed);
+        assert!(hearing.hears(other));
+        assert!(!hearing.admits(other), "declared to its set alone");
+        let plain = RowLinks::ruled(set, LinkRule::EITHER, TABLE);
+        assert!(!plain.hears(other));
+        assert!(plain.hears(face(1, Peer::Unnamed)));
+    }
+
+    /// A rule's bits are refused for a bit no rule names, REGISTERED_ONLY without the two
+    /// conditions it narrows, and HEAR_ALL for an entity that hears no sample. Turned red by a
+    /// check of `LinkRule::of_bits` taken out.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn a_rule_of_bits_no_entity_can_read_is_refused() {
+        assert_eq!(
+            LinkRule::of_bits(1 << 3, true),
+            Err(LinkRuleError::Unknown(1 << 3))
+        );
+        assert_eq!(
+            LinkRule::of_bits(LinkRule::REGISTERED_ONLY, true),
+            Err(LinkRuleError::RegisteredOnlyAlone)
+        );
+        assert_eq!(
+            LinkRule::of_bits(LinkRule::HEAR_ALL, false),
+            Err(LinkRuleError::HearAllNotSubscriber)
+        );
+        assert_eq!(LinkRule::of_bits(0, false), Ok(LinkRule::EITHER));
+        let both = LinkRule::PATH_AND_PEERS | LinkRule::REGISTERED_ONLY;
+        assert_eq!(LinkRule::of_bits(both, false).map(LinkRule::bits), Ok(both));
     }
 
     #[test]

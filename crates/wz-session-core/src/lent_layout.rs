@@ -13,7 +13,6 @@
 //! of every arm it can write, and a store inlined there cost more at each place than the call.
 
 use sce_forge_runtime::codec::{CodecError, SceSink};
-use wz_codecs::vle::zint_len as vle_len;
 
 use crate::tx_buf::{TxBuf, TxSink};
 
@@ -135,20 +134,16 @@ impl<'w> Layout<'w> {
         }
     }
 
-    /// `value` as the codec runtime writes a VLE: seven bits at a time with the continuation
-    /// flag, and the ninth byte, when there is one, carrying its last eight bits whole. The loop
-    /// runs to the length the value has, so it is not unrolled to the widest one at each call.
+    /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder and
+    /// stored as one store ([`Self::bytes`]): a VLE that does not fit what is left of the window
+    /// writes nothing of it there, as any store, and is counted whole.
     ///
-    /// Out of line: a message writes several, and each inlined copy of the loop cost more than
-    /// the call.
+    /// Out of line: a message writes several, and each inlined copy cost more than the call.
     #[inline(never)]
     pub(crate) fn vle(&mut self, value: u64) {
-        let mut rest = value;
-        for _ in 1..vle_len(value) {
-            self.byte((rest as u8 & 0x7F) | 0x80);
-            rest = rest.wrapping_shr(7);
-        }
-        self.byte(rest as u8);
+        let mut out = [0u8; wz_codecs::vle::VLE_LEN];
+        let len = wz_codecs::vle::encode_zint_out(&mut out, value);
+        self.bytes(out.get(..len).unwrap_or(&out));
     }
 
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
@@ -411,6 +406,7 @@ impl SceSink for Layout<'_> {
 mod tests {
     use super::*;
     use sce_forge_runtime::codec::SliceSink;
+    use wz_codecs::vle::zint_len as vle_len;
 
     /// What `lay` lays out, in each of the three places: the bytes of a window of the counted
     /// length, the bytes a sink is written in turn, and the count, which is both lengths.
@@ -490,6 +486,56 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 9);
+    }
+
+    /// A VLE a codec writer writes through the layout at each width is laid out as the codec
+    /// writes it at that width, in each of the three places; and one that finds no room, in a
+    /// window or in a sink in turn, counts as laid whole and leaves the layout refused. Turned red
+    /// by a width form of the layout's sink that encodes apart, or by a VLE past the window
+    /// counted short of its length.
+    #[test]
+    fn a_vle_at_each_width_is_laid_out_as_the_codec_writes_it() {
+        let mut compared = 0usize;
+        for (width, value) in [
+            (16u32, 0x80u64),
+            (16, 0xFFFF),
+            (32, 0x0FFF_FFFF),
+            (32, 0xFFFF_FFFF),
+            (64, 1 << 56),
+            (64, u64::MAX),
+        ] {
+            let mut expected = [0u8; 16];
+            let mut codec = SliceSink::new(&mut expected);
+            codec.write_vle_inner(value, width).expect("room");
+            let len = codec.position();
+            let (written, counted) = each_way(|out| {
+                let Ok(()) = out.write_vle_inner(value, width);
+            });
+            assert_eq!(
+                counted, len,
+                "{value:#x} at {width} bits: the codec's length"
+            );
+            assert_eq!(
+                written[..len],
+                expected[..len],
+                "{value:#x} at {width} bits"
+            );
+            compared += 1;
+        }
+        assert_eq!(compared, 6);
+
+        let mut short = [0u8; 2];
+        let mut out = Layout::window(&mut short);
+        out.vle(0x1000_0005);
+        assert_eq!(out.left(), None, "a VLE past the window");
+        assert_eq!(out.position(), 5, "counted whole");
+
+        let mut room = [0u8; 2];
+        let mut sink = SliceSink::new(&mut room);
+        let mut out = Layout::in_turn(&mut sink);
+        out.vle(0x1000_0005);
+        assert_eq!(out.counted(), 5, "counted whole");
+        assert_eq!(out.finish(), Err(CodecError::BufferOverflow));
     }
 
     /// A sink that refuses is answered with its first refusal and is written nothing after it,

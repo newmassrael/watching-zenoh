@@ -150,7 +150,7 @@ impl OneThreadDeliveries {
     }
 
     /// No list of other threads is kept, so none is ever taken.
-    #[cfg(all(test, feature = "std", not(feature = "threads")))]
+    #[cfg(all(test, feature = "std", not(feature = "threads"), feature = "push"))]
     pub(super) fn others_taken(&self) -> usize {
         0
     }
@@ -162,6 +162,7 @@ impl OneThreadDeliveries {
 #[cfg(not(feature = "threads"))]
 impl OneThreadDeliveries {
     #[inline(always)]
+    #[cfg(wz_room_asks)]
     pub(super) fn delivers_as(&self, _me: usize) -> bool {
         self.delivering.load(Ordering::Relaxed)
     }
@@ -648,6 +649,7 @@ impl Deliveries {
     /// where a call out of line and a second read of the word would cost each put. Every other
     /// asker, a wait or a door, calls the one body out of line.
     #[inline(always)]
+    #[cfg(wz_room_asks)]
     pub(super) fn delivers_as(&self, me: usize) -> bool {
         self.delivers(me)
     }

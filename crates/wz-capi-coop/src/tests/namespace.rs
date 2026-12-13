@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
@@ -52,6 +53,7 @@ fn subscribe(engine: &EngineHold<SimEngine>, keyexpr: &str) -> Arc<Mutex<Vec<Str
 }
 
 /// Put `payload` on `keyexpr` for the session's peers.
+#[cfg(feature = "push")]
 fn put(engine: &EngineHold<SimEngine>, keyexpr: &str, payload: &[u8]) {
     engine
         .publish_on_wire_all(
@@ -75,6 +77,7 @@ fn heard_by(router: &super::sim::StandIn) -> Vec<String> {
 /// (`SessionLinkActions::send_owned_declaration`, `LinkLeg::owned_push`), or by an ingress that
 /// keeps what lies outside.
 #[test]
+#[cfg(feature = "push")]
 fn a_namespaced_session_declares_and_puts_under_its_namespace_and_reads_its_keys_bare() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -114,6 +117,7 @@ fn a_namespaced_session_declares_and_puts_under_its_namespace_and_reads_its_keys
 /// names them in the same build. Turned red by a decoration applied where no namespace is
 /// installed.
 #[test]
+#[cfg(feature = "push")]
 fn a_session_with_no_namespace_sends_and_reads_its_keys_as_named() {
     each_seed(|seed| {
         let sim = Sim::new(seed);

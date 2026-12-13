@@ -131,7 +131,7 @@ pub(crate) fn declare_token(
         existing,
         None,
         wz_capi_port::EntityOrder::token(),
-        links,
+        wz_session_core::link_restriction::EntityLinks::of(links),
     )
     .map(|declared| declared.id)
 }
@@ -389,7 +389,7 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
         existing,
         None,
         wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
-        wz_session_core::link_restriction::LinkRestriction::Any,
+        wz_session_core::link_restriction::EntityLinks::ANY,
     )
 }
 

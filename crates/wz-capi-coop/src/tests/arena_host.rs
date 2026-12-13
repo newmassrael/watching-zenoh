@@ -534,7 +534,7 @@ mod resident {
     /// batches, each phase read as [`print_resident`] reads an open. The rows a phase makes
     /// resident are what the session writes as it is first used, which no open-time measure
     /// shows (`docs/c-abi-migration/base-rss.md`, L3).
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "push", feature = "threads"))]
     mod first_use {
         use core::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
