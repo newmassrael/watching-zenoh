@@ -1395,7 +1395,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         query: &wz_session_core::query_parts::QueryAsk<'_>,
         #[cfg(feature = "transport-shm")] shm: InShm<'_>,
-        ended: &core::cell::Cell<bool>,
+        ended: &core::cell::Cell<Option<wz_session_core::session_tables::EndedGets>>,
     ) -> bool {
         let meta = query.parts.metadata();
         // The router attaches the buffer's descriptor as the value: a query built with the value's
@@ -1437,7 +1437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if let Some(mut held) = self.live() {
             held.0.hand().end_routed_leg(rid);
-            self.note_ended_gets(&held.0, ended);
+            self.note_ended_gets(&mut held.0, ended);
         }
         false
     }
@@ -1465,7 +1465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => receive.take_response(response, &aliases),
         };
         let Some(inbound) = inbound else {
-            let ended = self.ended_gets(&held.0);
+            let ended = self.ended_gets(&mut held.0);
             drop(receive);
             drop(held);
             self.end_gets(ended);
@@ -1489,7 +1489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..reply
         };
         let call = held.0.hand().admit_routed_reply(&mut receive, &reply);
-        let ended = self.ended_gets(&held.0);
+        let ended = self.ended_gets(&mut held.0);
         drop(receive);
         drop(held);
         if let Some(call) = call {
@@ -1569,12 +1569,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         get: wz_session_core::session_tables::PendingGetHandle,
         keyexpr: &str,
-        ended: &core::cell::Cell<bool>,
+        ended: &core::cell::Cell<Option<wz_session_core::session_tables::EndedGets>>,
     ) -> bool {
         let Some(role) = self.router.get() else {
             if let Some(mut held) = self.live() {
                 held.0.hand().end_routed_snapshot(get);
-                self.note_ended_gets(&held.0, ended);
+                self.note_ended_gets(&mut held.0, ended);
             }
             return false;
         };
@@ -1589,7 +1589,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             role.local.tokens().end_get(interest);
             if let Some(mut held) = self.live() {
                 held.0.hand().end_routed_snapshot(get);
-                self.note_ended_gets(&held.0, ended);
+                self.note_ended_gets(&mut held.0, ended);
             }
         }
         true

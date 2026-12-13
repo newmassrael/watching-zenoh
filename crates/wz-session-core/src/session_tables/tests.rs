@@ -3197,11 +3197,8 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         !tables.owe_leg(first.handle, 2, LegOwes::Final),
         "nor takes one"
     );
-    let mut ends = Vec::new();
-    let mut cursor = 0;
-    while let Some(end) = tables.next_get(&mut cursor, GetPick::Ended) {
-        ends.push(end);
-    }
+    let claim = tables.take_ended_gets().expect("two gets ended");
+    let ends = claimed(&tables, claim);
     assert_eq!(ends.len(), 2, "each ended get is found once");
     assert!(ends.contains(&(first.handle, GetEnd::Answered)));
     assert!(ends.contains(&(second.handle, GetEnd::TimedOut)));
@@ -3629,7 +3626,7 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     };
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
-    assert!(tables.owes_ended_get());
+    let claim = tables.take_ended_gets().expect("a get ended");
     let marked = core::cell::Cell::new(0u32);
     let mut retired = Vec::new();
     let mut cursor = 0;
@@ -3643,7 +3640,7 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     }
     assert_eq!(retired, [first, last], "each once, the ended get too");
     assert_eq!(marked.get(), 2, "each marked before it left");
-    assert!(!tables.owes_ended_get(), "the ended get is retired");
+    assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
         tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 8)),
         Some((other, GetEnd::Standing)),
@@ -4020,9 +4017,9 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         ));
         assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
         assert!(tables.time_out_get(get));
-        let mut cursor = 0;
+        let claim = tables.take_ended_gets().expect("the get ended");
         let (ended, end) = tables
-            .next_get(&mut cursor, GetPick::Ended)
+            .next_get(&mut 0, GetPick::Ended(claim))
             .expect("the get ended");
         assert_eq!((ended, end), (get, GetEnd::TimedOut));
         let mut taken = 0;
@@ -5463,8 +5460,9 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         Some(LegEnded::Owed),
         "read once its leg is asked, it stands"
     );
-    assert!(
-        !tables.owes_ended_get(),
+    assert_eq!(
+        tables.take_ended_gets(),
+        None,
         "CONTROL: the snapshot stands for its face's Final"
     );
     assert_eq!(
@@ -5473,11 +5471,8 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         "its Interest's id names it"
     );
     assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
-    assert!(tables.owes_ended_get());
-    assert_eq!(
-        tables.next_get(&mut 0, GetPick::Ended),
-        Some((snapshot, GetEnd::Answered))
-    );
+    let claim = tables.take_ended_gets().expect("the snapshot ended");
+    assert_eq!(claimed(&tables, claim), [(snapshot, GetEnd::Answered)]);
 }
 
 /// A build that asks for no liveliness snapshot holds queries alone: a snapshot finds no row
@@ -10961,62 +10956,90 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
     assert!(!tables.subscribers().holds_slot(sub.handle));
 }
 
-/// The tables count the gets an answer or a deadline ended until each is retired, so a delivery
-/// reads whether an end is owed with no walk; a get retired while it stands (its asker cancelled
-/// it) is no end owed. Turned red by an end left uncounted in `end_leg` or `time_out_get`, by
-/// `cancel_get` not taking an ended get off the count, or by it taking a standing get off it.
+/// The gets of `claim` as a hand-out walks them.
+fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetEnd)> {
+    let mut cursor = 0;
+    core::iter::from_fn(|| tables.next_get(&mut cursor, GetPick::Ended(claim))).collect()
+}
+
+/// A hold takes the gets that ended under it and no other: a claim names each of its gets once, the
+/// answered and the timed out, and neither a get that stands nor one another claim took, whichever
+/// lies first; a claim with nothing ended since the last is none. A get of a claim that is retired
+/// before it was handed out leaves the rest of the claim to find, its last among them. The CONTROL
+/// is the tables before a get ended, which hold no claim. Turned red by a claim that takes the ends
+/// of the one before it, by a walk that picks every ended get, or by one that stops short where a
+/// get of the claim left.
 #[test]
-fn the_tables_count_the_ended_gets_until_each_is_retired() {
+fn a_claim_names_the_gets_its_own_hold_ended() {
     let mut tables = of_build::<Calls>();
-    let answered = tables
-        .begin_get(
-            PendingGetAsk {
-                kind: GetKind::Query,
-                accept: ReplyAcceptance::Any,
-                mode: ConsolidationMode::None,
-                deadline: 100,
-                told: DeadlineTold::Reply,
-            },
-            7,
-        )
-        .unwrap();
-    let timed = tables
-        .begin_get(
-            PendingGetAsk {
-                kind: GetKind::Query,
-                accept: ReplyAcceptance::Any,
-                mode: ConsolidationMode::None,
-                deadline: 50,
-                told: DeadlineTold::Reply,
-            },
-            8,
-        )
-        .unwrap();
-    let cancelled = tables
-        .begin_get(
-            PendingGetAsk {
-                kind: GetKind::Query,
-                accept: ReplyAcceptance::Any,
-                mode: ConsolidationMode::None,
-                deadline: 70,
-                told: DeadlineTold::Reply,
-            },
-            9,
-        )
-        .unwrap();
-    assert!(!tables.owes_ended_get(), "no get ended");
-    assert!(tables.cancel_get(cancelled.handle, |_| {}).is_some());
-    assert!(
-        !tables.owes_ended_get(),
-        "a get retired standing is no end owed"
+    let gets: Vec<_> = (0..5)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert_eq!(tables.take_ended_gets(), None, "CONTROL: no get ended");
+    assert!(tables.time_out_get(gets[3]));
+    let first = tables.take_ended_gets().expect("a get ended");
+    assert_eq!(tables.take_ended_gets(), None, "and is taken once");
+    for (get, answered) in [(gets[0], true), (gets[2], false), (gets[4], true)] {
+        if answered {
+            assert_eq!(tables.settle_get(get), Some(LegEnded::Over));
+        } else {
+            assert!(tables.time_out_get(get));
+        }
+    }
+    let second = tables.take_ended_gets().expect("three gets ended");
+    assert_eq!(claimed(&tables, first), [(gets[3], GetEnd::TimedOut)]);
+    assert_eq!(
+        claimed(&tables, second),
+        [
+            (gets[0], GetEnd::Answered),
+            (gets[2], GetEnd::TimedOut),
+            (gets[4], GetEnd::Answered)
+        ]
     );
-    assert_eq!(tables.settle_get(answered.handle), Some(LegEnded::Over));
-    assert!(tables.time_out_get(timed.handle));
-    assert!(tables.owes_ended_get());
-    assert!(tables.cancel_get(answered.handle, |_| {}).is_some());
-    assert!(tables.owes_ended_get(), "one end is still owed");
-    assert!(tables.cancel_get(timed.handle, |_| {}).is_some());
-    assert!(!tables.owes_ended_get(), "every end was handed out");
+    assert!(tables.cancel_get(gets[4], |_| {}).is_some());
+    assert!(tables.cancel_get(gets[0], |_| {}).is_some());
+    assert_eq!(
+        claimed(&tables, second),
+        [(gets[2], GetEnd::TimedOut)],
+        "the claim's first and last gone, the one between is found"
+    );
+    assert_eq!(claimed(&tables, first), [(gets[3], GetEnd::TimedOut)]);
+    assert!(tables.cancel_get(gets[2], |_| {}).is_some());
+    assert!(tables.cancel_get(gets[3], |_| {}).is_some());
+    assert_eq!(claimed(&tables, second), []);
+    assert_eq!(
+        tables.next_get(&mut 0, GetPick::Of(&|_| true)),
+        Some((gets[1], GetEnd::Standing)),
+        "CONTROL: the get that stood stands"
+    );
+}
+
+/// The gets two holds leave for another thread are taken together by the first that asks, and by it
+/// alone; a hold that took its own ends meanwhile keeps them. The CONTROL is the leave with nothing
+/// ended, which leaves none. Turned red by a leave that drops what an earlier one left, by left
+/// gets a claim of another hold takes, or by a second taker that finds them again.
+#[test]
+fn gets_left_for_another_thread_are_taken_once_and_together() {
+    let mut tables = of_build::<Calls>();
+    let gets: Vec<_> = (0..3)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert!(!tables.leave_ended_gets(), "CONTROL: no get ended");
+    assert_eq!(tables.take_left_gets(), None, "CONTROL: none was left");
+    assert!(tables.time_out_get(gets[2]));
+    assert!(tables.leave_ended_gets());
+    assert!(tables.time_out_get(gets[1]));
+    let own = tables.take_ended_gets().expect("a get ended");
+    assert_eq!(claimed(&tables, own), [(gets[1], GetEnd::TimedOut)]);
+    assert!(tables.time_out_get(gets[0]));
+    assert!(tables.leave_ended_gets());
+    let left = tables.take_left_gets().expect("two gets were left");
+    assert_eq!(
+        claimed(&tables, left),
+        [(gets[0], GetEnd::TimedOut), (gets[2], GetEnd::TimedOut)]
+    );
+    assert_eq!(tables.take_left_gets(), None, "taken by the first alone");
+    assert_eq!(claimed(&tables, own), [(gets[1], GetEnd::TimedOut)]);
 }
 
 /// The facts of the entity a row names, read by its table: its id and the declarations it holds,
@@ -12505,8 +12528,9 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
         None,
         "the first group's members all answered"
     );
-    assert!(
-        !tables.owes_ended_get(),
+    assert_eq!(
+        tables.take_ended_gets(),
+        None,
         "CONTROL: the second group still owes"
     );
     assert_eq!(tables.answer_leg(get.handle, second), Some(LegEnded::Owed));
@@ -12516,16 +12540,11 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
         None,
         "a Final past the last ends nothing"
     );
-    let mut cursor = 0;
+    let claim = tables.take_ended_gets().expect("the get ended");
     assert_eq!(
-        tables.next_get(&mut cursor, GetPick::Ended),
-        Some((get.handle, GetEnd::Answered)),
-        "ended answered"
-    );
-    assert_eq!(
-        tables.next_get(&mut cursor, GetPick::Ended),
-        None,
-        "and once"
+        claimed(&tables, claim),
+        [(get.handle, GetEnd::Answered)],
+        "ended answered, and once"
     );
 }
 

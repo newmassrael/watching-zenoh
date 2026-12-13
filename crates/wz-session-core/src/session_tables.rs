@@ -2412,8 +2412,11 @@ pub struct PendingGetRow<Key, Cb, L> {
     /// The faces whose legs owe it a Final, a group's by the count of its members: what the get
     /// waits on, the last Final of it ending the get answered.
     owed: L,
-    /// `u64::MAX` for a get that waits with no deadline.
-    deadline: u64,
+    /// While the get stands, its deadline, `u64::MAX` for a get that waits with none. Once it ended,
+    /// when no deadline is read of it, whose its end is to hand out: no one's yet
+    /// ([`ENDED_OPEN`]), left to whoever takes it ([`ENDED_LEFT`]), or the word of the claim it
+    /// was taken under ([`EndedGets`]), with [`ENDED_LAST`] on the last of that claim.
+    until: u64,
     end: GetEnd,
     /// How the get's caller is told that its deadline ended it: a byte of the room the deadline's
     /// alignment leaves beside the row's other small columns.
@@ -2445,10 +2448,27 @@ pub enum GetEnd {
     TimedOut,
 }
 
+/// An ended get's `until` while no hold took its end.
+const ENDED_OPEN: u64 = 0;
+/// Set on the last get of a claim, past which its walk reads no row: above a claim's word.
+const ENDED_LAST: u64 = 1 << 32;
+/// An ended get's `until` once its end was left for another thread to take
+/// ([`SessionTables::leave_ended_gets`]): above a claim's word, which it is none of.
+const ENDED_LEFT: u64 = 1 << 33;
+
+/// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
+/// held it to hand out once the tables are let go: no other walk of the ended gets picks them
+/// ([`GetPick::Ended`]), so what a get held is handed by the thread that ended it, whatever gets
+/// another thread ends meanwhile. Named by the word of the first of them, a row's handle, which
+/// names that one get among all.
+#[must_use = "the gets named are handed out by no one else"]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndedGets(PendingGetHandle);
+
 /// Which gets a walk of the table reads ([`SessionTables::next_get`]), `R` the gets' callback.
 pub enum GetPick<'p, R> {
-    /// The gets their answer or their deadline ended, still to be handed out and retired.
-    Ended,
+    /// The gets of one claim, still to be handed out and retired.
+    Ended(EndedGets),
     /// Every get, standing or ended, whose callback the test names: one asker's, or every one.
     Of(&'p dyn Fn(&R) -> bool),
 }
@@ -2527,9 +2547,9 @@ impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, 
         &self.owed
     }
 
-    /// When it ends unanswered, in the driver's clock; `u64::MAX` for never.
+    /// When a standing get ends unanswered, in the driver's clock; `u64::MAX` for never.
     pub fn deadline(&self) -> u64 {
-        self.deadline
+        self.until
     }
 
     /// Whether it still takes replies, or how it ended.
@@ -4026,8 +4046,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// ([`Self::time_out_gets`]), so a driver's wait reads it with no walk
     /// ([`Self::next_get_deadline`]).
     get_due: u64,
-    /// How many gets their answer or their deadline ended and that are not retired yet: what a
-    /// delivery that hands out their ends reads with no walk ([`Self::owes_ended_get`]).
+    /// How many gets their answer or their deadline ended since the last claim: what a hold that may
+    /// have ended one reads with no walk ([`Self::take_ended_gets`]).
     ended_gets: u16,
     /// How many snapshot answers named a get no longer pending ([`Self::snapshot_get`]).
     stale_answers: u16,
@@ -7348,7 +7368,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             gate,
             mode,
             owed: Default::default(),
-            deadline,
+            until: deadline,
             end: GetEnd::Standing,
             told,
             #[cfg(feature = "liveliness-get")]
@@ -7512,7 +7532,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The next get at or after `cursor` that `pick` names, and how it stands: what a walk that
     /// ends gets reads, one get at a time, letting go of the session between two. A walk from
     /// cursor `0` to `None` finds each such get once, and a get retired on the way is not found
-    /// again. A walk of the ended gets reads no row while none is owed ([`Self::owes_ended_get`]).
+    /// again. A walk of a claim's gets starts at its first and reads no row past its last.
     // Out of line: the hand-out of the ended gets, a cancellation of an asker's gets and the close
     // walk the table by this one body.
     #[inline(never)]
@@ -7521,13 +7541,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         cursor: &mut usize,
         pick: GetPick<'_, F::Reply>,
     ) -> Option<(PendingGetHandle, GetEnd)> {
-        if matches!(pick, GetPick::Ended) && !self.owes_ended_get() {
-            return None;
+        if let GetPick::Ended(EndedGets(first)) = pick {
+            *cursor = (*cursor).max(first.place());
         }
         loop {
             let (handle, row) = self.next_kept_pending_get(cursor)?;
             let picked = match pick {
-                GetPick::Ended => row.end != GetEnd::Standing,
+                GetPick::Ended(EndedGets(first)) => {
+                    let claimed =
+                        row.end != GetEnd::Standing && row.until & !ENDED_LAST == first.to_word();
+                    if claimed && row.until & ENDED_LAST != 0 {
+                        *cursor = usize::MAX;
+                    }
+                    claimed
+                }
                 GetPick::Of(picks) => picks(&row.callback),
             };
             if picked {
@@ -7593,7 +7620,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
         let row = entry.get()?;
         mark(&row.callback);
-        let stood = row.end == GetEnd::Standing;
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
         let mut held = row.held;
@@ -7601,9 +7627,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let removed = entry.remove();
-        if !stood {
-            self.ended_gets = self.ended_gets.saturating_sub(1);
-        }
         #[cfg(feature = "storage-profile")]
         {
             let lend = self.held_lend();
@@ -7654,6 +7677,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return Some(LegEnded::Owed);
         }
         row.end = GetEnd::Answered;
+        row.until = ENDED_OPEN;
         self.ended_gets = self.ended_gets.saturating_add(1);
         Some(LegEnded::Over)
     }
@@ -7795,6 +7819,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         }
         row.end = GetEnd::TimedOut;
+        row.until = ENDED_OPEN;
         self.ended_gets = self.ended_gets.saturating_add(1);
         true
     }
@@ -7814,10 +7839,78 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.told.reply(request_of(handle))
     }
 
-    /// Whether a get ended by its answer or its deadline is still to be handed out and retired:
-    /// what a delivery reads before it walks the gets for it ([`GetPick::Ended`]).
-    pub fn owes_ended_get(&self) -> bool {
-        self.ended_gets != 0
+    /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
+    /// the tables ([`GetPick::Ended`]): called by every hold that may have ended one, so a claim
+    /// holds what its own hold ended. `None`, reading no row, where none ended.
+    #[inline]
+    pub fn take_ended_gets(&mut self) -> Option<EndedGets> {
+        if self.ended_gets == 0 {
+            return None;
+        }
+        self.claim_ended_gets()
+    }
+
+    /// [`Self::take_ended_gets`] once a get ended: each such row given the claim's word, in one walk
+    /// that stops at the last of them.
+    // Out of line: every hold that may end a get takes its ends through this one body.
+    #[inline(never)]
+    fn claim_ended_gets(&mut self) -> Option<EndedGets> {
+        let mut left = core::mem::take(&mut self.ended_gets);
+        let mut claim = None;
+        let mut cursor = 0;
+        while let Some(handle) = self.next_ended_at(&mut cursor, ENDED_OPEN) {
+            let first = *claim.get_or_insert(handle);
+            // A get retired before its end was taken leaves the count past the rows: the claim then
+            // marks no last, and its walk reads to the table's end.
+            left = left.saturating_sub(1);
+            let last = if left == 0 { ENDED_LAST } else { 0 };
+            if let Some(row) = self.kept_pending_get_mut(handle) {
+                row.until = first.to_word() | last;
+            }
+            if left == 0 {
+                break;
+            }
+        }
+        claim.map(EndedGets)
+    }
+
+    /// The next ended get at or after `cursor` whose end stands as `until` says.
+    fn next_ended_at(&self, cursor: &mut usize, until: u64) -> Option<PendingGetHandle> {
+        loop {
+            let (handle, row) = self.next_kept_pending_get(cursor)?;
+            if row.end != GetEnd::Standing && row.until == until {
+                return Some(handle);
+            }
+        }
+    }
+
+    /// Leave the gets that ended since the last claim to the thread that takes what was left
+    /// ([`Self::take_left_gets`]), whichever it is: for a hold whose thread hands out none itself.
+    /// Whether any was left.
+    pub fn leave_ended_gets(&mut self) -> bool {
+        if core::mem::take(&mut self.ended_gets) == 0 {
+            return false;
+        }
+        let mut cursor = 0;
+        while let Some(handle) = self.next_ended_at(&mut cursor, ENDED_OPEN) {
+            if let Some(row) = self.kept_pending_get_mut(handle) {
+                row.until = ENDED_LEFT;
+            }
+        }
+        true
+    }
+
+    /// Take every get left ([`Self::leave_ended_gets`]) that no thread took yet, as
+    /// [`Self::take_ended_gets`] takes those a hold ended.
+    pub fn take_left_gets(&mut self) -> Option<EndedGets> {
+        let mut cursor = 0;
+        while let Some(handle) = self.next_ended_at(&mut cursor, ENDED_LEFT) {
+            if let Some(row) = self.kept_pending_get_mut(handle) {
+                row.until = ENDED_OPEN;
+                self.ended_gets = self.ended_gets.saturating_add(1);
+            }
+        }
+        self.take_ended_gets()
     }
 
     #[cfg(feature = "storage-profile")]
@@ -7865,7 +7958,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if row.end != GetEnd::Standing {
                 continue;
             }
-            let deadline = row.deadline;
+            let deadline = row.until;
             if deadline <= now {
                 self.time_out_get(handle);
             } else {

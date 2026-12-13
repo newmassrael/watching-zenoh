@@ -41,6 +41,7 @@ use alloc::sync::Arc;
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::ClockSource;
+use wz_session_core::session_tables::EndedGets;
 
 use super::keep_alive_judge::OnLease;
 use super::replay::SendTo;
@@ -57,10 +58,10 @@ pub struct LeaseTurn {
     pub next_in_ms: u64,
 }
 
-/// What a turn found of the session's gets: whether it ended one, which it hands out once the
+/// What a turn found of the session's gets: those it ended, which it hands out once the
 /// session's lock is let go of, and how long until the earliest deadline left.
 struct GetsSwept {
-    ended: bool,
+    ended: Option<EndedGets>,
     due_in_ms: u64,
 }
 
@@ -153,7 +154,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(not(feature = "query"))]
                 let gets = GetsSwept {
-                    ended: false,
+                    ended: None,
                     due_in_ms: u64::MAX,
                 };
                 Ok((tick_ms, gets))

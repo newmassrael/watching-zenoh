@@ -1876,8 +1876,8 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 
 /// A get whose one leg is its last and whose request its link refused is refused, and told so: its
 /// callback is told it was refused and handed nothing, though the forget of its last leg ended
-/// the get answered and the ended gets are handed out between that hold and the call's return,
-/// as another thread's step may (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
+/// the get answered and the issue hands out what its holds ended between that hold and the call's
+/// return (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
 /// issued and open. Turned red by a refusal not marked in the hold whose forget ended the get
 /// (`refuse_get_in` in `Session::ask_legs`'s walk of the links, or in its hold of the legs
 /// no link took): the hand-out tells the get answered.
@@ -1916,7 +1916,7 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
 /// the hold after the walk of the groups, whether or not the session joined one, as it does for a
 /// session whose group holds no member. A get whose one link refused its request is refused in
 /// that hold, and told so: its callback is told it was refused and handed nothing, though the
-/// ended gets are handed out between that hold and the call's return
+/// issue hands out what its holds ended between that hold and the call's return
 /// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued and open. Turned red by
 /// the asker's end after the groups' walk not refusing a get the call answers an error for
 /// (`Session::ask_legs`): the hand-out tells the get answered.
@@ -1952,8 +1952,8 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
     });
 }
 
-/// A get whose ended gets are handed out between the holds of its issue, as another thread's step
-/// may (`Takes::hands_out_mid_issue`), stands through them while its leg is owed: the call
+/// A get whose issue hands out what its holds ended between two of them
+/// (`Takes::hands_out_mid_issue`) stands through them while its leg is owed: the call
 /// answers one leg, the get is open at its return, and the stand-in's reply and Final end it
 /// later. The CONTROL is the hand-out itself, which runs inside the issue. Turned red by an issue
 /// that ends its row in a hold where a leg is still owed (`Session::ask_legs`, the row's end read
