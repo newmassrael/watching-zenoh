@@ -142,8 +142,8 @@
   <sce:feature name="multicast-declarations" requires="alloc codec-declare codec-push session-multicast"/>
   <sce:feature name="multicast-ingress-gate" requires="alloc session-multicast"/>
   <sce:feature name="multicast-locator-keys"/>
-  <sce:feature name="original-zenoh"/>
-  <sce:feature name="original-zenoh-c"/>
+  <sce:feature name="original-zenoh" requires="tcp-mss-batch"/>
+  <sce:feature name="original-zenoh-c" requires="tcp-mss-batch"/>
   <sce:feature name="original-zenoh-pico"/>
   <sce:feature name="outbound-key-canon"/>
   <sce:feature name="paced-window" requires="alloc session-unicast transport-batching"/>
@@ -224,6 +224,7 @@
   <sce:feature name="storage-profile"/>
   <sce:feature name="supervision"/>
   <sce:feature name="switchboard" requires="codec-push"/>
+  <sce:feature name="tcp-mss-batch"/>
   <sce:feature name="test-doors"/>
   <sce:feature name="transfer-endpoint"/>
   <sce:feature name="transport-batching"/>
