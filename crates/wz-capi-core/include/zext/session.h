@@ -250,8 +250,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 
-/* How many tasks session runs, in out: its read task and its paths' receive
- * and lease tasks, or 0 when the application drives it. */
+/* How many tasks session runs, in out: its read task and its paths' receive,
+ * lease and dispatch tasks, or 0 when the application drives it. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_get_task_count(
     const z_loaned_session_t *session, size_t *out);
 
