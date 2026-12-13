@@ -941,10 +941,10 @@
 # A publish to all of its faces or none (`atomic-tx`) on a build that listens: the passes of its
 # two phases.
 # A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
-# passes of its two phases (`engine::atomic::`), the refusals of a publish's statements that read
-# it (`engine::link_sets::publish_refusals::`) and a session that admits it beside one that does
-# not (`tests::atomic_tx::`), three legs of one build.
-"wz-capi-coop:engine::atomic:::dcea87c0" = "wz-capi-coop|hook|engine::atomic::|"
+# passes of its two phases (`engine::push::atomic::`), the refusals of a publish's statements that
+# read it (`engine::push::statements::publish_refusals::`) and a session that admits it beside one
+# that does not (`tests::atomic_tx::`), three legs of one build.
+"wz-capi-coop:engine::atomic:::dcea87c0" = "wz-capi-coop|hook|engine::push::atomic::|"
 "wz-capi-coop:engine::atomic:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::atomic:::dcea87c0 listen" = ""
 
@@ -987,7 +987,7 @@
 
 # A publish addressed to one node (`publish-target`): the reach of an addressed write and of a
 # filter's addressed row (`engine::filter_scope::tests::`), and a target the build sends where a
-# build without it refuses one (`engine::link_sets::target_tests::`). One build for the two.
+# build without it refuses one (`engine::push::statements::target_tests::`). One build for the two.
 "wz-capi-coop:engine::filter_scope::tests:::d050a176" = "wz-capi-coop|hook|engine::filter_scope::tests::|"
 "wz-capi-coop:engine::filter_scope::tests:::d050a176 publish-target" = ""
 
@@ -1022,15 +1022,15 @@
 "wz-capi-coop:engine::link_report:::c26276dc listen" = ""
 "wz-capi-coop:engine::link_report:::c26276dc query" = ""
 "wz-capi-coop:engine::link_report:::c26276dc queryable" = ""
-"wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
+"wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::push::statements::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 admission-retry" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 listen" = ""
 
 # The refusals of a publish's statements that read the all-or-none form (`atomic-tx`), on a build
 # that listens.
 # The refusals of a publish's statements that read `atomic-tx`, in the build of
-# `engine::atomic::`.
-"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
+# `engine::push::atomic::`.
+"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::push::statements::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 listen" = ""
 
@@ -1041,7 +1041,7 @@
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc listen" = ""
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc query" = ""
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc queryable" = ""
-"wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::link_sets::target_tests::|"
+"wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::push::statements::target_tests::|"
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
 # The process's pool of the threads that own faces, and each session's record of which owner
@@ -1432,7 +1432,7 @@
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that does
 # not, on a build that listens.
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that
-# does not, in the build of `engine::atomic::`.
+# does not, in the build of `engine::push::atomic::`.
 "wz-capi-coop:tests::atomic_tx:::dcea87c0" = "wz-capi-coop|hook|tests::atomic_tx::|"
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 listen" = ""
@@ -1505,7 +1505,8 @@
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
-# out passing its statements (`engine::link_sets::publish_refusals::`). One build for the two.
+# out passing its statements (`engine::push::statements::publish_refusals::`). One build for the
+# two.
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0" = "wz-capi-coop|hook|tests::congestion::stalled_link::retried::|"
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0 admission-retry" = ""
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0 listen" = ""
