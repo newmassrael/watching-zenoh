@@ -112,11 +112,12 @@ class Measured:
 def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
             timeout: float = DEFAULT_TIMEOUT, cwd: pathlib.Path = ROOT,
             out: int | None = subprocess.DEVNULL, sites: int = 0,
-            seen: Callable[[int, int], None] | None = None) -> Measured:
+            seen: Callable[[int, int], None] | None = None,
+            read: Callable[[str], bytes] = _read) -> Measured:
     """Run `python3 SCRIPT ARGS` from `cwd` and measure it (above); with `sites`, the run and
     each held tool it runs write the `sites` source lines that hold most of what they allocated
     (`SITES_ENV`) to `out`. `seen` is told each reading of the group: what it holds, and what the
-    tool and its forks do, in KB."""
+    tool and its forks do, in KB. `read` reads the child's command line."""
     read_end, write_end = os.pipe()
     start = time.monotonic()
     try:
@@ -125,19 +126,23 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
         env = {k: v for k, v in os.environ.items() if k not in (GRANT_ENV, HELD_ENV, SITES_ENV)}
         if sites:
             env[SITES_ENV] = str(sites)
-        child = subprocess.Popen([sys.executable, "-I", "-c", _BOOT, str(write_end), script, *args],
-                                 cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env,
+        argv = [sys.executable, "-I", "-c", _BOOT, str(write_end), script, *args]
+        child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env,
                                  pass_fds=(write_end,), start_new_session=True)
     finally:
         os.close(write_end)
     hwm = held = forks = group = polls = 0
     stopped = biggest = ""
-    line = b""
+    # Popen can return before the kernel has put the program in the child's place, and what /proc says
+    # of the child until then is of this process: its peak, and a command line no fork of the tool has.
+    line = b"".join(os.fsencode(word) + b"\0" for word in argv)
+    started = False
     while child.poll() is None:
-        now_hwm, now_held = _status_kb(child.pid)
-        hwm, held = max(hwm, now_hwm), max(held, now_held)
-        if polls % GROUP_POLLS == 0:
-            line = line or _read(f"/proc/{child.pid}/cmdline")
+        started = started or read(f"/proc/{child.pid}/cmdline") == line
+        if started:
+            now_hwm, now_held = _status_kb(child.pid)
+            hwm, held = max(hwm, now_hwm), max(held, now_held)
+        if started and polls % GROUP_POLLS == 0:
             parts = _group_parts(child.pid, False)
             now = sum(kb for kb, _, _ in parts)
             if now > group:
@@ -146,7 +151,7 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
             forks = max(forks, now_forks)
             if seen is not None:
                 seen(now, now_forks)
-        polls += 1
+        polls += started
         if max(held, group) > cap_mb * 1024:
             stopped = f"held {max(held, group) // 1024} MB, over the cap of {cap_mb} MB"
         elif time.monotonic() - start > timeout:
@@ -557,17 +562,18 @@ def selftest() -> int:
             "while os.sep in until and not os.path.exists(until):\n    time.sleep(0.02)\n"
             "time.sleep(0 if os.sep in until else float(until))\n")
 
-        def read_at(mb: int, forks: bool, script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB) -> Measured:
+        def read_at(mb: int, forks: bool, script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
+                    line_of: Callable[[str], bytes] = _read) -> Measured:
             """A run whose process of N MB holds it until a reading of the group (or, `forks`, of the
             tool and its forks) is `mb` or more: however late the machine reads it, it is read."""
-            read = lib / "read"
-            read.unlink(missing_ok=True)
+            enough = lib / "read"
+            enough.unlink(missing_ok=True)
 
             def seen(group_kb: int, forks_kb: int) -> None:
                 if (forks_kb if forks else group_kb) >= mb << 10:
-                    read.touch()
+                    enough.touch()
 
-            return measure(f"{LIB}/{script}", args, cap_mb=cap_mb, timeout=hang, cwd=root, seen=seen)
+            return measure(f"{LIB}/{script}", args, cap_mb=cap_mb, timeout=hang, cwd=root, seen=seen, read=line_of)
 
         small = measure(f"{LIB}/holds.py", [], cwd=root)
         large = measure(f"{LIB}/holds.py", ["--big"], cwd=root)
@@ -646,6 +652,17 @@ def selftest() -> int:
         roomy_fork = read_at(60, True, "forks.py", ["--wide"], cap_mb=1024)
         expect("a tool's forks are what its budget judges", roomy_fork.rc == 0 and roomy_fork.forks_kb >= 60 << 10,
                roomy_fork)
+        # A child read before its own program is in its place shows this process's command line. Red if
+        # that line were kept for the tool's: its forks would be no forks, and the run never read.
+        early: list[str] = []
+
+        def before_the_program(path: str) -> bytes:
+            early.append(path)
+            return _read("/proc/self/cmdline") if len(early) <= 2 else _read(path)
+
+        late_start = read_at(60, True, "forks.py", ["--wide"], cap_mb=1024, line_of=before_the_program)
+        expect("a child read before its own program runs is read again, its forks by its own line",
+               late_start.rc == 0 and late_start.forks_kb >= 60 << 10 and len(early) > 2, (late_start, early))
         # Red if what a fork holds were not read while the tool waits on it: the tool would run on
         # until the measurement stops them both.
         waited = measure(f"{LIB}/waits.py", [], cap_mb=1024, timeout=hang, cwd=root)

@@ -46,8 +46,6 @@ pub(super) trait QueryFace {
     fn generation(&self) -> u64;
     /// Keep the key form of each query `event` carries, so a reply on its key mirrors it.
     fn keep_query_keys(&self, event: &IterationEvent<'_, '_>);
-    /// Let go of the queries of the face whose Finals their dispatch owes (`QueryPlane::end_arrivals`).
-    fn end_arrivals(&self);
     /// The walk of the query `rid` owes its Final, of `qos`, and lets go of it.
     fn owe_query_final(
         &self,
@@ -79,16 +77,19 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
         self.note_requests(event);
     }
 
-    fn end_arrivals(&self) {
-        RecordsLent::end_arrivals(self);
-    }
-
     fn owe_query_final(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) {
-        self.owe_final(rid, qos);
+        super::direct::keep_final(
+            self.plane,
+            self.generation,
+            self.face.at(),
+            rid,
+            qos,
+            &self.refused,
+        );
     }
 
     fn hold_answers(&self) -> bool {
@@ -218,7 +219,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut arriving = Arriving::of(&self.plane, records);
         let pinned = hand.pin_owned_query(records.face(), request, &mut room, &mut arriving);
         let Some(query) = pinned else {
-            records.end_arrivals();
             self.answer_refused(records, &arriving);
             return;
         };
