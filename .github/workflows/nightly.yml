@@ -980,10 +980,11 @@ jobs:
   # scripts/build-zenohd.sh with the channel its release declares, installed here as the interop
   # job installs it; the run provides the router, Mbed TLS and kconfiglib itself.
   #
-  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
-  # measurement. The Windows night's same run took 67 to 70 minutes with its control (Platform run
-  # 48121151063); the deadline the lane gives the scenarios (WZ_PICO_UPSTREAM_SECONDS, 6600 s) ends
-  # their last play inside the step's 130 minutes after the builds.
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the hosted runs are the
+  # measurement. One scenario at a time, the lane took 77 and 104 minutes (Nightly runs 48848967821
+  # and 49079052221), over 13 of them the router's build; it plays two parts of one build side by side,
+  # a form no hosted run has timed. The deadline the lane gives the scenarios
+  # (WZ_PICO_UPSTREAM_SECONDS, 6600 s) ends their last play inside the step's 130 minutes.
   pico-upstream-linux:
     name: zenoh-pico's programs on the release profile's Linux library (Layer Zpu)
     needs: plan
