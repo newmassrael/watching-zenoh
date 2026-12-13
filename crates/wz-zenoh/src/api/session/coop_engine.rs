@@ -1579,6 +1579,8 @@ mod tests {
         feature = "time-base"
     ))]
     mod gossip;
+    #[cfg(feature = "unstable")]
+    mod group_puts;
     #[cfg(all(
         feature = "internal",
         feature = "app-transport",
@@ -1603,6 +1605,9 @@ mod tests {
         feature = "time-base"
     ))]
     mod multilink;
+    #[cfg(feature = "unstable")]
+    mod node_admin;
+    mod router_rules;
 
     /// The NICs the host names for its loopback address, as its stack answers a socket bound
     /// there: what a link over loopback keeps from its making.

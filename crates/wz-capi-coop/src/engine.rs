@@ -18145,6 +18145,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let (Some((origin, kind)), Some((row, id)), false) = (hosted, made, untold_holder) {
             self.host_in_router(row, id, keyexpr, origin, kind);
         }
+        #[cfg(feature = "router")]
+        if let Some(filter) = made.and_then(|(row, _)| row.handle()) {
+            self.ask_in_router(filter);
+        }
         // Hosted for every subscriber on it, each of which hears what its key reaches of what the
         // router hands it (`Self::hand_routed_sample`).
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -21510,6 +21514,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn undeclare_write_filter(&self, id: FilterId) {
         if let Some(handle) = row_of(id) {
+            #[cfg(feature = "router")]
+            self.unhost_in_router(DeclaredRow::of(handle));
             // Its listeners go first, each as an entity's undeclaration lets it go: its callback
             // let go of after the lock and waited for, as zenoh-pico's filter takes its callbacks
             // with it.
@@ -21582,6 +21588,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.reach_held(&core.0, handle, destination)
         };
+        #[cfg(feature = "router")]
+        self.ask_in_router_anew(handle);
         self.tell_matching(changed);
     }
 
@@ -21608,6 +21616,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 reach.is_some_and(|destination| self.reach_held(&core.0, handle, destination));
             (answer, changed)
         };
+        #[cfg(feature = "router")]
+        self.ask_in_router_anew(handle);
         self.tell_matching(changed);
         Some(answer)
     }
