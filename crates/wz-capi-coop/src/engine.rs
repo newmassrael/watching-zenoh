@@ -3406,6 +3406,10 @@ pub(crate) struct Takes {
     pub(crate) read_slot_takes: core::sync::atomic::AtomicUsize,
     /// The turns of a face whose look made a turn of its replay (`direct`).
     pub(crate) replay_holds: core::sync::atomic::AtomicUsize,
+    /// The walks of the faces for what each is owed of the declarations, before and after what an
+    /// operation decides (`Session::tell_faces_owed`).
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    pub(crate) owed_walks: core::sync::atomic::AtomicUsize,
     /// The writers of a plan that waited for a face's send place another sender held
     /// (`direct`'s `Session::write_leg`, waiting), counted as each began its wait.
     #[cfg(wz_plans)]
@@ -16800,7 +16804,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces written what they are owed through `legs`, before a decision and after it
     /// ([`Self::planned_told`]), those whose links had no room for it noted (`Self::note_owing`)
     /// and standing behind what the operation sends of its own (`Legs::stand_behind`). Whether a
-    /// link refused the declaration the operation fails whole.
+    /// link refused the declaration the operation fails whole. Where no face may be owed anything
+    /// and none is noted as left owing, nothing is to write, to note or to stand behind, and no
+    /// face is walked: every send asks this twice.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     fn tell_faces_owed(
@@ -16808,6 +16814,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: &mut EngineState<L, C, Abi>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
+        // The operation's own message is held back from a face noted as left owing alone, and the
+        // faces it stands behind were noted as they were named, so none of either is left here.
+        if tables(&core.app).owes_no_face() && core.engine.noted_owing.is_empty() {
+            #[cfg(test)]
+            assert!(
+                core.owing_faces().is_empty() && legs.take_held_own().is_empty(),
+                "a face is owed what neither its mark nor its note names"
+            );
+            return false;
+        }
+        #[cfg(test)]
+        self.takes.owed_walks.fetch_add(1, Ordering::Relaxed);
         let refused = core.tell_owed_faces(legs, None);
         legs.stand_behind(self.note_owing(core));
         refused

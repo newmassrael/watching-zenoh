@@ -12223,22 +12223,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if owing != noted {
             let mut either = owing;
             either.join(&noted);
-            let mut now_noted = noted;
+            let mut now_noted = owing;
             let mut now_us = None;
             for at in either.places() {
-                let owes = owing.has(at);
-                if noted.has(at) == owes {
-                    continue;
-                }
                 let Some(face) = self.direct.get(at) else {
                     now_noted.clear(at);
                     continue;
                 };
-                if owes {
-                    now_noted.set(at);
-                } else {
-                    now_noted.clear(at);
-                }
+                let owes = owing.has(at);
                 if face.told_owed.swap(owes, Ordering::AcqRel) != owes && owes {
                     let now_us = *now_us.get_or_insert_with(|| core.now_us());
                     self.arm_pump_earlier(face, now_us);
