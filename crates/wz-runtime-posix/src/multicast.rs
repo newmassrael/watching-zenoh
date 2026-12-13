@@ -407,32 +407,6 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// A plan of the IPv6 `group` pinned to the one interface that holds `local`, as an `#iface=`
-    /// address literal pins it, and to none for the unspecified address; an IPv4 group is
-    /// refused, as `pinned_v4` refuses an IPv6 one.
-    #[cfg(feature = "host-multicast")]
-    fn pinned_v6(group: IpAddr, local: Ipv6Addr) -> Result<Self, PlanError> {
-        let IpAddr::V6(group) = group else {
-            return Err(PlanError::IfaceFamily);
-        };
-        let iface = if local.is_unspecified() {
-            None
-        } else {
-            pinned_by_holder(local, || {
-                wz_session_core::diag_warn!(
-                    "scout: the interface of {} is not resolved on this platform; the Scout \
-                     leaves by the system's",
-                    AddrText(IpAddr::V6(local))
-                );
-            })?
-        };
-        Ok(Self::V6 {
-            group,
-            iface,
-            joins: &[],
-        })
-    }
-
     /// Whether the locator resolved to an interface: an `#iface=` this host could not resolve
     /// leaves the plan unpinned, as no key does, which is why this reads the plan and not the key.
     fn interface_is_chosen(&self) -> bool {
@@ -1250,53 +1224,96 @@ pub fn bind_scout_answer<S: MulticastSocket>(
     Ok(joined)
 }
 
+/// Where a socket that only sends is bound and the interface it leaves by: its routing's choice
+/// for `None`.
+#[cfg(feature = "host-multicast")]
+type Leaving = (SocketAddr, Option<GroupInterface>);
+
+/// Where the socket asking the IPv4 `group` by the interface that holds `local` is bound and
+/// leaves by: `local` itself, on a port the system picks, and its interface, named by it as an
+/// `#iface=` address literal names it. A group of the other family is refused, as such a literal is.
+#[cfg(feature = "host-multicast")]
+fn asks_by_v4(group: IpAddr, local: Ipv4Addr) -> Result<Leaving, PlanError> {
+    if group.is_ipv6() {
+        return Err(PlanError::IfaceFamily);
+    }
+    Ok((
+        SocketAddr::from((local, 0)),
+        Some(GroupInterface::V4(local)),
+    ))
+}
+
+/// Where the socket asking the IPv6 `group` by the interface that holds `local` is bound and
+/// leaves by: the IPv6 wildcard, since an IPv6 address may need a scope to be bound to, and the
+/// index of the one interface that holds `local`, as an `#iface=` address literal pins it, or the
+/// system's for the unspecified address. An IPv4 group, or an address no interface or several
+/// hold, is refused.
+#[cfg(feature = "host-multicast")]
+fn asks_by_v6(group: IpAddr, local: Ipv6Addr) -> Result<Leaving, PlanError> {
+    if group.is_ipv4() {
+        return Err(PlanError::IfaceFamily);
+    }
+    let pinned = if local.is_unspecified() {
+        None
+    } else {
+        pinned_by_holder(local, || {
+            wz_session_core::diag_warn!(
+                "scout: the interface of {} is not resolved on this platform; the Scout \
+                 leaves by the system's",
+                AddrText(IpAddr::V6(local))
+            );
+        })?
+    };
+    Ok((
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+        pinned.map(|pinned| GroupInterface::Index(pinned.index)),
+    ))
+}
+
+/// The ask socket `leaving` says, aimed at `group` on `port`: non-blocking, and every option but
+/// its egress the system's.
+#[cfg(feature = "host-multicast")]
+fn asker_from<S: MulticastSocket>(
+    leaving: Leaving,
+    group: IpAddr,
+    port: u16,
+) -> Result<Bound<S>, MulticastError<S::Error>> {
+    let (local, egress) = leaving;
+    let socket: S = leaving_by(local, egress).map_err(MulticastError::Socket)?;
+    socket.make_nonblocking().map_err(MulticastError::Socket)?;
+    Ok(Bound {
+        socket,
+        peer: SocketAddr::new(group, port),
+    })
+}
+
 /// The socket a scouting window asks `group` on `port` from by the interface that holds
 /// `local`: bound to `local` on a port the system picks, leaving by that interface, non-blocking,
 /// and every other option the system's. The address is handed over as the address it is, so no
-/// text of it is written or read, and pins the plan as an `#iface=` address literal would. A group
-/// of the other family is refused before a socket exists.
+/// text of it is written or read. A group of the other family is refused before a socket exists.
 #[cfg(feature = "host-multicast")]
 pub fn bind_scout_asker<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
     local: Ipv4Addr,
 ) -> Result<Bound<S>, MulticastError<S::Error>> {
-    let plan = Plan::pinned_v4(group, local)?;
-    let socket = S::bind(&(), SocketAddr::from((local, 0))).map_err(MulticastError::Socket)?;
-    socket
-        .make_nonblocking()
-        .and_then(|()| plan.pin_egress(&socket))
-        .map_err(MulticastError::Socket)?;
-    Ok(Bound {
-        socket,
-        peer: plan.peer(port),
-    })
+    asker_from(asks_by_v4(group, local)?, group, port)
 }
 
 /// The socket a scouting window asks the IPv6 `group` on `port` from by the interface that holds
 /// `local`, as zenoh's scout makes one (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `let idx = zenoh_util::net::get_index_of_interface(IpAddr::V6(addr))?;`): bound to the IPv6
-/// wildcard on a port the system picks, since an IPv6 address may need a scope to be bound to,
-/// and leaving by the index of the one interface that holds `local`, or by the system's
-/// interface for the unspecified address. Non-blocking, every other option the system's. An
-/// IPv4 group, or an address no interface or several hold, is refused before a socket exists.
+/// wildcard on a port the system picks, and leaving by the index of the one interface that holds
+/// `local`, or by the system's interface for the unspecified address. Non-blocking, every other
+/// option the system's. An IPv4 group, or an address no interface or several hold, is refused
+/// before a socket exists.
 #[cfg(feature = "host-multicast")]
 pub fn bind_scout_asker_v6<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
     local: Ipv6Addr,
 ) -> Result<Bound<S>, MulticastError<S::Error>> {
-    let plan = Plan::pinned_v6(group, local)?;
-    let socket = S::bind(&(), SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)))
-        .map_err(MulticastError::Socket)?;
-    socket
-        .make_nonblocking()
-        .and_then(|()| plan.pin_egress(&socket))
-        .map_err(MulticastError::Socket)?;
-    Ok(Bound {
-        socket,
-        peer: plan.peer(port),
-    })
+    asker_from(asks_by_v6(group, local)?, group, port)
 }
 
 /// An address a scouting window asks by: an IPv4 one, the only family zenoh-pico's scout asks
@@ -1330,11 +1347,29 @@ impl AskAddress for IpAddr {
         group: IpAddr,
         port: u16,
     ) -> Result<Bound<S>, MulticastError<S::Error>> {
-        match self {
-            Self::V4(local) => bind_scout_asker(group, port, local),
-            Self::V6(local) => bind_scout_asker_v6(group, port, local),
-        }
+        // One making of the socket for both families, where each family's own carried one.
+        let leaving = match self {
+            Self::V4(local) => asks_by_v4(group, local),
+            Self::V6(local) => asks_by_v6(group, local),
+        };
+        asker_from(leaving?, group, port)
     }
+}
+
+/// A socket bound to `local` whose datagrams to a group leave by `egress`, or by the interface the
+/// system's routing picks: what a link's sender and a scouting window's asker both open with. Out
+/// of line, one body for the two.
+#[inline(never)]
+fn leaving_by<S: MulticastSocket>(
+    local: SocketAddr,
+    egress: Option<GroupInterface>,
+) -> Result<S, S::Error> {
+    let socket = S::bind(&(), local)?;
+    match egress {
+        Some(egress) => socket.set_multicast_interface(egress)?,
+        None => socket.send_by_routing()?,
+    }
+    Ok(socket)
 }
 
 /// The send socket of a link, made from its plan: bound to the address the plan laid, leaving by
@@ -1345,11 +1380,7 @@ fn sent_from<S: MulticastSocket>(
     loopback: Loopback,
     port: u16,
 ) -> Result<Bound<S>, S::Error> {
-    let socket = S::bind(&(), link.local)?;
-    match link.egress {
-        Some(egress) => socket.set_multicast_interface(egress)?,
-        None => socket.send_by_routing()?,
-    }
+    let socket: S = leaving_by(link.local, link.egress)?;
     Plan::loop_back(&socket, loopback)?;
     if let Some(hops) = link.hops {
         socket.set_multicast_hops(hops)?;
