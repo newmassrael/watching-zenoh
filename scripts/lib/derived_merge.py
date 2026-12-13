@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- the merge of the files this tree derives: every Cargo.lock, the files
-scripts/lib/wz_config.py generates from deploy/wz-config.toml, and the files the landing derives.
+scripts/lib/wz_config.py generates from deploy/wz-config.toml, the package fixtures
+scripts/lib/wz_package.py writes from it, and the files the landing derives.
 
 ## Why a derived file has a merge of its own
 
@@ -62,9 +63,21 @@ a lock its manifests move, so it pins nothing to fetch by), each with cargo's ow
 
 ## A generated file
 
-The merged tree's own scripts/lib/wz_config.py --write writes every generated file of the merged
-declaration, and the merge of the path is the file it wrote there. A path the merged declaration
-no longer generates is refused: neither side's copy is the merge.
+A generated file is written by one generator of the table (`GENERATORS`, `generator_of`): the
+package fixtures under deploy/fixtures/manifests (each synthetic package and the corpus's index)
+by scripts/lib/wz_package.py --write-fixtures, every other one by scripts/lib/wz_config.py --write,
+which writes the fixtures too. The merged tree's own generator writes it there, and the merge of
+the path is the file it wrote. A path the merged declaration no longer generates is refused:
+neither side's copy is the merge. A fixture's bytes need not be UTF-8 (a synthetic library), and
+are carried as they are.
+
+git runs the driver once for each path, and one run of a generator writes every path of the
+merge it writes (a switch moves each fixture's config.h and manifest). So the merge's first path
+derives them all: the nested merge names to the driver the paths git hands it (`ASKED`), each
+generator those paths need runs once, in the table's order, a run of wz_config.py standing for
+wz_package.py's, and what they wrote is kept in the git directory (`KEPT`), named by our HEAD,
+the commit merged and the drivers and attributes, where the merge's other paths read it with no
+tree written out and no generator run. The next merge's derivations replace it.
 
 A generated Rust file is then what rustfmt makes of those bytes, with the edition the merged
 tree's `scripts/lib/rust-fmt-scope.sh` resolves for it: the stage every commit of a regenerated
@@ -114,10 +127,10 @@ copies in A, conflict markers and all, prints the reason as the last line on std
 so the path stays unmerged as it would with no driver. --merge ends 0 or 1, never 2.
 
 `.gitattributes` names the driver `wz-derived` for these paths; git config keeps a driver's
-command, so each clone registers it once:
-
-    git config merge.wz-derived.driver \
-      'python3 scripts/lib/derived_merge.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+command, so each clone registers it once
+with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
+declares: its command, then
+`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay
@@ -147,10 +160,17 @@ not left to git's text merge unseen.
                                     the files every landing derives whole from other files
     derived_paths(root) -> set[str] every tracked Cargo.lock, every generated file and every file
                                     the landing derives
+    GENERATORS, generator_of(path) -> Generator
+                                    the programs that write the generated files, and the one
+                                    whose run writes a path
+    generated_paths(root) -> {path: generator name}
+                                    every generated file, by the program that writes it
 
     python3 scripts/lib/derived_merge.py --selftest
     python3 scripts/lib/derived_merge.py --check       .gitattributes and [land.merge.derived]
-                                                       name exactly the files this tree derives
+                                                       name exactly the files this tree derives,
+                                                       and the table gives each generated file
+                                                       to the program that writes it
     python3 scripts/lib/derived_merge.py --merge O A B P [--marker-size=N]
                                                        a text merge left with markers of N
                                                        characters (7)
@@ -199,8 +219,11 @@ from wz_config import read_decl_toml  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 LOCK = "Cargo.lock"
-#: The generator whose files this merge derives, from the root of a tree.
+#: The generators whose files this merge derives, from the root of a tree.
 WZ_CONFIG = "scripts/lib/wz_config.py"
+WZ_PACKAGE = "scripts/lib/wz_package.py"
+#: Where wz_package.py writes its corpus of package fixtures, from the root of a tree.
+FIXTURES = "deploy/fixtures/manifests"
 #: Which Rust sources the commit hook formats and with which edition, from the root of a tree.
 FMT_SCOPE = "scripts/lib/rust-fmt-scope.sh"
 #: The name .gitattributes gives the driver.
@@ -213,6 +236,12 @@ BX_DRIVER = "python3 scripts/lib/derived_merge.py --merge %O %A %B %P --marker-s
 MARKER_SIZE = 7
 #: Set by the driver for the merge it asks git for, so its own runs there keep our copy.
 NESTED = "WZ_DERIVED_MERGE_NESTED"
+#: Set by the driver for that merge too: the file its runs there name their paths in, the paths
+#: of the merge git hands the driver.
+ASKED = "WZ_DERIVED_MERGE_ASKED"
+#: The directory of the git directory one merge's derivations are kept in while git merges its
+#: paths one driver run at a time; the next merge's replaces it.
+KEPT = "wz-derived-merge"
 REPLAY = "scripts/lib/derived_merge_replay.json"
 #: A replay case's verdict: the person's lock, another lock, or a refusal.
 VERDICTS = ("same", "differs", "refused")
@@ -223,6 +252,41 @@ HEADER = ("# This file is automatically @generated by Cargo.", "# It is not inte
 #: merge_keeps_parents_gate.py), which no submodule holds.
 _REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
               "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE", "GIT_ATTR_SOURCE")
+
+
+@dataclass(frozen=True)
+class Generator:
+    """A program of the merged tree that writes derived files: `argv` from the root of a tree, the
+    paths it writes (`writes`, globs; empty for every derived file no other generator's globs
+    match), and the generators a run of it runs too (`covers`)."""
+    name: str
+    argv: tuple[str, ...]
+    writes: tuple[str, ...] = ()
+    covers: tuple[str, ...] = ()
+
+
+#: The generators, in the order a merge runs them. wz_config.py --write writes the package
+#: fixtures after its own files (`write_package_fixtures`), so a merge that runs it does not run
+#: wz_package.py again.
+GENERATORS = (
+    Generator("wz_config", (WZ_CONFIG, "--write"), covers=("wz_package",)),
+    Generator("wz_package", (WZ_PACKAGE, "--write-fixtures"), (f"{FIXTURES}/synthetic/**", f"{FIXTURES}/index.json")),
+)
+
+
+def generator_of(path: str) -> Generator:
+    """The generator whose run writes `path`."""
+    for generator in GENERATORS:
+        if any(glob_regex(pattern).fullmatch(path) for pattern in generator.writes):
+            return generator
+    return next(g for g in GENERATORS if not g.writes)
+
+
+def generators_to_run(paths: list[str]) -> list[Generator]:
+    """The generators a merge of `paths` runs, each once, in the table's order; one another
+    generator covers only where that one fails (GitHost._derive)."""
+    names = {generator_of(p).name for p in paths}
+    return [g for g in GENERATORS if g.name in names]
 
 
 class Malformed(ValueError):
@@ -599,6 +663,40 @@ def lay_out_in_place(tree: pathlib.Path, workspace: str) -> None:
         pinning_layout.link_wz(directory, tree)
 
 
+def _read_json(path: pathlib.Path) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _keep(path: pathlib.Path, data: bytes) -> None:
+    """`data` written at `path` whole or not at all: a driver ended while it writes leaves the
+    merge's next path to derive it again, never to read half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f".{path.name}.{os.getpid()}")
+    part.write_bytes(data)
+    os.replace(part, path)
+
+
+def _held(entry: pathlib.Path | None, key: str, data: bytes) -> dict:
+    """A derived file's bytes, kept under `entry` by the digest of `key`, or held in the answer."""
+    if entry is None:
+        return {"data": data}
+    name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+    _keep(entry / "texts" / name, data)
+    return {"file": name}
+
+
+def _taken(held: dict, entry: pathlib.Path | None) -> str:
+    """What _held kept, as merge_path's text (bytes that are no UTF-8 kept as they are), or the
+    refusal kept in its place."""
+    if "refused" in held:
+        raise Refused(held["refused"])
+    data = held["data"] if "data" in held else (entry / "texts" / held["file"]).read_bytes()
+    return data.decode("utf-8", "surrogateescape")
+
+
 class GitHost:
     """What merge_path asks of the machine, through git, cargo and the merged tree's generator:
 
@@ -617,7 +715,10 @@ class GitHost:
         resolve(root, path, start, pinned) -> str
                                             the lock cargo writes in the merged workspace from
                                             the fetched crates alone
-        generate(root, path) -> str         the file the merged tree's wz_config.py writes
+        generate(root, path) -> str         the file the merged tree's generator of the path
+                                            (generator_of) writes; the generators a merge
+                                            needs run once, on its first path, and what they
+                                            wrote is kept for its other paths (KEPT)
         rustfmt(root, tree, path, text) -> str
                                             a generated Rust file's bytes as the commit hook
                                             would carry them
@@ -644,10 +745,17 @@ class GitHost:
     def _foreign_env(self) -> dict:
         """The environment of a program that is not this repository's git: no variable naming
         this repository, and none naming the nested merge."""
-        return {k: v for k, v in self.env.items() if k not in _REPO_VARS and k != NESTED}
+        return {k: v for k, v in self.env.items() if k not in _REPO_VARS and k not in (NESTED, ASKED)}
 
     def nested(self) -> bool:
         return self.env.get(NESTED) == "1"
+
+    def note_asked(self, path: str) -> None:
+        """In the merge the driver asked for, name `path` to the driver that asked (ASKED)."""
+        asked = self.env.get(ASKED)
+        if asked:
+            with open(asked, "a", encoding="utf-8") as out:
+                out.write(path + "\0")
 
     def landing_derived(self) -> frozenset[str]:
         try:
@@ -668,15 +776,37 @@ class GitHost:
             return None
         return heads[0]
 
+    def _kept_entry(self, commit: str) -> pathlib.Path:
+        """Where this merge's derivations are kept: a directory of the git directory named by what
+        the merge is (our HEAD, the commit merged, the drivers and the attributes that name them)."""
+        gitdir = pathlib.Path(self._git("rev-parse", "--absolute-git-dir").strip())
+        digest = hashlib.sha256()
+        drivers = subprocess.run(["git", "config", "--get-regexp", r"^merge\."], cwd=self.top, env=self.env,
+                                 capture_output=True, text=True, check=False).stdout
+        for part in (self._git("rev-parse", "--verify", "HEAD^{commit}").strip(), commit,
+                     self.env.get("GIT_ATTR_SOURCE", ""), drivers):
+            digest.update(part.encode("utf-8") + b"\0")
+        attributes = self.top / ".gitattributes"
+        digest.update(attributes.read_bytes() if attributes.is_file() else b"")
+        return gitdir / KEPT / digest.hexdigest()[:32]
+
     def merged_tree(self, commit: str) -> tuple[str, list[str]]:
+        entry = self._kept_entry(commit)
+        self.__dict__["_entry"] = entry
+        held = _read_json(entry / "merged.json")
+        if held is not None:
+            return held["tree"], held["unmerged"]
         gitdir = self._git("rev-parse", "--absolute-git-dir").strip()
         with tempfile.TemporaryDirectory(prefix="wz-derived-merge-") as scratch:
             tree = pathlib.Path(scratch, "tree")
             links_beside(self.top, tree)
+            asked = pathlib.Path(scratch, "asked")
             run = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
                                   "HEAD", commit], cwd=tree,
-                                 env={**self.env, "GIT_DIR": gitdir, "GIT_WORK_TREE": str(tree), NESTED: "1"},
+                                 env={**self.env, "GIT_DIR": gitdir, "GIT_WORK_TREE": str(tree), NESTED: "1",
+                                      ASKED: str(asked)},
                                  capture_output=True, text=True, check=False)
+            named = sorted({p for p in asked.read_text(encoding="utf-8").split("\0") if p}) if asked.is_file() else []
         if run.returncode not in (0, 1):
             said = [line for line in run.stderr.splitlines() if line.strip()]
             raise Refused(f"git merge-tree HEAD {commit[:10]} failed (status {run.returncode}): "
@@ -687,6 +817,11 @@ class GitHost:
             if not name:
                 break
             unmerged.append(name)
+        if entry.parent.is_dir():
+            for other in entry.parent.iterdir():
+                if other != entry:
+                    shutil.rmtree(other, ignore_errors=True)
+        _keep(entry / "merged.json", json.dumps({"tree": fields[0], "unmerged": unmerged, "asked": named}).encode())
         return fields[0], unmerged
 
     def merge_bases(self, commit: str) -> list[str]:
@@ -701,13 +836,23 @@ class GitHost:
 
     @contextlib.contextmanager
     def materialize(self, tree: str) -> Iterator[pathlib.Path]:
+        """The root the tree is written out at, written when a method first reads it (_ready), so
+        a path whose derivation is kept writes out nothing."""
         scratch = pathlib.Path(tempfile.mkdtemp(prefix="wz-derived-"))
+        roots = self.__dict__.setdefault("_roots", {})
+        root = scratch / "tree"
+        roots[root] = [tree, False]
         try:
-            root = scratch / "tree"
-            self.missing = self._write_tree(tree, root)
             yield root
         finally:
+            roots.pop(root, None)
             shutil.rmtree(scratch, ignore_errors=True)
+
+    def _ready(self, root: pathlib.Path) -> None:
+        held = self.__dict__.get("_roots", {}).get(root)
+        if held is not None and not held[1]:
+            self.missing = self._write_tree(held[0], root)
+            held[1] = True
 
     def _write_tree(self, tree: str, root: pathlib.Path) -> list[str]:
         """The tree written out at root, each submodule as _submodule gives it; the submodules it
@@ -803,6 +948,7 @@ class GitHost:
         return config
 
     def resolve(self, root: pathlib.Path, path: str, start: str, pinned: pathlib.Path | None) -> str:
+        self._ready(root)
         lock = root / path
         workspace = pathlib.PurePosixPath(path).parent.as_posix()
         lock.write_bytes(start.encode("utf-8"))
@@ -830,24 +976,99 @@ class GitHost:
         return text
 
     def generate(self, root: pathlib.Path, path: str) -> str:
-        target = root / path
-        generator = root / WZ_CONFIG
-        if not generator.is_file():
-            raise Refused(f"the merged tree has no {WZ_CONFIG}")
-        # What --write does not write again is no file of the merged declaration.
-        target.unlink(missing_ok=True)
-        run = subprocess.run([sys.executable, str(generator), "--write"], cwd=root, env=self._foreign_env(),
+        made = self._made(root)
+        if made is None or path not in made["paths"]:
+            # A path the merge's own run did not name to the driver: derived here, for it alone.
+            made = self._derive(root, [path], None)
+        return _taken(made["paths"][path], self.__dict__.get("_entry"))
+
+    def _made(self, root: pathlib.Path) -> dict | None:
+        """What the generators wrote for every path of this merge git hands the driver, derived on
+        the merge's first such path and kept for the others; None outside a kept merge."""
+        entry = self.__dict__.get("_entry")
+        if entry is None:
+            return None
+        made = _read_json(entry / "made.json")
+        if made is not None:
+            return made
+        merged = _read_json(entry / "merged.json") or {}
+        try:
+            landing = self.landing_derived()
+        except Refused:
+            landing = frozenset()
+        paths = [p for p in merged.get("asked", [])
+                 if pathlib.PurePosixPath(p).name != LOCK and p not in landing]
+        if not paths:
+            return None
+        made = self._derive(root, paths, entry)
+        _keep(entry / "made.json", json.dumps(made).encode("utf-8"))
+        return made
+
+    def _derive(self, root: pathlib.Path, paths: list[str], entry: pathlib.Path | None) -> dict:
+        """Each generator `paths` need run once in the merged tree, and what it wrote at each path:
+        kept in `entry` where there is one, held in the answer where not. A generated Rust file is
+        formatted here too, so a kept merge formats each once."""
+        self._ready(root)
+        # What a run does not write again is no file of the merged declaration.
+        for path in paths:
+            (root / path).unlink(missing_ok=True)
+        refused: dict[str, str] = {}
+        done: set[str] = set()
+        for generator in generators_to_run(paths):
+            if generator.name in done:
+                continue
+            why = self._run(root, generator)
+            if why is None:
+                done |= {generator.name, *generator.covers}
+            else:
+                refused[generator.name] = why
+        made: dict = {"paths": {}, "fmt": {}}
+        tree = self.__dict__.get("_roots", {}).get(root, [None])[0]
+        for path in paths:
+            name = generator_of(path).name
+            target = root / path
+            if name not in done:
+                made["paths"][path] = {"refused": refused.get(name, f"no generator ran for {path}")}
+            elif not target.is_file():
+                made["paths"][path] = {"refused": f"the merged declaration generates no {path}, so neither "
+                                                  f"side's copy is the merge"}
+            else:
+                data = target.read_bytes()
+                made["paths"][path] = _held(entry, path, data)
+                if path.endswith(".rs") and entry is not None and tree is not None:
+                    text = data.decode("utf-8", "surrogateescape")
+                    try:
+                        laid = _held(entry, "fmt:" + path,
+                                     self._format(root, tree, path, text).encode("utf-8", "surrogateescape"))
+                    except Refused as err:
+                        laid = {"refused": str(err)}
+                    made["fmt"][path] = {**laid, "from": hashlib.sha256(data).hexdigest()}
+        return made
+
+    def _run(self, root: pathlib.Path, generator: Generator) -> str | None:
+        """A generator run in the merged tree: None, or why it did not write."""
+        script = root / generator.argv[0]
+        if not script.is_file():
+            return f"the merged tree has no {generator.argv[0]}"
+        run = subprocess.run([sys.executable, str(script), *generator.argv[1:]], cwd=root, env=self._foreign_env(),
                              capture_output=True, text=True, check=False)
-        if run.returncode != 0:
-            said = [scrub(line, ((str(root), "<merged tree>"),), os.path.expanduser("~"))
-                    for line in (run.stdout + run.stderr).splitlines() if line.strip()]
-            raise Refused(f"the merged tree's {WZ_CONFIG} --write failed (status {run.returncode}): "
-                          f"{said[-1] if said else 'no word from it'}")
-        if not target.is_file():
-            raise Refused(f"the merged declaration generates no {path}, so neither side's copy is the merge")
-        return target.read_bytes().decode("utf-8")
+        if run.returncode == 0:
+            return None
+        said = [scrub(line, ((str(root), "<merged tree>"),), os.path.expanduser("~"))
+                for line in (run.stdout + run.stderr).splitlines() if line.strip()]
+        return (f"the merged tree's {' '.join(generator.argv)} failed (status {run.returncode}): "
+                f"{said[-1] if said else 'no word from it'}")
 
     def rustfmt(self, root: pathlib.Path, tree: str, path: str, text: str) -> str:
+        entry = self.__dict__.get("_entry")
+        made = _read_json(entry / "made.json") if entry is not None else None
+        laid = (made or {}).get("fmt", {}).get(path)
+        if laid is not None and laid["from"] == hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest():
+            return _taken(laid, entry)
+        self._ready(root)
+        return self._format(root, tree, path, text)
+
+    def _format(self, root: pathlib.Path, tree: str, path: str, text: str) -> str:
         scope = root / FMT_SCOPE
         if not scope.is_file():
             raise Refused(f"the merged tree has no {FMT_SCOPE}, so the edition {path} is formatted with is unknown")
@@ -887,14 +1108,15 @@ def merge_files(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, pa
     """A git merge driver's work: the merge written into `ours` and 0, or git's text merge written
     there and 1 with the reason printed last."""
     try:
-        texts = [p.read_bytes().decode("utf-8") for p in (base, ours, theirs)]
-    except (OSError, UnicodeDecodeError) as err:
-        out = Outcome(None, refused=f"a copy is not readable as text: {err}")
+        # A generated file may be no UTF-8 (a package fixture's library): its bytes are carried.
+        texts = [p.read_bytes().decode("utf-8", "surrogateescape") for p in (base, ours, theirs)]
+    except OSError as err:
+        out = Outcome(None, refused=f"a copy is not readable: {err}")
     else:
         out = merge_path(path, *texts, host)
     if out.text is not None:
         # Bytes, so no platform turns the file's line ends into its own.
-        ours.write_bytes(out.text.encode("utf-8"))
+        ours.write_bytes(out.text.encode("utf-8", "surrogateescape"))
         if out.note:
             print(f"derived_merge: {out.note}", file=sys.stderr)
         return 0
@@ -963,15 +1185,30 @@ def landing_writes(actions: list[tuple[list[str], list[str]]], path: str) -> boo
     return any(_covered(outputs, path) and not _covered(inputs, path) for inputs, outputs in actions)
 
 
-def derived_paths(root: pathlib.Path = ROOT) -> set[str]:
-    """Every tracked Cargo.lock, every file the declaration generates and every file the landing
-    derives, from the root."""
+def derived_paths(root: pathlib.Path = ROOT, generated: dict[str, str] | None = None) -> set[str]:
+    """Every tracked Cargo.lock, every file a generator writes (`generated`, or generated_paths)
+    and every file the landing derives, from the root."""
     locks = {p for p in _tracked(root) if pathlib.PurePosixPath(p).name == LOCK}
+    if generated is None:
+        generated = generated_paths(root)
+    return locks | set(generated) | landing_derived((root / BX_TOML).read_text(encoding="utf-8"))
+
+
+def generated_paths(root: pathlib.Path = ROOT) -> dict[str, str]:
+    """Every file a generator of the table writes, from the root, and the generator's name: the
+    declaration's generated files (wz_config.py) and the package fixtures (wz_package.py)."""
     sys.path.insert(0, str(root / "scripts" / "lib"))
-    import wz_config  # noqa: E402  (a sibling: the generator whose files these are)
-    generated = {path.relative_to(wz_config.ROOT).as_posix()
-                 for path, _text in wz_config.generated_files(wz_config.load_decl()).values()}
-    return locks | generated | landing_derived((root / BX_TOML).read_text(encoding="utf-8"))
+    import wz_config  # noqa: E402  (siblings: the generators whose files these are)
+    import wz_package  # noqa: E402
+    decl = wz_config.load_decl()
+    out = {path.relative_to(wz_config.ROOT).as_posix(): "wz_config"
+           for path, _text in wz_config.generated_files(decl).values()}
+    corpus = wz_package.FIXTURES.relative_to(wz_package.ROOT).as_posix()
+    for case in wz_package.fixture_corpus(decl):
+        for name in case["files"]:
+            out[f"{corpus}/{case['path']}/{name}"] = "wz_package"
+    out[f"{corpus}/{wz_package.FIXTURE_INDEX}"] = "wz_package"
+    return out
 
 
 def attributed_paths(root: pathlib.Path, paths: set[str]) -> set[str]:
@@ -992,7 +1229,7 @@ def declaration_findings(derived: set[str], attributed: set[str], bx: dict) -> l
         out.append(f"{p}: a derived file .gitattributes does not give merge={DRIVER}")
     for p in sorted(attributed - derived):
         out.append(f"{p}: .gitattributes gives it merge={DRIVER}, but it is no Cargo.lock, no file "
-                   f"{WZ_CONFIG} generates and no file the landing derives")
+                   f"a generator writes and no file the landing derives")
     decl = bx.get("land", {}).get("merge", {}).get(BX_MERGE)
     if not isinstance(decl, dict):
         out.append(f"{BX_TOML}: no [land.merge.{BX_MERGE}], so the landing queue merges the derived files as text")
@@ -1009,7 +1246,7 @@ def declaration_findings(derived: set[str], attributed: set[str], bx: dict) -> l
         out.append(f"{p}: a derived file [land.merge.{BX_MERGE}] of {BX_TOML} does not name")
     for p in sorted(set(paths) - derived):
         out.append(f"{p}: [land.merge.{BX_MERGE}] of {BX_TOML} names it, but it is no Cargo.lock, no "
-                   f"file {WZ_CONFIG} generates and no file the landing derives")
+                   f"file a generator writes and no file the landing derives")
     return out
 
 
@@ -1018,16 +1255,24 @@ def merge_table(bx_text: str) -> dict:
     return read_decl_toml(bx_section(bx_text, f"land.merge.{BX_MERGE}"))
 
 
+def generator_findings(generated: dict[str, str]) -> list[str]:
+    """Where the table's globs (generator_of) name another generator for a file than the one that
+    writes it, so a merge of the file would run a program that does not write it."""
+    return [f"{p}: {name} writes it, but GENERATORS gives it to {generator_of(p).name}"
+            for p, name in sorted(generated.items()) if generator_of(p).name != name]
+
+
 def check(root: pathlib.Path = ROOT) -> list[str]:
     try:
-        derived = derived_paths(root)
+        generated = generated_paths(root)
+        derived = derived_paths(root, generated)
     except ValueError as err:
         return [f"what this tree derives does not read: {err}"]
     try:
         bx = merge_table((root / BX_TOML).read_text(encoding="utf-8"))
     except ValueError as err:
         return [f"{BX_TOML}: [land.merge.{BX_MERGE}] does not read: {err}"]
-    return declaration_findings(derived, attributed_paths(root, derived), bx)
+    return generator_findings(generated) + declaration_findings(derived, attributed_paths(root, derived), bx)
 
 
 # --- the replay -----------------------------------------------------------------------------------
@@ -1803,6 +2048,116 @@ def selftest() -> int:
         where = pathlib.Path(seen.read_text(encoding="utf-8").strip()) if seen.exists() else None
         expect("a nested merge killed while its driver runs is refused and leaves no file in the checkout",
                ended and where is not None and left() == [] and not where.exists(), (ended, where, left()))
+    # The generator table: the package fixtures are wz_package.py's, every other generated file
+    # wz_config.py's, whose --write writes the fixtures too.
+    corpus = f"{FIXTURES}/synthetic/host-library-and-executable/include/zenoh-pico/config.h"
+    # Red if a fixture's merge runs a program that does not write it, or a run of wz_config.py is
+    # followed by a second run of the fixtures.
+    expect("a package fixture and the corpus's index are wz_package.py's, other files wz_config.py's",
+           [generator_of(p).name for p in (corpus, f"{FIXTURES}/index.json", "deploy/Kconfig",
+                                            f"{FIXTURES}/measured/x.json")]
+           == ["wz_package", "wz_package", "wz_config", "wz_config"])
+    expect("a merge runs each generator its paths need once, in the table's order",
+           [g.name for g in generators_to_run([corpus, "deploy/Kconfig", corpus])] == ["wz_config", "wz_package"])
+    # Red if --check passes a table that gives a generated file to a program that does not write it.
+    expect("a file the table gives to another generator than its writer is named",
+           generator_findings({corpus: "wz_config", "deploy/Kconfig": "wz_config"})
+           == [f"{corpus}: wz_config writes it, but GENERATORS gives it to wz_package"])
+
+    # git's own merge of two branches that each turn on a switch and write the package fixtures
+    # again: the generators are the fixture's, each run counted.
+    package = '''import os, pathlib
+root = pathlib.Path(__file__).resolve().parents[2]
+
+
+def write_fixtures():
+    on = sorted(p.name for p in (root / "switches").iterdir())
+    for case in ("one", "two"):
+        place = root / "deploy/fixtures/manifests/synthetic" / case
+        place.mkdir(parents=True, exist_ok=True)
+        (place / "config.h").write_text("".join(f"#define {n} 1\\n" for n in on))
+        (place / "lib.so").write_bytes(b"\\x7fELF\\xff\\xfe" + ",".join(on).encode())
+    (root / "deploy/fixtures/manifests/index.json").write_text("[1, 2]\\n")
+
+
+if __name__ == "__main__":
+    with open(os.environ["FX_RUNS"], "a") as runs:
+        runs.write("wz_package\\n")
+    write_fixtures()
+'''
+    config = '''import os, pathlib, sys
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import wz_package
+root = pathlib.Path(__file__).resolve().parents[2]
+with open(os.environ["FX_RUNS"], "a") as runs:
+    runs.write("wz_config\\n")
+(root / "gen").mkdir(exist_ok=True)
+(root / "gen/kconfig.out").write_text("".join(sorted(p.name + "\\n" for p in (root / "kconfig").iterdir())))
+wz_package.write_fixtures()
+'''
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-derived-fixtures-") as held:
+        runs = pathlib.Path(held, "runs")
+        env = {**clean_env(), **FIXTURE_COMMIT_ENV, "FX_RUNS": str(runs), "PYTHONDONTWRITEBYTECODE": "1"}
+        derived = [f"{FIXTURES}/synthetic/{c}/{n}" for c in ("one", "two") for n in ("config.h", "lib.so")]
+
+        def commit(files: dict[str, str]) -> str:
+            """A commit of `files` with what the fixture's wz_config.py writes for them, as a branch
+            that turns a switch on commits it."""
+            for name, text in files.items():
+                (fx.root / name).parent.mkdir(parents=True, exist_ok=True)
+                (fx.root / name).write_text(text, encoding="utf-8")
+            subprocess.run([sys.executable, str(fx.root / WZ_CONFIG)], cwd=fx.root, env=env, check=True)
+            git(fx.root, "add", "-A")
+            return fx.commit({})
+
+        def branches(ours: str, theirs: str, kconfig: bool) -> str:
+            """Ours checked out and theirs committed, each a switch of its own on, and with `kconfig` a
+            file only wz_config.py writes moved by both; theirs' commit."""
+            start = commit({".gitattributes": f"{FIXTURES}/synthetic/** -text merge={DRIVER}\n"
+                                              f"{FIXTURES}/index.json merge={DRIVER}\ngen/kconfig.out merge={DRIVER}\n",
+                            WZ_PACKAGE: package, WZ_CONFIG: config, "switches/base": "", "kconfig/k0": ""})
+            other = commit({f"switches/{theirs}": "", **({f"kconfig/{theirs}": ""} if kconfig else {})})
+            git(fx.root, "reset", "-q", "--hard", start)
+            commit({f"switches/{ours}": "", **({f"kconfig/{ours}": ""} if kconfig else {})})
+            return other
+
+        def merged(other: str) -> tuple[int, list[str], list[str]]:
+            runs.unlink(missing_ok=True)
+            done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-edit", other],
+                                  cwd=fx.root, env=env, capture_output=True, check=False)
+            left = git(fx.root, "diff", "--name-only", "--diff-filter=U").decode().split()
+            ran = runs.read_text(encoding="utf-8").split() if runs.is_file() else []
+            return done.returncode, left, ran
+
+        other = branches("sb", "sa", kconfig=False)
+        status, left, ran = merged(other)
+        git(fx.root, "merge", "--abort")
+        # Red unless two branches that each write the fixtures again meet in them as a conflict
+        # where no driver merges them: the case this merge is for.
+        expect("with no driver registered the fixtures two switches wrote again conflict",
+               status != 0 and set(derived) <= set(left), (status, left))
+        git(fx.root, "config", f"merge.{DRIVER}.driver",
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'scripts/lib/derived_merge.py'))} "
+            "--merge %O %A %B %P --marker-size=%L")
+        status, left, ran = merged(other)
+        subprocess.run([sys.executable, str(fx.root / WZ_PACKAGE)], cwd=fx.root,
+                       env={**env, "FX_RUNS": str(pathlib.Path(held, "again"))}, check=True)
+        again = git(fx.root, "status", "--porcelain").decode()
+        # Red if the driver leaves the fixtures to git's text merge, writes them other than the
+        # merged tree's generator, or runs it once for each fixture.
+        expect("the fixtures merge as the merged tree's wz_package.py writes them, with one run of it",
+               status == 0 and left == [] and again == "" and ran == ["wz_package"], (status, left, again, ran))
+        other = branches("sd", "sc", kconfig=True)
+        status, left, ran = merged(other)
+        subprocess.run([sys.executable, str(fx.root / WZ_CONFIG)], cwd=fx.root,
+                       env={**env, "FX_RUNS": str(pathlib.Path(held, "again"))}, check=True)
+        again = git(fx.root, "status", "--porcelain").decode()
+        kept = sorted(p.name for p in (fx.root / ".git" / KEPT).iterdir())
+        # Red if a merge that needs wz_config.py runs wz_package.py again after it, or keeps the
+        # derivations of an earlier merge beside its own.
+        expect("a merge that needs both generators runs wz_config.py once, which writes the fixtures",
+               status == 0 and left == [] and again == "" and ran == ["wz_config"] and len(kept) == 1,
+               (status, left, again, ran, kept))
     if not _rustfmt_case(expect):
         print("derived_merge selftest: rustfmt is not on PATH: the cases of the real rustfmt did not run")
     if not _cargo_case(expect):
@@ -1831,6 +2186,8 @@ def main(argv: list[str]) -> int:
         except Refused as err:
             print(f"derived_merge: FAIL {path.as_posix()}: {err}", file=sys.stderr)
             return 1
+        if host.nested():
+            host.note_asked(path.as_posix())
         return merge_files(base, ours, theirs, path.as_posix(), host)
     findings = check()
     for line in findings:

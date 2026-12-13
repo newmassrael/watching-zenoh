@@ -604,6 +604,10 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."feature_gate_diagnostic.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."feature_implies.py"]
 mem_mb = 512
 where = "local"
@@ -771,6 +775,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."kconfig_fragment.py"]
+mem_mb = 512
+where = "local"
+
+[tool."kconfig_fragment.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."kit_compare.py"]
 mem_mb = 512
 where = "local"
@@ -922,6 +934,14 @@ mem_mb = 512
 where = "local"
 
 [tool."loop_milestone.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."merge_drivers.py"]
+mem_mb = 512
+where = "local"
+
+[tool."merge_drivers.py --selftest"]
 mem_mb = 128
 where = "local"
 

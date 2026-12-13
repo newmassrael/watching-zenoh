@@ -5753,6 +5753,336 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5563": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "fix(runtime-coop): Leave the dial answer out where no dial names one.",
+        "test(capi-coop): Bring a face beside up on its dial's answer.",
+        "fix(runtime-coop): Wake a read on the answer of a dial under way."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/0; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5564": {
+      "decision_summary": "Let a limit that follows a value switch differ by arm in the package check, and state that group-role gates no public path.",
+      "changes_bullets": [
+        "fix(session-core): State that group-role gates no public path.",
+        "fix(config): Let a limit that follows a value switch differ by arm."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest OK and --check rc 0; feature_public_surface_census --check rc 0; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "feature_gate_diagnostic C1bn runs in its lane"
+      ]
+    },
+    "Round 5565": {
+      "decision_summary": "Derive the package fixtures by their generator on merge, running each generator once per merge, so branches that regenerate fixtures no longer conflict.",
+      "changes_bullets": [
+        "fix(merge): Derive the package fixtures by their generator."
+      ],
+      "verification_bullets": [
+        "derived_merge selftest 100 cases with red arms observed (no driver: conflict; no cache: 4 runs); derived_merge --check; static gates 16; generators take 1.3 s and 0.4 s"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "profile .conf files keep conflicting by appended CONFIG lines (keyed merge driver next)"
+      ]
+    },
+    "Round 5566": {
+      "decision_summary": "Merge the build profiles by their CONFIG_ keys, keeping both sides' added switches in the order they were added and refusing a key set two ways.",
+      "changes_bullets": [
+        "feat(merge): Merge the build profiles by their CONFIG_ keys."
+      ],
+      "verification_bullets": [
+        "kconfig_fragment selftest 21 cases and a replay of 43 past merges (36 same, 0 different, 7 refused for a person); 31ec5127b7 re-merged gives the committed profiles; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "each clone registers the driver once"
+      ]
+    },
+    "Round 5567": {
+      "decision_summary": "Run a gate module's build-free selftest arms where what it reads changes, and run the arms a change selects in the land preflight.",
+      "changes_bullets": [
+        "feat(land): Run the arms a change selects in the land preflight.",
+        "feat(lib): Run a gate module's arms where what it reads changes."
+      ],
+      "verification_bullets": [
+        "three incident cases red before the declarations and green after, docs control selects none; the changed modules selftests and checks; land_preflight selftest; static gates 18"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "agent static gate list entry is outside the repository"
+      ]
+    },
+    "Round 5568": {
+      "decision_summary": "Measure the region of the no-heap test's pair by the shape the pair opens, a program transport whose listener holds a queue per link it can take.",
+      "changes_bullets": [
+        "test(capi-pico): Size the region pair's regions by an open over the pipe."
+      ],
+      "verification_bullets": [
+        "Region stage alone native and under TSan 1 of 1; the whole test on the stage family 1 of 1 in 316 s beside the dial-answer fix; clippy two forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "host pipe listener reserves 594 MB of arena (owned by the RAM lane)"
+      ]
+    },
+    "Round 5569": {
+      "decision_summary": "Hold every clone to the merge drivers bx.toml declares, with one installer and a push gate that names a driver missing or stale, and count the hook region's checks.",
+      "changes_bullets": [
+        "test(verify): Count every check the push hook's region holds.",
+        "feat(merge): Hold every clone to the merge drivers bx.toml declares."
+      ],
+      "verification_bullets": [
+        "merge_drivers selftest 26 cases with six mutations red; the changed modules selftests; wz-verify hook_ 32 passed; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "other session clones run --install once"
+      ]
+    },
+    "Round 5570": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(coop): Read a declaration for the groups as the faces read it.",
+        "test(session-core): Read a declaration off its row as the walk reads it."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-272/-368; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5571": {
+      "decision_summary": "Refuse an engine pair whose two arms are one build, so a fan-in reading between them ends NOT-MEASURED before it builds.",
+      "changes_bullets": [
+        "fix(pico-compare): Refuse an engine pair whose two arms are one build."
+      ],
+      "verification_bullets": [
+        "z8_upstream_suite selftest red before the check (NameError) and OK after on both branches; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5572": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(wz-capi-coop): Judge the open's ports by the read's one rule.",
+        "test(wz-capi-coop): Open a looked-up walk past a port it passes over."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/-48; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5573": {
+      "decision_summary": "Hold a group get's member count at its write, with tests where a member leaves or joins between the plan and the write.",
+      "changes_bullets": [
+        "test(capi-coop): Hold a group get's member count at its write."
+      ],
+      "verification_bullets": [
+        "two tests 2 of 2; a mutation that keeps only finals > 0 fails both (no replies; no end in 5 s); clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5574": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "fix(wz-capi-coop): Judge a group at the open by the walk it opens past."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-16/-32; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5575": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(session-core): Write a face's change where the writer holds it.",
+        "test(session-core): A walk writes what it tells into the writer's place."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -248/-256/-288; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5576": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(session-core): Read a lent reply's shared parts once."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-224/-144; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5577": {
+      "decision_summary": "Read an open that dials nothing as ended, so a lease door's accept is woken by every end of its opener.",
+      "changes_bullets": [
+        "test(capi-pico): Read an open that dials nothing as ended, not waited on."
+      ],
+      "verification_bullets": [
+        "deterministic red: without the wake connect the probe hung (exit 124); after: files::lease_door 3 passed; TSan hosted form 237 passed twice; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5578": {
+      "decision_summary": "Admit a test of several programs' sessions as that many programs, and take the permit as each dial test's first line.",
+      "changes_bullets": [
+        "test(capi-pico): Take the permit as the first line of each dial test.",
+        "test(capi-pico): Admit a test of two programs' sessions as two programs."
+      ],
+      "verification_bullets": [
+        "deterministic red on taskset -c 0 (D1-D3 -78, 2/2); after: 12 passed; TSan hosted form 237 passed twice; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "coop_sends_overlap TSan silence assert under investigation"
+      ]
+    },
+    "Round 5579": {
+      "decision_summary": "Hold each entity's rules on the one gate the link history already owns, so an entity option is one switch off by default.",
+      "changes_bullets": [
+        "refactor(links): Leave the publisher's link gate out of this item.",
+        "docs(census): Place the publisher link gate's value and C door.",
+        "build(config): Regenerate the manifest fixtures after the merge.",
+        "refactor(links): Name the publisher's gate apart from main's link gate.",
+        "fix(links): Keep with_set free of an empty struct update.",
+        "feat(links): State a set's rule and a publisher's gate on pico ABI.",
+        "docs(census): Place the cooperative engine's link gates in S7.",
+        "fix(links): Count what each router was sent since the last barrier.",
+        "fix(links): Gate the publisher in the two links' test before it puts.",
+        "fix(links): Open the gated filter by subscribers in the gate's tests.",
+        "feat(links): Gate a publisher on each link by its history.",
+        "build(census): Run the 43 census jobs the gate's legs derive."
+      ],
+      "verification_bullets": [
+        "rule-only tip; i686 size assert passes; clippy; size-verdict (same tree merged earlier) nostd -8 pdef 0 api 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "publisher-end design on link-history-gate next"
+      ]
+    },
+    "Round 5580": {
+      "decision_summary": "Run the mesh node of the demo on the cooperative engine, and judge the mesh's decisions apart from the host.",
+      "changes_bullets": [
+        "test(ap-demo): Judge the mesh's ticks apart from the host.",
+        "docs(logic-census): Place the cooperative mesh node in S10.",
+        "test(ap-demo): Read the mesh test's lines after its wait ends.",
+        "feat(ap-demo): Run the mesh node on the cooperative engine.",
+        "test(ap-demo): Ask the mesh modes of the cooperative engine."
+      ],
+      "verification_bullets": [
+        "red first on the --peer assertion; engine-coop coop_mesh and flag tests 11/11; clippy engine-coop; decisions tested by MeshTell::step with no clock, socket or thread"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "an end-to-end two-peer leg would sit in the system layer; not added"
+      ]
+    },
+    "Round 5581": {
+      "decision_summary": "Cite the mesh node's tick decisions in the logic census, so S10 names the lines that decide.",
+      "changes_bullets": [
+        "docs(logic-census): Cite the mesh node's tick decisions in S10.",
+        "test(ap-demo): Judge the mesh's ticks apart from the host.",
+        "docs(logic-census): Place the cooperative mesh node in S10.",
+        "test(ap-demo): Read the mesh test's lines after its wait ends.",
+        "feat(ap-demo): Run the mesh node on the cooperative engine.",
+        "test(ap-demo): Ask the mesh modes of the cooperative engine."
+      ],
+      "verification_bullets": [
+        "logic_census_coverage_gate 0; code same as item 1996"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5582": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "docs(u1-table-core): State T2 after the one-call find.",
+        "refactor(session-core): Find a lent id table's id in one call."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-48/-64; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

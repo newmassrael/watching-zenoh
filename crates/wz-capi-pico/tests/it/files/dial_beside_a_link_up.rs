@@ -197,7 +197,6 @@ struct Seen {
 /// The scenario of the module docs, the session's `crossing-links` stated as `crossing` where a
 /// value is named and the build's where none is.
 fn play(crossing: Option<&'static CStr>) -> Seen {
-    let _program = crate::programs::admit();
     let node_port = TcpListener::bind("127.0.0.1:0").expect("the node's port");
     let node_at = node_port.local_addr().expect("its address").port();
     let session_at = free_port();
@@ -334,6 +333,7 @@ fn hold(seen: &Seen, crossing: CrossingLinks) {
 /// none: zenoh-pico's own, as this ABI stands in for zenoh-pico, or the build's where it states one.
 #[test]
 fn a_link_up_from_a_node_that_keeps_its_first_is_kept_under_the_opening_crossing_links() {
+    let _program = crate::programs::admit();
     hold(
         &play(None),
         SessionPolicy::of_original(Original::ZenohPico).crossing_links(),
@@ -344,6 +344,7 @@ fn a_link_up_from_a_node_that_keeps_its_first_is_kept_under_the_opening_crossing
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_link_up_from_a_node_that_keeps_its_first_is_kept_and_its_dial_not_redialled() {
+    let _program = crate::programs::admit();
     hold(&play(Some(c"tie-by-zid")), CrossingLinks::TieByZid);
 }
 
@@ -351,5 +352,6 @@ fn a_link_up_from_a_node_that_keeps_its_first_is_kept_and_its_dial_not_redialled
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_dial_a_node_cut_beside_its_link_up_is_not_made_again_under_keep_each() {
+    let _program = crate::programs::admit();
     hold(&play(Some(c"keep-each")), CrossingLinks::KeepEach);
 }
