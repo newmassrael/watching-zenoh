@@ -5304,6 +5304,11 @@ layer_c0_test_discipline() {
     # the vendored tree, its scenarios to each other, and its readers and verdict on synthetic input.
     # A text read, no build; the runs themselves need a library, a router and a compiler.
     _runci_leg pico_upstream_programs.selftest -- python3 scripts/lib/pico_upstream_programs.py --selftest
+    # The run of those programs a Windows machine of the fleet makes (bx.toml
+    # [commands.pico-upstream-windows]): the caller's arguments, the package it picks, and the router
+    # and tools it looks for held to the ones bx.toml installs. Its verdict of the library needs that
+    # host; what this leg reads is text, so a commit that moves a pin or a tool is judged here.
+    _runci_leg pico_upstream_windows_run.selftest -- python3 scripts/lib/pico_upstream_windows_run.py --selftest
     # Wald's sequential test on failure rates, which that runner judges a scenario its host is declared
     # not to carry with: its bounds, its steps and its refusals on synthetic samples.
     _runci_leg sequential_rates.selftest -- python3 scripts/lib/sequential_rates.py --selftest

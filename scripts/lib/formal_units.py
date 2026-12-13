@@ -498,9 +498,9 @@ def product_store() -> Path:
 ANSWERED, REFUSED, UNAVAILABLE = 0, 2, 3
 
 
-def main(argv: list[str], here: Path, run: Run, lay: Lay | None = None, store: Path | None = None) -> int:
+def main(argv: list[str], here: Path, run: Run, lay: Lay, store: Path | None = None) -> int:
     """The command `argv` names, run from the tree at `here`, its programs by `run`; a commit's
-    product laid by `lay` (`LAY`) and kept in `store` (`product_store`), each when not given."""
+    product laid by `lay` and kept in `store` (`product_store` when not given)."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="formal_units.py", description=__doc__.split("\n\n")[0])
@@ -522,7 +522,7 @@ def main(argv: list[str], here: Path, run: Run, lay: Lay | None = None, store: P
             if args.bin or args.part or args.out or args.shard or args.shards != 1:
                 ap.error("units-at takes --at alone")
             commit = commit_of(here, args.at, run)
-            units = units_at(here, commit, product_key(here, commit, run), store or product_store(), lay or LAY)
+            units = units_at(here, commit, product_key(here, commit, run), store or product_store(), lay)
             print(json.dumps(document(units), sort_keys=True))
             return ANSWERED
         if args.command == "parts":
@@ -927,7 +927,7 @@ def selftest() -> int:
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
-                    status = main(list(argv), here, judge)
+                    status = main(list(argv), here, judge, lay)
                 except SystemExit as stop:
                     status = stop.code if isinstance(stop.code, int) else 2
             return status, out.getvalue(), err.getvalue()
@@ -960,4 +960,4 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
-    sys.exit(main(sys.argv[1:], Path.cwd(), system_run))
+    sys.exit(main(sys.argv[1:], Path.cwd(), system_run, LAY))

@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep the rows of a publisher's link gates in the layer that owns them, and repay two more reds of Layer C0.
+'''
+changes = '''
+- test(ci): Run the Windows program runner's selftest in Layer C0.
+- refactor(formal-units): Hand main how a product is laid.
+- refactor(link-gate): Keep the gated publishers' table in L2.
+'''
+verification = '''
+- link_gate 15 and history_gate 3 tests, formal_units --selftest 88, clippy of two crates, size-verdict 0/0/0; fact_owner_gate passes on the merge
+'''
+carry = '''
+- python_selftest_layer_gate names four modules and round_fed_gate_reach one, leg_forms.py, that landings of 2026-12-13 brought; the next item repays them and makes a commit ask
+'''
