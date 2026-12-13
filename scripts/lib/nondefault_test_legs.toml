@@ -2613,9 +2613,11 @@
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
 # is built only with `router-node`, which no leg named, so its six tests were compiled by
-# none. The filter is the module path, so a test added there is covered.
-"wz-capi-core:drive::router_node:::3bd2a72b" = "wz-capi-core|hook|drive::router_node::|"
-"wz-capi-core:drive::router_node:::3bd2a72b router-node" = ""
+# none. The filter is the module path, so a test added there is covered. A node that governs its
+# group judges it by the NIC the group is joined on (`access-acl-multicast`).
+"wz-capi-core:drive::router_node:::896e84c3" = "wz-capi-core|hook|drive::router_node::|"
+"wz-capi-core:drive::router_node:::896e84c3 access-acl-multicast" = ""
+"wz-capi-core:drive::router_node:::896e84c3 router-node" = ""
 
 # Two multicast groups over the program's transport (`app-transport` beside the default `peer`
 # and `multicast-transport`).
