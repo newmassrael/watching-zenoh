@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the device images again: the frame sent whole writes through the encoders' handle.
+'''
+changes = '''
+- fix(session-core): Write a whole frame through the encoders' handle.
+'''
+verification = '''
+- no_allocator_link_gate on host-slot-node: every form clean
+'''
+carry = '''
+- the two MCU admin images are being built at the filing
+'''
