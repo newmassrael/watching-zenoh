@@ -2283,6 +2283,19 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
+# A link's read handing a publisher's Pushes as a run (`tests::push_runs::`, the cfg
+# `wz_push_runs`) in the send-lock form (`wz_send_lock`), the release library's: `listen` and
+# `threads` without the default `face-send-places`, in the form of the send-lock leg below. The
+# default build reads the runs under each face's own send place.
+"wz-capi-coop:tests::push_runs:::e71b3f34" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::e71b3f34 -default" = ""
+"wz-capi-coop:tests::push_runs:::e71b3f34 key-matching-listener" = ""
+"wz-capi-coop:tests::push_runs:::e71b3f34 listen" = ""
+"wz-capi-coop:tests::push_runs:::e71b3f34 query" = ""
+"wz-capi-coop:tests::push_runs:::e71b3f34 queryable" = ""
+"wz-capi-coop:tests::push_runs:::e71b3f34 std" = ""
+"wz-capi-coop:tests::push_runs:::e71b3f34 threads" = ""
+
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
 "wz-capi-coop:tests::put_targets:::4276d381" = "wz-capi-coop|hook|tests::put_targets::|"
