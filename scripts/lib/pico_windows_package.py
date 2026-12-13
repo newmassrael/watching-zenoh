@@ -22,6 +22,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --size-judge ZIP READING-DIR
     pico_windows_package.py --size-features READING-DIR
     pico_windows_package.py --pinned-toolchain
+    pico_windows_package.py --source [--clean]
     pico_windows_package.py --verify DIR|ZIP [--license-grants PATH]
     pico_windows_package.py --test ZIP [--sanitizer address]
     pico_windows_package.py --release DIR TAG
@@ -228,6 +229,13 @@ a finding when it is missing or another (`toolchain_findings`); exit 1 on a find
 `--build` and `--size-features` hold cc to that installation (`toolset_env`). The package action runs it before it builds, `--size-features` refuses a host it
 finds, and the plan states both, which `size_ceiling.ps1` holds its reference build to.
 
+`--source` prints what this tree is, the one word a package, its plan and its reading are made from
+(`Source`): its commit, whether anything is changed over it, the commit's date and the zenoh-pico it
+pins. A tree with a git is asked; one with none (a build machine is sent the files and no `.git`) is told
+by `WZ_BUILD_SOURCE`, the word the checkout it was sent from prints, and a tree with neither is refused,
+as is a word that names another commit than the git beside it. `--clean` also refuses a tree with a
+change: a size is read of a commit.
+
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
 finding, and so is a package whose manifest's name, directory or zip is not the name the manifest
@@ -359,6 +367,8 @@ Exit 0 on success, 1 on a failed verify, test or runtime check, 2 on a refusal.
 
 from __future__ import annotations
 
+import ast
+import dataclasses
 import hashlib
 import json
 import os
@@ -371,6 +381,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -3612,6 +3623,84 @@ def git(*args: str) -> str:
                           encoding="utf-8").stdout.strip()
 
 
+#: What tells a tree with no git the source it was sent from: the word `--source` prints there.
+SOURCE_ENV = "WZ_BUILD_SOURCE"
+SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40})")
+#: The functions that ask git, each with an answer for a tree that has none; the selftest refuses another.
+GIT_READERS = ("derivation_drift", "git", "git_source", "pico_pin")
+
+
+@dataclass(frozen=True)
+class Source:
+    """What a build of this tree is made from: the commit, whether no tracked file differs from it,
+    its date in seconds since the epoch, and the zenoh-pico commit it pins."""
+
+    commit: str
+    clean: bool
+    date: int
+    pico: str
+
+    def word(self) -> str:
+        return (f"commit={self.commit},clean={'yes' if self.clean else 'no'},date={self.date},"
+                f"zenoh-pico={self.pico}")
+
+
+def stated_source(word: str) -> Source:
+    """The source `word` states, every part of it, as `Source.word` writes it."""
+    found = SOURCE_RE.fullmatch(word)
+    if found is None:
+        raise Refusal(f"{SOURCE_ENV} is `{word}`, not a source as `pico_windows_package.py --source` prints it")
+    return Source(found.group(1), found.group(2) == "yes", int(found.group(3)), found.group(4))
+
+
+def holds_git(root: pathlib.Path) -> bool:
+    """Whether `root` is a git checkout's own root. Asked of the directory itself: git run in a tree
+    with none answers for a repository the tree happens to lie in."""
+    return (root / ".git").exists()
+
+
+def git_source() -> Source:
+    return Source(git("rev-parse", "HEAD"), git("status", "--porcelain", "--untracked-files=no") == "",
+                  int(git("show", "-s", "--format=%ct", "HEAD")), git("rev-parse", "HEAD:vendor/zenoh-pico"))
+
+
+def tree_source(root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> Source:
+    """The source of the tree at `root`, this one: what its git says, or where it has none what
+    `SOURCE_ENV` states. Nothing is made up: a tree with neither is refused, and so is a statement of
+    another commit than the git's, which is a word left from an earlier run."""
+    word = env.get(SOURCE_ENV, "")
+    stated = stated_source(word) if word else None
+    if holds_git(root):
+        read = git_source()
+        if stated is not None and stated.commit != read.commit:
+            raise Refusal(f"{SOURCE_ENV} names commit {stated.commit[:12]} and this checkout is at "
+                          f"{read.commit[:12]}")
+        return read
+    if stated is None:
+        raise Refusal(f"{root} has no .git to read the commit of a build from, and {SOURCE_ENV} states none: set "
+                      f"it to what `pico_windows_package.py --source` prints in the checkout the tree was sent from")
+    return stated
+
+
+def source_at(commit: str, root: pathlib.Path, env: Mapping[str, str]) -> Source:
+    """The stated source of the tree at `root`, which has no git, held to be `commit` with nothing
+    changed over it: with no git no other commit can be read here, nor what a change touches."""
+    made = tree_source(root, env)
+    if made.commit != commit:
+        raise Refusal(f"the package was built from {commit[:12]} and this tree is {made.commit[:12]}, with no git to "
+                      f"read the other in")
+    if not made.clean:
+        raise Refusal(f"this tree is changed over {made.commit[:12]} and has no git to say where")
+    return made
+
+
+def pico_pin(commit: str, root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> str:
+    """The zenoh-pico commit the commit `commit` of this repository pins."""
+    if not holds_git(root):
+        return source_at(commit, root, env).pico
+    return git("rev-parse", f"{commit}:vendor/zenoh-pico")
+
+
 def copy(src: pathlib.Path, dst: pathlib.Path) -> None:
     if not src.is_file():
         raise Refusal(f"{src.relative_to(ROOT).as_posix() if src.is_relative_to(ROOT) else src.name} is missing")
@@ -3875,7 +3964,7 @@ def pico_notice(stage: pathlib.Path) -> dict:
     copy(PICO_TREE / "LICENSE", stage / rel / "LICENSE")
     copy(PICO_TREE / "NOTICE.md", stage / rel / "NOTICE.md")
     version = (PICO_TREE / "version.txt").read_text(encoding="utf-8").strip()
-    return {"version": version, "commit": git("rev-parse", "HEAD:vendor/zenoh-pico")[:10], "dir": rel}
+    return {"version": version, "commit": tree_source().pico[:10], "dir": rel}
 
 
 def copy_texts(stage: pathlib.Path, rows: list[dict]) -> None:
@@ -4338,7 +4427,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # The one library's DLL is named by the product version given, or by the ABI major; the split
     # form keeps its link's names.
     named = (naming.product_version or abi_named(abi)) if form == "single" else None
-    commit = git("rev-parse", "HEAD")
+    made_from = tree_source()
+    commit = made_from.commit
     name = package_name(version, plan["word"], arch, commit, form, libraries[0])
     stage = out / name
     if stage.exists():
@@ -4505,7 +4595,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                              for crate_name, _, _ in graphs), named, naming.ext_header),
         encoding="utf-8", newline="\n")
 
-    tree_clean = git("status", "--porcelain", "--untracked-files=no") == ""
+    # Asked again: a build that changed a tracked file is not one of the commit.
+    tree_clean = tree_source().clean
     facts = {"name": name, "version": version, "commit": commit, "tree_clean": tree_clean,
              "rustc": rust["release"], "target": target, "profile": plan["profile"], "preset": plan["preset"],
              "features": features,
@@ -4560,7 +4651,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     if found:
         raise Refusal("the package holds a name of the core: " + "; ".join(found))
 
-    epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or git("show", "-s", "--format=%ct", "HEAD"))
+    epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or made_from.date)
     archive = out / f"{name}.zip"
     write_zip(stage, archive, epoch)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -4608,13 +4699,16 @@ def measure(arch: str) -> list[tuple[str, dict[str, int]]]:
 # ---------------------------------------------------------------------------
 
 
-def derivation_drift(commit: str) -> list[str]:
+def derivation_drift(commit: str, root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> list[str]:
     """The inputs of the reference's derivation (`DERIVATION_INPUTS`) that differ between `commit`,
     the package's, and this tree as it is; a submodule is read at the commit it is checked out at,
     since what a build leaves in its tree is no change of its pin. A commit git does not know is
-    refused."""
+    refused, and where there is no git, every one but the tree's own (`source_at`)."""
     if not commit:
         raise Refusal("the package's manifest names no commit it was built from")
+    if not holds_git(root):
+        source_at(commit, root, env)
+        return []
     known = subprocess.run(git_command("cat-file", "-e", f"{commit}^{{commit}}"), capture_output=True)
     if known.returncode != 0:
         raise Refusal(f"this repository does not have the package's commit {commit[:12]}; fetch it first")
@@ -4664,7 +4758,7 @@ def size_plan(package: pathlib.Path) -> dict:
     manifest, statement, _ = read_package(package)
     facts = package_facts(manifest, statement)
     return package_plan(package, manifest, facts,
-                        git("rev-parse", f"{manifest['built_from']['commit']}:vendor/zenoh-pico"))
+                        pico_pin(manifest["built_from"]["commit"]))
 
 
 def package_plan(package: pathlib.Path, manifest: dict, facts: dict, reference_pin: str) -> dict:
@@ -5569,6 +5663,89 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
 # ---------------------------------------------------------------------------
 
 
+def source_selftest(expect) -> None:
+    """The door a build asks for its source by: in a directory with no `.git`, run as a build machine
+    runs it, and then in a repository of one commit made there."""
+    commit, pico, other = "a1" * 20, "b2" * 20, "c3" * 20
+    stated = Source(commit, True, 1700000000, pico)
+
+    def says(call: Callable[[], object]) -> str:
+        try:
+            call()
+        except Refusal as err:
+            return str(err)
+        return ""
+
+    expect("a source's word reads back as it, a changed tree's too",
+           all(stated_source(made.word()) == made for made in (stated, dataclasses.replace(stated, clean=False))))
+    for part in (stated.word().replace(commit, commit[:12]), stated.word().replace("clean=yes", "clean="),
+                 stated.word().rsplit(",", 1)[0], stated.word() + "\n", "HEAD"):
+        expect(f"a word that does not state the whole source is refused ({part!r})",
+               SOURCE_ENV in says(lambda part=part: stated_source(part)))
+    # Red when a place that needs a tree's commit asks git itself, so a run with no .git stops there.
+    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
+    asking = sorted(f.name for f in tree.body if isinstance(f, ast.FunctionDef) and f.name != "selftest"
+                    and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                            and n.func.id in ("git", "git_command") for n in ast.walk(f)))
+    expect(f"git is asked by the readers of a tree's source alone, not by {asking}", asking == sorted(GIT_READERS))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bare = pathlib.Path(tmp) / "sent"
+        (bare / "scripts" / "lib").mkdir(parents=True)
+        env = {SOURCE_ENV: stated.word()}
+        expect("a tree with no git is what it is told", tree_source(bare, env) == stated)
+        expect("a tree with no git and nothing told is refused, the variable and the command that fills it named",
+               all(word in says(lambda: tree_source(bare, {})) for word in (SOURCE_ENV, "--source")))
+        expect("with no git a package of the tree's own commit has no drift, and the pin is the one told",
+               derivation_drift(commit, bare, env) == [] and pico_pin(commit, bare, env) == pico)
+        changed = {SOURCE_ENV: dataclasses.replace(stated, clean=False).word()}
+        for ask in (derivation_drift, pico_pin):
+            expect(f"with no git {ask.__name__} refuses another commit and a changed tree",
+                   other[:12] in says(lambda: ask(other, bare, env))
+                   and "changed over" in says(lambda: ask(commit, bare, changed)))
+
+        for text in sorted((ROOT / "scripts" / "lib").glob("*.py")):
+            shutil.copyfile(text, bare / "scripts" / "lib" / text.name)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != SOURCE_ENV}
+
+        def asked(*words: str, **more: str) -> tuple[int, str, str]:
+            done = subprocess.run([sys.executable, str(bare / "scripts" / "lib" / pathlib.Path(__file__).name), *words],
+                                  env={**clean, **more}, capture_output=True, text=True, encoding="utf-8")
+            return done.returncode, done.stdout.strip(), done.stderr.strip()
+
+        def fixture(*words: str) -> str:
+            return subprocess.run(["git", "-c", "user.name=wz", "-c", "user.email=wz@invalid",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(bare), *words],
+                                  env=clean, check=True, capture_output=True, text=True,
+                                  encoding="utf-8").stdout.strip()
+
+        told = asked("--source", "--clean", **env)
+        expect(f"the command answers in a tree with no git by what it is told ({told})",
+               told == (0, stated.word(), ""))
+        untold = asked("--source")
+        expect(f"the command refuses a tree with no git and nothing told ({untold})",
+               untold[0] == 2 and untold[1] == "" and SOURCE_ENV in untold[2])
+        expect("a size is not read of a changed tree, which a package may still be built of",
+               asked("--source", "--clean", **changed)[0] == 2 and asked("--source", **changed)[0] == 0)
+
+        fixture("init", "-q")
+        (bare / "vendor" / "zenoh-pico").mkdir(parents=True)
+        (bare / "kept").write_text("1\n", encoding="utf-8")
+        fixture("add", "kept")
+        fixture("update-index", "--add", "--cacheinfo", f"160000,{pico},vendor/zenoh-pico")
+        fixture("commit", "-q", "-m", "one")
+        head = fixture("rev-parse", "HEAD")
+        read = asked("--source", "--clean")
+        expect(f"a tree with a git is asked: its commit, clean, with the zenoh-pico it pins ({read})",
+               read[0] == 0 and (stated_source(read[1]).commit, stated_source(read[1]).clean,
+                                 stated_source(read[1]).pico) == (head, True, pico))
+        expect("a word left from another commit is refused beside a git, and the commit's own is not",
+               asked("--source", **env)[0] == 2 and asked("--source", **{SOURCE_ENV: read[1]}) == read)
+        (bare / "kept").write_text("2\n", encoding="utf-8")
+        expect("a change of a tracked file is a changed tree",
+               asked("--source")[1] == read[1].replace("clean=yes", "clean=no"))
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -5652,6 +5829,7 @@ def selftest() -> int:
            == ["git", "-c", "core.longpaths=true", "-C", str(ROOT), "status", "--porcelain"])
     spelled_apart = pathlib.Path(__file__).read_text(encoding="utf-8").count('"git", ' + '"-C"')
     expect("no git command of the packager is spelled apart from git_command", spelled_apart == 0)
+    source_selftest(expect)
     try:
         parse_env_lines(["no-equals"])
         expect("a line with no `=` is refused", False)
@@ -8584,7 +8762,6 @@ def selftest() -> int:
 
     # A pipe read as text without a stated encoding is decoded with the host's code page, which on a
     # Windows runner is not the UTF-8 the tools write: every read of a tool here names its encoding.
-    import ast
     tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
     undecoded = [node.lineno for node in ast.walk(tree)
                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -8712,6 +8889,12 @@ def main(argv: list[str]) -> int:
             return size_features(pathlib.Path(argv[2]))
         if len(argv) == 2 and argv[1] == "--pinned-toolchain":
             return pinned_toolchain()
+        if argv[1:] in (["--source"], ["--source", "--clean"]):
+            made = tree_source()
+            if len(argv) == 3 and not made.clean:
+                raise Refusal(f"this tree is changed over {made.commit[:12]}: commit the change, or read it there")
+            print(made.word())
+            return 0
         if len(argv) in (3, 5) and argv[1] == "--verify":
             rest, grants = grants_selection(argv[3:])
             if rest:
@@ -8747,7 +8930,7 @@ def main(argv: list[str]) -> int:
             return 1 if findings else 0
         if len(argv) == 4 and argv[1] == "--release":
             directory = pathlib.Path(argv[2])
-            findings, sums = release_findings(directory, git("rev-parse", "HEAD"), argv[3],
+            findings, sums = release_findings(directory, tree_source().commit, argv[3],
                                               released=released_majors(REVISION_RS.read_text(encoding="utf-8")))
             for finding in findings:
                 print(f"  pico-package release: {finding}", file=sys.stderr)
