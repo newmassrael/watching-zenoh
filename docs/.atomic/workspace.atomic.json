@@ -8310,6 +8310,21 @@
       "carry_forward_bullets": [
         "sizes were not read, and the two tests are run on Windows after this landing"
       ]
+    },
+    "Round 5709": {
+      "decision_summary": "Keep the whole output of an upstream program that did not pass, and upload it from the Windows action.",
+      "changes_bullets": [
+        "fix(ci): Keep a failed pico program's whole output, not its tail."
+      ],
+      "verification_bullets": [
+        "selftest 390/390; two mutations go red; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows action and Zpu are first run by CI"
+      ]
     }
   },
   "inventory_entries": {
