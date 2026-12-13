@@ -138,6 +138,52 @@ fn subscribers_under_an_aggregate_are_declared_once_on_it_and_retracted_with_the
     });
 }
 
+/// A subscriber whose aggregate cannot be declared is refused whole: the entity takes the last id,
+/// its aggregate finds none, and its row is taken back with its callback let go of and nothing
+/// told. With ids again the same subscriber is declared, the aggregate's one declaration the only
+/// one the peer was ever told. Turned red by a refused aggregate that leaves the entity's row or
+/// its callback standing (`take_back_row` in `Session::declare_row`), or one answered as declared.
+#[test]
+fn a_subscriber_whose_aggregate_finds_no_id_is_taken_back_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = opened(&sim, subscribers());
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let declare = || {
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    "demo/a",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.keyexpr.to_owned());
+                        }),
+                    ),
+                )
+                .map(|declared| declared.id)
+        };
+        engine.entity_ids_from(Some(wz_session_core::wire_id::EntityId::MAX));
+        assert_eq!(declare().err(), Some(wz_capi_port::Refusal::NoEntityId));
+        assert_eq!(Arc::strong_count(&heard), 1, "the callback was let go of");
+        sim.rest(&engine);
+        assert!(
+            router.seen(|s| s.subscriber_keys.is_empty()),
+            "none is told"
+        );
+
+        engine.entity_ids_from(Some(7));
+        assert!(declare().is_ok(), "CONTROL: with ids again it is declared");
+        assert_eq!(Arc::strong_count(&heard), 2, "its callback is held");
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.subscriber_keys.clone()), ["demo/**"]);
+        assert!(router.seen(|s| s.undeclared_subscribers.is_empty()));
+    });
+}
+
 /// The CONTROL of the subscriber aggregate: the same subscribers of a session handed no
 /// aggregate are each declared on its own key and each retracted as it goes. Turned red by an
 /// aggregate applied where the session holds none.

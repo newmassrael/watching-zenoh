@@ -796,6 +796,54 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     SessionDrive::close(&*first);
 }
 
+/// A put on a group whose link was lost answers the loss (`FanoutError::LinkLost`) until the
+/// group is joined again: on a member waiting on its redial, and on one that redials nothing and
+/// passed the group over, as zenoh-pico's put answers a send its multicast link failed. The
+/// CONTROL is each member's put before the loss, which the group takes. Turned red by a group
+/// whose session ended passed over by the put (`Session::group_row_held` skipping it, or
+/// `GroupTx::publish` answering a lost link as sent), which tells a program its puts leave while
+/// none does.
+#[test]
+fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
+    let network = Arc::new(Network::default());
+    let config = |member: u8, redial_ms: Option<core::num::NonZeroU64>| CoopConfig {
+        redial_ms,
+        ..member_config(member, GROUP)
+    };
+    let waiting = open_member(&network, 1, config(1, core::num::NonZeroU64::new(60_000)))
+        .expect("the first joins");
+    let passing = open_member(&network, 2, config(2, None)).expect("the second joins");
+    SessionDrive::start_read_task(&*waiting).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*passing).expect("the second's read task starts");
+    until_members_know_each_other(&waiting, &passing);
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    let put = |member: &EngineHold<Engine>| {
+        member.publish_on_wire_all("demo/group/lost", &WireKey::literal(), b"v", &remote)
+    };
+    assert!(put(&waiting).is_ok(), "CONTROL: the first's group takes it");
+    assert!(
+        put(&passing).is_ok(),
+        "CONTROL: the second's group takes it"
+    );
+
+    network.cut(1);
+    network.cut(2);
+    eventually("the first's put to answer its lost link", || {
+        put(&waiting) == Err(wz_capi_port::FanoutError::LinkLost)
+    });
+    eventually("the second's put to answer its lost link", || {
+        put(&passing) == Err(wz_capi_port::FanoutError::LinkLost)
+    });
+    assert_eq!(network.joins_of(1), 1, "the first waits on its redial");
+    assert_eq!(
+        put(&waiting),
+        Err(wz_capi_port::FanoutError::LinkLost),
+        "told on every put until joined again"
+    );
+    SessionDrive::close(&*passing);
+    SessionDrive::close(&*waiting);
+}
+
 /// A group's endpoint is read once, at the open, into the plan its row holds, and every join of
 /// it is opened from that plan: once the open returns the config keeps no copy of the text and the
 /// row's plan holds it as written, a member joined again is joined by the stack with the
@@ -6049,6 +6097,77 @@ mod in_place {
             0,
             "no sample let the step's lock go for its hand"
         );
+    }
+
+    /// A run of waits in a group's receive takes the session's lock once a datagram it reads, and
+    /// once for the step's end: the walk of a datagram takes it, the datagram's Push lets it go
+    /// for its callback, and the next wait holds nothing. CONTROL: every frame's sample, each by a
+    /// unit of the run's walks. Turned red by a step that takes the lock again after a record or a
+    /// wait for nothing that reads under it (`DirectSink::record`, `AwaitedWalk::await_input`),
+    /// two takes a datagram.
+    #[test]
+    fn a_run_of_waits_takes_the_sessions_lock_once_a_datagram() {
+        use std::sync::atomic::Ordering::SeqCst;
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/waited/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/waited/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        let takes = &session.takes;
+        let (units, retakes) = (
+            takes.group_walk_units.load(SeqCst),
+            takes.group_retakes.load(SeqCst),
+        );
+        let frames: Arc<std::sync::Mutex<Vec<Vec<u8>>>> = Arc::new(std::sync::Mutex::new(
+            (1..=FRAMES)
+                .rev()
+                .map(|sn| frame_of_puts(sn, &[&format!("demo/waited/{sn}")]))
+                .collect(),
+        ));
+        // A run ends early where a timer of the session's fell due meanwhile, and another goes on.
+        let mut runs = 0;
+        while !frames.lock().unwrap().is_empty() {
+            let (network, frames) = (network.clone(), frames.clone());
+            session
+                .reading_a_group_run(move || {
+                    let Some(frame) = frames.lock().unwrap().pop() else {
+                        return false;
+                    };
+                    hand_in(&network, 1, 7, &frame);
+                    true
+                })
+                .expect("the member's group holds its session and no read holds its slot");
+            runs += 1;
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample"
+        );
+        assert_eq!(
+            takes.group_walk_units.load(SeqCst) - units,
+            FRAMES as usize,
+            "CONTROL: each datagram a unit of the runs' walks"
+        );
+        assert_eq!(
+            takes.group_retakes.load(SeqCst) - retakes,
+            FRAMES as usize + runs,
+            "one take a datagram and one for each step's end"
+        );
+        SessionDrive::close(&*session);
     }
 
     /// A member's declaration is handed under the hold the group's step is made under, which the
