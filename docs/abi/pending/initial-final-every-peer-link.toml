@@ -1,3 +1,0 @@
-summary = '''The initial-final-every-peer-link capability: every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations, as zenoh's peer tells every new face, in a build with initial-final-every-peer-link (off by default, where the first transport is told none, as zenoh-pico pushes nothing to it).'''
-change = "addition"
-adds = ["initial-final-every-peer-link"]

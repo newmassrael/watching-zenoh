@@ -7026,6 +7026,43 @@
       "carry_forward_bullets": [
         "the 34 blank size rows are filled from the first runs of both widths"
       ]
+    },
+    "Round 5635": {
+      "decision_summary": "Look a record's face up once, take the session for it once, and hand events and replies from one site each.",
+      "changes_bullets": [
+        "refactor(capi-coop): Hand events and replies by one site each.",
+        "refactor(capi-coop): Take the session for a record out of line.",
+        "fix(capi-coop): Read a face's lookups in a test build without push.",
+        "test(capi-coop): Count no take of a record handed under its step's.",
+        "refactor(capi-coop): Hand a record the step's hold, not a new take.",
+        "refactor(capi-coop): Look a record's face up once, end arrivals once."
+      ],
+      "verification_bullets": [
+        "the named set of wz-capi-coop, 49 tests; clippy and sixteen static gates on the same tree before the restack; size-verdict -32/-368/-384, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "instruction counts of both arms are read after the landing"
+      ]
+    },
+    "Round 5636": {
+      "decision_summary": "Make a close that tells its peers, and the rule of a Final, choices of the build for the pico library.",
+      "changes_bullets": [
+        "test(sets): Cut the census into the shards its new legs need.",
+        "build(config): Write what the two close and Final switches derive.",
+        "feat(capi-pico): Add the close-tells-peers and Final-rule switches."
+      ],
+      "verification_bullets": [
+        "three named tests in the form with the switch and without it; clippy of wz-capi-pico in two forms, wz-capi-coop and wz-capi-core; pdef +0, nostd and api no symbol and no text byte moved with +8 of rodata that a branch of scripts alone read there too"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
