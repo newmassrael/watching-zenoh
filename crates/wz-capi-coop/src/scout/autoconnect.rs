@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use wz_capi_port::{EngineCallbacks, ScoutAsk, SessionDrive};
 use wz_host_sync::std_thread::{self, StdThread};
+use wz_host_sync::ThreadRole;
 use wz_platform::caller_span::CallerSpan;
 use wz_runtime_coop::faces::NodeZid;
 use wz_runtime_coop::ClockSource;
@@ -28,6 +29,9 @@ use wz_session_core::scouting_host::ScoutedHello;
 
 use super::{survey_until, AskSockets, DATAGRAM_BYTES};
 use crate::{CoopLinks, EngineHold, Session};
+
+/// The threads that scout for the nodes a session connects to.
+static SCOUT: ThreadRole = ThreadRole::new("zext-scout");
 
 /// How often, in milliseconds, a dial under way is looked at for its peer having come up.
 const DIAL_LOOK_MS: u32 = 10;
@@ -87,7 +91,7 @@ impl Connecting {
         // In the span current where the scouting is started, as upstream's orchestrator scouts
         // in a task spawned from the open's span.
         let caller = CallerSpan::current();
-        let thread = std_thread::spawn(String::from("wz-scout-autoconnect"), move || {
+        let thread = std_thread::spawn(&SCOUT, move || {
             caller.in_scope(|| {
                 let mut buffer = vec![0u8; DATAGRAM_BYTES];
                 let stop_now =

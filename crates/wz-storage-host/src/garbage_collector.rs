@@ -18,6 +18,7 @@
 use std::io;
 use std::sync::Arc;
 
+use wz_host_sync::ThreadRole;
 use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_storage::storage_backend::StorageBackend;
 use wz_storage::storage_config::GarbageCollectionConfig;
@@ -57,7 +58,8 @@ impl GarbageCollector {
         let label = storage_name.to_string();
         let storage = Arc::downgrade(&state);
         drop(state);
-        let sweeps = Periodic::spawn("wz-storage-gc", move |sleeper| {
+        static SWEEPS: ThreadRole = ThreadRole::new("zext-sweep");
+        let sweeps = Periodic::spawn(&SWEEPS, move |sleeper| {
             while sleeper.sleep(period_ms) {
                 let Some(state) = storage.upgrade() else {
                     return;

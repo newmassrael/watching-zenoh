@@ -419,7 +419,7 @@ fn each_subsystem_runs_on_threads_named_for_it() {
             .block_on(handle)
             .expect("spawned task joins");
         let name = slot.lock().expect("slot").clone().expect("task ran");
-        let expected = format!("wz-{}-", rt.as_str());
+        let expected = format!("zext-{}-", rt.as_str());
         assert!(
             name.starts_with(&expected),
             "{rt} must run on its own threads: expected a `{expected}` prefix, got `{name}`"
@@ -473,7 +473,7 @@ async fn partitioned_runtime_routes_to_its_named_subsystem() {
 
     let name = slot.lock().expect("slot").clone().expect("task ran");
     assert!(
-        name.starts_with("wz-rx-"),
+        name.starts_with("zext-rx-"),
         "a PartitionedRuntime bound to rx must spawn onto rx, not onto the ambient \
          runtime this test is running on; got `{name}`"
     );
@@ -497,7 +497,7 @@ fn handover_puts_two_subsystems_on_one_runtime() {
 
     let name = slot.lock().expect("slot").clone().expect("task ran");
     assert!(
-        name.starts_with("wz-rx-"),
+        name.starts_with("zext-rx-"),
         "work handed over to rx must run on rx's threads; got `{name}`"
     );
 }
@@ -671,7 +671,7 @@ async fn block_in_place_drives_the_future_in_its_subsystem_context() {
     assert_eq!(answer, 7, "the bridged future's value reaches the caller");
     let name = slot.lock().expect("slot").clone().expect("task ran");
     assert!(
-        name.starts_with("wz-net-"),
+        name.starts_with("zext-net-"),
         "work spawned from the bridged future belongs to the subsystem it was \
          bridged onto, not to the ambient runtime; got `{name}`"
     );
@@ -718,7 +718,7 @@ async fn the_link_writer_task_runs_on_the_tx_subsystem() {
 
     let name = slot.lock().expect("slot").clone().expect("the writer ran");
     assert!(
-        name.starts_with("wz-tx-"),
+        name.starts_with("zext-tx-"),
         "every pipeline reaches its writer through `WriterHandle::spawn`, so the \
          writer must land on the tx subsystem rather than on whichever runtime \
          happened to build the link; got `{name}`"
@@ -866,7 +866,7 @@ fn a_blocking_caller_reaches_its_subsystems_blocking_pool() {
         .expect("the blocking task joins");
 
     assert!(
-        name.starts_with("wz-app-"),
+        name.starts_with("zext-app-"),
         "a blocking task must draw from the named subsystem's blocking pool — \
          that pool is where `max_blocking_threads` is spent; got `{name}`"
     );

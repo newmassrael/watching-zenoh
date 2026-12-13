@@ -2419,6 +2419,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         Lend::Lent(())
     }
 
+    /// Whether the thread whose word is `me` keeps the hold here.
+    #[cfg(wz_put_marks)]
+    fn kept_by(&self, me: usize) -> bool {
+        self.by.load(Ordering::Acquire) == me
+    }
+
     /// Let go of the hold kept here by the thread whose word is `me`, the calling one, paying
     /// what the place was owed meanwhile; nothing where that thread keeps none here.
     fn let_go(&self, me: usize) {
@@ -4040,6 +4046,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     }
 }
 
+/// A publish's send on a row, a face's or a group's, marked on the row (`DirectFace::put_holds`)
+/// for as long as this lives, which the publish makes inside its hold of the row's send place.
+/// Both writes are made under that hold, whose let-go orders the clear before the next holder's
+/// take.
+#[cfg(wz_put_marks)]
+struct PutOnRow<'a>(&'a AtomicBool);
+
+#[cfg(wz_put_marks)]
+impl<'a> PutOnRow<'a> {
+    fn enter(mark: &'a AtomicBool) -> Self {
+        mark.store(true, Ordering::Relaxed);
+        Self(mark)
+    }
+}
+
+#[cfg(wz_put_marks)]
+impl Drop for PutOnRow<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 /// What a send writes through a row's send place (`SendParts::Tx`), and what the place keeps
 /// beside it, reached through a hold of the place alone (`FaceSite::hold_send`), so the place's
 /// lock is the lock of all of it and the row keeps no lock of its own.
@@ -4987,6 +5015,13 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// row's alignment leaves.
     #[cfg(wz_place_waits)]
     places_first: AtomicBool,
+    /// Whether a publish's send holds the row's send place now (`PutOnRow`), or the program's
+    /// kept transmit hold does (`Session::keep_transmit`): set once the place is held and cleared
+    /// before it is let go of, so a droppable publish that finds the place held tells such a send,
+    /// which the queue profile answers, from a hold of the session's own, which it waits for
+    /// (`Session::behind_held_place`).
+    #[cfg(wz_put_marks)]
+    put_holds: AtomicBool,
     /// Whether the engine's router holds the row's link (`Session::hold_in_router`): read and
     /// written only by the holder of the face's read slot, whose looks hand the router each link
     /// that comes up and take back each that goes, and whose walk hands the router the records of
@@ -5346,6 +5381,10 @@ pub(super) struct RowWake {
     /// follows a send finds the row due.
     #[cfg(feature = "threads")]
     reader: NonNull<Option<core::task::Waker>>,
+    /// How many reads of the session wait on that wake now (`Session::readers_waiting`),
+    /// borrowed where it lies as the wake is.
+    #[cfg(wz_tx_coalesce)]
+    waiting: NonNull<crate::atomic::AtomicUsize>,
 }
 
 #[cfg(feature = "group")]
@@ -5356,8 +5395,10 @@ impl RowWake {
     /// the session's wake, the one a link's parts wake as their holder leaves a write owed; it
     /// takes none of the session's locks and calls nothing of the program's. The reader's turn of
     /// the row, which reads the clock, writes when the group is next due (`Session::group_after`).
-    /// Cold and out of line: only a socket with no room leaves the group work.
-    #[cold]
+    /// Out of line: a socket with no room leaves the group work, and so, where the build carries
+    /// `group-tx-coalesce`, does a frame a message left open for the messages after it
+    /// (`group::GroupTx::push`), once each time it is left; cold where only the socket does.
+    #[cfg_attr(not(wz_tx_coalesce), cold)]
     #[inline(never)]
     pub(super) fn arm(&self) {
         // SAFETY: each stays valid while the wake lives (`Self::entry`).
@@ -5369,6 +5410,36 @@ impl RowWake {
         if let Some(reader) = unsafe { self.reader.as_ref() } {
             reader.wake_by_ref();
         }
+    }
+
+    /// Whether a read of the session waits on its wake now, which [`Self::arm`] rings: a frame
+    /// left open for the messages after it is then sent at that read's next step. A read that
+    /// waits in a group's receive, which leaves the wake out, or none at all, is not counted.
+    #[cfg(wz_tx_coalesce)]
+    pub(super) fn reader_waits(&self) -> bool {
+        // SAFETY: as the entry's (`Self::arm`).
+        unsafe { self.waiting.as_ref() }.load(Ordering::Acquire) > 0
+    }
+}
+
+/// A read's wait on the session's wake, counted for as long as it lasts
+/// (`Session::readers_waiting`), the count let go of however the wait ends.
+#[cfg(wz_tx_coalesce)]
+struct WakeWait<'s>(&'s crate::atomic::AtomicUsize);
+
+#[cfg(wz_tx_coalesce)]
+impl<'s> WakeWait<'s> {
+    /// Count a wait that begins now on `waiting`.
+    fn enter(waiting: &'s crate::atomic::AtomicUsize) -> Self {
+        waiting.fetch_add(1, Ordering::AcqRel);
+        Self(waiting)
+    }
+}
+
+#[cfg(wz_tx_coalesce)]
+impl Drop for WakeWait<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -5653,6 +5724,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).actions_placed).write(AtomicBool::new(false));
             #[cfg(wz_place_waits)]
             addr_of_mut!((*at).places_first).write(AtomicBool::new(false));
+            #[cfg(wz_put_marks)]
+            addr_of_mut!((*at).put_holds).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
             addr_of_mut!((*at).routed).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
@@ -5891,6 +5964,8 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("actions_placed", offset_of!(Row, actions_placed)));
     #[cfg(wz_place_waits)]
     fields.push(("places_first", offset_of!(Row, places_first)));
+    #[cfg(wz_put_marks)]
+    fields.push(("put_holds", offset_of!(Row, put_holds)));
     #[cfg(feature = "router")]
     fields.push(("routed", offset_of!(Row, routed)));
     #[cfg(feature = "router")]
@@ -8984,6 +9059,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if lends {
                 self.begin_lent_wait(&mut gathered);
             }
+            #[cfg(wz_tx_coalesce)]
+            let _waiting = matches!(gathered, IdleWait::Input { .. })
+                .then(|| WakeWait::enter(&self.readers_waiting));
             gathered.wait(self.rooms.waits(), sleep_idle);
             #[cfg(wz_leaders)]
             if lends {
@@ -9961,6 +10039,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if on.asks_room() {
                 self.takes.kept_room_waits.fetch_add(1, Ordering::Relaxed);
             }
+            #[cfg(wz_tx_coalesce)]
+            let _waiting = WakeWait::enter(&self.readers_waiting);
             on.wait(left_us, self.rooms.waits(), sleep_us);
             #[cfg(test)]
             self.takes.quiet_wait_ended(!on.found().is_empty());
@@ -10460,6 +10540,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             bound: NonNull::from(&self.timers.0),
             #[cfg(feature = "threads")]
             reader: NonNull::from(&self.reader_wake),
+            #[cfg(wz_tx_coalesce)]
+            waiting: NonNull::from(&self.readers_waiting),
         }
     }
 
@@ -10563,6 +10645,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // other thread nothing else reaches them meanwhile, and nothing is held.
         // The sink holds the lock where it is held from its making, and lets it go once the step
         // is made, before the drains its Pushes put off, which take it themselves.
+        // A step that owes only the frame a message left open (`group::GroupTx::push`) tries the
+        // place, as a step before the due does: a droppable put that meets its hold waits for it
+        // (`Self::group_leg`), and a try that meets a sender's hold leaves the frame owed, the
+        // group due again within its tick (`GroupFace::due_us`).
         let owes = pump.owes_sends(now_us);
         #[cfg(test)]
         if owes {
@@ -13473,7 +13559,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // in the engine's place until the engine drops; `me` is this thread's word, and
                 // the hold reaches nothing of the link.
                 match unsafe { face.transmit.try_keep(&face.site, me) } {
-                    Lend::Lent(()) | Lend::Empty => break,
+                    Lend::Lent(()) => {
+                        // A publish of another thread finds the place held as by a send.
+                        #[cfg(wz_put_marks)]
+                        face.put_holds.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    Lend::Empty => break,
                     Lend::Held if sleeps > 0 => {
                         sleeps = sleeps.saturating_sub(1);
                         wz_platform::os::sleep_ms(1);
@@ -13508,6 +13600,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_transmit_hold)]
     fn let_go_transmit_of(&self, me: usize) {
         for face in self.direct.iter().rev() {
+            // Cleared under the hold, before it is let go of.
+            #[cfg(wz_put_marks)]
+            if face.transmit.kept_by(me) {
+                face.put_holds.store(false, Ordering::Relaxed);
+            }
             face.transmit.let_go(me);
         }
         self.transmit_holder.store(0, Ordering::Release);
@@ -14162,7 +14259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             while let Lend::Held = face.site.try_lend(|_| ()) {
-                match self.behind_held_place(at) {
+                match self.behind_held_place(face, at) {
                     Behind::TryAgain => wz_host_sync::spin_loop(),
                     // The place is the session's to wait for: the send that follows waits for it.
                     Behind::WaitForSession => break,
@@ -14282,6 +14379,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !face.reached_by(reached, at) {
             return None;
         }
+        // Let go of before the send, so the mark is cleared under the hold.
+        let _put = PutOnRow::enter(&face.put_holds);
         Some(leg(FaceTx {
             held: Held::Alone {
                 #[cfg(feature = "push")]
@@ -14314,6 +14413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !face.reached_by(reached, at) {
                     return None;
                 }
+                let _put = PutOnRow::enter(&face.put_holds);
                 let mark = face.site.facts().write_mark();
                 let sent = {
                     // SAFETY: no handle on a cell of the link leaves the parts or comes into
@@ -14336,7 +14436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Lend::Empty => return None,
                 Lend::Held => {}
             }
-            match self.behind_held_place(at) {
+            match self.behind_held_place(face, at) {
                 Behind::TryAgain => wz_host_sync::spin_loop(),
                 Behind::WaitForSession => return Self::wait_leg(face, at, reached, leg),
                 Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
@@ -14412,11 +14512,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `put` on the group whose row `row` lies at place `at`, under a hold of the row's send
-    /// place. A droppable put's place is tried first, and while another holder has it, the row is
-    /// passed over or the place waited for as the queue profile says (`Self::behind_held_place`),
-    /// as a face's leg is (`Self::try_leg`); any other put waits for whatever holds the place now.
-    /// One body for both, which ends in the one hold of the place. `None`, with nothing sent, while
-    /// the place holds no send part of a group.
+    /// place, marked on the row as a put's (`PutOnRow`). A droppable put's place is tried first,
+    /// and while another holder has it, the row is passed over or the place waited for as its
+    /// holder says (`Self::behind_held_place`); any other put waits for whatever holds the
+    /// place now. One body for both, which ends in the one hold of the place. `None`, with nothing
+    /// sent, while the place holds no send part of a group.
     // Out of line where a walk of the rows calls it for each group; where the group is the
     // session's transport, its one caller takes it in.
     #[cfg(all(wz_face_places, feature = "group"))]
@@ -14434,6 +14534,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let lent = row.site.try_lend(|parts| {
                     // SAFETY: as below: a shared borrow of the lend, which ends before it.
                     let group = unsafe { parts.parts_mut() }.tx().group()?;
+                    let _put = PutOnRow::enter(&row.put_holds);
                     Some(self.group_leg_held(group, at, put))
                 });
                 match lent {
@@ -14441,7 +14542,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Lend::Empty => return None,
                     Lend::Held => {}
                 }
-                match self.behind_held_place(at) {
+                match self.behind_held_place(row, at) {
                     Behind::TryAgain => wz_host_sync::spin_loop(),
                     Behind::WaitForSession => break,
                     Behind::Dropped { told, .. } => {
@@ -14454,6 +14555,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // before it, and puts nothing into the parts.
         let mut send = unsafe { row.site.hold_send() }?;
         let group = send.tx()?.group()?;
+        // Let go of before the send, so the mark is cleared under the hold.
+        let _put = PutOnRow::enter(&row.put_holds);
         Some(self.group_leg_held(group, at, put))
     }
 
@@ -14846,6 +14949,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     loop {
                         let lent = face.site.try_lend(|parts| {
+                            let _put = PutOnRow::enter(&face.put_holds);
                             let mark = face.site.facts().write_mark();
                             let sent = {
                                 // SAFETY: as in `Self::hold_dial`: `send` reaches the send part
@@ -14862,7 +14966,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             Lend::Held => {}
                         }
                         // The dial role's face is at the first place.
-                        match self.behind_held_place(0) {
+                        match self.behind_held_place(face, 0) {
                             Behind::TryAgain => wz_host_sync::spin_loop(),
                             Behind::WaitForSession => break,
                             Behind::Dropped { told, .. } => {
@@ -14876,6 +14980,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(held) = held.as_mut() else {
                     return Ok(0);
                 };
+                let _put = PutOnRow::enter(&face.put_holds);
                 send(FaceTx {
                     wire: held.tx().and_then(|tx| tx.wire()),
                 })
@@ -15022,19 +15127,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg(FaceTx { every: PhantomData })
     }
 
-    /// What a droppable publish does on the face at place `at`, whose send place another send
-    /// holds now, by the queue profile's `held_drop`, with nothing of the session held
+    /// What a droppable publish does on `row`, the row at place `at` of a face or a group, whose
+    /// send place it found held. Behind a publish's send, or the program's kept transmit hold
+    /// (`DirectFace::put_holds`), it is answered by the queue profile, as below. Behind any other
+    /// holder, one of the session's own (a read's look or step, a placing, an operation's leg, an
+    /// ask of a group's members, a leave), which lets go once its work is done, it waits for the
+    /// place to be let go of, as a publish behind a step waits for the session (`Holder::Step`):
+    /// such a hold is no congestion, and no publish is dropped behind it however long it takes.
+    ///
+    /// Behind a send, by the queue profile's `held_drop`, with nothing of the session held
     /// (`LinkRooms::for_held_place`): pico's drops it on the face at once and tells the caller, as
     /// pico's put fails when its try of the transmit lock finds it held; zenoh's asks the face's
     /// link for room within `wait_before_drop`, tries the place again once the link took room and
     /// drops the publish on the face, untold, when it took none. A face that names no wait for its
     /// room is waited for. A build without the held-conduit wait (`tx-held-wait`) answers either
     /// profile as pico's. Where the faces share one send place no publish finds a face's held.
-    #[cfg(all(
-        feature = "push",
-        not(any(wz_one_send_place, wz_one_lock, wz_one_link))
-    ))]
-    fn behind_held_place(&self, at: usize) -> Behind<DroppedOn> {
+    #[cfg(all(feature = "push", wz_put_marks))]
+    fn behind_held_place(&self, row: &DirectFace<L, C, Abi>, at: usize) -> Behind<DroppedOn> {
+        #[cfg(test)]
+        self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
+        // The try that found the place held read its lock's word, which the last holder's let-go
+        // released: the fence makes the mark that holder cleared before it let go seen here, so a
+        // mark read set is that of a send that held the place since the try. A send that took the
+        // place and has not marked it yet is read as the session's own hold and waited for, as
+        // briefly as its send.
+        crate::atomic::fence(Ordering::Acquire);
+        if !row.put_holds.load(Ordering::Relaxed) {
+            return Behind::WaitForSession;
+        }
         self.rooms
             .for_held_place(self.held_drop, at, self.wait_before_drop_us)
             .behind()
@@ -15701,10 +15821,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         not(wz_one_lock)
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
+        let face = self.direct.dial();
         // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
-        let send = unsafe { self.direct.dial().site.hold_send() }?;
+        let send = unsafe { face.site.hold_send() }?;
+        let put = PutOnRow::enter(&face.put_holds);
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
         // on a face, so such a wait fails at once (`FacePlace::lend`).
+        let answer = {
+            let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+            held()
+        };
+        drop(put);
+        drop(send);
+        Some(answer)
+    }
+
+    /// [`Self::holding_the_dial_send_place`], the place held as the session's own holders hold
+    /// it (a read's look or step), unmarked as a publish's: what a test of a publish that finds
+    /// such a hold runs beside one.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "threads",
+        debug_assertions,
+        not(any(feature = "listen", feature = "group")),
+        not(wz_one_lock)
+    ))]
+    pub(crate) fn holding_the_dial_send_place_as_its_read<U>(
+        &self,
+        held: impl FnOnce() -> U,
+    ) -> Option<U> {
+        // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
+        let send = unsafe { self.direct.dial().site.hold_send() }?;
         let answer = {
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
@@ -15738,8 +15886,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let face = self.direct.get(at)?;
         // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
         let send = unsafe { face.site.hold_send() }?;
+        let put = PutOnRow::enter(&face.put_holds);
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
         // on a face, so such a wait fails at once (`FacePlace::lend`).
+        let answer = {
+            let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+            held()
+        };
+        drop(put);
+        drop(send);
+        Some(answer)
+    }
+
+    /// [`Self::holding_the_send_place_of`], the place held as the session's own holders hold it
+    /// (a read's look or step), unmarked as a publish's: what a test of a publish that finds such
+    /// a hold runs beside one. `held` runs under the same bar, which bars this thread alone.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "threads",
+        feature = "listen",
+        any(
+            all(feature = "query", feature = "queryable"),
+            all(wz_joins_apart, feature = "connectivity")
+        ),
+        debug_assertions,
+        wz_face_places
+    ))]
+    pub(crate) fn holding_the_send_place_of_as_its_read<U>(
+        &self,
+        at: usize,
+        held: impl FnOnce() -> U,
+    ) -> Option<U> {
+        let face = self.direct.get(at)?;
+        // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
+        let send = unsafe { face.site.hold_send() }?;
         let answer = {
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
@@ -15764,6 +15945,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         not(wz_one_lock)
     ))]
     pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
+        let (_, row) = self.direct.group_rows().next()?;
+        // SAFETY: the hold lends nothing of the group's send part: no handle on a cell is made.
+        let send = unsafe { row.site.hold_send() }?;
+        #[cfg(wz_put_marks)]
+        let put = PutOnRow::enter(&row.put_holds);
+        let answer = held();
+        #[cfg(wz_put_marks)]
+        drop(put);
+        drop(send);
+        Some(answer)
+    }
+
+    /// Run `held` while this thread holds the send place of the first group's row as the
+    /// session's own holders hold it (a read's look or step), unmarked as a put's: what a test of
+    /// a put that finds such a hold runs beside one. As `Self::holding_the_group_place`
+    /// otherwise.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "threads",
+        feature = "group",
+        feature = "app-transport",
+        wz_face_places
+    ))]
+    pub(crate) fn holding_the_group_place_as_its_read<U>(
+        &self,
+        held: impl FnOnce() -> U,
+    ) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
         // SAFETY: the hold lends nothing of the group's send part: no handle on a cell is made.
         let send = unsafe { row.site.hold_send() }?;
@@ -16563,11 +16772,15 @@ mod row_wake_tests {
         let rung = std::sync::Arc::new(Rung(std::sync::atomic::AtomicUsize::new(0)));
         #[cfg(feature = "threads")]
         let reader = Some(core::task::Waker::from(std::sync::Arc::clone(&rung)));
+        #[cfg(wz_tx_coalesce)]
+        let waiting = crate::atomic::AtomicUsize::new(0);
         let wake = RowWake {
             entry: NonNull::from(&entry),
             bound: NonNull::from(&bound),
             #[cfg(feature = "threads")]
             reader: NonNull::from(&reader),
+            #[cfg(wz_tx_coalesce)]
+            waiting: NonNull::from(&waiting),
         };
         assert_eq!(
             (entry.at_us(), bound.next_us()),
@@ -16583,5 +16796,36 @@ mod row_wake_tests {
             1,
             "the reader's wake is rung once"
         );
+    }
+
+    /// A read is counted as waiting on the session's wake for as long as its wait lasts, which a
+    /// row's wake reads to have a frame left open for it; a wait that ended, however it ended,
+    /// is no longer counted. The CONTROL is the count before any wait. Turned red by a count the
+    /// wait leaves behind (`WakeWait`'s drop), or a wake that reads another word
+    /// (`RowWake::reader_waits`).
+    #[cfg(wz_tx_coalesce)]
+    #[test]
+    fn a_rows_wake_reads_a_reader_waiting_only_while_it_waits() {
+        let bound = SessionTimers::<ReadWord>::new();
+        let entry = TimerEntry::<ReadWord>::never();
+        let reader = None;
+        let waiting = crate::atomic::AtomicUsize::new(0);
+        let wake = RowWake {
+            entry: NonNull::from(&entry),
+            bound: NonNull::from(&bound),
+            reader: NonNull::from(&reader),
+            waiting: NonNull::from(&waiting),
+        };
+        assert!(!wake.reader_waits(), "CONTROL: no read waits");
+        {
+            let _first = super::WakeWait::enter(&waiting);
+            assert!(wake.reader_waits(), "a read waits");
+            {
+                let _second = super::WakeWait::enter(&waiting);
+                assert!(wake.reader_waits());
+            }
+            assert!(wake.reader_waits(), "one read still waits");
+        }
+        assert!(!wake.reader_waits(), "every wait ended");
     }
 }

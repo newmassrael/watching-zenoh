@@ -26,6 +26,7 @@ use zenoh::query::{Query, Queryable, Reply};
 use zenoh::sample::{Locality, SampleKind};
 use zenoh::{Session, Wait};
 
+use wz_host_sync::ThreadRole;
 use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_storage::replica_exchange::{
@@ -40,6 +41,9 @@ use wz_storage::storage_state::StorageState;
 
 use crate::replication::DigestSubscriber;
 use crate::{answer_through, encoding_hint_of, session_zid};
+
+/// The threads that pull a storage's differences from its peers.
+static PULL: ThreadRole = ThreadRole::new("zext-align");
 
 /// The answer to the alignment queries of a storage's peers: a queryable of the session on this
 /// replica's aligner key. Dropping it undeclares the queryable.
@@ -111,8 +115,7 @@ where
     let session = session.clone();
     let storage = Arc::downgrade(&state);
     drop(state);
-    std::thread::Builder::new()
-        .name("wz-align-pull".to_string())
+    PULL.builder()
         .spawn(move || pull(&session, &storage, &config, peer_aligner_ke, first, || true))
 }
 
@@ -182,9 +185,7 @@ impl Puller {
         pending: Arc<Pending<DigestDiff>>,
         work: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        std::thread::Builder::new()
-            .name("wz-align-pull".to_string())
-            .spawn(work)?;
+        PULL.builder().spawn(work)?;
         Ok(Self { pending })
     }
 }

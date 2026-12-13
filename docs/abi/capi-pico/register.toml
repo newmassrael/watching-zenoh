@@ -1350,6 +1350,33 @@ the liveliness subscribers as a delete under the key it carries, as zenoh's sess
 as in the zenoh-pico preset, such a retraction tells nothing, as zenoh-pico's session drops it.
 '''
 
+[[revision]]
+revision = 84
+major = 1
+records = ["group-rx-burst", "group-tx-coalesce"]
+summary = '''
+A multicast group's joined socket read in bursts, one call of a host that can (recvmmsg on Linux and Android) taking up to the GROUP_RECEIVE_BURST limit's datagrams, in a build with group-rx-burst (off by default).
+
+A session's messages on a multicast group that leave their frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, under the group-tx-coalesce policy, in a build with group-tx-coalesce (off by default).
+'''
+
+[[revision]]
+revision = 85
+major = 1
+records = ["thread-names-engine"]
+summary = '''
+Three more threads the library starts are named in the extension's namespace: the one that sends a
+session's keep-alives reads zext-lease-00 and on, the one that scouts for the nodes a session
+connects to reads zext-scout-00 and on, and the one that sends a router's fragmented messages reads
+zext-chain-00 and on, each role counting its threads from the process's first. They are named with
+the thread-names capability alone, as every other thread of the library is: a library without it
+names none of the three, where it named them before, and each keeps the name of the thread that
+started it. No function, type or value a program uses changes.
+A change of meaning, approved by the owner's delegate, 2026-12-13: A thread's name is shown by a debugger and the host's process tools in another's process: these three
+said a word of the library's own sources, which no file of a release may hold, and showed it in a
+library whose capability says it names no thread.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2793,3 +2820,13 @@ since = 83
 id = 150
 name = "unheld-token-retraction"
 since = 83
+
+[[capability]]
+id = 151
+name = "group-rx-burst"
+since = 84
+
+[[capability]]
+id = 152
+name = "group-tx-coalesce"
+since = 84
