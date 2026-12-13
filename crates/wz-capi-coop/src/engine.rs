@@ -16955,7 +16955,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_call(held, pinned::Walk::Verdict(false), false);
+        self.pin_and_hand(held, pinned::Walk::Verdict(false), false);
     }
 
     /// Tell the faces' watchers the changes a hold of this thread made (a link a look brought up

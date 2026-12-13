@@ -279,7 +279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         }
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
-        let reached = self.pin_note_and_call(
+        let reached = self.pin_and_call(
             held,
             Walk::Sample(&sample, &mut fan),
             false,
@@ -426,7 +426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             opts.loopback_record(keyexpr, payload)
         };
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+        Ok(self.pin_and_hand(held, Walk::Sample(&sample, &mut fan), false))
     }
 
     /// [`Self::publish_to_subscribers`] of a put whose caller hands its buffer of shared memory over
@@ -464,7 +464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let sample = opts.loopback_record_shared(keyexpr, &view);
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+        Ok(self.pin_and_hand(held, Walk::Sample(&sample, &mut fan), false))
     }
 }
 

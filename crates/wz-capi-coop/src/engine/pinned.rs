@@ -77,7 +77,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.pin_hold(past_close) else {
             return;
         };
-        self.pin_and_call(
+        self.pin_and_hand(
             held,
             Walk::Token(sample, Some(&mut fan), Some(leg)),
             past_close,
@@ -97,7 +97,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_call(
+        self.pin_and_hand(
             held,
             Walk::Token(sample, Some(&mut fan), Some(registry::OWN_TOKENS_LEG)),
             false,
@@ -123,7 +123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let mut history = HistoryWalk::new(handle);
-        self.pin_and_call(held, Walk::History(&mut history), false);
+        self.pin_and_hand(held, Walk::History(&mut history), false);
     }
 
     /// Pin under `held`, into `calls`, the call of the next token `history` owes its subscriber,
@@ -181,15 +181,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
     /// go and make the calls in the table's order with what `walk` hands
-    /// ([`Self::call_pinned`]): how many subscribers were handed a sample.
+    /// ([`Self::call_pinned`]): how many subscribers were handed a sample. [`Self::pin_and_call`]
+    /// with nothing of the walk kept for a run.
     #[inline(always)]
-    pub(super) fn pin_and_call(
+    pub(super) fn pin_and_hand(
         &self,
         held: LiveCore<'_, L, C, Abi>,
         walk: Walk<'_, '_>,
         past_close: bool,
     ) -> usize {
-        self.pin_note_and_call(
+        self.pin_and_call(
             held,
             walk,
             past_close,
@@ -198,13 +199,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// [`Self::pin_and_call`], the Push `record` a sample's walk hands kept in `repeats` where
+    /// [`Self::pin_and_hand`], the Push `record` a sample's walk hands kept in `repeats` where
     /// they are named, under `held` once its rows are pinned (`Session::note_repeat`), so a
     /// link's read that hands runs hands each Push it reads otherwise by this same body.
     // Out of line: every producer that pins under its own hold (a Push, a put of the session's
-    // own, a peer token, a verdict) goes through this one body.
+    // own, a peer token, a verdict) goes through this one body, which the running text places by
+    // its name (`crates/wz-capi-pico/link/run-text.ld`).
     #[inline(never)]
-    pub(super) fn pin_note_and_call(
+    pub(super) fn pin_and_call(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         mut walk: Walk,
