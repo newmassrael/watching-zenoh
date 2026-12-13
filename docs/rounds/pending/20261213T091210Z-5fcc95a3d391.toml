@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the ten consumer forms of the facade on the cooperative engine too.
+'''
+changes = '''
+- test(ci): Build the facade's planes on the cooperative engine too.
+'''
+verification = '''
+- cargo check of the ten new forms; bash -n of run-ci.sh; form_coverage_gate on the merge no longer names the arm this item is for; sixteen static gates
+'''
+carry = '''
+- form_coverage_gate names one thing another landing brought, the form of the zenoh package that C1cn checks; the next item repays it
+'''
