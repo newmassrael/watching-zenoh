@@ -7,11 +7,12 @@ unsaid: each is held to the least it was read at.
     opcount_ratchet.py --judge RUN...     judge what the runs read against the table
     opcount_ratchet.py --write RUN...     write what they read into the table
                        [--raise CELL --reason WHY --owner ID]
+    opcount_ratchet.py --lane LANE        the pairs that judge a lane: a commit and the operations, a line each
     opcount_ratchet.py --check            the table well formed, and no figure raised without its reason
     opcount_ratchet.py --selftest
 
-A RUN is what one scripts/pico-compare.sh opcount left: a directory with its record.txt and per-op.tsv, or the
-full log of the bx run that brought it back (`bx --command pico-opcount`, whose files stand in `<log>.artifacts`).
+A RUN is what one scripts/pico-compare.sh opcount or opcount-pair left: a directory with its record.txt and
+per-op.tsv, or the full log of the bx run that brought it back (`bx --command pico-opcount`, whose files stand in `<log>.artifacts`).
 The count is callgrind's and not a time, so any machine reads it (docs/pico-perf-matrix.md section 3.1).
 
 ## The table
@@ -22,10 +23,12 @@ wz's instructions per operation as per-op.tsv writes them, the paced loop (`none
 since it has a cell of its own.
 
     {"ir": N, "commit": SHA, "date": DAY, "counts": "BASE COUNT", "instrument": ID,
-     "raised": {"from": N, "reason": WHY, "owner": ID}}
+     "raised": {"from": N, "reason": WHY, "owner": ID}, "reread": {"ir": N, "was": N, "commit": SHA}}
 
 `commit` is the one that was read, `counts` the two counts the line is the difference of, `instrument` names an entry of
-the table's `instruments`, and `raised` stands only on a row that went up, until a reading lowers it. zenoh-pico's
+the table's `instruments`, and `raised` stands only on a row that went up, until a reading lowers it. `reread` stands on
+a row written by another instrument than the one before it: that row's figure and commit, and what the new instrument
+read at that commit. zenoh-pico's
 figures are not here: what a landing costs wz is read against wz, and the gap to zenoh-pico is a goal
 (deploy/perf_goals.json).
 
@@ -34,15 +37,21 @@ figures are not here: what a landing costs wz is read against wz, and the gap to
 What a count depends on besides the tree (INSTRUMENT, SETTINGS, FILES): valgrind and the CPUID it gives the program,
 the C library, the two compilers, the run's payload, seconds and link, the form the library is built in, and the
 programs and the script that make the run, each by its content at the commit read. A figure is compared only with one
-of the same instrument. Under another it says nothing of the tree, so the cell is not judged, and the answer says what
-differs.
+of the same instrument: under another it says nothing of the tree.
+
+So the lanes compare no figure of the table. Each reads a pair (`pico-compare.sh opcount-pair <commit>`): the library
+of the commit a row is of, built now, and this tree's, in one run, by whatever instrument the machine has. A cell of a
+pair is judged against what the run read of its row's commit, and a pair beside another commit judges nothing of it. A
+run of this tree alone (`opcount`) is judged against the row's own figure where one instrument read both, and where not
+it is not judged and the answer says what differs.
 
 ## The rules of --judge
 
     a cell above its row by more than 0.1% of the larger and 0.5 instructions
     (opcount_agree.py's tolerance, and its basis)                            ROSE          exit 1
     a cell of an operation the run names that it did not measure             NOT-MEASURED  exit 3
-    a cell read with another instrument than its row's                       NOT-MEASURED  exit 3
+    a cell read alone, with another instrument than its row's                NOT-MEASURED  exit 3
+    a cell read beside another commit than its row's                         NOT-MEASURED  exit 3
     a cell the table has no row for                                          NOT-MEASURED  exit 3
     a cell below its row past the tolerance                                  LOWER, the row to write
     anything else                                                            SAME
@@ -61,6 +70,7 @@ owner (perf_landings.py owners_of).
     a `raised` with no reason, or whose owner is neither                     FAIL
     a figure above the one of the table this change began from, with no
     `raised` that says it rose from there                                    FAIL
+    a figure of another instrument than that one, with no `reread` of it     FAIL
     a row that table has and this one does not                               FAIL
 
 The table a change began from is the one at its merge base with origin/main, and on main the one before the landing. Where
@@ -106,6 +116,10 @@ SAME, LOWER, ROSE, UNMEASURED = "SAME", "LOWER", "ROSE", "NOT-MEASURED"
 EXIT_OK, EXIT_ROSE, EXIT_REFUSED, EXIT_UNMEASURED = 0, 1, 2, 3
 ROW_KEYS = {"ir", "commit", "date", "counts", "instrument"}
 RAISED_KEYS = {"from", "reason", "owner"}
+REREAD_KEYS = {"ir", "was", "commit"}
+#: The three lanes the cells are judged in after a landing (scripts/opcount-ratchet.sh), each with its operations.
+LANES = {"get": ("get",), "send": ("put", "none"),
+         "declare": ("declare-sub", "declare-pub", "declare-qbl", "declare-recv", "open")}
 ABOUT = ("The instructions per operation the pico C library executes, each held to the least it was read at "
          "(scripts/lib/opcount_ratchet.py, written by its --write and never by hand): a row is one operation and the "
          "process counted, wz's line of a scripts/pico-compare.sh opcount run, the commit that run was of and the "
@@ -114,13 +128,16 @@ ABOUT = ("The instructions per operation the pico C library executes, each held 
 
 
 class Cell(NamedTuple):
-    """What a run says of a cell: its figure, or none with why, the counts it is of and the instrument."""
+    """What a run says of a cell: its figure, or none with why, the counts it is of and the instrument; of a pair, the
+    commit it was read beside and that commit's figure."""
 
     ir: float | None
     counts: str
     instrument: dict[str, str]
     commit: str
     why: str = ""
+    base: str = ""
+    base_ir: float | None = None
 
 
 class Verdict(NamedTuple):
@@ -136,46 +153,64 @@ def instrument_of(run: Run, files: dict[str, str]) -> dict[str, str]:
     """The instrument of a run whose programs and script are `files` (path to content id). A run of a library that is
     not a release's form with nothing turned on over it is refused: its count is of another library."""
     record = run.record
-    built = record.get("wz", "")
-    form = FORM.search(built)
-    if form is None or "capabilities turned on" in built:
-        raise Refused(f"{run.where}: its library is not the release's ({built or 'no build named'!r})")
+    forms = {}
+    for arm in ("wz", "wz_base") if record.get("base") else ("wz",):
+        built = record.get(arm, "")
+        found = FORM.search(built)
+        if found is None or "capabilities turned on" in built:
+            raise Refused(f"{run.where}: its library is not the release's ({built or 'no build named'!r})")
+        forms[arm] = found.group(1)
+    if len(set(forms.values())) != 1:
+        raise Refused(f"{run.where}: its two libraries are of two forms ({', '.join(forms.values())})")
     missing = [key for key in (*INSTRUMENT, *SETTINGS) if not record.get(key)]
     if missing:
         raise Refused(f"{run.where}: its record names no {', '.join(missing)}")
     _, _, shape = record.get("ops", "").partition(" ")
     said = {key: record[key] for key in (*INSTRUMENT, *SETTINGS)}
-    return {**said, "shape": shape, "form": form.group(1), **{Path(path).name: files[path] for path in sorted(files)}}
+    return {**said, "shape": shape, "form": forms["wz"], **{Path(path).name: files[path] for path in sorted(files)}}
 
 
 def cells_of(run: Run, instrument: dict[str, str]) -> dict[str, Cell]:
     """Each held cell of the operations a run names, the ones it did not measure among them."""
-    commit = run.record.get("tree", "")
-    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
-        raise Refused(f"{run.where}: its record names no commit ({commit!r})")
+    commit, base = run.record.get("tree", ""), run.record.get("base", "")
+    for name in (commit, base) if "base" in run.record else (commit,):
+        if re.fullmatch(r"[0-9a-f]{40}", name) is None:
+            raise Refused(f"{run.where}: its record names no commit ({name!r})")
     ops = run.record.get("ops", "").partition(" ")[0].split(",")
     out = {}
     for key in CELLS:
         op, _, role = key.partition("/")
         if op not in ops:
             continue
-        ir = run.cells.get((op, role, "W", "per"))
-        out[key] = Cell(ir, run.record.get(f"counts {op}", ""), instrument, commit,
-                        "" if ir is not None else "the run did not measure it")
+        ir, base_ir = (run.cells.get((op, role, arm, "per")) for arm in ("W", "B"))
+        why = "" if ir is not None else "the run did not measure it"
+        if base and base_ir is None:
+            ir, why = None, f"the run did not measure {base[:10]} beside it"
+        out[key] = Cell(ir, run.record.get(f"counts {op}", ""), instrument, commit, why, base, base_ir)
     if not out:
         raise Refused(f"{run.where}: it names no operation the table holds")
     return out
 
 
-def together(runs: list[dict[str, Cell]]) -> dict[str, Cell]:
-    """The cells of several runs; one read twice is refused, since nothing says which reading stands."""
+def together(runs: list[dict[str, Cell]], rows: dict[str, dict]) -> dict[str, Cell]:
+    """The cells of several runs. The reading of a pair is one of the cells whose row its commit is, and of the others
+    nothing (an operation of two cells runs in the pair of each); a cell with two readings is refused, since nothing
+    says which stands, and one with none but of other pairs is not measured."""
     out: dict[str, Cell] = {}
+    aside: dict[str, Cell] = {}
+    twice = []
     for run in runs:
-        twice = sorted(set(out) & set(run))
-        if twice:
-            raise Refused(f"two runs read {', '.join(twice)}")
-        out.update(run)
-    return out
+        for key, cell in run.items():
+            if cell.base and key in rows and rows[key]["commit"] != cell.base:
+                aside[key] = cell._replace(ir=None, why=f"it was read beside {cell.base[:10]}, and its row is of "
+                                                        f"{rows[key]['commit'][:10]}")
+            elif key in out:
+                twice.append(key)
+            else:
+                out[key] = cell
+    if twice:
+        raise Refused(f"two runs read {', '.join(sorted(twice))}")
+    return {key: out.get(key) or aside[key] for key in CELLS if key in out or key in aside}
 
 
 def digest(instrument: dict[str, str]) -> str:
@@ -195,7 +230,8 @@ def unlike(row: dict, held: dict[str, str], cell: Cell) -> list[str]:
 
 
 def judge(table: dict, cells: dict[str, Cell]) -> list[Verdict]:
-    """Each cell of the runs against its row."""
+    """Each cell of the runs against its row: of a pair, against what the run read of the row's commit; else against
+    the row's own figure, where one instrument read both."""
     out = []
     for key, cell in cells.items():
         row = table["cells"].get(key)
@@ -205,16 +241,40 @@ def judge(table: dict, cells: dict[str, Cell]) -> list[Verdict]:
         if row is None:
             out.append(Verdict(UNMEASURED, key, f"{cell.ir:g}, and the table has no row for it"))
             continue
-        other = unlike(row, table["instruments"][row["instrument"]], cell)
-        if other:
-            out.append(Verdict(UNMEASURED, key, "its row was read with another instrument: " + "; ".join(other)))
-            continue
-        said = f"{row['ir']:g} at {row['commit'][:10]} -> {cell.ir:g} at {cell.commit[:10]} ({cell.ir - row['ir']:+.1f})"
-        if opcount_agree.within(row["ir"], cell.ir, opcount_agree.REL, opcount_agree.ABS):
+        held, how = row["ir"], ""
+        if cell.base_ir is not None:
+            held, how = cell.base_ir, f", both read in one run; the row is {row['ir']:g}"
+        else:
+            other = unlike(row, table["instruments"][row["instrument"]], cell)
+            if other:
+                out.append(Verdict(UNMEASURED, key, "its row was read with another instrument: " + "; ".join(other)))
+                continue
+        said = f"{held:g} at {row['commit'][:10]} -> {cell.ir:g} at {cell.commit[:10]} ({cell.ir - held:+.1f}){how}"
+        if within(held, cell.ir):
             out.append(Verdict(SAME, key, said))
         else:
-            out.append(Verdict(ROSE if cell.ir > row["ir"] else LOWER, key, said))
+            out.append(Verdict(ROSE if cell.ir > held else LOWER, key, said))
     return out
+
+
+def within(held: float, read: float) -> bool:
+    return opcount_agree.within(held, read, opcount_agree.REL, opcount_agree.ABS)
+
+
+def lane_runs(table: dict, lane: str) -> list[tuple[str, list[str]]]:
+    """The pairs that judge a lane: each commit its cells' rows are of, and the operations to read beside it."""
+    cells = [key for key in CELLS if key.partition("/")[0] in LANES[lane]]
+    rowless = [key for key in cells if key not in table["cells"]]
+    if rowless:
+        raise Refused(f"{TABLE} has no row for {', '.join(rowless)}, so there is nothing to read beside: --write "
+                      "puts a run of scripts/pico-compare.sh opcount in it")
+    pairs: dict[str, list[str]] = {}
+    for key in cells:
+        ops = pairs.setdefault(table["cells"][key]["commit"], [])
+        op = key.partition("/")[0]
+        if op not in ops:
+            ops.append(op)
+    return list(pairs.items())
 
 
 def exit_of(verdicts: list[Verdict]) -> int:
@@ -241,8 +301,14 @@ def written(table: dict, cells: dict[str, Cell], today: str, raised: dict[str, d
             raise Refused(f"{key} rose, {said}: say why and who owes it (--raise {key} --reason --owner), or repair it")
         row = {"ir": cell.ir, "commit": cell.commit, "date": today, "counts": cell.counts,
                "instrument": digest(cell.instrument)}
+        was = rows.get(key)
+        held = was["ir"] if was else None
+        if was is not None and row["instrument"] != was["instrument"]:
+            # Only a pair is judged across instruments, so the run read the row's commit too.
+            held = cell.base_ir
+            row["reread"] = {"ir": held, "was": was["ir"], "commit": was["commit"]}
         if key in raised:
-            row["raised"] = {"from": rows[key]["ir"], **raised[key]}
+            row["raised"] = {"from": held, **raised[key]}
         rows[key] = row
         instruments[row["instrument"]] = cell.instrument
     used = {row["instrument"] for row in rows.values()}
@@ -262,8 +328,8 @@ def render(table: dict) -> str:
 def row_faults(key: str, row: object, instruments: dict) -> list[str]:
     if key not in CELLS:
         return [f"{key} is no cell held here"]
-    if not isinstance(row, dict) or set(row) - {"raised"} != ROW_KEYS:
-        return [f"{key}: a row has {', '.join(sorted(ROW_KEYS))} and at most raised"]
+    if not isinstance(row, dict) or set(row) - {"raised", "reread"} != ROW_KEYS:
+        return [f"{key}: a row has {', '.join(sorted(ROW_KEYS))} and at most raised and reread"]
     out = []
     if not isinstance(row["ir"], (int, float)) or isinstance(row["ir"], bool) or row["ir"] <= 0:
         out.append(f"{key}: its figure {row['ir']!r} is no count above 0")
@@ -275,6 +341,11 @@ def row_faults(key: str, row: object, instruments: dict) -> list[str]:
         out.append(f"{key}: its counts {row['counts']!r} are not two counts")
     if row["instrument"] not in instruments:
         out.append(f"{key}: its instrument {row['instrument']!r} is not in the table")
+    reread = row.get("reread")
+    if reread is not None and (not isinstance(reread, dict) or set(reread) != REREAD_KEYS
+                               or not all(isinstance(reread[name], (int, float)) for name in ("ir", "was"))
+                               or re.fullmatch(r"[0-9a-f]{40}", str(reread["commit"])) is None):
+        out.append(f"{key}: a reread says the row's figure before, its commit, and what the new instrument read there")
     raised = row.get("raised")
     if raised is not None:
         if not isinstance(raised, dict) or set(raised) != RAISED_KEYS or not str(raised.get("reason", "")).strip():
@@ -319,8 +390,16 @@ def raise_faults(table: dict, before: dict | None, owners: set[str]) -> list[str
         row = table["cells"].get(key)
         if row is None:
             out.append(f"{key}: its row is gone")
-        elif row["ir"] > was["ir"] and row.get("raised", {}).get("from") != was["ir"]:
-            out.append(f"{key}: it went up from {was['ir']:g} to {row['ir']:g} and does not say why "
+            continue
+        held, reread = was["ir"], row.get("reread")
+        if row["instrument"] != was["instrument"]:
+            if reread is None or (reread["was"], reread["commit"]) != (was["ir"], was["commit"]):
+                out.append(f"{key}: it was read with another instrument than its row before, {was['ir']:g} at "
+                           f"{was['commit'][:10]}, and not beside that commit (scripts/pico-compare.sh opcount-pair)")
+                continue
+            held = reread["ir"]
+        if row["ir"] > held and row.get("raised", {}).get("from") != held:
+            out.append(f"{key}: it went up from {held:g} to {row['ir']:g} and does not say why "
                        f"(--write --raise {key} --reason --owner)")
     return out
 
@@ -355,12 +434,12 @@ def run_directory(said: Path) -> Path:
     return found[0]
 
 
-def read(runs: list[Path]) -> dict[str, Cell]:
+def read(runs: list[Path], table: dict) -> dict[str, Cell]:
     out = []
     for said in runs:
         run = opcount_agree.read_run(run_directory(said))
         out.append(cells_of(run, instrument_of(run, files_at(run.record.get("tree", "")))))
-    return together(out)
+    return together(out, table["cells"])
 
 
 def table_before() -> tuple[dict | None, str]:
@@ -395,7 +474,8 @@ def recorded_owners() -> set[str]:
 
 
 def cmd_judge(runs: list[Path]) -> int:
-    verdicts = judge(committed(), read(runs))
+    table = committed()
+    verdicts = judge(table, read(runs, table))
     for v in verdicts:
         print(f"opcount-ratchet: {v.state:<12} {v.cell:<15} {v.said}")
     status = exit_of(verdicts)
@@ -406,7 +486,8 @@ def cmd_judge(runs: list[Path]) -> int:
 
 
 def cmd_write(runs: list[Path], raised: dict[str, dict]) -> int:
-    table, cells = committed(), read(runs)
+    table = committed()
+    cells = read(runs, table)
     strangers = sorted({said["owner"] for said in raised.values()} - recorded_owners()) if raised else []
     if strangers:
         raise Refused(f"{', '.join(strangers)} is no open debt of the store and no step of the size register")
@@ -416,6 +497,12 @@ def cmd_write(runs: list[Path], raised: dict[str, dict]) -> int:
         if row != was:
             print(f"opcount-ratchet: {key} {was['ir'] if was else 'no row'} -> {row['ir']:g} at {row['commit'][:10]}")
     (ROOT / TABLE).write_text(render(now), encoding="utf-8")
+    return EXIT_OK
+
+
+def cmd_lane(lane: str) -> int:
+    for commit, ops in lane_runs(committed(), lane):
+        print(commit, ",".join(ops))
     return EXIT_OK
 
 
@@ -484,6 +571,7 @@ def selftest() -> int:
            {"put/op": 2944.9, "get/op": 15164.0, "get/peer": 28819.8, "none/op": 165.0})
     expect("a cell of an empty table is not judged", exit_of(judge(empty, read_cells)), EXIT_UNMEASURED)
     table = written(empty, read_cells, "2026-12-13", {})
+    rows = table["cells"]
     expect("the first reading fills the table", sorted(table["cells"]), ["get/op", "get/peer", "none/op", "put/op"])
     expect("and one instrument reads it", len(table["instruments"]), 1)
     expect("the table reads back as it was written", parse(render(table)), (table, []))
@@ -527,15 +615,64 @@ def selftest() -> int:
     expect("nor is it when the script that counts has changed",
            {v.state for v in judge(table, cells_of(moved, instrument_of(moved, script)))}, {UNMEASURED})
 
+    # A pair: the row's commit and this one in one run, whatever instrument reads them.
+    def pair(get: str, base_get: str, base: str = "a" * 40, peer: str = "28819.8", commit: str = "e" * 40,
+             cc: str = "cc 14", **record: str) -> dict[str, Cell]:
+        got = run(commit=commit, ops="get", get=get, peer=peer, cc=cc, **{"base": base, "wz_base": built, **record})
+        got.cells.update(opcount_agree.read_cells(f"get\tB\top\t{base_get}\t-\nget\tB\tpeer\t28819.8\t-\n", "a run"))
+        return cells_of(got, instrument_of(got, blobs))
+
+    for name, get, base_get, state in (("the same", "16010.0", "16000.0", SAME), ("more", "16100.0", "16000.0", ROSE),
+                                       ("less, and above the row's own figure", "15900.0", "16000.0", LOWER)):
+        judged = {v.cell: v.state for v in judge(table, together([pair(get, base_get)], rows))}
+        expect(f"under another instrument a pair judges {name}", judged, {"get/op": state, "get/peer": SAME})
+    less = written(table, together([pair("15900.0", "16000.0")], rows), "2026-12-14", {})
+    expect("a lower reading of another instrument says what it read of the row's commit",
+           less["cells"]["get/op"]["reread"], {"ir": 16000.0, "was": 15164.0, "commit": "a" * 40})
+    expect("so the figure above the row's is no raise", raise_faults(less, table, set()), [])
+    expect("and the table reads back", parse(render(less)), (less, []))
+    expect("the one before it stays the other cells'", len(less["instruments"]), 2)
+    bare = json.loads(json.dumps(less))
+    del bare["cells"]["get/op"]["reread"]
+    expect("without it the two figures are not compared", len(raise_faults(bare, table, set())), 1)
+    more = written(table, together([pair("16100.0", "16000.0")], rows), "2026-12-14", why)
+    expect("a raise is from what the new instrument read", more["cells"]["get/op"]["raised"]["from"], 16000.0)
+    expect("and is accounted for", raise_faults(more, table, {"debt-a"}), [])
+    silent = json.loads(json.dumps(more))
+    del silent["cells"]["get/op"]["raised"]
+    expect("or not", len(raise_faults(silent, table, set())), 1)
+    same = written(table, together([pair("15300.0", "15164.0", cc="cc 13")], rows), "2026-12-14", why)
+    expect("a pair of the row's own instrument rereads nothing", "reread" in same["cells"]["get/op"], False)
+    expect("and its raise is from the row", (same["cells"]["get/op"]["raised"]["from"],
+                                             raise_faults(same, table, {"debt-a"})), (15164.0, []))
+    stray = together([pair("16100.0", "16000.0", base="f" * 40)], rows)
+    expect("a pair with another commit judges nothing", {v.state for v in judge(table, stray)}, {UNMEASURED})
+    moved_peer = written(table, cells(commit="b" * 40, peer="28000.0"), "2026-12-14", {})
+    both = [pair("15164.0", "15164.0"), pair("15164.0", "15164.0", base="b" * 40, peer="28819.8")]
+    expect("a get and its queryable of two commits are each read in their own pair",
+           {key: cell.base[0] for key, cell in together(both, moved_peer["cells"]).items()},
+           {"get/op": "a", "get/peer": "b"})
+    expect("the pairs of the lane", lane_runs(moved_peer, "get"), [("a" * 40, ["get"]), ("b" * 40, ["get"])])
+    expect("one commit is one pair", lane_runs(table, "send"), [("a" * 40, ["put", "none"])])
+    refused("a lane of cells with no row", lambda: lane_runs(table, "declare"), "no row for declare-sub/op")
+    expect("the lanes hold every cell once", sorted(op for ops in LANES.values() for op in ops),
+           sorted({key.partition("/")[0] for key in CELLS}))
+    refused("a pair of two forms", lambda: pair("1.0", "1.0", wz_base=built.replace("pico-default", "pico-std")),
+            "two forms")
+    refused("a pair whose commit is not named", lambda: pair("1.0", "1.0", base="main"), "names no commit")
+    alone = run(commit="e" * 40, ops="get", base="a" * 40, wz_base=built)
+    expect("a pair that lost arm B is not measured",
+           {v.state for v in judge(table, cells_of(alone, instrument_of(alone, blobs)))}, {UNMEASURED})
+
     # What a run must be.
     refused("a run of a library with capabilities turned on",
             lambda: cells(wz=built.replace(") ", "), capabilities turned on over the preset: shm ")), "the release's")
     refused("a run that names no build", lambda: cells(wz="coop"), "the release's")
     refused("a run whose record names no valgrind", lambda: cells(valgrind=""), "no valgrind")
     refused("a run of no commit", lambda: cells(commit="HEAD"), "names no commit")
-    refused("a cell read twice", lambda: together([read_cells, cells(ops="get")]), "two runs read get/op, get/peer")
+    refused("a cell read twice", lambda: together([read_cells, cells(ops="get")], rows), "two runs read get/op, get/peer")
     expect("two runs of other operations are one reading",
-           sorted(together([cells(ops="get"), cells(ops="put,none")])), sorted(read_cells))
+           sorted(together([cells(ops="get"), cells(ops="put,none")], rows)), sorted(read_cells))
     lost = run()
     del lost.cells[("get", "peer", "W", "per")]
     judged = judge(table, cells_of(lost, instrument_of(lost, blobs)))
@@ -577,6 +714,7 @@ def main(argv: list[str]) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--judge", nargs="+", type=Path, metavar="RUN")
     mode.add_argument("--write", nargs="+", type=Path, metavar="RUN")
+    mode.add_argument("--lane", choices=sorted(LANES))
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     parser.add_argument("--raise", dest="raised", action="append", default=[], choices=CELLS, metavar="CELL")
@@ -590,6 +728,8 @@ def main(argv: list[str]) -> int:
     if args.check:
         return cmd_check()
     try:
+        if args.lane:
+            return cmd_lane(args.lane)
         if args.judge:
             return cmd_judge(args.judge)
         return cmd_write(args.write, {key: {"reason": args.reason, "owner": args.owner} for key in args.raised})

@@ -485,9 +485,22 @@ python3 scripts/lib/opcount_ratchet.py --write <full log>  # a lower reading bec
 A cell above its row past the tolerance of section 3.1 is red. One inside it leaves the row where it was, so a drift
 of several landings is held against the figure it began at. A row goes up only by `--write --raise CELL --reason WHY
 --owner ID`, the owner an open debt of the store's inventory or a step of `deploy/size_register.toml`, and `--check`
-refuses a change whose table holds a higher figure than the one it began from without that. A reading of another
-instrument (valgrind, its CPUID, the C library, the compilers, the probes, `pico-compare.sh` or the run's settings)
-is not compared: the answer names what differs, and is no pass.
+refuses a change whose table holds a higher figure than the one it began from without that.
+
+A figure holds only beside one of the same instrument (valgrind, its CPUID, the C library, the compilers, the probes,
+`pico-compare.sh` and the run's settings), and a run of this tree alone under another is not judged. The pair is:
+
+```sh
+bash scripts/pico-compare.sh opcount-pair <commit> get     # arm B, the library of <commit>, and W, this tree's
+bash scripts/opcount-ratchet.sh get                        # the pairs the rows of a lane need, read and judged
+```
+
+`opcount-pair` checks the commit out, builds its library as that tree builds its release, and reads both libraries in
+one run under the same programs with the instrument at hand; zenoh-pico is not run. Each cell is then judged against
+what that run read of its row's commit. `opcount-ratchet.sh` is one lane: `get`, `send` (the put and the paced loop) or
+`declare` (the declarations and the open). A row written from a pair of another instrument says what that instrument
+read at the commit of the row before it (`reread`), so the higher number of another machine is no raise and a raise
+hidden behind one is found.
 
 ## 4. Reading a run
 

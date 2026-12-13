@@ -16,7 +16,8 @@ the same instruction counts: the test that a count taken off the measurement mac
 
 THE SETTINGS must be the same, or the two runs are not two readings of one count and nothing is
 compared: the tree, the operations with the payload, seconds and guard (ops=), each operation's two
-counts, the transport, whether the threads were kept apart and the get's link.
+counts, the transport, whether the threads were kept apart, the get's link, and the arms with the commit a pair
+of counts reads this tree beside.
 
 THE INSTRUMENT is what a count depends on besides the tree, and two machines may differ in it: the C
 library (glibc's string functions are chosen by the CPUID the program sees), valgrind and the class of
@@ -44,11 +45,12 @@ import pathlib
 import sys
 import tempfile
 
-SETTINGS = ("tree", "ops", "transport", "separate_threads", "get_link")
+SETTINGS = ("tree", "ops", "transport", "separate_threads", "get_link", "arms", "base")
 SETTING_PREFIXES = ("counts ",)
 INSTRUMENT = ("valgrind", "valgrind_cpuid", "glibc", "cc", "rustc", "kernel", "wz")
 INSTRUMENT_PREFIXES = ("sha256 ",)
-ARMS = ("P", "W")
+#: zenoh-pico, wz, and B, the wz library of the earlier commit a pair of counts names (pico-compare.sh opcount-pair).
+ARMS = ("P", "W", "B")
 REL = 0.001
 ABS = 0.5
 
@@ -91,7 +93,7 @@ def read_cells(text: str, where: str) -> dict[tuple[str, str, str, str], float]:
             raise Refused(f"{where}:{number}: {len(fields)} fields, not 5: {line!r}")
         op, arm, role, per, net = fields
         if arm not in ARMS:
-            raise Refused(f"{where}:{number}: arm {arm!r} is not P or W")
+            raise Refused(f"{where}:{number}: arm {arm!r} is not {', '.join(ARMS)}")
         if (op, role, arm, "per") in cells:
             raise Refused(f"{where}:{number}: {op} {role} {arm} twice")
         try:
@@ -243,10 +245,12 @@ def cmd_selftest() -> int:
         expect("a cell only one run has differs", status, 1)
         expect("it is named as only in a", any(line.strip().endswith("only in run a") for line in lines), True)
         refused("another tree", lambda: compare(a, run("e", run_text(tree="def"), cells_text()), REL, ABS))
+        expect("a pair of counts has arm B", run("n", run_text(), "put\tB\top\t2540.0\t-\n").cells,
+               {("put", "op", "B", "per"): 2540.0})
         refused("another count", lambda: compare(a, run("f", run_text(counts="1000 6000"), cells_text()), REL, ABS))
         refused("no per-op.tsv", lambda: run("g", run_text(), None))
         refused("a row of four fields", lambda: run("h", run_text(), "put\tP\top\t2540.0\n"))
-        refused("an arm not P or W", lambda: run("i", run_text(), "put\tX\top\t2540.0\t-\n"))
+        refused("an arm no run has", lambda: run("i", run_text(), "put\tX\top\t2540.0\t-\n"))
         refused("a figure not a number", lambda: run("j", run_text(), "put\tP\top\tmany\t-\n"))
         refused("a row twice", lambda: run("k", run_text(), "put\tP\top\t1\t-\nput\tP\top\t2\t-\n"))
         refused("no cell", lambda: run("l", run_text(), "\n"))
