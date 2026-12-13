@@ -34,7 +34,8 @@
     Backoff     - no endpoint answered after the link had been up once; every endpoint is
                   dialled again when the wait the host armed is over. With `group-role`, also
                   a group's established link that was lost: the group is joined again then.
-    Held        - the dial role's handshake reached a node another face holds: it stands by,
+    Held        - the dial role's handshake reached a node another face holds, or its
+                  established link was cut while another face holds that node: it stands by,
                   and dials again once no other face holds the node, from the first endpoint
                   where a link reached the node, and past the endpoint of its own handshake
                   where none did. Present only with `link-dial-walk`.
@@ -90,6 +91,13 @@
                           once. Present only with `group-role`.
     departure.told      - the lost link's departure is told, or was held for no watcher:
                           dial the first endpoint. Present only with `face-departures`.
+    link.held           - the dial role's established link ended while another face holds its
+                          node, and the session dials again: what it dials for is the session
+                          with the node, which stands, so it stands by, once its departure is
+                          told with `face-departures`, at once without it. Raised only with
+                          `link-dial-walk`.
+    departure.held      - the departure of a link that ended so is told: stand by. Present only
+                          with `face-departures`.
     link.ended          - the established link ended, and the session dials none again.
     backoff.over        - the wait is over.
     dial.gone           - a taken face's dial failed: the face goes. For the dial role, in
@@ -198,6 +206,17 @@
     <transition event="link.dropped" target="Backoff" sce:requires="group-role">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
+    <!-- A link cut while another face holds its node, so the session with the node stands: the
+         dial role stands by as a handshake that reached the node does, never dialling a node a
+         session holds, as zenoh's runtime dials only the endpoints of a session that closed
+         (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(`). With
+         `face-departures` the lost link's departure is told first, as for a loss. -->
+    <transition event="link.held" target="Departing" sce:requires="face-departures">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
+    <transition event="link.held" target="Held" sce:requires="link-dial-walk">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
     <transition event="link.ended" target="Closed">
       <sce:action name="lose_link" effect="duty"/>
       <sce:action name="end_session" effect="duty"/>
@@ -240,6 +259,7 @@
   <state id="Departing" sce:requires="face-departures">
     <transition event="departure.told" target="Dialing" sce:requires="link-dial-walk"/>
     <transition event="departure.told" target="Idle"/>
+    <transition event="departure.held" target="Held" sce:requires="link-dial-walk"/>
     <transition event="link.close" target="Closed"/>
   </state>
 
