@@ -121,6 +121,11 @@ pub(crate) struct BlockOptions<'a> {
     /// The gate the session holds the keys a door declares by ([`crate::keyexpr::pico_safe_key`]):
     /// the publisher's `@adv` key is judged by it as the publisher's own key is.
     pub(crate) key_gate: OutboundKeyGate,
+    /// The wait of each link's gate on the cache's queryable (`link-history-gate`): a link that
+    /// comes up after the declaration carries none of the publisher's puts until that queryable
+    /// answered a query of it or this many milliseconds passed. `None`: no link is gated.
+    #[cfg(feature = "link-history-gate")]
+    pub(crate) link_history: Option<core::num::NonZeroU32>,
 }
 
 /// Whether the advanced caches of a session under `policy` read a query's `_time` range with
@@ -614,6 +619,12 @@ impl Block {
         // A key longer than a session stores is one no session would declare.
         let widest = adv_keyexpr.finish().map_err(|_| Z_ERR_GENERIC)?;
         crate::keyexpr::pico_safe_key(widest, options.key_gate)?;
+        // A gate names the cache's queryable, which a publisher with no cache has none of: refused
+        // before the lent bytes are taken, as their own refusal is.
+        #[cfg(feature = "link-history-gate")]
+        if options.link_history.is_some() && options.cache.is_none() {
+            return Err(Z_EINVAL);
+        }
         let cache = match options.cache {
             Some(config) => Some(cache_of(session.engine, config, storage)?),
             // Lent bytes and no cache to lend them to: the declaration's own refusal.
@@ -686,6 +697,13 @@ impl Block {
                     return Err(code);
                 }
             };
+            // The gate names the queryable's row, which the publisher's write filter keeps it by in
+            // the engine; the queryable is the block's from here, so a refusal retracts it with
+            // the rest.
+            #[cfg(feature = "link-history-gate")]
+            let gated = options
+                .link_history
+                .map(|wait| (publisher.filter_id(), queryable.row(), wait));
             self.cache = Some(Cache {
                 queryable,
                 store,
@@ -693,6 +711,18 @@ impl Block {
                 key_cached: AtomicBool::new(false),
                 back,
             });
+            #[cfg(feature = "link-history-gate")]
+            if let Some((filter, cache, wait)) = gated {
+                wz_capi_port::SessionApi::gate_write_filter_links(
+                    EngineHold::as_ref(session.engine),
+                    filter,
+                    cache,
+                    wait,
+                )
+                .map_err(|refusal| {
+                    crate::refusal::refusal_code(refusal, crate::refusal::Door::WriteFilter)
+                })?;
+            }
         }
         if options.detection {
             self.token = Some(
@@ -1214,6 +1244,8 @@ mod tests {
                 links: LinkRestriction::Any,
                 time_grammar: false,
                 key_gate: OutboundKeyGate::Canon,
+                #[cfg(feature = "link-history-gate")]
+                link_history: None,
             };
             // SAFETY: the slot is a place of the session's, which this frame holds.
             unsafe {
