@@ -11,7 +11,7 @@
 //! same wrong reader. Here the other member is upstream's own group, the `z_view_size` example of
 //! the pinned zenoh-ext, dialing the node as a client of the node's south. The node's group runs
 //! its own transport (its announcement, its event subscriber, its member queryable and its
-//! watchdog are the node's data plane and its periodic jobs, `wz_capi_core::group::node`), and
+//! watchdog are the node's data plane and its periodic jobs, `wz_ext_pubsub::group`), and
 //! that transport is what these legs put in front of a foreign reader.
 //!
 //! # The legs
