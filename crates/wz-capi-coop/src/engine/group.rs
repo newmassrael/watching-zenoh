@@ -65,6 +65,7 @@ use wz_session_core::multicast_tx::{
 #[cfg(any(
     feature = "transport-shm",
     feature = "access-acl-multicast",
+    feature = "router",
     all(
         test,
         feature = "std",
