@@ -91,7 +91,7 @@ wz-capi-coop:link_sets:::e25902b5 1  # wz-capi-coop --features <1> link_sets::
 wz-capi-coop:look_up::tests:::f7c60ffa 0  # wz-capi-coop --features <1> look_up::tests::
 wz-capi-coop:open_plan::tests:::2a1042a8 0  # wz-capi-coop --features <5> open_plan::tests::
 wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 0  # wz-capi-coop --features <2> open_plan::tests::a_documents_timestamping_is_the_clock_ask
-wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_by_the_policy:564f7729 0  # wz-capi-coop --features <4> open_plan::tests::a_node_that_governs_its_groups_is_refused_by_the_policy
+wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 0  # wz-capi-coop --features <4> open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy
 wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd 0  # wz-capi-coop --features <3> open_plan::tests::a_nodes_plan_
 wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49 0  # wz-capi-coop --features <2> open_plan::tests::a_routers_plan_
 wz-capi-coop:open_plan::tests::every_key_this_engine_acts_on_reaches_its_plan:a901ad76 0  # wz-capi-coop --features <3> open_plan::tests::every_key_this_engine_acts_on_reaches_its_plan

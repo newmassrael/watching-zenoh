@@ -947,19 +947,18 @@ mod tests {
         assert_eq!(namespace(&router).as_deref(), Some("ns/a"));
     }
 
-    /// A node that states the `govern-multicast` policy on and joins a group is refused by the
-    /// policy's name: its router routes what the group brings with no rule of the session's
-    /// judging it, so nothing would judge the group it was told to govern. The CONTROLS are the
-    /// same node with the policy off, which opens with its group, and a peer stating it on, which
-    /// opens. Turned red by `uncarried_on_node` refusing the group whatever the policy, or not
-    /// refusing the policy.
+    /// A node that states the `govern-multicast` policy on and joins a group opens under it: its
+    /// router judges what the group brings and what it sends the group by the node's rules, as the
+    /// tokio engine's router node does. The CONTROLS are the same node with the policy off and a
+    /// peer stating it on, each opened with its group. Turned red by `uncarried_on_node` refusing
+    /// the policy beside a group.
     #[cfg(all(
         feature = "router",
         feature = "listen",
         feature = "access-acl-multicast"
     ))]
     #[test]
-    fn a_node_that_governs_its_groups_is_refused_by_the_policy() {
+    fn a_node_that_governs_its_group_opens_under_the_policy() {
         let made = |mode: &str, governs: &str| {
             let document = format!(
                 r#"{{ mode: "{mode}", listen: {{ endpoints: ["udp/224.0.0.224:7446#iface=lo"] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }}, zext: {{ policies: {{ "govern-multicast": "{governs}" }} }} }}"#
@@ -969,10 +968,10 @@ mod tests {
                 choices(),
             )
         };
-        assert_eq!(
-            made("router", "on").err(),
-            Some(PlanNotOpened::NotOnNode("the govern-multicast policy"))
-        );
+        let governs = made("router", "on").expect("a node that governs its group opens");
+        assert!(governs.config.node.is_some(), "a router is a node");
+        assert!(governs.policy.govern_multicast(), "under the policy");
+        assert_eq!(governs.config.groups.len(), 1, "with its group");
         let node = made("router", "off").expect("CONTROL: a node with the policy off opens");
         assert!(node.config.node.is_some(), "CONTROL: a router is a node");
         assert_eq!(node.config.groups.len(), 1, "CONTROL: with its group");

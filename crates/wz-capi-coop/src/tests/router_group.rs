@@ -205,6 +205,17 @@ fn open_on(
     side: Side,
     config: CoopConfig,
 ) -> Result<EngineHold<Engine>, OpenError> {
+    let policy = crate::engine::resolve_policy(&config);
+    open_under(program, side, config, policy)
+}
+
+/// [`open_on`], the session running under `policy`.
+fn open_under(
+    program: &Arc<Program>,
+    side: Side,
+    config: CoopConfig,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> Result<EngineHold<Engine>, OpenError> {
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
         Box::new(End(Arc::clone(program), side)),
@@ -215,7 +226,7 @@ fn open_on(
         .unwrap()
         .insert(side, Arc::downgrade(&transport));
     let links = app_links(SessionTransport::new(transport, &config.limits)).waited_by_owner();
-    Session::open(links, host::Clock, host::Entropy, config)
+    Session::open_with_policy(links, host::Clock, host::Entropy, config, policy)
 }
 
 /// The join of `endpoint` in the slot `row`, as the member joins its group.
@@ -462,6 +473,160 @@ fn a_members_query_reaches_a_client_through_the_node() {
         node.takes.record_hands[RecordKind::Request as usize].load(Ordering::SeqCst),
         0,
         "every Request the node read was its router's to route"
+    );
+    drop(client);
+    drop(member);
+    drop(node);
+}
+
+/// A rule of `flow` that denies a put on `key` to every face, narrowed to the links on the NIC
+/// `iface`.
+#[cfg(feature = "access-acl-multicast")]
+fn denying_on(
+    flow: wz_router_core::interceptor::AclFlow,
+    key: &str,
+    iface: &str,
+) -> wz_router_core::interceptor::AclRule {
+    use wz_router_core::interceptor::{AclMessage, AclRule, Permission, SubjectSelector};
+    AclRule {
+        subject: SubjectSelector::Any,
+        key_exprs: vec![key.to_owned()],
+        messages: vec![AclMessage::Put],
+        flow,
+        permission: Permission::Deny,
+        link_protocols: Vec::new(),
+        interfaces: vec![iface.to_owned()],
+        usernames: Vec::new(),
+        cert_common_names: Vec::new(),
+    }
+}
+
+/// A node that governs its group (`govern-multicast`) judges what the group brings and what it
+/// sends the group by its router's rules, the group's link the subject, read off the NIC the group
+/// is joined on (`lan7`): a rule narrowed to that NIC denies, one narrowed to another NIC
+/// (`eth9`) leaves the group alone, each way. Turned red by a router told no link of its group
+/// (`Session::route_groups`), which holds every narrowed rule as one that may judge the group,
+/// and by a node's open that refuses the policy beside a group.
+#[cfg(feature = "access-acl-multicast")]
+#[test]
+fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
+    use wz_router_core::interceptor::{
+        AclConfig, AclFlow, AclPolicy, InterceptorConfig, Permission,
+    };
+
+    let program = Arc::new(Program::default());
+    let config = CoopConfig {
+        traffic_policy: Some(
+            InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
+                default_permission: Permission::Allow,
+                rules: vec![
+                    denying_on(AclFlow::Ingress, "demo/grp/up/**", "eth9"),
+                    denying_on(AclFlow::Ingress, "demo/grp/up/secret", "lan7"),
+                    denying_on(AclFlow::Egress, "demo/grp/down/**", "eth9"),
+                    denying_on(AclFlow::Egress, "demo/grp/down/secret", "lan7"),
+                ],
+            })),
+        ),
+        ..node_config(vec![join(GROUP, 0)])
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
+        .expect("a build carrying access-acl-multicast admits it on");
+    let node = Stepped::new(
+        open_under(&program, Side::Node, config, policy)
+            .expect("a node that governs its one group opens"),
+    );
+    let member = Stepped::new(
+        open_on(
+            &program,
+            Side::Member,
+            member_config(Side::Member.id(), GROUP),
+        )
+        .expect("the member opens"),
+    );
+    let client = Stepped::new(
+        open_on(
+            &program,
+            Side::Client,
+            CoopConfig {
+                endpoints: vec![AT.to_owned()],
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+        )
+        .expect("the client opens"),
+    );
+    let stalled = Instant::now() + STALL;
+    while node.faces_up() < 1 {
+        assert!(Instant::now() < stalled, "STALL: the node holds no client");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let up_at_client = hear(&client, "demo/grp/up/**");
+    let down_at_member = hear(&member, "demo/grp/down/**");
+    put_until_heard(
+        &member,
+        "demo/grp/up",
+        b"up",
+        &up_at_client,
+        "the member's put, which no rule of the group's NIC denies, did not reach the client",
+    );
+    put_until_heard(
+        &client,
+        "demo/grp/down",
+        b"down",
+        &down_at_member,
+        "the client's put, which no rule of the group's NIC denies, did not reach the member",
+    );
+    // Each secret put is sent before a put the same way that is heard, on one path in order: once
+    // the later one is heard, the secret one was judged.
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    member
+        .publish_on_wire_all(
+            "demo/grp/up/secret",
+            &WireKey::literal(),
+            b"up-secret",
+            &remote,
+        )
+        .expect("a put the transport carries");
+    client
+        .publish_on_wire_all(
+            "demo/grp/down/secret",
+            &WireKey::literal(),
+            b"down-secret",
+            &remote,
+        )
+        .expect("a put the transport carries");
+    put_until_heard(
+        &member,
+        "demo/grp/up",
+        b"up-after",
+        &up_at_client,
+        "the member's later put",
+    );
+    put_until_heard(
+        &client,
+        "demo/grp/down",
+        b"down-after",
+        &down_at_member,
+        "the client's later put",
+    );
+    assert!(
+        !up_at_client
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|got| got == b"up-secret"),
+        "the ingress rule of the group's NIC denied the member's secret put"
+    );
+    assert!(
+        !down_at_member
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|got| got == b"down-secret"),
+        "the egress rule of the group's NIC denied the client's secret put"
     );
     drop(client);
     drop(member);
