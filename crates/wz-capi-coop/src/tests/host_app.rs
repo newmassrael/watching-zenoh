@@ -461,10 +461,10 @@ mod beside_a_group {
     wz_prepared_puts
 ))]
 mod puts_beside_a_group {
-    use wz_capi_port::{FilterPlane, FilteredPut};
+    use wz_capi_port::{BareWrite, FilterPlane, FilteredPut, FilteredWrite};
+    use wz_session_core::qos::CongestionControl;
 
     use super::*;
-    use crate::tests::bare;
     use crate::tests::group_stack::{member_config, GROUP};
 
     const KEY: &str = "demo/app/beside";
@@ -498,9 +498,13 @@ mod puts_beside_a_group {
             )
             .expect("a session with ids left declares")
             .id;
+        // The puts wait for the send lock, which a step of the read task holds as it beacons: one
+        // that may be dropped is dropped behind it.
         let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Block)
             .plain_put_params()
             .expect("a plain put");
+        let bare = || FilteredWrite::Bare(BareWrite::of_plain(&params));
         assert_eq!(
             publisher.put_plain_filtered(filter, b"control", &params),
             FilteredPut::Sent(Ok(0)),
@@ -548,13 +552,13 @@ mod puts_beside_a_group {
         let stalled = Instant::now() + STALL;
         while heard.load(Ordering::SeqCst) == 0 {
             assert!(Instant::now() < stalled, "STALL: no put reached the peer");
-            assert!(matches!(put(), FilteredPut::Sent(Ok(_))));
+            assert_eq!(put(), FilteredPut::Sent(Ok(0)));
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(50));
         let (ready, before) = (prepared(), heard.load(Ordering::SeqCst));
         for _ in 0..4 {
-            assert!(matches!(put(), FilteredPut::Sent(Ok(_))));
+            assert_eq!(put(), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(prepared(), ready, "no put is sent as kept for the groups");
         let stalled = Instant::now() + STALL;

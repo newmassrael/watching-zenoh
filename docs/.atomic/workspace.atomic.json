@@ -8195,6 +8195,105 @@
       "carry_forward_bullets": [
         "the instruction count saved is read after this landing"
       ]
+    },
+    "Round 5702": {
+      "decision_summary": "Have the non-default test gate print every leg's record, and hold the records to the table in the check every push plays.",
+      "changes_bullets": [
+        "test(legs): Hold the gate's record of every leg to the table."
+      ],
+      "verification_bullets": [
+        "the selftest and the check over 942 legs on the merge; shellcheck; 15 static gates, the red one being two stale declarations on main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane itself is played after this landing"
+      ]
+    },
+    "Round 5703": {
+      "decision_summary": "Draw the keys of a namespace's and a router's tables from the engine's own entropy source.",
+      "changes_bullets": [
+        "test(capi-coop): Refuse a dry source where the open draws table keys.",
+        "fix(capi-coop): Make no router for a session closed before it.",
+        "test(router-core): Split the namespace test by what the build reads.",
+        "test(capi-coop): Bind the draws a key-order test skips.",
+        "test(capi-coop): Pin where the open draws its namespace and router keys.",
+        "feat(router-core): Take the router's table keys from the engine.",
+        "feat(session-core): Key a namespace's ingress tables from the source."
+      ],
+      "verification_bullets": [
+        "named tests in four crates; clippy in 13 forms; size-verdict 0/0/0, RAM 0; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the shipped library's size on the merged main"
+      ]
+    },
+    "Round 5704": {
+      "decision_summary": "Give each formal unit the memory its run needs, from what was measured, with 8 GB while nothing was.",
+      "changes_bullets": [
+        "fix(formal): Say a unit's GB in its entry, beside its name.",
+        "feat(formal): Give each unit of Layer FM a memory of its own."
+      ],
+      "verification_bullets": [
+        "unit_memory selftest 23; wz-plan formal_units 5 and digest 1; clippy of wz-plan; formal_units 120, runci_plan 107, lane_digest 504"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the per-unit values are measured after this landing"
+      ]
+    },
+    "Round 5705": {
+      "decision_summary": "Drop two declared names of the prose gate whose text is no longer in the file.",
+      "changes_bullets": [
+        "fix(wz-verify): Drop two declared features leg_forms no longer spells."
+      ],
+      "verification_bullets": [
+        "prose_feature_gate --check over 2489 names; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5706": {
+      "decision_summary": "Measure the shipped library itself at every size verdict, by its Linux build.",
+      "changes_bullets": [
+        "fix(size): Hold the packager by its text in the DLL's selftest.",
+        "fix(size): Read a symbol's name without its crates' hashes.",
+        "feat(size): Judge the release's DLL at every landing."
+      ],
+      "verification_bullets": [
+        "three selftests; its delta read +8,708 where the Windows library read +9,212, and +144,404 where Windows read +147,088"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "absolute sizes differ by 216 to 219 KB between the two systems, so the row judges a change and not a size"
+      ]
+    },
+    "Round 5707": {
+      "decision_summary": "Send the kept group puts of two tests as puts that wait, so their result does not hang on the time.",
+      "changes_bullets": [
+        "test(capi-coop): Send the kept group puts as puts that wait."
+      ],
+      "verification_bullets": [
+        "21,520 of 200,000 droppable puts dropped with a JOIN each millisecond and none of the blocking ones; both tests passed 30 times over at that interval; clippy in four forms; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

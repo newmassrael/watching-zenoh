@@ -204,6 +204,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand after a capture is added to captures/corpus/",
     ),
     (
+        "scripts/formal/unit-memory.sh",
+        "measures what each unit of Layer FM holds, running every unit of the lane twice or more; unit_memory.py, which it runs, has its selftest in a lane",
+        "run by hand as the formal-unit-memory command (bx.toml) when a model's change leaves units unmeasured",
+    ),
+    (
         "scripts/round-runner.sh",
         "drives one debt round per agent session on the operator's machine",
         "run by hand by the operator",
