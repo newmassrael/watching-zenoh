@@ -322,6 +322,14 @@ link-sets = []
 # the pico ABI's capability of the same name selects.
 link-peer = []
 
+# `entity-link-rules`: how a row reads its set (`link_restriction::LinkRule`): either name of a face,
+# as without it; the links of its making and the peers a table names as two conditions that must both
+# hold, the peers no table names admitted unless the row asks registered peers alone; and a
+# subscriber that hears every link while its declaration goes to its set alone. Without it a row
+# keeps no rule and reads its set by either name. Off by default, as zenoh-pico has no set; named by
+# the cooperative engine's `entity-link-rules`.
+entity-link-rules = ["link-sets"]
+
 # `sample-verdict`: the verdict a session's judge gave a received sample, carried by the sample's
 # record (`SampleRef::verdict`) to every subscriber it is handed to, so a frame protected end to end
 # is judged once however many subscribers its key reaches (`sink::SampleJudge`). Without it a
@@ -538,6 +546,20 @@ egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "p
 # a mode it does not use. Additive (it adds modules and removes nothing), and it implies nothing: a
 # build with it and an open policy starts with an open gate and may be given a closed one.
 key-set-closed = []
+
+# `rx-key-plans` keeps a delivery plan in the row of each key a peer declared
+# (`session_tables::KeyPlan`): a message that names the key by its alias reaches the rows the plan
+# names, compiled again only after a subscriber was declared or undeclared, and no row's pattern is
+# matched. Off, every policy keeps none (`bounded::KeyPlans`), the plans, their count of moves and
+# its turn take no byte and no code, and a peer's message walks the rows, its key matched against
+# each. Off by default: the plans buy time per message at a cost in code, which a build that
+# measures its time over its size turns on.
+rx-key-plans = []
+
+# `test-doors` opens doors that only tests go through, for the tests of the crates over this one:
+# `SessionTables::plan_moves_at`, which sets the count of moves the delivery plans are read under,
+# so a test reaches its last value without that many moves. No build that ships names it.
+test-doors = []
 
 # `key-wire-forms` compiles in how each link names its keys (`shared_key_ids`): the values of the
 # `key-wire-form` policy that need no dictionary, the form a link is installed with and the

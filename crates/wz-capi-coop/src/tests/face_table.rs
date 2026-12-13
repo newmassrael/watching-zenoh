@@ -13,13 +13,17 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{FilterPlane, GetOutcome, Refusal, SessionDrive, SubscriberSink, WireKey};
+#[cfg(feature = "push")]
+use wz_capi_port::SubscriberSink;
+use wz_capi_port::{FilterPlane, GetOutcome, Refusal, SessionDrive, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::reply_sink::ReplyKind;
+#[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
 use super::get::{ask, ask_told, remote_get, settle};
@@ -48,6 +52,7 @@ fn on_two_faces(sim: &Sim) -> EngineHold<IpEngine> {
 /// A subscriber declared before the second face came up is told to its router by the replay; one
 /// declared after is told to both; and a put reaches both routers.
 #[test]
+#[cfg(feature = "push")]
 fn a_declaration_and_a_put_reach_every_face() {
     each_seed(|seed| {
         let sim = Sim::new(seed);

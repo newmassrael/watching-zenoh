@@ -509,8 +509,8 @@ pub mod callbacks;
 // own runs as the session is stepped.
 pub mod periodic_jobs;
 
-// The subscribers a peer's key reached, kept while the subscriptions stand: the receive path's
-// answer for a key it has matched before, read with no pattern matched.
+// A set of places in a table, one bit each: the rows a key's delivery plan reaches, handed out
+// in the order a walk of the table hands them.
 pub mod match_set;
 
 // R311gh — the switchboard: a zenoh-keyexpr -> SCXML-domain-event inbound

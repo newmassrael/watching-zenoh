@@ -83,7 +83,8 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 /// message), a statement the engine does not carry out (a set of links) wz's
 /// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
 /// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
-/// than the link's queue), and any other refusal the generic error. A blocking publication its
+/// than the link's queue), and a publication to an engine built without the Push, and any other
+/// refusal the generic error. A blocking publication its
 /// link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
 /// pico's failed send too, the code pico's stream write answers when the stream did not take the
 /// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
@@ -98,7 +99,7 @@ fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
         Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
-        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain) => {
+        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush) => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
         Err(_) => Z_ERR_GENERIC,
@@ -136,6 +137,11 @@ mod publish_code_tests {
             publish_code(Err(FanoutError::RetriedChain)),
             crate::result::ZEXT_ERR_UNSUPPORTED,
             "a retry refused on a link is the code of a statement not carried out"
+        );
+        assert_eq!(
+            publish_code(Err(FanoutError::NoPush)),
+            crate::result::ZEXT_ERR_UNSUPPORTED,
+            "an engine built without the Push does not carry out a publication"
         );
     }
 
@@ -858,16 +864,8 @@ pub(crate) unsafe fn marshal_liveliness(
     );
     // SAFETY: the marshal is let go at the end of this call, before `sample` and the event's key.
     let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-    let sample_ptr = marshal.as_loaned();
-    // SAFETY + panic discipline identical to `hand_sample`:
-    // the marshal outlives the call, the borrowed sample is valid only for
-    // its duration, and an unwind out of the C callback would tear down the
-    // drive thread, so it is caught here.
-    crate::ffi::InCallback::run(&mut || {
-        let _ = crate::ffi::catch(|| unsafe {
-            call(sample_ptr.cast::<c_void>(), ctx);
-        });
-    });
+    // SAFETY: as `marshal_sample`'s.
+    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
 }
 
 /// A C liveliness subscriber's closure as the engine's row holds it, as a subscriber's is
@@ -956,18 +954,9 @@ pub(crate) unsafe fn marshal_sample(
 ) {
     // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` holds.
     let marshal = unsafe { SampleMarshal::lent(sample, shows_timestamp) };
-    let sample_ptr = marshal.as_loaned();
-    // SAFETY: `call` is the C callback; `marshal` outlives the call and the
-    // borrowed sample is valid only for its duration (pico contract).
-    // `context` travels with the drive dispatch. A panic unwinding OUT of
-    // the C callback across this `extern "C"` boundary is UB and would tear
-    // down the drive thread, so it is caught here — the drive loop survives
-    // a misbehaving callback.
-    crate::ffi::InCallback::run(&mut || {
-        let _ = crate::ffi::catch(|| unsafe {
-            call(sample_ptr.cast::<c_void>(), ctx);
-        });
-    });
+    // SAFETY: the caller's; the marshal outlives the call, and the borrowed sample is valid only
+    // for its length (pico's contract).
+    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
 }
 
 /// A C subscriber's closure as the engine's row holds it: its C function, context and drop,
@@ -2059,7 +2048,7 @@ impl PlainPublisher {
             None,
             declared.destination(),
             declared.schema(),
-            links,
+            wz_session_core::link_restriction::EntityLinks::of(links),
             None,
         )?;
         Ok(Self::of_filtered(
@@ -3104,7 +3093,10 @@ pub(crate) struct SendFacts {
     pub(crate) levels: Option<LevelFacts>,
 }
 
-/// Where a session write's options struct holds the levels it states ([`SendFacts::levels`]).
+/// Where a session write's options struct holds the levels it states ([`SendFacts::levels`]),
+/// and so where its `*_default` door lays pico's levels ([`Self::defaults`]): the read and the
+/// default of a level name its field by one offset.
+#[derive(Clone, Copy)]
 pub(crate) struct LevelFacts {
     /// A `z_priority_t`.
     pub(crate) priority: usize,
@@ -3118,6 +3110,35 @@ pub(crate) struct LevelFacts {
     /// field and a write goes to remote subscribers alone.
     #[cfg(feature = "locality-options-sub")]
     pub(crate) destination: usize,
+}
+
+/// How many levels a write states in this build: the priority and the congestion control, and the
+/// reliability and the destination where their fields exist.
+const LEVEL_FIELDS: usize =
+    2 + cfg!(feature = "unstable-api") as usize + cfg!(feature = "locality-options-sub") as usize;
+
+impl LevelFacts {
+    /// pico's default of each level, laid at the field this row reads it from:
+    /// `Z_PRIORITY_DEFAULT`, the push side's `Z_CONGESTION_CONTROL_DROP` and, where the fields
+    /// exist, `Z_RELIABILITY_RELIABLE` and `Z_LOCALITY_ANY`
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `void z_put_options_default(z_put_options_t *options) {`).
+    /// Each value is of the type the row's `field_at!` held its field to.
+    pub(crate) const fn defaults(&self) -> [Preset; LEVEL_FIELDS] {
+        [
+            Preset::of::<crate::qos::z_priority_t>(self.priority, crate::qos::Z_PRIORITY_DEFAULT),
+            Preset::of::<crate::qos::z_congestion_control_t>(
+                self.congestion_control,
+                crate::qos::Z_CONGESTION_CONTROL_DROP,
+            ),
+            #[cfg(feature = "unstable-api")]
+            Preset::of::<z_reliability_t>(self.reliability, Z_RELIABILITY_RELIABLE),
+            #[cfg(feature = "locality-options-sub")]
+            Preset::of::<crate::locality::z_locality_t>(
+                self.destination,
+                crate::locality::Z_LOCALITY_ANY,
+            ),
+        ]
+    }
 }
 
 /// What a write or reply door's options moved in and state, taken once ([`Self::of`]) and held for
@@ -3586,6 +3607,48 @@ mod put_options_tests {
             let want = zeroed_with(|_: &mut z_publisher_delete_options_t| {});
             assert_eq!(options, want, "every publisher delete option null");
         }
+    }
+
+    /// A level's default lies where its read row reads it, whatever the struct: a struct holding
+    /// the levels in another order, after a byte of its own, takes pico's levels at the offsets
+    /// its row names and nothing elsewhere. Turned red by a default laid at a fixed place, a level
+    /// left out, or one laid at another level's field.
+    #[test]
+    fn a_levels_default_lies_where_its_row_reads_it() {
+        use crate::option_defaults::{defaulted, image, write_defaults, Defaults};
+        use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
+
+        #[repr(C)]
+        struct Shuffled {
+            own: u8,
+            #[cfg(feature = "locality-options-sub")]
+            destination: crate::locality::z_locality_t,
+            congestion: crate::qos::z_congestion_control_t,
+            #[cfg(feature = "unstable-api")]
+            reliability: super::z_reliability_t,
+            priority: crate::qos::z_priority_t,
+        }
+        const FACTS: super::LevelFacts = super::LevelFacts {
+            priority: core::mem::offset_of!(Shuffled, priority),
+            congestion_control: core::mem::offset_of!(Shuffled, congestion),
+            #[cfg(feature = "unstable-api")]
+            reliability: core::mem::offset_of!(Shuffled, reliability),
+            #[cfg(feature = "locality-options-sub")]
+            destination: core::mem::offset_of!(Shuffled, destination),
+        };
+        static ROW: Defaults = Defaults::of::<Shuffled>(image!(&FACTS.defaults()));
+
+        // SAFETY: the door hands the writer a buffer of the row's size and more.
+        let bytes = defaulted(&ROW, |at| unsafe { write_defaults(at, &ROW) });
+        // SAFETY: the bytes are a `Shuffled` the writer filled, every field written.
+        let read = unsafe { bytes.as_ptr().cast::<Shuffled>().read_unaligned() };
+        assert_eq!(read.own, 0, "a byte no level names is zero");
+        assert_eq!(read.priority, Z_PRIORITY_DEFAULT);
+        assert_eq!(read.congestion, Z_CONGESTION_CONTROL_DROP);
+        #[cfg(feature = "unstable-api")]
+        assert_eq!(read.reliability, super::Z_RELIABILITY_RELIABLE);
+        #[cfg(feature = "locality-options-sub")]
+        assert_eq!(read.destination, crate::locality::Z_LOCALITY_ANY);
     }
 
     /// What a write door's default writes is what its row reads back as pico's defaults state
@@ -4431,6 +4494,20 @@ pub struct z_put_options_t {
     pub source_info: *mut z_source_info_t,
 }
 
+/// Where `z_put_options_t` holds the levels a session's put states, read by [`PUT_SEND`] and
+/// defaulted by [`PUT_DEFAULTS`].
+const PUT_LEVELS: LevelFacts = LevelFacts {
+    priority: field_at!(z_put_options_t, priority: crate::qos::z_priority_t),
+    congestion_control: field_at!(
+        z_put_options_t,
+        congestion_control: crate::qos::z_congestion_control_t
+    ),
+    #[cfg(feature = "unstable-api")]
+    reliability: field_at!(z_put_options_t, reliability: z_reliability_t),
+    #[cfg(feature = "locality-options-sub")]
+    destination: field_at!(z_put_options_t, allowed_destination: crate::locality::z_locality_t),
+};
+
 /// What `z_put_options_t` sends beside a session's put ([`SendFacts`]).
 static PUT_SEND: SendFacts = SendFacts {
     encoding: Some(field_at!(z_put_options_t, encoding: *mut c_void)),
@@ -4441,17 +4518,7 @@ static PUT_SEND: SendFacts = SendFacts {
     #[cfg(not(feature = "unstable-api"))]
     source_info: None,
     is_express: Some(field_at!(z_put_options_t, is_express: bool)),
-    levels: Some(LevelFacts {
-        priority: field_at!(z_put_options_t, priority: crate::qos::z_priority_t),
-        congestion_control: field_at!(
-            z_put_options_t,
-            congestion_control: crate::qos::z_congestion_control_t
-        ),
-        #[cfg(feature = "unstable-api")]
-        reliability: field_at!(z_put_options_t, reliability: z_reliability_t),
-        #[cfg(feature = "locality-options-sub")]
-        destination: field_at!(z_put_options_t, allowed_destination: crate::locality::z_locality_t),
-    }),
+    levels: Some(PUT_LEVELS),
 };
 
 /// pico `z_delete_options_t` (`api/types.h:413-425`).
@@ -4472,6 +4539,20 @@ pub struct z_delete_options_t {
     pub source_info: *mut z_source_info_t,
 }
 
+/// Where `z_delete_options_t` holds the levels a session's delete states, read by
+/// [`DELETE_SEND`] and defaulted by [`DELETE_DEFAULTS`].
+const DELETE_LEVELS: LevelFacts = LevelFacts {
+    priority: field_at!(z_delete_options_t, priority: crate::qos::z_priority_t),
+    congestion_control: field_at!(
+        z_delete_options_t,
+        congestion_control: crate::qos::z_congestion_control_t
+    ),
+    #[cfg(feature = "unstable-api")]
+    reliability: field_at!(z_delete_options_t, reliability: z_reliability_t),
+    #[cfg(feature = "locality-options-sub")]
+    destination: field_at!(z_delete_options_t, allowed_destination: crate::locality::z_locality_t),
+};
+
 /// What `z_delete_options_t` sends beside a session's delete ([`SendFacts`]): a Del body has no
 /// encoding and no attachment.
 static DELETE_SEND: SendFacts = SendFacts {
@@ -4483,17 +4564,7 @@ static DELETE_SEND: SendFacts = SendFacts {
     #[cfg(not(feature = "unstable-api"))]
     source_info: None,
     is_express: Some(field_at!(z_delete_options_t, is_express: bool)),
-    levels: Some(LevelFacts {
-        priority: field_at!(z_delete_options_t, priority: crate::qos::z_priority_t),
-        congestion_control: field_at!(
-            z_delete_options_t,
-            congestion_control: crate::qos::z_congestion_control_t
-        ),
-        #[cfg(feature = "unstable-api")]
-        reliability: field_at!(z_delete_options_t, reliability: z_reliability_t),
-        #[cfg(feature = "locality-options-sub")]
-        destination: field_at!(z_delete_options_t, allowed_destination: crate::locality::z_locality_t),
-    }),
+    levels: Some(DELETE_LEVELS),
 };
 
 /// pico `z_publisher_delete_options_t` (`api/types.h:454-459`).
@@ -4545,14 +4616,14 @@ macro_rules! default_levels {
     };
 }
 
-/// The defaults [`z_put_options_default`] writes: pico's levels over a null encoding, stamps
-/// and attachment.
-static PUT_DEFAULTS: Defaults =
-    Defaults::of::<z_put_options_t>(image!(&default_levels!(z_put_options_t)));
+/// The defaults [`z_put_options_default`] writes: pico's levels, where [`PUT_SEND`] reads
+/// them, over a null encoding, stamps and attachment.
+static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&PUT_LEVELS.defaults()));
 
-/// The defaults [`z_delete_options_default`] writes: pico's levels over null stamps.
+/// The defaults [`z_delete_options_default`] writes: pico's levels, where [`DELETE_SEND`]
+/// reads them, over null stamps.
 static DELETE_DEFAULTS: Defaults =
-    Defaults::of::<z_delete_options_t>(image!(&default_levels!(z_delete_options_t)));
+    Defaults::of::<z_delete_options_t>(image!(&DELETE_LEVELS.defaults()));
 
 /// The defaults [`z_publisher_delete_options_default`] writes: null stamps.
 static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
@@ -5272,7 +5343,7 @@ unsafe fn declare_publisher_into(
     // First, before any refusal: the moved encoding, which a refusal then lets go of.
     // SAFETY: the caller's: `options` is null or valid publisher options.
     let declared = unsafe { PublisherQos::declared_by(options.cast()) };
-    let links = stated.links.admitted()?;
+    let links = stated.links.admitted_links()?;
     let node = stated.node.admitted()?;
     let declared = match node {
         Some(_) => declared.addressed()?,
@@ -6000,6 +6071,121 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
         drop(sink);
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
+    }
+
+    /// What a C callback read of the sample it was handed, through the program's accessors.
+    #[derive(Debug, Default, PartialEq)]
+    struct ReadSample {
+        calls: usize,
+        key: String,
+        payload: Option<Vec<u8>>,
+        attachment: Option<Vec<u8>>,
+        kind: z_sample_kind_t,
+        /// The packed id and the schema; `None` when the accessor lent the default encoding.
+        encoding: Option<(u32, Option<Vec<u8>>)>,
+        timestamp: Option<(u64, [u8; 16])>,
+        source: Option<([u8; 16], u32, u32)>,
+    }
+
+    unsafe extern "C" fn read_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        let read = &mut *context.cast::<ReadSample>();
+        read.calls += 1;
+        read.key = crate::keyexpr::keyexpr_str(z_sample_keyexpr(sample))
+            .expect("a key")
+            .to_owned();
+        read.payload = crate::bytes::bytes_ref(z_sample_payload(sample))
+            .map(|bytes| bytes.as_slice().to_vec());
+        read.attachment = crate::bytes::bytes_ref(z_sample_attachment(sample))
+            .map(|bytes| bytes.as_slice().to_vec());
+        read.kind = z_sample_kind(sample);
+        let encoding = z_sample_encoding(sample);
+        read.encoding = (!core::ptr::eq(encoding, crate::encoding::z_encoding_loan_default()))
+            .then(|| {
+                let hint = crate::encoding::encoding_view(encoding).expect("an encoding");
+                (hint.packed_id, hint.schema.map(<[u8]>::to_vec))
+            });
+        let timestamp = z_sample_timestamp(sample);
+        read.timestamp = (!timestamp.is_null()).then(|| {
+            (
+                z_timestamp_ntp64_time(timestamp),
+                z_timestamp_id(timestamp).id,
+            )
+        });
+        let info = sample_marshal(sample).expect("a sample").source_info_view();
+        read.source = (!info.is_null()).then(|| {
+            let id = z_source_info_id(info);
+            (id.zid.id, id.eid, z_source_info_sn(info))
+        });
+    }
+
+    /// A subscriber's row hands its C callback a sample whose accessors read what the record holds:
+    /// its key, payload, attachment, kind, encoding, timestamp and source, and, of a record that
+    /// carries none of them, the empty attachment, the default encoding and no timestamp or source;
+    /// a callback not to see timestamps is shown none. Turned red by a hand-out that passes the
+    /// program another pointer or context, or a sample marshal one of whose views reads another
+    /// part.
+    #[test]
+    fn a_subscriber_callback_reads_through_its_accessors_what_the_record_holds() {
+        let info = wz_session_core::sample::SourceInfo::new(&[0x21; 16], 7, 9);
+        let clock = [0x42_u8; 16];
+        let full = SampleRef {
+            attachment: Some(&b"attachment"[..]),
+            encoding: Some((11, Some(&b"schema"[..]))),
+            timestamp: Some((0x1234_5678, &clock[..])),
+            source_info: Some(&info),
+            ..SampleRef::new(
+                "demo/read/full",
+                b"payload",
+                SampleKind::Put,
+                Reliability::Reliable,
+            )
+        };
+        let bare = SampleRef::new(
+            "demo/read/bare",
+            b"",
+            SampleKind::Del,
+            Reliability::BestEffort,
+        );
+        let mut read = ReadSample::default();
+        let context = (&mut read as *mut ReadSample).cast::<c_void>();
+        let sink = subscriber_sink(CClosure::uncounted(context, Some(read_sample), None), None);
+        let hand = |sample: &SampleRef<'_>, shows_timestamp: bool| {
+            wz_session_core::callbacks::SampleCallback::hand(&sink, sample, shows_timestamp);
+            // SAFETY: the context is `read`, which the callback wrote and returned from.
+            unsafe { core::mem::take(&mut *context.cast::<ReadSample>()) }
+        };
+        assert_eq!(
+            hand(&full, true),
+            ReadSample {
+                calls: 1,
+                key: "demo/read/full".to_owned(),
+                payload: Some(b"payload".to_vec()),
+                attachment: Some(b"attachment".to_vec()),
+                kind: Z_SAMPLE_KIND_PUT,
+                encoding: Some((11, Some(b"schema".to_vec()))),
+                timestamp: Some((0x1234_5678, clock)),
+                source: Some(([0x21; 16], 7, 9)),
+            }
+        );
+        assert_eq!(
+            hand(&full, false).timestamp,
+            None,
+            "a callback not to see timestamps"
+        );
+        assert_eq!(
+            hand(&bare, true),
+            ReadSample {
+                calls: 1,
+                key: "demo/read/bare".to_owned(),
+                payload: Some(Vec::new()),
+                attachment: Some(Vec::new()),
+                kind: Z_SAMPLE_KIND_DELETE,
+                encoding: None,
+                timestamp: None,
+                source: None,
+            }
+        );
+        drop(sink);
     }
 
     /// A publisher, a querier, a matching listener, a liveliness token and a queryable each hold one

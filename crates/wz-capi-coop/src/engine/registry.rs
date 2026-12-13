@@ -60,6 +60,7 @@ use wz_session_core::key_arena::KeySpace;
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
+#[cfg(feature = "push")]
 use wz_session_core::pubsub::LentPush;
 #[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::RequestFinals;
@@ -486,6 +487,7 @@ type FaceAsks = NoRequesters;
 
 /// What a lent Push's sample borrows beside the frame and the face's peer, held by the walk that
 /// hands it out (`push::receive`).
+#[cfg(feature = "push")]
 pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<crate::FacePolicy>;
 
 /// What [`ControlParts::lend_token`] read a peer's Declare as, under the session's lock, for the read
@@ -910,6 +912,7 @@ fn holds<Rec>(place: &FacePlace<Rec>, id: FaceId) -> bool {
 /// The face table as a dispatch reaches it ([`FaceSets`]): each face's row at its place, where the
 /// place holds that face and was not kept for its departure untold.
 impl<Rec: 'static> FaceSets for FaceTable<Rec> {
+    #[cfg(wz_face_set_reads)]
     fn set(&self, face: HeldFace) -> Option<&FaceRow> {
         self.get(face.at())
             .filter(|place| holds(place, face.id()))
@@ -953,6 +956,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
 
     // Out of line: each walk of the faces inlined the walk of the held places and the filter.
     #[inline(never)]
+    #[cfg(wz_walks_face_sets)]
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
         for (_, place) in self
             .held_places()
@@ -1032,9 +1036,9 @@ wz_session_core::thin_fn_mut! {
 /// and id ([`HeldFace`]), and the faces held beside it. A face whose place is kept for its
 /// departure untold holds no row any walk or lookup reads.
 pub(super) trait FaceSets {
-    /// The set of the face `face` names, while that face holds its place: read by the gets' legs
-    /// (`query`), the tokens' history (`liveliness`), the synced event and the direct read's key
-    /// gate.
+    /// The set of the face `face` names, while that face holds its place: read by a Push's peer,
+    /// the gets' legs (`query`), the tokens' history (`liveliness`) and the synced event.
+    #[cfg(wz_face_set_reads)]
     fn set(&self, face: HeldFace) -> Option<&FaceRow>;
 
     /// The set of the face `face` names, to write, while that face holds its place.
@@ -1050,6 +1054,7 @@ pub(super) trait FaceSets {
 
     /// Hand `each` the set of every face the table holds, with the face's id, in the order of
     /// their places, the dial role's first.
+    #[cfg(wz_walks_face_sets)]
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow));
 
     /// Whether the peer of any face the table holds declared what `plane` counts on `keyexpr`, its
@@ -1928,7 +1933,7 @@ pub(super) struct DispatchCounts {
     /// `Dispatch::lend_push`), the face lookups their dispatches made with the drains after them,
     /// and the lent Pushes that reached the fan over every plane instead
     /// (`Dispatch::dispatch_record`): what a test of the cost of one received sample counts.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(test, feature = "std", feature = "push"))]
     pushes: (usize, usize, usize),
     /// The lent Responses and ResponseFinals handed to the pending gets alone
     /// (`Dispatch::dispatch_reply`): what a test of a reply's dispatch counts.
@@ -1944,14 +1949,14 @@ pub(super) struct DispatchCounts {
 #[cfg(test)]
 impl DispatchCounts {
     /// How often what the peers declared was searched.
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", any(feature = "push", wz_face_spans)))]
     pub(super) fn peer_looks(&self) -> usize {
         self.peer_looks.get()
     }
 
     /// The lent Pushes handed to the subscribers' plane alone, the face lookups their dispatches
     /// and drains made, and the lent Pushes the fan over every plane was handed.
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "push", feature = "std"))]
     pub(super) fn push_dispatches(&self) -> (usize, usize, usize) {
         self.pushes
     }
@@ -1976,7 +1981,7 @@ impl DispatchCounts {
 
     /// One more lent Push handed to the subscribers' plane alone, the face lookups since
     /// `looked` its own.
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "push", feature = "std"))]
     pub(super) fn counted_push(&mut self, looked: u64) {
         let lookups = usize::try_from(self.face_lookups.wrapping_sub(looked)).unwrap_or(usize::MAX);
         self.pushes.0 += 1;
@@ -1985,7 +1990,7 @@ impl DispatchCounts {
 
     /// How often a face's tables were looked up since the open: what a lent Push's count of its
     /// lookups starts from (`Self::counted_push`).
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "push", feature = "std"))]
     pub(super) fn lookups(&self) -> u64 {
         self.face_lookups
     }
@@ -1996,6 +2001,7 @@ impl DispatchCounts {
 /// that moves what the write filters read of them marks it where it does (`ControlParts`).
 // The lifetime tells the tests' form, which lends `counts` too, whose lend is answered.
 #[cfg_attr(not(all(test, feature = "std")), allow(clippy::needless_lifetimes))]
+#[cfg(wz_face_set_lends)]
 fn face_set<'f>(
     #[cfg(all(test, feature = "std"))] counts: &mut DispatchCounts,
     faces: &'f mut dyn FaceSets,
@@ -2055,29 +2061,6 @@ fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
     faces
         .set(face)
         .is_some_and(|face| face.peer.remote_subscribers().initial_declarations_final())
-}
-
-/// The row of the image's allowance the session found for face `face`'s peer
-/// (`SubscriberPeer::class`): what the key gate is asked with of a message that peer sent, as the
-/// face's own dispatch asks it. `None` for a peer the image does not declare, and for a face
-/// `faces` no longer holds.
-pub(super) fn peer_class(
-    faces: &dyn FaceSets,
-    face: HeldFace,
-) -> Option<wz_session_core::key_gate::ClassId> {
-    faces.set(face)?.peer.subscribers().class()
-}
-
-/// The link of face `face`'s peer, which a row hears its messages through only when its links
-/// admit it: unnamed for a face the session holds no more.
-pub(super) fn peer_link(
-    faces: &dyn FaceSets,
-    face: HeldFace,
-) -> wz_session_core::link_restriction::FaceLink {
-    faces.set(face).map_or(
-        wz_session_core::link_restriction::FaceLink::UNNAMED,
-        super::link_sets::face_link,
-    )
 }
 
 wz_session_core::thin_fn_mut! {
@@ -2393,15 +2376,28 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
     /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
     /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
-    /// the session held (`KeptNaming::lend`).
+    /// the session held (`KeptNaming::lend`). `plan` is written what the delivery plan of the Push's
+    /// key named, where the Push names a key its peer declared by its id alone
+    /// (`SessionTables::read_plan`).
+    #[cfg(feature = "push")]
     pub(super) fn lend_push<'r, 'a: 'r>(
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
         room: &'r mut PeerRoom,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        plan: &mut Option<wz_session_core::session_tables::Planned>,
         #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
+        // Once in `u32::MAX` moves of the rows: every face's plans are forgotten as the tables'
+        // count starts again, before any plan is read under it.
+        if self.state.app.tables.plans_turn_due() {
+            let faces = &self.state.faces;
+            self.state
+                .app
+                .tables
+                .turn_plans(|| faces.each(&mut |_, face| face.peer.forget_plans()));
+        }
         match face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2413,9 +2409,9 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
                 let tables = &self.state.app.tables;
                 #[cfg(wz_pushes_apart)]
                 if let Some(kept) = kept {
-                    return side.lend_in_place_kept(tables, record, room, key, kept);
+                    return side.lend_in_place_kept(tables, record, room, key, plan, kept);
                 }
-                side.lend_in_place_apart(tables, record, room, key)
+                side.lend_in_place_apart(tables, record, room, key, plan)
             }
             None => Ok(None),
         }
@@ -2537,6 +2533,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// The owned projection of the Push of face `face` that `record` lends, which the lent form
     /// does not represent (`OwedToProjection`): the sample its owned form delivers.
     /// A face the face table no longer holds projects nothing.
+    #[cfg(feature = "push")]
     pub(super) fn project_push(
         &mut self,
         face: HeldFace,
@@ -2564,7 +2561,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
         room: &'s mut wz_session_core::reply::ReplyRoom,
-    ) -> wz_session_core::reply::LentResponse<'s, 'f> {
+    ) -> wz_session_core::reply::LentResponse<'s> {
         let Some(response) = record.response_read() else {
             return Ok(None);
         };
@@ -3404,7 +3401,20 @@ pub(super) mod test_faces {
         }
     }
 
+    impl TestFaces {
+        /// Each held face's set, by its id: the walk the table's own lookups make.
+        fn walk(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
+            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
+                if let Some(id) = id {
+                    // SAFETY: a held place holds a whole set.
+                    each(*id, unsafe { set.assume_init_ref() });
+                }
+            }
+        }
+    }
+
     impl FaceSets for TestFaces {
+        #[cfg(wz_face_set_reads)]
         fn set(&self, face: HeldFace) -> Option<&FaceRow> {
             let held = self.ids.get(face.at())? == &Some(face.id());
             // SAFETY: a held place holds a whole set.
@@ -3448,18 +3458,14 @@ pub(super) mod test_faces {
             HeldFace::new(at.unwrap_or(usize::MAX), id)
         }
 
+        #[cfg(wz_walks_face_sets)]
         fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
-            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
-                if let Some(id) = id {
-                    // SAFETY: a held place holds a whole set.
-                    each(*id, unsafe { set.assume_init_ref() });
-                }
-            }
+            self.walk(each);
         }
 
         fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
             let mut declared = false;
-            self.each(&mut |_, face| {
+            self.walk(&mut |_, face| {
                 declared = declared || super::face_declares(face, plane, keyexpr, rule);
             });
             declared
@@ -3468,7 +3474,7 @@ pub(super) mod test_faces {
         #[cfg(feature = "liveliness")]
         fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
             let mut next: Option<FaceId> = None;
-            self.each(&mut |id, _| {
+            self.walk(&mut |id, _| {
                 if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
                     next = Some(id);
                 }

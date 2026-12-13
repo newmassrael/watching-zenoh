@@ -201,7 +201,7 @@ fn links_opened(doc: &str, protocol: &str) -> String {
 /// one transport, two links. The CONTROL is the read before the second dial, one transport of one
 /// link. Turned red by a joined link that opens a transport of its own (two transports) or that the
 /// face's transport does not hold (one link).
-#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[cfg(all(feature = "push", all(wz_face_joins, feature = "connectivity")))]
 #[test]
 fn a_link_that_joins_a_face_is_a_link_of_its_transport() {
     use super::multilink_offer::holding;

@@ -2717,6 +2717,20 @@ pub trait PendingDial<
     fn answered_between_steps(&self) -> bool {
         false
     }
+
+    /// What a wait names the dial's answer by: an entry whose room comes once the stack answers
+    /// the dial, made or refused, so a read that waits is ended by the answer itself and asks the
+    /// dial at once. `None`, the default, for a dial the stack gives no word of: its look is
+    /// paced on the session's clock, which a clock the program moves does not move while the
+    /// program waits in its open, so a dial whose word comes only then would be asked never again.
+    fn answer_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
+    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]): a stack
+    /// whose dials never do leaves the gathering of such an entry, and the look a read owes the
+    /// face of one it found, out of its build.
+    const NAMES_ANSWER: bool = false;
 }
 
 /// A dial whose link was made by the time it was begun: what a stack whose dials do not wait
@@ -3463,8 +3477,8 @@ impl<
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's
     /// bookkeeping falls due ([`Self::service_due`]): its link's due as its timers last held it,
-    /// or now where it is to be read anew, and the application layer's
-    /// ([`wz_session_core::transport_timers::due_ms`]), and the runtime's next timer. A Router the
+    /// the application layer's wake with the transport's deadlines, or now where it is to be read
+    /// anew ([`wz_session_core::transport_timers::due_ms`]), and the runtime's next timer. A Router the
     /// transport is lent keeps the deadline of its chains with its owner, which sweeps it. `None`
     /// when nothing is armed. A session whose machine finished is due at once: the service that
     /// ends it is all it owes ([`Self::service_due`]), and a step that finished it by what it took

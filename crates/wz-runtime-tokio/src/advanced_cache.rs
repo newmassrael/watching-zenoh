@@ -15,7 +15,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 
 pub use wz_ext_pubsub::advanced_cache::{
-    CacheConfig, CacheStore, CachedSample, RepliesConfig, Retained,
+    CacheConfig, CacheStore, RepliesConfig, Retained, SampleBody,
 };
 
 use crate::session::{Queryable, QueryableError, QueryableOptions, Session, Unicast};
@@ -76,11 +76,6 @@ where
     /// The ring this cache answers from and is fed into.
     pub fn store(&self) -> &CacheStore {
         &self.store
-    }
-
-    /// Push a freshly published sample into the ring — [`CacheStore::cache_sample`].
-    pub fn cache_sample(&self, sample: CachedSample) {
-        self.store.cache_sample(sample);
     }
 
     /// Number of samples currently retained (test / introspection seam).

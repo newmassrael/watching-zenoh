@@ -9,12 +9,17 @@
 //! its key budget lie in is the one block its open reserves of the memory it is handed: no arena.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "push")]
 use std::sync::Arc;
 
-use wz_capi_port::{KeyAsk, KeyNotHeld, SessionApi, SessionKeys, SubscriberSink, WireKey};
+use wz_capi_port::{KeyAsk, KeyNotHeld, SessionApi, SessionKeys};
+#[cfg(feature = "push")]
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limits::SessionLimits;
+#[cfg(feature = "push")]
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine, StandIn};
@@ -117,6 +122,7 @@ fn an_objects_key_is_a_copy_of_its_own_and_refused_past_the_sessions_bound() {
 /// a registry whose subscribers' table refuses its first row (a table counted none), or by a
 /// receive that does not reach a table of the on-use policy.
 #[test]
+#[cfg(feature = "push")]
 fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
     let sim = Sim::new(SEED);
     let (router, engine) = opened(&sim);

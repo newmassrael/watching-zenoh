@@ -18,7 +18,7 @@ fn hold(engine: &Engine, take: bool, most_ms: u32) -> Result<(), TransmitHoldRef
 /// the same put is sent and reaches the router, and the dropped one never does. CONTROL: before
 /// the take the put is sent. Turned red by a take that keeps no place across the call
 /// (`TransmitKept::try_keep`), or a let go that leaves one held.
-#[cfg(wz_transmit_hold)]
+#[cfg(all(feature = "push", wz_transmit_hold))]
 #[test]
 fn a_held_link_drops_another_threads_droppable_put_until_it_is_let_go() {
     use wz_capi_port::{FanoutError, WireKey};

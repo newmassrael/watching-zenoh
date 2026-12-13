@@ -129,7 +129,7 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
         waits: bool,
     },
     /// Over the link's actions, which the caller holds lent.
-    #[cfg(any(wz_send_lock, wz_plans))]
+    #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
     Lent(&'a super::LinkHandle<C, SinkOf<L>>),
 }
 
@@ -156,7 +156,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         };
         let took = match self {
             Self::Held { tx, .. } => super::send_through(wire, *tx, &send),
-            #[cfg(any(wz_send_lock, wz_plans))]
+            #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
             Self::Lent(actions) => Some(SendTo::<C, SinkOf<L>>::send_to(&send, actions)),
         };
         *ended |= send.ended.get();
@@ -1528,11 +1528,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
 
 /// The declaration `declared` names, read off its row in `tables`, with `ask`, what its declaration
 /// asks the groups beside it: `None` for a row that names none, and for a write filter that asks
-/// neither the links nor the groups. Generic over nothing, so a build that sends through several links' actions reads the row
-/// by one body whichever it sends through; a build of one link's has one caller, which it is left
-/// to the compiler to inline, as a body kept apart for one caller is a call and a returned value
-/// more and no copy fewer. Read by the groups' tells and an Interest's answer; the faces are told
-/// what they are owed by the one writer of it, which reads the row itself.
+/// neither the links nor the groups. A row is read as the faces are told it, by the tables' one
+/// reader of a declaration (`SessionTables::declared_as`); only a write filter's ask of the groups
+/// is read here, which no face is told. Read by the groups' tells and an Interest's answer.
 #[cfg(any(
     feature = "group",
     feature = "interest-answer",
@@ -1543,99 +1541,21 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
     declared: DeclaredRow,
     ask: GroupAsk<'t>,
 ) -> Option<Delta<'t>> {
-    use wz_session_core::row_callback::ListenerKind;
-    use wz_session_core::slot_map::Handle;
-
+    // A write filter is told the groups as the Interest it holds with its ask of them where its
+    // declaration asks them; one that holds and asks neither has nothing to send.
+    #[cfg(feature = "group")]
+    if declared.table == DeclaredTable::Interests {
+        let row =
+            tables.write_filter(wz_session_core::slot_map::Handle::from_bits(declared.row)?)?;
+        let links = row.interest();
+        return (links.is_some() || ask.is_some()).then_some(Delta::Filter {
+            links: links.map(Into::into),
+            groups: ask,
+        });
+    }
     #[cfg(not(feature = "group"))]
     let _ = ask;
-    let bits = declared.row;
-    let (kind, id, key, complete, origin) = match declared.table {
-        // A declaration the session holds back until its first entity is told no peer.
-        DeclaredTable::Keyexprs => {
-            let row = tables.keyexpr(Handle::from_bits(bits)?)?;
-            return row.told().then(|| Delta::Keyexpr(row.id(), row.key()));
-        }
-        // An aggregate's row lies in the one table of entities, read as its other rows are.
-        #[cfg(feature = "open-plan")]
-        DeclaredTable::Aggregates => {
-            let declared = DeclaredRow {
-                table: DeclaredTable::Subscribers,
-                ..declared
-            };
-            return declared_value(tables, declared, ask);
-        }
-        // One table holds every kind of entity, whichever of their names the word gives: the row's
-        // kind is read off the row. A liveliness subscriber's row is told as its Interest, with
-        // the tokens alive now when it asked for them.
-        DeclaredTable::Subscribers
-        | DeclaredTable::LivelinessSubscribers
-        | DeclaredTable::Tokens
-        | DeclaredTable::Queryables
-        | DeclaredTable::MatchingListeners => {
-            let row = tables.subscriber(Handle::from_bits(bits)?)?;
-            let kind = match row.callback().kind() {
-                // A subscriber under an aggregate is told as the aggregate's row, at that row's
-                // place, and not at its own.
-                #[cfg(feature = "open-plan")]
-                ListenerKind::Samples if row.untold() => return None,
-                ListenerKind::Samples => DeclaredKind::Subscriber,
-                #[cfg(feature = "open-plan")]
-                ListenerKind::Aggregate => DeclaredKind::Subscriber,
-                #[cfg(feature = "liveliness")]
-                ListenerKind::Token => DeclaredKind::Token,
-                #[cfg(feature = "liveliness")]
-                ListenerKind::Tokens => {
-                    let row = row.liveliness()?;
-                    return Some(Delta::Ask {
-                        id: row.id(),
-                        key: row.key().as_str(),
-                        form: tables.wire_of(row.key()).into(),
-                        history: row.history(),
-                    });
-                }
-                #[cfg(feature = "queryable")]
-                ListenerKind::Queries => DeclaredKind::Queryable,
-                // A kind the build keeps no row of.
-                #[cfg(not(feature = "liveliness"))]
-                ListenerKind::Tokens | ListenerKind::Token => return None,
-                #[cfg(not(feature = "queryable"))]
-                ListenerKind::Queries => return None,
-                // A listener is told to no peer: its place holds nothing to send.
-                ListenerKind::Matching => return None,
-            };
-            // One that takes the session's own traffic alone is told to no peer.
-            if !row.origin().allows_remote() {
-                return None;
-            }
-            (kind, row.id(), row.key(), row.complete(), row.origin())
-        }
-        // A write filter is told as the Interest it holds, with its ask of the groups where its
-        // declaration asks them; one that holds and asks neither has nothing to send.
-        DeclaredTable::Interests => {
-            let row = tables.write_filter(Handle::from_bits(bits)?)?;
-            let links = row.interest();
-            #[cfg(feature = "group")]
-            return (links.is_some() || ask.is_some()).then_some(Delta::Filter {
-                links: links.map(Into::into),
-                groups: ask,
-            });
-            #[cfg(not(feature = "group"))]
-            return Some(Delta::Interest(links?.into()));
-        }
-    };
-    #[cfg(not(feature = "group"))]
-    let _ = origin;
-    Some(match tables.named(key) {
-        Some(key) => Delta::Entity {
-            kind,
-            id,
-            key,
-            complete,
-            #[cfg(feature = "group")]
-            origin,
-        },
-        None => Delta::Unnamed,
-    })
+    tables.declared_as(declared)
 }
 
 /// The kind of entity the rows of `table` hold, as the session's one send of an entity's

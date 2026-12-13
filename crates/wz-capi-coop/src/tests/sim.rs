@@ -50,10 +50,24 @@ use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+#[cfg(any(feature = "push", feature = "dial-in-flight"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
+use wz_capi_port::SessionDrive;
+#[cfg(any(
+    feature = "push",
+    feature = "listen",
+    feature = "queryable",
+    wz_initial_final
+))]
+use wz_capi_port::StepRefused;
+#[cfg(any(feature = "push", feature = "dial-in-flight"))]
+use wz_capi_port::SubscriberSink;
+#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
+use wz_capi_port::WireKey;
 #[cfg(all(
     wz_owners,
     wz_face_joins,
@@ -62,11 +76,18 @@ use std::task::{Wake, Waker};
     not(feature = "close-scope-link")
 ))]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenRun, DrivenTurn};
-use wz_capi_port::{SessionDrive, StepRefused, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::TxRegion;
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
+use wz_runtime_coop::session_drive::LinkListener;
 #[cfg(all(
     wz_owners,
     wz_face_joins,
@@ -76,8 +97,8 @@ use wz_runtime_coop::link_storage::TxRegion;
 ))]
 use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
-    Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial,
-    SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
+    Dialled, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink,
+    SessionLinks, SessionRole, StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
@@ -88,18 +109,25 @@ use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
     RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
+#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
+#[cfg(any(feature = "push", feature = "dial-in-flight"))]
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
 use super::redial_heap::uncounted;
-use super::{
-    client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_TX_SLOTS,
-    ROUTER_ZID,
-};
+#[cfg(any(
+    feature = "push",
+    feature = "listen",
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    wz_initial_final
+))]
+use super::ROUTER_TX_SLOTS;
+use super::{client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_ZID};
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// Where the router stand-in accepts, which the session under test dials.
@@ -395,6 +423,10 @@ struct NetState {
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
     /// in the order it was sent.
     disorder: Option<u64>,
+    /// The dials planned to answer once the test tells them ([`DialPlan::MadeWhenTold`]) by
+    /// their handles, each `true` once told ([`answer_told_dials`]): what a wait on a dial's
+    /// answer finds as its room, as a program's link that its report brings up.
+    told: BTreeMap<usize, bool>,
     /// The wakes of the stack ([`SimWaits`]'s `LinkWaits::wake`) by their handles, each entered
     /// at its making and `true` from its waking until a wait finds it ready. A waking only sets
     /// the flag: a get wakes the session's wake while its allocations are counted, and a host's
@@ -509,6 +541,14 @@ impl NetState {
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
     /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
+        // A dial's answer (`PendingDial::answer_wait`) is the room of its handle: none until the
+        // test told it, and at once for a handle that names no dial under way any more.
+        if let WaitOn::AppLink(dial) = on {
+            return usize::try_from(dial)
+                .ok()
+                .and_then(|dial| self.told.get(&dial))
+                .is_none_or(|&told| told);
+        }
         let WaitOn::Socket(id) = on else {
             return true;
         };
@@ -1241,6 +1281,17 @@ pub(super) fn room_for_one_write(peer: SocketAddr) {
 /// Give back the room [`Sim::withhold_room`] withheld from the streams to `peer` on this thread's
 /// world, where no borrow of the simulation reaches: inside what a test set beside a wait
 /// (`Sim::beside_withheld_room`), as a peer that starts reading again while a sender waits.
+#[cfg(any(
+    all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads",
+        wz_send_lock
+    ),
+    feature = "push"
+))]
 pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
@@ -1656,6 +1707,11 @@ pub(super) enum DialPlan {
     /// Begun at once and never answered: a connect to a host that does not answer. Made the
     /// waiting way it would hold its caller for good, which fails the test.
     Unanswered,
+    /// Begun at once, and made at the first ask once the test told it ([`answer_told_dials`]),
+    /// however far the clock moved or did not: a program's transport whose report brings the
+    /// link up. The dial names its answer to a wait (`PendingDial::answer_wait`), whose room the
+    /// telling brings. Made the waiting way it answers as the call returns.
+    MadeWhenTold,
 }
 
 /// The plan the dials of [`DialLinks`] meet and how many met it, shared by the test and the
@@ -1718,6 +1774,12 @@ pub(super) enum PlannedDial {
         links: SimLinks,
         clock: SetClock,
     },
+    /// Made to `to` over `links` at the first ask once the test told the handle `id`.
+    Told {
+        id: usize,
+        to: Locator,
+        links: SimLinks,
+    },
     /// Never answered, or answered already.
     Silent,
 }
@@ -1743,10 +1805,29 @@ impl PendingDial<SimPump, crate::LinkCount> for PlannedDial {
                     Err(LinkOpenError::Refused)
                 }
             }
+            Self::Told { id, to, links } => {
+                let net = WORLD.with(World::net);
+                let mut state = net.state();
+                if !state.told.get(id).is_some_and(|&told| told) {
+                    return None;
+                }
+                state.told.remove(id);
+                drop(state);
+                links.open_initiator(*to)
+            }
         };
         *self = Self::Silent;
         Some(answer)
     }
+
+    fn answer_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Told { id, .. } => u64::try_from(*id).ok().map(WaitOn::AppLink),
+            Self::Now(_) | Self::Later { .. } | Self::Silent => None,
+        }
+    }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 impl From<OpenedLink<SimPump, crate::LinkCount>> for PlannedDial {
@@ -1765,6 +1846,28 @@ impl DialLinks {
             links: self.links.clone(),
             clock: self.clock.clone(),
         }
+    }
+
+    /// The dial to `to` made once the test tells it, under a handle of the world's.
+    fn told(&self, to: Locator) -> PlannedDial {
+        let net = WORLD.with(World::net);
+        let mut state = net.state();
+        let id = state.handle();
+        state.told.insert(id, false);
+        PlannedDial::Told {
+            id,
+            to,
+            links: self.links.clone(),
+        }
+    }
+}
+
+/// Tell every dial of this thread's world planned [`DialPlan::MadeWhenTold`] its answer, where no
+/// borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_idle_wait`), as a program reports its link up while the session waits.
+pub(super) fn answer_told_dials() {
+    for told in WORLD.with(World::net).state().told.values_mut() {
+        *told = true;
     }
 }
 
@@ -1798,7 +1901,7 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
         to: Locator,
     ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
         match self.dials.met() {
-            DialPlan::Made => self.links.open_initiator(to),
+            DialPlan::Made | DialPlan::MadeWhenTold => self.links.open_initiator(to),
             DialPlan::HeldThenRefused(ms) | DialPlan::RefusedAfter(ms) => {
                 self.clock.advance_ms(ms);
                 Err(LinkOpenError::Refused)
@@ -1823,6 +1926,7 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
             DialPlan::RefusedAfter(ms) => Ok(self.later(to, ms, false)),
             DialPlan::MadeAfter(ms) => Ok(self.later(to, ms, true)),
             DialPlan::Unanswered => Ok(PlannedDial::Silent),
+            DialPlan::MadeWhenTold => Ok(self.told(to)),
         }
     }
 }
@@ -2119,6 +2223,18 @@ struct World {
     /// ([`engine_key`]): where what waits for it is read.
     hosts: RefCell<BTreeMap<usize, IpAddr>>,
     /// The number the next engine handed to the world is held by.
+    #[cfg(any(
+        feature = "push",
+        feature = "listen",
+        wz_initial_final,
+        all(
+            feature = "connectivity",
+            feature = "driven-reader",
+            not(feature = "close-scope-link"),
+            wz_face_joins,
+            wz_owners
+        )
+    ))]
     next_engine: Cell<usize>,
     /// Whether a turn is under way: a wait an engine the turn steps makes is the turn's, which
     /// goes on to the next once the step returns, so it turns nothing and is not counted.
@@ -2248,6 +2364,19 @@ std::thread_local! {
 /// An engine handed to the world (`Sim::beside`): the number its hold goes by, its step, and
 /// whether it rests ([`engine_rests`]).
 struct Handed {
+    #[cfg(any(
+        feature = "push",
+        feature = "listen",
+        wz_initial_final,
+        all(
+            feature = "connectivity",
+            feature = "driven-reader",
+            not(feature = "close-scope-link"),
+            wz_face_joins,
+            wz_owners
+        ),
+        all(feature = "handshake-offer", feature = "negotiated-axes")
+    ))]
     id: usize,
     step: Rc<dyn Fn()>,
     rests: Rc<dyn Fn() -> bool>,
@@ -2609,6 +2738,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.
+    #[cfg(any(feature = "push", feature = "link-sets"))]
     pub(super) fn open_ip_under(
         &self,
         config: CoopConfig,
@@ -2670,6 +2800,11 @@ impl Sim {
     /// What the open of `config` over the engine's own IP links on the session's host was
     /// refused with, under the policy the config resolves to; `None` when it opened, the session
     /// then let go of. The refusals a config earns before anything is bound read here as on a host.
+    #[cfg(any(
+        feature = "push",
+        feature = "transport-compression",
+        feature = "routing-namespace"
+    ))]
     pub(super) fn refusal_of(&self, config: CoopConfig) -> Option<crate::OpenError> {
         let policy = crate::engine::resolve_policy(&config);
         self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
@@ -2748,6 +2883,7 @@ impl Sim {
     /// once, bounded at nothing, as it turns a stand-in, so a session the test does not step
     /// answers one the test does. The test does not step an engine it handed over: a turn inside
     /// that step would step it again from inside itself.
+    #[cfg(any(feature = "push", feature = "listen", wz_initial_final))]
     pub(super) fn beside<L: CoopLinks + 'static>(
         &self,
         engine: &EngineHold<Session<L, SetClock>>,
@@ -2767,6 +2903,18 @@ impl Sim {
 
     /// Hand `engine` to the world as [`Self::beside`] does, each turn of the world calling `step`
     /// for it in place of a step of the session.
+    #[cfg(any(
+        feature = "push",
+        feature = "listen",
+        wz_initial_final,
+        all(
+            feature = "connectivity",
+            feature = "driven-reader",
+            not(feature = "close-scope-link"),
+            wz_face_joins,
+            wz_owners
+        )
+    ))]
     fn beside_stepping<L: CoopLinks + 'static>(
         &self,
         engine: &EngineHold<Session<L, SetClock>>,
@@ -2777,7 +2925,24 @@ impl Sim {
         WORLD.with(|world| {
             let id = world.next_engine.get();
             world.next_engine.set(id.wrapping_add(1));
-            world.engines.borrow_mut().push(Handed { id, step, rests });
+            world.engines.borrow_mut().push(Handed {
+                #[cfg(any(
+                    feature = "push",
+                    feature = "listen",
+                    wz_initial_final,
+                    all(
+                        feature = "connectivity",
+                        feature = "driven-reader",
+                        not(feature = "close-scope-link"),
+                        wz_face_joins,
+                        wz_owners
+                    ),
+                    all(feature = "handshake-offer", feature = "negotiated-axes")
+                ))]
+                id,
+                step,
+                rests,
+            });
             Beside { id }
         })
     }
@@ -2854,6 +3019,7 @@ impl Sim {
     }
 
     /// Hand `engine` to the world for as long as the session lasts ([`HandedSession`]).
+    #[cfg(any(feature = "push", feature = "listen", wz_initial_final))]
     pub(super) fn hand(&self, engine: EngineHold<IpEngine>) -> HandedSession {
         HandedSession {
             turned: Some(self.beside(&engine)),
@@ -2863,13 +3029,17 @@ impl Sim {
 
     /// The session `config` opens on `host` ([`Self::open_ip_on`]), handed to the world once
     /// open ([`Self::hand`]): its open's waits turn the sessions handed over before it.
+    #[cfg(any(feature = "push", feature = "listen", wz_initial_final))]
     pub(super) fn open_handed(&self, host: IpAddr, config: CoopConfig) -> HandedSession {
         self.hand(self.open_ip_on(host, config))
     }
 
     /// [`Self::open_handed`] under `policy`, the snapshot of the session's policies a test
     /// selected.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(feature = "push", all(feature = "listen", feature = "interest-answer")),
+        feature = "listen"
+    ))]
     pub(super) fn open_handed_under(
         &self,
         host: IpAddr,
@@ -2957,12 +3127,25 @@ impl Sim {
     /// the first stream a dial makes there when the world next turns it. Its links are the
     /// engine's own over the world's sockets, lending its session [`ROUTER_TX_SLOTS`] slots of its
     /// batch as the host's stand-in's links do (`router_links`).
+    #[cfg(any(
+        feature = "queryable",
+        all(feature = "declaration-refusal-excludes", feature = "query"),
+        feature = "push",
+        feature = "listen"
+    ))]
     pub(super) fn tcp_stand_in(&self, at: SocketAddr, zid: u8, catch_all: CatchAll) -> StandIn {
         self.tcp_stand_in_announcing(at, zid, WhatAmI::Router, catch_all)
     }
 
     /// [`Self::tcp_stand_in`], announcing itself as `whatami`: a peer listening where the session
     /// dials it, as a router does not.
+    #[cfg(any(
+        feature = "queryable",
+        all(feature = "declaration-refusal-excludes", feature = "query"),
+        feature = "push",
+        feature = "listen",
+        wz_initial_final
+    ))]
     pub(super) fn tcp_stand_in_announcing(
         &self,
         at: SocketAddr,
@@ -3121,7 +3304,20 @@ impl Sim {
 
     /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
     /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(
+            feature = "push",
+            all(
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                feature = "std",
+                wz_send_lock
+            )
+        ),
+        feature = "listen"
+    ))]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
         self.net.state().dialled_from(host, to)
     }
@@ -3213,14 +3409,26 @@ impl Sim {
     /// clock reaches `at_us`, as [`room_for_one_write`] gives it, as a peer that reads one
     /// message then: a wait for room on a stream to it ends there, as a host's wait ends on the room
     /// it waits for, and a wait on anything else spends past it with the room given.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(
+            feature = "push",
+            all(wz_send_lock, feature = "listen", feature = "query")
+        ),
+        feature = "listen"
+    ))]
     pub(super) fn room_for_one_write_at(&self, peer: SocketAddr, at_us: u64) {
         self.net.state().rooms_at.push((at_us, peer));
     }
 
     /// How many rooms given on the clock ([`Self::room_for_one_write_at`]) the clock has not
     /// reached yet.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(
+            feature = "push",
+            all(wz_send_lock, feature = "listen", feature = "query")
+        ),
+        feature = "listen"
+    ))]
     pub(super) fn rooms_on_the_clock(&self) -> usize {
         self.net.state().rooms_at.len()
     }
@@ -3351,11 +3559,21 @@ impl Sim {
 
     /// Turn the world until `done`, the clock standing still: how a test whose sessions are all
     /// handed to the world waits, as a test of sessions stepped by their read tasks only looks.
+    #[cfg(any(
+        feature = "push",
+        feature = "listen",
+        wz_initial_final,
+        feature = "keyexpr-declare-on-use"
+    ))]
     pub(super) fn turns_until(&self, what: &str, done: impl FnMut() -> bool) {
         self.turns(0, what, done);
     }
 
     /// [`Self::turns_until`], the clock moved on by `step_ms` after each turn.
+    #[cfg(any(
+        all(feature = "listen", feature = "query", feature = "queryable"),
+        feature = "push"
+    ))]
     pub(super) fn turns_with_time(&self, step_ms: u64, what: &str, done: impl FnMut() -> bool) {
         self.turns(step_ms, what, done);
     }
@@ -3379,6 +3597,12 @@ impl Sim {
         );
     }
 
+    #[cfg(any(
+        feature = "push",
+        feature = "listen",
+        wz_initial_final,
+        feature = "keyexpr-declare-on-use"
+    ))]
     fn turns(&self, advance_ms: u64, what: &str, mut done: impl FnMut() -> bool) {
         for _ in 0..STEPS {
             if done() {
@@ -3415,12 +3639,14 @@ impl Sim {
     }
 
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
+    #[cfg(any(feature = "queryable", feature = "push"))]
     pub(super) fn waiting_for_the_session(&self) -> usize {
         self.net.waiting_on(SESSION_HOST)
     }
 
     /// The bounds of the waits the session asked of its links since the last take, in order, in
     /// microseconds.
+    #[cfg(any(feature = "threads", feature = "push", feature = "query"))]
     pub(super) fn take_waits(&self) -> Vec<u64> {
         self.take_asked_waits()
             .into_iter()
@@ -3493,6 +3719,7 @@ impl Sim {
     /// Step `engine` bounded at nothing and turn the world until its session has ended, the clock
     /// standing still. The step in which the session ends may be refused as closed: that refusal
     /// is the end the test waits for, and any other fails it.
+    #[cfg(any(feature = "queryable", feature = "push"))]
     pub(super) fn steps_until_closed<L: CoopLinks + 'static>(
         &self,
         engine: &Session<L, SetClock>,
@@ -3594,12 +3821,24 @@ impl Drop for Sim {
 /// when let go of, as a program closes its session. The test calls it (puts, gets, declarations,
 /// dials) and never steps it, so a test whose sessions are all handed over waits with the turns
 /// ([`Sim::turns_until`]).
+#[cfg(any(
+    all(feature = "handshake-offer", feature = "negotiated-axes"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 pub(super) struct HandedSession {
     engine: EngineHold<IpEngine>,
     /// The world's hold, let go of before the close, `None` from then on.
     turned: Option<Beside>,
 }
 
+#[cfg(any(
+    all(feature = "handshake-offer", feature = "negotiated-axes"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 impl HandedSession {
     /// The holder of the engine handed over, which what reaches the session without holding it
     /// is taken from: the queryables of the world's sessions answer through it, and the routing
@@ -3618,6 +3857,12 @@ impl HandedSession {
     }
 }
 
+#[cfg(any(
+    all(feature = "handshake-offer", feature = "negotiated-axes"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 impl core::ops::Deref for HandedSession {
     type Target = IpEngine;
 
@@ -3629,6 +3874,12 @@ impl core::ops::Deref for HandedSession {
 // The world lets go of the session before it closes, as a program stops its read task before
 // its close: a close that waits turns the world, which would step the session from inside the close
 // that holds it.
+#[cfg(any(
+    all(feature = "handshake-offer", feature = "negotiated-axes"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 impl Drop for HandedSession {
     fn drop(&mut self) {
         drop(self.turned.take());
@@ -3722,10 +3973,36 @@ impl Drop for TeamSession {
 
 /// An engine handed to the world (`Sim::beside`): while this lasts, each turn of the world steps
 /// it; let go of, the engine is the test's again.
+#[cfg(any(
+    feature = "push",
+    feature = "listen",
+    wz_initial_final,
+    all(
+        feature = "connectivity",
+        feature = "driven-reader",
+        not(feature = "close-scope-link"),
+        wz_face_joins,
+        wz_owners
+    ),
+    all(feature = "handshake-offer", feature = "negotiated-axes")
+))]
 pub(super) struct Beside {
     id: usize,
 }
 
+#[cfg(any(
+    feature = "push",
+    feature = "listen",
+    wz_initial_final,
+    all(
+        feature = "connectivity",
+        feature = "driven-reader",
+        not(feature = "close-scope-link"),
+        wz_face_joins,
+        wz_owners
+    ),
+    all(feature = "handshake-offer", feature = "negotiated-axes")
+))]
 impl Drop for Beside {
     fn drop(&mut self) {
         let handed = WORLD.with(|world| {
@@ -3770,6 +4047,7 @@ impl StandIn {
     }
 
     /// Push `value` on `key` to the session; it leaves when the world next turns.
+    #[cfg(feature = "push")]
     pub(super) fn push(&self, key: &'static str, value: &'static [u8]) {
         self.send(Command::Push(key, value));
     }
@@ -3779,6 +4057,13 @@ impl StandIn {
     pub(super) fn ended(&self) -> bool {
         match &*self.inner.link.borrow() {
             StandInLink::Running(running) => running.ended(),
+            #[cfg(any(
+                feature = "queryable",
+                all(feature = "declaration-refusal-excludes", feature = "query"),
+                feature = "push",
+                feature = "listen",
+                wz_initial_final
+            ))]
             StandInLink::Listening(_) => false,
             StandInLink::Closed => true,
         }
@@ -3792,7 +4077,18 @@ impl StandIn {
 
     /// Read and send again after a [`Self::freeze`], as a node that hung and came back: what
     /// reached the end meanwhile is read when the world next turns the stand-in.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        any(
+            feature = "push",
+            all(
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "local-queryable"
+            )
+        ),
+        feature = "listen"
+    ))]
     pub(super) fn thaw(&self) {
         self.inner.frozen.set(false);
     }
@@ -3812,16 +4108,44 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
 /// The links a stand-in of the world listens on TCP with ([`Sim::tcp_stand_in`]): the engine's
 /// own IP links over the world's sockets, counted for the stand-in's one task and each held by the
 /// stand-in's session, its one owner.
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 type StandInLinks = IpLinks<SimUdpSocket, SimTcpDial>;
 
 /// The link a stand-in's listener takes off its port.
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 type StandInPump = <StandInLinks as SessionLinks<OneTask>>::Pump;
 
 /// The port a stand-in listens on: one of its links' own ports.
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 type StandInListener = <StandInLinks as SessionLinks<OneTask>>::Listener;
 
 /// A stand-in listening for the stream it starts its session over: its listener, who it is, and
 /// the draws and the clock its session takes.
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 struct StandInListening {
     listener: StandInListener,
     node: StandInNode,
@@ -3829,6 +4153,13 @@ struct StandInListening {
     clock: SetClock,
 }
 
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 impl StandInListening {
     /// The stand-in's session over `opened`, recording in `seen`.
     fn start(
@@ -3855,6 +4186,13 @@ impl StandInListening {
 /// Where a stand-in's session is: listening for the stream it is to run over, running, or ended
 /// by a close.
 enum StandInLink {
+    #[cfg(any(
+        feature = "queryable",
+        all(feature = "declaration-refusal-excludes", feature = "query"),
+        feature = "push",
+        feature = "listen",
+        wz_initial_final
+    ))]
     Listening(StandInListening),
     Running(RunningStandIn),
     Closed,
@@ -3983,6 +4321,13 @@ impl StandInInner {
             StandInLink::Running(running) => {
                 running.idle() && !self.net.state().waiting_at(self.at)
             }
+            #[cfg(any(
+                feature = "queryable",
+                all(feature = "declaration-refusal-excludes", feature = "query"),
+                feature = "push",
+                feature = "listen",
+                wz_initial_final
+            ))]
             StandInLink::Listening(_) => !self.net.state().waiting_at(self.at),
             StandInLink::Closed => true,
         }
@@ -4013,6 +4358,13 @@ impl StandInInner {
 
     /// Start a listening stand-in's session over the stream its port holds, if one waits:
     /// whether it did.
+    #[cfg(any(
+        feature = "queryable",
+        all(feature = "declaration-refusal-excludes", feature = "query"),
+        feature = "push",
+        feature = "listen",
+        wz_initial_final
+    ))]
     fn accept(&self) -> bool {
         let mut link = self.link.borrow_mut();
         let opened = match &*link {
@@ -4031,6 +4383,18 @@ impl StandInInner {
             *link = StandInLink::Running(listening.start(opened, self.seen.clone()));
         }
         true
+    }
+
+    /// No stand-in of this build listens: none is ever handed a stream to start over.
+    #[cfg(not(any(
+        feature = "queryable",
+        all(feature = "declaration-refusal-excludes", feature = "query"),
+        feature = "push",
+        feature = "listen",
+        wz_initial_final
+    )))]
+    fn accept(&self) -> bool {
+        false
     }
 
     /// What a turn of the stand-in can move: the network, which only the stand-in moves while it
@@ -4172,6 +4536,44 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
     assert_eq!(dials.count(), 1, "counted from the plan's setting");
 }
 
+/// A dial planned to be told is begun at once and answers nothing, however far the clock moves,
+/// until the test tells it; it names its answer to a wait as the room of a handle of its own,
+/// which the telling brings, and answers once, after which it names nothing. The CONTROL is the
+/// room before the telling. Turned red by a told dial answered before it is told, and by one whose
+/// answer brings no room, which a wait on it would not find.
+#[test]
+fn a_told_dial_answers_once_told_and_names_its_answer_to_a_wait() {
+    let sim = Sim::new(0x5eed_d1a4);
+    let dials = Dials::new();
+    let links = sim.dial_links(&dials);
+    dials.plan(DialPlan::MadeWhenTold);
+    let mut dial = links
+        .begin_initiator(Locator::udp(STAND_IN_AT))
+        .expect("the dial begins");
+    let answer = LinkWait::room(dial.answer_wait().expect("a told dial names its answer"));
+    sim.advance_ms(3_600_000);
+    assert!(dial.poll().is_none(), "not answered before it is told");
+    assert!(
+        !sim.net.state().finds_ready(&answer),
+        "CONTROL: no room before the telling"
+    );
+    answer_told_dials();
+    assert!(
+        sim.net.state().finds_ready(&answer),
+        "the telling brings the answer's room"
+    );
+    assert!(matches!(dial.poll(), Some(Ok(_))), "made once told");
+    assert!(dial.poll().is_none(), "a dial answers once");
+    assert!(
+        dial.answer_wait().is_none(),
+        "an answered dial names nothing"
+    );
+    assert!(
+        sim.net.state().finds_ready(&answer),
+        "a handle no dial holds any more is ready at once"
+    );
+}
+
 /// A datagram end names no wait for its room and has room at once, as the UDP link it stands in
 /// for does (`DatagramFlow`): a socket takes a datagram whole, so the room the test withholds from a
 /// peer is a stream's and leaves the end that dialled the peer as it was. The CONTROL is a stream
@@ -4269,7 +4671,88 @@ fn a_session_dials_again_over_a_dial_answered_later() {
     assert_eq!(dials.count(), 1, "the dial under way was not begun again");
 }
 
+/// A session whose link was lost dials again over a dial the network answers while a read of the
+/// session waits: the answer ends that wait, and the reads bring the session back with the clock
+/// standing where it was when the dial began, every wait at rest spending its bound. The CONTROL
+/// is the one dial. Turned red by a wait that leaves the dial's answer out
+/// (`LinkSupervisor::idle_wait`), whose reads find the answer only at the dial's paced look, a
+/// look of the clock later; on a clock the program moves, which need not move meanwhile, never.
+#[cfg(feature = "dial-in-flight")]
+#[test]
+fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let dials = Dials::new();
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_dialling(
+            CoopConfig {
+                redial_ms: Some(core::num::NonZeroU64::MIN),
+                ..sim.config()
+            },
+            &dials,
+        );
+        sim.spend_idle_waits();
+        dials.plan(DialPlan::MadeWhenTold);
+        router.send(Command::Close);
+        drop(router);
+        let _router = sim.stand_in(CatchAll::None);
+        sim.reads_until(&engine, "the lost link to be dialled again", || {
+            dials.count() >= 1
+        });
+        let dialled = sim.clock().now_us();
+        sim.beside_idle_wait(|| true, answer_told_dials);
+        sim.reads_until(&engine, "the session to stand on its link again", || {
+            engine.faces_up() == 1
+        });
+        assert_eq!(dials.count(), 1, "CONTROL: one dial was begun");
+        assert_eq!(
+            sim.clock().now_us(),
+            dialled,
+            "a read's wait spent the clock before the dial's answer was read"
+        );
+    });
+}
+
+/// A face the session dials beside its own after the open (`Session::attach_face`), over a dial
+/// the network answers while a read waits, comes up by the reads with the clock standing where it
+/// was when the dial began, every wait at rest spending its bound: the answer ends the read's wait
+/// and the read looks at the face's life at once (`LinkSupervisor::dials_answered`), where its
+/// own look at a dial under way is a look of the clock away. The CONTROL is the one dial. Turned
+/// red by a read that leaves the face of an answered dial unlooked at: a face new beside the
+/// session's is stepped with no look until its life's time comes, so each read after the answer
+/// finds the answer at once and looks at nothing, until the reads run out.
+#[cfg(all(feature = "dial-in-flight", feature = "listen"))]
+#[test]
+fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
+    let second_at = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(second_at, 0xc6, CatchAll::None);
+        let dials = Dials::new();
+        let engine = sim.open_dialling(sim.config(), &dials);
+        sim.spend_idle_waits();
+        dials.plan(DialPlan::MadeWhenTold);
+        engine
+            .attach_face(&format!("udp/{second_at}"))
+            .expect("the second stand-in is dialled");
+        sim.reads_until(&engine, "the face beside to be dialled", || {
+            dials.count() >= 1
+        });
+        let dialled = sim.clock().now_us();
+        sim.beside_idle_wait(|| true, answer_told_dials);
+        sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+        assert_eq!(dials.count(), 1, "CONTROL: one dial was begun");
+        assert_eq!(
+            sim.clock().now_us(),
+            dialled,
+            "a read's wait spent the clock before the dial's answer was read"
+        );
+    });
+}
+
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
+#[cfg(any(feature = "dial-in-flight", feature = "push"))]
 fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
@@ -4297,6 +4780,7 @@ fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) ->
 /// Turned red by a command the world's stand-in carries out otherwise than the host's, and by a
 /// close that keeps the stand-in's end. Run under each seed of [`SEEDS`].
 #[test]
+#[cfg(feature = "push")]
 fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -4585,6 +5069,7 @@ fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_w
 /// world with the session at rest: a wait runs the hook. Turned red by a wait at rest read from a
 /// turn that moved nothing, which runs the hook while the write is owed.
 #[test]
+#[cfg(feature = "push")]
 fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
     use wz_session_core::publish_options::PublishOptions;
 
@@ -4944,6 +5429,7 @@ fn a_stream_given_room_for_one_write_takes_that_write_and_no_more() {
 /// waits at its end through a turn after it arrived, until the test steps it. Turned red by a turn
 /// that leaves the engines handed to it, or one that steps an engine handed back.
 #[test]
+#[cfg(feature = "push")]
 fn an_engine_handed_to_the_world_is_stepped_by_its_turns_while_held() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -4983,6 +5469,7 @@ fn an_engine_handed_to_the_world_is_stepped_by_its_turns_while_held() {
 /// the push: it heard nothing. Turned red by a handed session the turns leave, or one let go of
 /// without its close.
 #[test]
+#[cfg(feature = "push")]
 fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -5051,7 +5538,7 @@ fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
 /// second's put. The CONTROL is the listener before the second comes: it holds no face. Turned red
 /// by a stream that does not carry a session's batches whole, a listener or stream the waits of the
 /// engine's links never find ready, or an open whose dial the world's turns do not answer.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_session_of_the_world_takes_another_over_a_stream_and_hears_its_put() {
     use wz_session_core::publish_options::PublishOptions;
@@ -5111,6 +5598,7 @@ fn a_session_of_the_world_takes_another_over_a_stream_and_hears_its_put() {
 /// datagrams do not reach the network the stand-in is on, or a wait of the links' stack that never
 /// finds their socket ready. Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_sockets() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -5136,6 +5624,7 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
 /// send that held its place fails here. Turned red by a drop order that lets a link go early. Run
 /// under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     // A session that dials again once its link is lost: without a redial wait it ends there. Its
     // first round after the loss is dialled with no stand-in to answer, so the link comes up again
@@ -5156,6 +5645,7 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
 /// The walk of [`a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss`] on
 /// `engine`, up on `router`: a push heard, the link lost when `router` closes it, and the
 /// link up again on a new stand-in. `what` names the run in each failure.
+#[cfg(feature = "push")]
 fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
     sim: &Sim,
     engine: &Session<L, SetClock>,
@@ -5203,6 +5693,7 @@ fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
 /// over the stream its port takes (`StandInInner::accept`), or one that starts it before a
 /// dial. Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_stand_in_listening_on_tcp_takes_the_session_that_dials_it_over_a_stream() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -5413,6 +5904,7 @@ fn an_unread_end_and_an_untaken_connection_wait_for_their_readers() {
 /// wrote the put out, which the stand-in then hears. The CONTROL is the session at rest after its
 /// open. Turned red by a rest that counts an unread datagram, or a write still owed, as rest.
 #[test]
+#[cfg(feature = "push")]
 fn neither_input_waiting_nor_a_write_owed_is_rest() {
     use wz_session_core::publish_options::PublishOptions;
 
