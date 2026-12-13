@@ -113,7 +113,7 @@ fn sub_row(declared: &Declared<kind::Subscriber>) -> DeclaredRow {
 }
 
 /// What a face is told, as these tests read it: the parts of the kinds the rows are told as.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Said<'t> {
     Keyexpr(ExprId, &'t str),
     #[cfg(any(
@@ -1001,6 +1001,69 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         None,
         "a row that went"
     );
+}
+
+/// A walk writes what it tells a face into the place its writer holds for it, and a step that
+/// tells nothing leaves nothing there: what an earlier step wrote is not read as this one's. Each
+/// step of what a face is owed and of the rows that stand hands the row and writes what it tells;
+/// past the last, the place is emptied. The CONTROL is the first step, which overwrites what the
+/// writer put there before. Turned red by a step that leaves the writer's place as it was
+/// (`next_owed`, `next_declared`), or that writes another row's change than the one it hands.
+#[test]
+#[cfg(feature = "declare-subscriber")]
+fn a_walk_writes_what_it_tells_into_the_writers_place() {
+    let mut tables = faces_up();
+    let key = declare_key(&mut tables, "demo/slot");
+    let sub = subscribe(&mut tables, "demo/slot/a");
+    let stale = Said::Keyexpr(7, "demo/stale");
+    let mut said = Some(stale);
+    assert_eq!(
+        tables.next_owed(0, LINK, &mut 0, &mut said),
+        Some(Owed::Declared(DeclaredRow::of(key.handle)))
+    );
+    assert_eq!(said, Some(Said::Keyexpr(key.id, "demo/slot")), "CONTROL");
+    tables.settle_owed(0, Owed::Declared(DeclaredRow::of(key.handle)));
+    let mut said = Some(stale);
+    assert_eq!(
+        tables.next_owed(0, LINK, &mut 0, &mut said),
+        Some(Owed::Declared(sub_row(&sub)))
+    );
+    assert_eq!(
+        said,
+        Some(Said::Entity(
+            DeclaredKind::Subscriber,
+            sub.id,
+            Some("demo/slot/a"),
+            false
+        ))
+    );
+    tables.settle_owed(0, Owed::Declared(sub_row(&sub)));
+    let mut said = Some(stale);
+    assert_eq!(tables.next_owed(0, LINK, &mut 0, &mut said), None);
+    assert_eq!(said, None, "a face owed nothing is told nothing");
+    retract(&mut tables, &sub);
+    let mut said = Some(stale);
+    assert_eq!(
+        tables.next_owed(0, LINK, &mut 0, &mut said),
+        Some(Owed::Retraction(sub_row(&sub)))
+    );
+    assert_eq!(
+        said,
+        Some(Said::EntityGone(DeclaredKind::Subscriber, sub.id))
+    );
+    let mut from = 0;
+    let mut said = Some(stale);
+    assert_eq!(
+        tables.next_declared(&mut from, LINK, |_, _| true, &mut said),
+        Some(DeclaredRow::of(key.handle))
+    );
+    assert_eq!(said, Some(Said::Keyexpr(key.id, "demo/slot")));
+    assert_eq!(
+        tables.next_declared::<Said<'_>>(&mut from, LINK, |_, _| true, &mut said),
+        None,
+        "the entity went"
+    );
+    assert_eq!(said, None, "past the last row nothing is told");
 }
 
 /// A declaration held as told to some faces is owed to none of them until it is told again, and
