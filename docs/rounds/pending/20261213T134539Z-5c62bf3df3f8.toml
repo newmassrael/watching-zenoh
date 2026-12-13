@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep the whole output of an upstream program that did not pass, and upload it from the Windows action.
+'''
+changes = '''
+- fix(ci): Keep a failed pico program's whole output, not its tail.
+'''
+verification = '''
+- selftest 390/390; two mutations go red; 16 static gates
+'''
+carry = '''
+- the Windows action and Zpu are first run by CI
+'''
