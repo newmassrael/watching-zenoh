@@ -1103,6 +1103,52 @@ fn a_face_two_links_carry_hands_no_push_apart() {
     });
 }
 
+/// What a link's read kept of the peer's naming before a second link joined its face is forgotten
+/// once that link came, though it went again with no Push read between: the peer may have named
+/// its keys anew over it. So the first Push after is handed with the session held, which keeps the
+/// naming again, and the ones after it apart. The CONTROL is that the Pushes before the join were
+/// handed apart, and that the second link joined and went. Turned red by a read that asks only
+/// whether a link stands joined now (`DirectSink::one_link`).
+#[cfg(wz_pushes_apart)]
+#[test]
+fn what_was_kept_before_a_link_joined_is_forgotten_though_the_link_went() {
+    use std::sync::atomic::Ordering;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        let aparts = || listener.takes.pushes_apart.load(Ordering::SeqCst);
+        let held = || listener.takes.pushes_handed.load(Ordering::SeqCst);
+        for text in [&b"one-a"[..], b"one-b", b"one-c"] {
+            put_until_heard(&sim, &client, "lab/rig", &heard, text);
+        }
+        assert!(aparts() > 0, "CONTROL: one link's Pushes are handed apart");
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        sim.turns_until("the joined link to go at both ends", || {
+            listener.joined_links() == 0 && client.joined_links() == 0
+        });
+        let (apart, under_hold) = (aparts(), held());
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"after");
+        assert_eq!(
+            held(),
+            under_hold + 1,
+            "the first Push after is handed with the session held, and no other"
+        );
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"apart");
+        assert!(
+            aparts() > apart,
+            "the naming is kept again for the Pushes after it"
+        );
+    });
+}
+
 /// A client of `holding(2)` dialling the listener of `endpoint` whose session carries the
 /// all-or-none form and a stated retry out (policies `multi-route-atomic-tx` and
 /// `publisher-admission-retry` on), handed to the world once its face is up at `listener`.
