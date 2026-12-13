@@ -1,0 +1,56 @@
+# The release DLL by capability, and the six steps that take it back, 2026-12-14
+
+The release DLL is `wz_capi_pico` for x64 Windows as `configs/profiles/host-peer-ext-admin.conf`
+builds it (`scripts/lib/ship_image.py`). It was linked with every capability and again with one
+capability off at a time, at one tree whose code section is 1,767,921 bytes, and the two symbol
+tables of each pair were compared body by body. What a capability costs is the difference of the
+two code sections. Turning one off turns off those that imply it, so two capabilities' costs
+overlap and do not add up.
+
+## 1. What each capability costs, and the bodies that hold it
+
+| step | capability and what of it | bytes now | aimed at |
+|---|---|---:|---:|
+| cap-D | `link-history-gate`: the subscriber's watch of the faces | 3,317 | 0 |
+| cap-D | `shared-key-ids`: the dictionary of a document judged twice | 1,908 | 0 |
+| cap-A | the four write doors, `publication-options` and what it implies | 9,363 | 3,311 |
+| cap-B | `link-history-gate`: the gate beside each walk that picks faces | 4,622 | 1,164 |
+| cap-E | `publication-targets`: a put to a set of nodes, and the judging of it | 11,526 | 3,436 |
+| cap-C | `link-history-gate`: the publisher's own table of gates | 3,205 | 1,340 |
+| cap-F | `shared-key-ids`, `key-wire-forms`: the key's forms and the member's readers | 27,164 | 23,281 |
+
+Together 27,805 bytes less, the 768 bytes two steps both reach counted once. The aims are read off
+the symbols: the bytes of the bodies a step deletes or makes one of, less what the one body it
+leaves holds. They were read in the form where the session's faces share one send lock; the
+release has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name, so
+those two are read again before they are built.
+
+## 2. The steps
+
+**cap-D.** The subscriber's gate reads one thing of a face, its node, and watched the faces by
+their snapshot, which keeps a second delivery of every event in the image with it. It watches the
+faces by their rows, as the doors beside it do, and answers a face at its last row. The reader of
+the document's `zext/key-ids` member checked its dictionary and then had `KeyIds` check it again
+as it made it; the making is the one check.
+
+**cap-A.** Each write door read its own options struct through a generic body the compiler inlined
+whole, with the end of the write beside it. A publisher's two structs and a delete's lie the same,
+which a constant assertion holds member by member, and a put's is wider by its set of links: one
+body reads either form. The reading of a struct the program sizes, which every door of the library
+with such a struct carried, is one body too.
+
+**cap-B.** `Session::faces_reached` reads once, under the take that decides a put, the faces the
+put goes to. The bodies that judge or send the same put after it read that set, and the gates are
+asked in that one walk.
+
+**cap-E.** A put to a set of nodes asks every link for room, keeps what each promised and sends
+under the promises. The asking and the sending share the take they are made under, so the send can
+be the ordinary one over the set of faces already picked.
+
+**cap-C.** The gate of a publisher's link is a time, and it is kept on the face's record beside the
+node the link named rather than in a table of its own looked up by the node. What a program sees of
+a node with two links is held by tests written against the table first.
+
+**cap-F.** The readers of the document's members that are lists of rows (`zext/key-ids`, the groups
+and the links of entities) read a row by a table of its members in one body, and the doors that
+name a key on a link go by one.
