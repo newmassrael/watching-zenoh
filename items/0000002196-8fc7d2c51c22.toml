@@ -6,3 +6,9 @@ commit = "97362947a4add5575dd9c264d68c43393b3a9e40"
 base = "8f59a9c9e2d1acb0883e436fe859df16ea81eb3a"
 machine = "mf977c53d872e"
 at = 1797179377
+
+[return]
+reason = "derive-failed"
+detail = "an action of abi-file file-round failed (status 1); the account says which"
+report = "m4ebcafa55b94:0000002196-8fc7d2c51c22/attempt-1.log"
+at = 1797180029
