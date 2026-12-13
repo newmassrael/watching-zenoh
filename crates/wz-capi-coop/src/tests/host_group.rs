@@ -443,14 +443,19 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     eventually("the second's subscriber to open the first's filter", || {
         !first.write_filter_active(filter)
     });
-    first
-        .publish_on_wire_all(
+    // A put dropped for a step of the member's read task holding the group's conduit is put again.
+    eventually("the put to be sent", || {
+        match first.publish_on_wire_all(
             "demo/host-group/a",
             &WireKey::literal(),
             b"over-the-hosts-group",
             &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the group carries");
+        ) {
+            Ok(_) => true,
+            Err(wz_capi_port::FanoutError::HeldConduit) => false,
+            Err(other) => panic!("a put the group carries: {other:?}"),
+        }
+    });
     eventually("the put of the first to reach the second", || {
         heard
             .lock()

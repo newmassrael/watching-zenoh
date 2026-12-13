@@ -12,7 +12,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{BatchStep, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{
+    BatchStep, FanoutError, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey,
+};
 use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -114,7 +116,7 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
     assert!(first.peer_identities().is_empty() && second.peer_identities().is_empty());
 
     let heard = subscribe(&second, "demo/group/**");
-    put(&first, "demo/group/a", b"over-the-group");
+    put_beside_the_reads(&first, "demo/group/a", b"over-the-group");
     eventually("the second member to hear the put", || {
         heard
             .lock()
@@ -180,8 +182,8 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
     until_members_know_each_other(&first, &second);
     let heard = subscribe(&second, "demo/group/**");
 
-    put(&first, "demo/group/chain", &CHAIN);
-    put(&first, "demo/group/small", b"after-the-chain");
+    put_beside_the_reads(&first, "demo/group/chain", &CHAIN);
+    put_beside_the_reads(&first, "demo/group/small", b"after-the-chain");
     eventually(
         "CONTROL: the second to hear the put after the chain",
         || {
@@ -674,14 +676,36 @@ fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
 
 /// Put `payload` on `keyexpr` from `engine`, for its peers alone.
 fn put(engine: &Engine, keyexpr: &str, payload: &[u8]) {
-    engine
-        .publish_on_wire_all(
-            keyexpr,
-            &WireKey::literal(),
-            payload,
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the group carries");
+    offer(engine, keyexpr, payload).expect("a put the group carries");
+}
+
+/// Put `payload` on `keyexpr` from `engine`, whose read task runs, for its peers alone, once it is
+/// sent ([`sent_beside_the_reads`]).
+fn put_beside_the_reads(engine: &Engine, keyexpr: &str, payload: &[u8]) {
+    sent_beside_the_reads(|| offer(engine, keyexpr, payload));
+}
+
+/// One put of `payload` on `keyexpr` from `engine`, for its peers alone, and what it came to.
+fn offer(engine: &Engine, keyexpr: &str, payload: &[u8]) -> Result<usize, FanoutError> {
+    engine.publish_on_wire_all(
+        keyexpr,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put().with_locality(Locality::Remote),
+    )
+}
+
+/// Make `put`, a droppable put of a member whose read task runs, until it is sent: one that finds
+/// the group's conduit held by a step of the task, which sends the member's beacon and its answers
+/// to the group, is dropped and told so
+/// (`group_congested::under_the_pico_profile_a_put_behind_a_held_group_session_is_told`), and its
+/// caller puts again, as zenoh-pico's does after its put failed.
+fn sent_beside_the_reads(mut put: impl FnMut() -> Result<usize, FanoutError>) {
+    eventually("the put to be sent", || match put() {
+        Ok(_) => true,
+        Err(FanoutError::HeldConduit) => false,
+        Err(other) => panic!("a put the group carries: {other:?}"),
+    });
 }
 
 /// What a member sends on the group is counted in its transport counters as its stack takes it:
@@ -760,7 +784,7 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     until_members_know_each_other(&first, &second);
     let heard = subscribe(&second, "demo/group/**");
     eventually("a put to cross the group joined again", || {
-        put(&first, "demo/group/b", b"after-the-loss");
+        put_beside_the_reads(&first, "demo/group/b", b"after-the-loss");
         heard
             .lock()
             .unwrap()
@@ -1523,7 +1547,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
             wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         )
         .expect("a session with ids left declares");
-    put(&first, "demo/group/ask", b"ask");
+    put_beside_the_reads(&first, "demo/group/ask", b"ask");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let answer = loop {
@@ -1896,7 +1920,7 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
     until_members_know_each_other(&first, &second);
     let heard = subscribe(&second, "demo/group/**");
     eventually("three puts to cross the group", || {
-        put(&first, "demo/group/counted", b"counted");
+        put_beside_the_reads(&first, "demo/group/counted", b"counted");
         heard.lock().unwrap().len() >= 3
     });
     let before = second.message_reading();
@@ -3384,8 +3408,9 @@ mod mapped {
     use wz_session_core::locality::Locality;
 
     use super::{
-        eventually, member_config, open_member, put, subscribe, until_members_know_each_other,
-        CoopConfig, Engine, EngineHold, Network, OpenError, GROUP,
+        eventually, member_config, open_member, put_beside_the_reads, sent_beside_the_reads,
+        subscribe, until_members_know_each_other, CoopConfig, Engine, EngineHold, Network,
+        OpenError, GROUP,
     };
 
     /// A member of the group, told the session's keyexprs.
@@ -3752,15 +3777,15 @@ mod mapped {
         let heard = subscribe(&second, "demo/mapped/**");
 
         eventually("a put by the declaration to reach the second", || {
-            first
-                .publish_on_wire_all(
+            sent_beside_the_reads(|| {
+                first.publish_on_wire_all(
                     "demo/mapped/b",
                     &WireKey::aliased(id, None),
                     b"by-its-declaration",
                     &wz_session_core::publish_options::PublishOptions::put()
                         .with_locality(wz_session_core::locality::Locality::Remote),
                 )
-                .expect("a put the group carries");
+            });
             heard
                 .lock()
                 .unwrap()
@@ -3768,7 +3793,7 @@ mod mapped {
                 .any(|payload| payload == b"by-its-declaration")
         });
         // A literal put still reaches it, by the same group.
-        put(&first, "demo/mapped/c", b"by-its-literal");
+        put_beside_the_reads(&first, "demo/mapped/c", b"by-its-literal");
         eventually("a literal put to reach the second", || {
             heard
                 .lock()
@@ -4576,7 +4601,7 @@ mod cut {
         eventually("the JOIN asked during the cut to leave", || {
             joins_on(&first.wire) > joins_in_the_cut
         });
-        put(&first.engine, "demo/group/small", b"after-the-cut");
+        put_beside_the_reads(&first.engine, "demo/group/small", b"after-the-cut");
         eventually("the second to hear the put after the cut", || {
             heard
                 .lock()
@@ -5444,7 +5469,7 @@ mod in_place {
         };
         use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
 
-        use super::{put, until_members_know_each_other};
+        use super::{put_beside_the_reads, until_members_know_each_other};
 
         /// The puts the link form's walk is handed out of `written`, every datagram one member
         /// sent, as a member of a group that compresses or of one that does not, and how many
@@ -5509,7 +5534,7 @@ mod in_place {
         let heard = subscribe(&second, "demo/crossed/**");
 
         let out = b"from the send place, ".repeat(24);
-        put(&first, "demo/crossed/out", &out);
+        put_beside_the_reads(&first, "demo/crossed/out", &out);
         eventually("the second member to hear the put", || {
             heard.lock().unwrap().iter().any(|got| *got == out)
         });
@@ -7706,7 +7731,7 @@ fn a_put_crosses_a_compressing_group_compressed() {
         let heard = subscribe(&second, "demo/group/**");
 
         let since = network.datagrams.lock().unwrap().len();
-        put(&first, "demo/group/a", &payload);
+        put_beside_the_reads(&first, "demo/group/a", &payload);
         eventually("the second member to hear the put", || {
             heard.lock().unwrap().iter().any(|got| *got == payload)
         });
@@ -7784,8 +7809,10 @@ mod shared_memory {
     use wz_session_core::sink::SampleRef;
     use wz_shm_host::shm_buffer::IssuedBuffer;
 
-    use super::{eventually, member_config, open_member, until_members_know_each_other, GROUP};
-    use super::{Engine, Network};
+    use super::{
+        eventually, member_config, open_member, sent_beside_the_reads,
+        until_members_know_each_other, Engine, Network, GROUP,
+    };
     use crate::{CoopConfig, EngineHold, SessionShm};
 
     /// The bytes the first member writes into the buffer it sends.
@@ -7865,14 +7892,14 @@ mod shared_memory {
             )
             .expect("a session with ids left declares");
         let issued = buffer();
-        first
-            .publish_shm_on_wire_all(
+        sent_beside_the_reads(|| {
+            first.publish_shm_on_wire_all(
                 "demo/shm/a",
                 &WireKey::literal(),
                 issued.send_handle(),
                 &PublishOptions::put().with_locality(Locality::Remote),
             )
-            .expect("a put the group carries");
+        });
         let seen = handed(&kept, &issued);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
