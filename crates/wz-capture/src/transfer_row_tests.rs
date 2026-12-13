@@ -420,7 +420,7 @@ fn pin_capture() -> (Wire, String) {
         r#""abort_answer":{"when":{"kind":6},"roles":{"id":"id","result":"word"}}}},"#,
         r#""pieces":{"layout":"chunk","classes":{"piece":{"roles":{"id":"id","index":"at","#,
         r#""last":"end","chunk_bytes":"len"}}}}},"#,
-        r#""pieces":{"size":"first"},"results":{"accepted":1},"reasons":{"late":4},"#,
+        r#""pieces":{"size":"first"},"results":{"accepted":1,"busy":2},"reasons":{"late":4},"#,
         r#""target":{"keys":"keys-e"},"version":1,"total_max":64}}"#
     );
     const PLAIN: &str = concat!(
@@ -447,6 +447,9 @@ fn pin_capture() -> (Wire, String) {
     // The first offer states which instance it moves and the protocol's version.
     say(true, &[1, 1, 3, 4, 5, 11, 4, 100, 0, 0, 0, 2, 1]);
     say(false, &[2, 1, 0, 0, 0, 64, 0, 0, 1, 0]);
+    // A busy receiver, and one whose result the protocol does not name.
+    say(false, &[2, 7, 0, 0, 0, 0, 0, 0, 2, 9]);
+    say(false, &[2, 8, 0, 0, 0, 0, 0, 0, 3, 0]);
     say(true, &[3, 1, 0, 0, 0, 11]);
     say(false, &[4, 1, 0, 0, 0, 0, 0, 0, 1]);
     say(true, &[5, 2, 0, 0, 0, 0, 0, 0, 4, 0, 1]);
@@ -577,7 +580,7 @@ fn what_a_protocol_does_not_have_is_null() {
         "id_count",
         "id_sender",
         "offer_seen",
-        "answered",
+        "answered_as",
         "target_keyexpr",
         "target_cause",
     ];
@@ -606,7 +609,7 @@ fn an_answer_comes_to_one_of_three_words() {
     }
     let doc = document(&mut wire, &declarations());
     let blocks = all(&doc, "transfer_message");
-    let words: Vec<String> = blocks.iter().map(|b| says(b, "answered")).collect();
+    let words: Vec<String> = blocks.iter().map(|b| says(b, "answered_as")).collect();
     assert_eq!(words, ["null", "accepted", "busy", "refused"], "{doc}");
     assert_eq!(roles(&blocks[3])[2], ("result", "40", "null"));
 }
@@ -632,6 +635,11 @@ fn the_pin_document_reaches_every_word() {
     assert_eq!(
         reached("class"),
         sorted(&Class::ALL.map(Class::word)),
+        "{doc}"
+    );
+    assert_eq!(
+        reached("answered_as"),
+        sorted(&crate::transfer_protocol::Answered::ALL.map(|answered| answered.word())),
         "{doc}"
     );
     assert_eq!(

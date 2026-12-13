@@ -16,6 +16,7 @@ use crate::e2e_row_tests::{Link, Wire, LINKS};
 use crate::fields_json::RowCoordinates;
 use crate::payload::formats::FormatMap;
 use crate::transfer_ledger::{NoKey, Side, State};
+use crate::transfer_part::EndedAs;
 use crate::transfer_protocol::Role;
 use crate::transfer_row_tests::{all, member, word};
 use crate::transfers_json::{transfers_json, transfers_since_json, TransfersMemory};
@@ -321,21 +322,23 @@ fn an_end_refused_is_a_receiver_that_refused() {
     assert_eq!(receivers(&mut play, "ended_as"), ["refused"]);
 }
 
+/// [`FULL`] with no word of a receiver's for the end.
+fn quiet() -> String {
+    let answer = concat!(
+        r#""end_answer":{"when":{"kind":4},"roles":{"id":"id","sender":"by","receiver":"to","#,
+        r#""result":"word"}},"#
+    );
+    assert_eq!(FULL.matches(answer).count(), 1);
+    FULL.replace(answer, "")
+}
+
 /// Where the protocol has no word for the end of a receiver, the sender's is
 /// the last there is.
 #[test]
 fn a_protocol_with_no_answer_to_the_end_leaves_a_receiver_sent() {
-    let quiet = FULL.replace(
-        concat!(
-            r#""end_answer":{"when":{"kind":4},"roles":{"id":"id","sender":"by","receiver":"to","#,
-            r#""result":"word"}},"#
-        ),
-        "",
-    );
-    assert_ne!(quiet, FULL);
     let mut play = Play::new(Link::Tcp);
     play.moved(1).say(END, 1, 0, 0);
-    let row = &rows(&play.document(&text_of(&quiet)))[0];
+    let row = &rows(&play.document(&text_of(&quiet())))[0];
     assert_eq!(at(row, "receivers/0/ended_as"), "sent");
     assert_eq!(at(row, "receivers/1/ended_as"), "busy");
 }
@@ -402,7 +405,6 @@ fn a_refusal_is_the_one_end_of_its_receiver() {
     play.say(OFFER, 1, 1, 4).say(ANSWER, 1, 1, NO_ROOM);
     // The offer to the next receiver is not the first one's again.
     play.say(OFFER, 1, 2, 4).say(OFFER, 1, 1, 4);
-    play.say(ANSWER, 1, 1, ACCEPTED);
     assert_eq!(receivers(&mut play, "ended_as"), ["refused", "open"]);
     play.say(ANSWER, 1, 2, NO_ROOM);
     assert_eq!(receivers(&mut play, "ended_as"), ["refused", "refused"]);
@@ -669,6 +671,8 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
     play.wire
         .put(true, None, "demo/ctl", &[OFFER, 6, 7, 1, 4, 8, 6, 100]);
     play.pieces(6, &[0, 1]).pieces(7, &[0, 1]);
+    // One its receiver refused.
+    play.say(OFFER, 8, 1, 4).say(ANSWER, 8, 1, NO_ROOM);
     // One whose messages say the rest of the numbers.
     let flat = concat!(
         r#"{"name":"flat","transfer":{"layouts":{"chunk":{"record":[{"name":"id","bytes":1},"#,
@@ -692,6 +696,9 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
     let mut play = Play::new(Link::Tcp);
     play.moved(1).say(ABORT, 1, 0, LATE);
     docs.push(play.document(&text_of(&wide)));
+    let mut play = Play::new(Link::Tcp);
+    play.moved(1).say(END, 1, 0, 0);
+    docs.push(play.document(&text_of(&quiet())));
     // The same words on a datagram link, the sender at its other end, and
     // over the other family of addresses.
     let mut play = Play::new(Link::Udp);
@@ -741,6 +748,7 @@ fn the_documents_are_their_revision() {
         words
     };
     assert_eq!(words("state"), sorted(&State::ALL.map(State::word)));
+    assert_eq!(words("ended_as"), sorted(&EndedAs::ALL.map(EndedAs::word)));
     assert_eq!(words("given_up_by"), sorted(&Side::ALL.map(Side::word)));
     assert_eq!(words("target_cause"), sorted(&NoKey::ALL.map(NoKey::word)));
     let roles = words("role");

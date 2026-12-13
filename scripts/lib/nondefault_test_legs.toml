@@ -4872,8 +4872,10 @@
 "wz-capture:proto_encode_tests:::9c8c02ac message-payload" = ""
 
 # Two endpoints of one transfer protocol on a link, and the capture of it read back
-# (`transfer_endpoint_tests::`): its tests need `transfer-endpoint`, which no row above builds.
+# (`transfer_endpoint_tests::`): its tests need `transfer-endpoint`, which no row above builds,
+# and what they hold of a receiver's part is read off the machine `dissect` selects.
 "wz-capture:transfer_endpoint_tests:::6b804ccc" = "wz-capture|hook|transfer_endpoint_tests::|"
+"wz-capture:transfer_endpoint_tests:::6b804ccc dissect" = ""
 "wz-capture:transfer_endpoint_tests:::6b804ccc transfer-endpoint" = ""
 
 # The report a panic of a host's library writes, formatted whole (`panic-report-formatted`):
