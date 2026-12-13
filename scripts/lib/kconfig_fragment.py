@@ -37,10 +37,10 @@ never merges silently. The driver ends 0 when no conflict is left and the keys h
 otherwise, so the path stays unmerged as it would with no driver; it never ends 2.
 
 `.gitattributes` names the driver `wz-kconfig-fragment` for the profiles; git config keeps a
-driver's command, so each clone registers it once:
-
-    git config merge.wz-kconfig-fragment.driver \\
-      'python3 scripts/lib/kconfig_fragment.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+driver's command, so each clone registers it once
+with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
+declares: its command, then
+`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay
@@ -48,7 +48,7 @@ inside the outer conflict's ancestor part. The text merge is made, and its confl
 size. git runs the program of our side's tree, and a tree from before this module has none that
 takes the arguments: python ends 2 and writes nothing, and the second half gives that merge git's
 text merge. The landing queue's integrator installs the driver from
-`[land.merge.kconfig-fragments]` of bx.toml.
+`[land.merge.kconfig-fragment]` of bx.toml.
 
 ## Interface
 
@@ -65,7 +65,7 @@ text merge. The landing queue's integrator installs the driver from
     python3 scripts/lib/kconfig_fragment.py --selftest
     python3 scripts/lib/kconfig_fragment.py --check     every profile is a fragment whose keys
                                                         are each set once, and .gitattributes and
-                                                        [land.merge.kconfig-fragments] name
+                                                        [land.merge.kconfig-fragment] name
                                                         exactly the profiles
     python3 scripts/lib/kconfig_fragment.py --merge O A B [P] [--marker-size=N]
 
@@ -102,7 +102,7 @@ PROFILES = "configs/profiles/*.conf"
 DRIVER = "wz-kconfig-fragment"
 #: The landing queue's declaration of the driver: `[land.merge.<BX_MERGE>]` of bx.toml.
 BX_TOML = "bx.toml"
-BX_MERGE = "kconfig-fragments"
+BX_MERGE = "kconfig-fragment"
 BX_DRIVER = "python3 scripts/lib/kconfig_fragment.py --merge %O %A %B %P --marker-size=%L"
 #: The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
 MARKER_SIZE = 7
@@ -343,7 +343,7 @@ def merge_table(bx_text: str) -> dict:
 
 
 def declaration_findings(profiles: list[str], attributed: set[str], bx: dict) -> list[str]:
-    """Where .gitattributes or `[land.merge.kconfig-fragments]` of bx.toml does not name exactly
+    """Where .gitattributes or `[land.merge.kconfig-fragment]` of bx.toml does not name exactly
     the profiles."""
     out: list[str] = []
     want = set(profiles)
@@ -526,7 +526,7 @@ def selftest() -> int:
     # Red if a new profile is left to git's text merge unseen.
     expect("a profile the attributes or the landing's table does not name is named",
            found == ["configs/profiles/b.conf: .gitattributes does not give it merge=wz-kconfig-fragment",
-                     "configs/profiles/b.conf: [land.merge.kconfig-fragments] of bx.toml does not name it"], found)
+                     "configs/profiles/b.conf: [land.merge.kconfig-fragment] of bx.toml does not name it"], found)
 
     data = json.loads((ROOT / REPLAY).read_text(encoding="utf-8"))
     counts, mismatches = replay(data)

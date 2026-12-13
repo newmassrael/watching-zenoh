@@ -1289,6 +1289,15 @@ derive_message = "docs: File the landed item's round, ABI numbers and test recor
 strategy       = "merge"
 window_max     = 1
 
+# THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
+# and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
+# of the clone's info/attributes for each path; a session's clone merges by .gitattributes, which
+# names it `wz-<name>`, and `python3 scripts/lib/merge_drivers.py --install` registers it there.
+# merge_drivers.py --check refuses a .gitattributes name or path that disagrees with these
+# tables, and with --clone (land preflight, pre-push gate 0d) a clone that does not merge a
+# declared path by the declared command. A merge .gitattributes names nowhere (the store's) is
+# the integrator's alone.
+#
 # THE STORE IS MERGED KEY BY KEY (bx RFC 0024, 4.5b). Under `strategy = "merge"` two items that each
 # mutate the atomic store meet in its main file, and the integrator used to settle that conflict by
 # keeping the tip's side whole: item 368 landed without the four inventory entries it added, and no
@@ -1353,7 +1362,7 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 # no longer declare) the legs' and the census's own checks judge on the merged tree. The replay of
 # the merges that met in the two tables before they were rows is the driver's --selftest.
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
-[land.merge.row-tables]
+[land.merge.row-table]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
@@ -1397,7 +1406,7 @@ driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 # sides rewrote return the item as a conflict. --check, a leg of scripts/run-ci.sh, holds the list
 # to the tracked profiles, and .gitattributes names the same driver as `wz-kconfig-fragment` for
 # a session's own clone. The replay of history's profile merges is the driver's --selftest.
-[land.merge.kconfig-fragments]
+[land.merge.kconfig-fragment]
 paths  = [
     "configs/profiles/host-c-peer.conf",
     "configs/profiles/host-client-tcp-query.conf",

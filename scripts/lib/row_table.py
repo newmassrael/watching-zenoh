@@ -54,10 +54,10 @@ cannot judge (a feature the merged manifests no longer declare, a leg whose test
 by the readers' own checks on the merged tree.
 
 `.gitattributes` names the driver `wz-row-table` for these tables; git config keeps a driver's
-command, so each clone registers it once:
-
-    git config merge.wz-row-table.driver \
-      'python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+command, so each clone registers it once
+with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
+declares: its command, then
+`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
 
 %L is the size of the conflict markers git asks the merge for. Where a history has two merge
 bases, git first merges the bases into one, and asks that inner merge for markers two longer than
@@ -68,7 +68,7 @@ size. A text merge this driver leaves is written at that size.
 git runs the program of our side's tree, and one from before --merge or --marker-size existed
 refuses the argument with status 2 and writes nothing: the second half then gives that merge git's
 text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator installs the driver from
-`[land.merge.row-tables]` of bx.toml.
+`[land.merge.row-table]` of bx.toml.
 
 ## Interface
 

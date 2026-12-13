@@ -4256,6 +4256,10 @@ layer_c0_test_discipline() {
     # of history's profile merges, then every profile a fragment and the driver declared.
     _runci_leg kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --selftest
     _runci_leg kconfig_fragment --after kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --check
+    # The merges' one declaration (scripts/lib/merge_drivers.py): its fixtures, and .gitattributes
+    # of the tree naming each merge and path as [land.merge] of bx.toml does.
+    _runci_leg merge_drivers.selftest -- python3 scripts/lib/merge_drivers.py --selftest
+    _runci_leg merge_drivers --after merge_drivers.selftest -- python3 scripts/lib/merge_drivers.py --check
     # The derive actions' outputs (scripts/lib/derive_outputs_gate.py): its fixtures, then each action
     # of bx.toml's [land] derive held to what its code writes, no wider.
     _runci_leg derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --selftest
