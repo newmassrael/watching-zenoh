@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge wz's own negotiated field by the feature that gives it.
+'''
+changes = '''
+- fix(gates): Read wz's own cookie member under its feature.
+'''
+verification = '''
+- 5 tests; clippy; 16 static gates
+'''
+carry = '''
+- none
+'''

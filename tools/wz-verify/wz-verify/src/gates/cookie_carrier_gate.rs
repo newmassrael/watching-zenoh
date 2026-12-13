@@ -16,8 +16,10 @@
 //! sides are parsed: the upstream fields at the pinned checkout, and the fields of wz's
 //! `AcceptCookieState` and its `NegotiatedExtensions` group. [`CARRIED`] maps each upstream field
 //! to the wz member that carries it, and both of its ends are checked: a row whose field or member
-//! is gone, an upstream field no row names, or a wz member no row uses is a finding. Without a
-//! checkout the grade defers, and with `--require` that is a failure.
+//! is gone, an upstream field no row names, or a wz member no row uses is a finding. A member of
+//! wz's own, one upstream has no field for, is a row of [`OWN`] and stands under that row's feature,
+//! so a build without the feature carries what upstream's does. Without a checkout the grade
+//! defers, and with `--require` that is a failure.
 //!
 //! # Differences from the script
 //!
@@ -92,6 +94,31 @@ pub const CARRIED: [(&str, &str); 13] = [
     ("ext_region_name", "negotiated.region"),
 ];
 
+/// The wz members upstream's cookie has no field for, each with the feature of wz's own that its
+/// declaration stands under: a build that does not ask for the feature carries upstream's fields
+/// and nothing else.
+pub const OWN: [(&str, &str); 1] = [
+    // Whether the peer announced this build's table of key ids.
+    ("negotiated.key_table", "static-key-ids"),
+];
+
+/// Whether `member` is declared in `wz_cookie` or `wz_group` right under a `cfg` of `feature`.
+fn gated(member: &str, feature: &str, wz_cookie: &str, wz_group: &str) -> bool {
+    let (name, text) = match member.strip_prefix("negotiated.") {
+        Some(name) => (name, wz_group),
+        None => (member, wz_cookie),
+    };
+    Re::new(
+        &format!(
+            r#"#\[cfg\(feature = "{}"\)\]\s*pub\s+{}\s*:"#,
+            pyre::escape(feature),
+            pyre::escape(name)
+        ),
+        pyre::NONE,
+    )
+    .is_match(text)
+}
+
 /// The carrier's own structure rather than a carried state.
 const CONTAINERS: [&str; 1] = ["negotiated"];
 
@@ -135,8 +162,14 @@ const UP_OPENER: &str = "struct Cookie {";
 const COOKIE_OPENER: &str = "pub struct AcceptCookieState {";
 const GROUP_OPENER: &str = "pub struct NegotiatedExtensions {";
 
-/// The findings over the three sources' text against `carried`.
-fn grade(upstream: &str, wz_cookie: &str, wz_group: &str, carried: &[(&str, &str)]) -> Vec<String> {
+/// The findings over the three sources' text against `carried` and `own`.
+fn grade(
+    upstream: &str,
+    wz_cookie: &str,
+    wz_group: &str,
+    carried: &[(&str, &str)],
+    own: &[(&str, &str)],
+) -> Vec<String> {
     let up = struct_fields(upstream, UP_OPENER, "pub(crate)");
     let cookie = struct_fields(wz_cookie, COOKIE_OPENER, "pub");
     let group = struct_fields(wz_group, GROUP_OPENER, "pub");
@@ -176,8 +209,23 @@ fn grade(upstream: &str, wz_cookie: &str, wz_group: &str, carried: &[(&str, &str
             ));
         }
     }
+    for (member, feature) in own {
+        if !wz.contains(*member) {
+            findings.push(format!(
+                "own row `{member}`: wz's carrier has no such member"
+            ));
+        } else if !gated(member, feature, wz_cookie, wz_group) {
+            findings.push(format!(
+                "own row `{member}`: its declaration is not under the feature `{feature}`, so a \
+                 build without it carries what upstream's cookie does not"
+            ));
+        }
+    }
     for member in &wz {
-        if CONTAINERS.contains(&member.as_str()) || carried.iter().any(|(_, m)| m == member) {
+        if CONTAINERS.contains(&member.as_str())
+            || carried.iter().any(|(_, m)| m == member)
+            || own.iter().any(|(m, _)| m == member)
+        {
             continue;
         }
         findings.push(format!(
@@ -259,8 +307,29 @@ fn selftest() -> Vec<String> {
     ];
     let mut bad = Vec::new();
     for (name, u, c, g, want) in &cases {
-        let got = grade(u, c, g, &table).len();
+        let got = grade(u, c, g, &table, &[]).len();
         if got != *want {
+            bad.push(format!("{name}: {got} finding(s), want {want}"));
+        }
+    }
+    let own = [("negotiated.ids", "own-ids")];
+    let with = |line: &str| group.replace("pub qos: Q,", &format!("pub qos: Q,\n    {line}"));
+    for (name, line, want) in [
+        (
+            "a wz member under its feature",
+            "#[cfg(feature = \"own-ids\")]\n    pub ids: I,",
+            0,
+        ),
+        ("a wz member under no feature", "pub ids: I,", 1),
+        (
+            "a wz member under another feature",
+            "#[cfg(feature = \"other\")]\n    pub ids: I,",
+            1,
+        ),
+        ("an own row whose member is gone", "", 1),
+    ] {
+        let got = grade(up, cookie, &with(line), &table, &own).len();
+        if got != want {
             bad.push(format!("{name}: {got} finding(s), want {want}"));
         }
     }
@@ -334,7 +403,7 @@ fn graded(cx: &Context, require: bool, report: &mut Report) -> u8 {
 
 /// The report of a grade over the three texts.
 fn grade_report(up_text: &str, cookie: &str, group: &str, report: &mut Report) -> u8 {
-    let findings = grade(up_text, cookie, group, &CARRIED);
+    let findings = grade(up_text, cookie, group, &CARRIED, &OWN);
     let up_n = struct_fields(up_text, UP_OPENER, "pub(crate)").len();
     report.out(format!(
         "{LABEL}: upstream's cookie has {up_n} field(s); {} row(s)",
@@ -474,7 +543,9 @@ mod tests {
         assert!(lines
             .contains(&"  FAIL row `whatami` -> `peer_whatami`: wz's carrier has no such member"));
         assert!(lines.contains(&"  FAIL wz's carrier has `extra` and no upstream field maps to it"));
-        assert_eq!(lines.last(), Some(&"cookie-carrier: FAIL -- 25 finding(s)"));
+        assert!(lines
+            .contains(&"  FAIL own row `negotiated.key_table`: wz's carrier has no such member"));
+        assert_eq!(lines.last(), Some(&"cookie-carrier: FAIL -- 26 finding(s)"));
     }
 
     #[test]
