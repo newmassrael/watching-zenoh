@@ -1742,6 +1742,7 @@ const SERVED_ALONE: Option<Original> = match (
 /// policy, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tx-expiry-keeps-session", Original::ZenohPico, "on"),
+    ("multicast-link-requires-iface", Original::ZenohPico, "on"),
     ("crossing-links", Original::ZenohPico, "keep-each"),
     ("handshake-cookie", Original::ZenohPico, "fixed"),
     ("held-publish-drop", Original::ZenohPico, "every-face"),
@@ -1818,7 +1819,7 @@ pub struct SessionPolicy {
     /// `multicast-link-requires-iface`. Upstream: Opens a multicast link whose locator
     /// names no interface on the first interface that can carry multicast, or on the
     /// kernel's choice when the host has none, so the link may sit on an interface nobody
-    /// chose.
+    /// chose. zenoh-pico's listen has no link for a group that names no interface: `on`.
     multicast_link_requires_iface: MulticastLinkRequiresIfaceBound,
     /// `reliable-gap-reconnect`. Upstream: Accepts a forward jump of the reliable channel's
     /// sequence number without a word: the frames in between are lost, the session stays
@@ -2273,6 +2274,9 @@ impl SessionPolicy {
     pub const fn of_original(original: Original) -> Self {
         Self {
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
+            multicast_link_requires_iface: Bound::inside(MulticastLinkRequiresIface::of_original(
+                original,
+            )),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
@@ -4052,6 +4056,11 @@ impl PolicyValue for MulticastLinkRequiresIface {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -4065,6 +4074,37 @@ impl PolicyValue for MulticastLinkRequiresIface {
 
     fn index(self) -> usize {
         self as usize
+    }
+}
+
+impl MulticastLinkRequiresIface {
+    /// Whether the build's environment states `multicast-link-requires-iface` (`WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 

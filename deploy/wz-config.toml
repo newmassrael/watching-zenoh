@@ -8283,7 +8283,7 @@ id = "multicast-link-requires-iface"
 kind = "bool"
 kconfig = "WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE"
 default = "off"
-upstream = "Opens a multicast link whose locator names no interface on the first interface that can carry multicast, or on the kernel's choice when the host has none, so the link may sit on an interface nobody chose."
+upstream = "Opens a multicast link whose locator names no interface on the first interface that can carry multicast, or on the kernel's choice when the host has none, so the link may sit on an interface nobody chose. zenoh-pico's listen has no link for a group that names no interface: `on`."
 scope = "link"
 binding = "open"
 mutability = "fixed"
@@ -8298,8 +8298,17 @@ never joins a group or sends to it on an interface nobody named. The refusal
 is an invalid-input error from the link's open. Scouting is not a link and is
 not refused. The tokio engine reads this policy, and so does the cooperative
 engine for a group it joins on the host's sockets; a group an image joins on its
-own stack does not read it.
+own stack does not read it. The pico library reads it of the group its config
+listens on, before anything is opened: on, as zenoh-pico, the open answers that
+the locator names no link it has; off, the group is joined as zenoh joins it.
 '''
+
+[policy.original_default]
+# zenoh-pico's multicast link takes a group only with the iface key
+# (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`), and its listen has no
+# other link a group's address opens (`vendor/zenoh-pico/src/link/link.c` @
+# `z_result_t _z_listen_link(`).
+zenoh-pico = "on"
 
 [[policy]]
 id = "reliable-gap-reconnect"
