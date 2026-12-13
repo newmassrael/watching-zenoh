@@ -6083,6 +6083,32 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5583": {
+      "decision_summary": "Hold a link on a node a dial role takes, so two nodes dialling each other keep one link and the other side's redial stops.",
+      "changes_bullets": [
+        "build(codegen): Generate the link-up hold by all its features.",
+        "fix(coop): Gate the link-up hold as the machine gates it.",
+        "build(session-core): Name the link-up hold by all its features.",
+        "fix(coop): Keep the link-up hold out of builds that take no face.",
+        "fix(coop): Stand the dial role by when its link up is cut.",
+        "build(codegen): Generate the link machine's hold on a cut node.",
+        "build(session-core): Stand the dial role by from a link up cut.",
+        "test(coop): Count the dials of a dial role cut in its link up.",
+        "refactor(coop): Open the dial role's lease through one install.",
+        "docs(census): Place the glare sim test among the excluded tests.",
+        "fix(coop): Stop the dial role redialling a node it holds.",
+        "test(coop): Count the dials of a dial role that meets a held node."
+      ],
+      "verification_bullets": [
+        "red tests first; link_life 48/49/49/50 over four forms; faces::tests 117 twice; tests::glare 2/3/2; pico it dial_beside_a_link_up 3 passed on the merge; clippy in each form; size-verdict nostd 0, pdef +1,488, api +1,624 (correctness residue after minimization)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
