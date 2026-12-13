@@ -221,7 +221,7 @@ std = [
 # on zenoh-pico's single-threaded arm. A sender beside the read may not wait under its face's place,
 # so it names itself and has a chain its link found no room for kept for it
 # (`wz-session-core/tx-kept-chain`), which a session whose one thread runs its one link leaves out.
-threads = ["wz-session-core/tx-kept-chain"]
+threads = ["wz-session-core/tx-kept-chain", "wz-node-time?/threads"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
