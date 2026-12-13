@@ -65,6 +65,7 @@ impl TransportTimers {
     ///
     /// The application layer's wake is not raised here: a loop raises it before it reads its
     /// input (`SessionLinkActions::take_app_wake_due`), so a stream of input cannot hold it off.
+    /// Its instant is held in the due with the deadlines', so a wait reads the one word.
     pub fn fire_due<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
         engine: &mut SessionEngine<R, T>,
@@ -97,32 +98,21 @@ impl TransportTimers {
     }
 }
 
-/// When the link `actions` holds is next due, on the session's clock in milliseconds: the earlier
-/// of the due its timers held at their last step ([`TransportTimers::fire_due`]) and the
-/// application layer's deadline; `now_ms` where the due is to be read anew (re-armed since, or
-/// never read), which the next step reads; `None` where neither is armed. It reads the link's
-/// word and writes nothing: a reader at every unit of input costs one load.
+/// When the link `actions` holds is next due, on the session's clock in milliseconds: the due its
+/// timers held at their last step ([`TransportTimers::fire_due`]), the earliest of the transport's
+/// deadlines and the application layer's wake; `now_ms` where the due is to be read anew
+/// (re-armed since, or never read), which the next step reads; `None` where
+/// nothing is armed. It reads the link's word and writes nothing: a reader at every unit of input
+/// costs one load.
 #[inline]
 pub fn due_ms<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     now_ms: u64,
 ) -> Option<u64> {
-    let link = match actions.link.wait_due_ms() {
+    match actions.link.wait_due_ms() {
         DUE_READ_ANEW => Some(now_ms),
         NO_DUE => None,
         due_ms => Some(due_ms),
-    };
-    earlier(link, actions.app_wake_deadline_ms())
-}
-
-/// The earlier of two instants either of which may be absent: the one present when only one is,
-/// none when neither is. `Option`'s own order would put an absent instant first. Two words
-/// compared: a fold over an iterator of options compiles a loop of its own in each caller.
-fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (Some(at), None) | (None, Some(at)) => Some(at),
-        (None, None) => None,
     }
 }
 
@@ -131,7 +121,8 @@ fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 /// fall due, `u64::MAX` when neither duty is armed, or 0 when one was judged, since a judge
 /// moves what the deadlines are read from (a tick ended, the machine told). The lease's is left
 /// out while a handshake deadline stands. A session whose keep-alive worker has stopped (in
-/// Closing) arms no deadline and sends nothing after its Close.
+/// Closing) arms no deadline and sends nothing after its Close. The application layer's wake is
+/// read with them and judged by none: what it adds is its instant.
 fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
     engine: &mut SessionEngine<R, T>,
     actions: &SessionLinkActions<R, T>,
@@ -139,7 +130,9 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
     handshake: bool,
     on_event: &mut F,
 ) -> u64 {
-    let mut due_ms = u64::MAX;
+    // A wake past due is raised by the next turn's start (`UnicastTransport::begin_input`), which
+    // a due at or before now asks for.
+    let mut due_ms = actions.app_wake_deadline_ms().unwrap_or(u64::MAX);
     let mut judged = false;
     if !handshake {
         if let Some(deadlines) = lease_deadlines(actions) {
@@ -183,26 +176,5 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
         0
     } else {
         due_ms
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::earlier;
-
-    /// The earlier of two instants is the one present, or the least of two: the wait a loop is
-    /// told is never put off by an instant that is absent, and never brought to one. The CONTROL
-    /// is `Option`'s own order, which reads an absent instant as the least. Turned red by an
-    /// absent instant read as the earliest, or a present one dropped.
-    #[test]
-    fn the_earlier_of_two_instants_is_the_present_one_or_the_least() {
-        assert!(None < Some(0_u64), "CONTROL: Option orders none first");
-        assert_eq!(earlier(None, None), None);
-        assert_eq!(earlier(Some(5), None), Some(5));
-        assert_eq!(earlier(None, Some(5)), Some(5));
-        assert_eq!(earlier(Some(5), Some(3)), Some(3));
-        assert_eq!(earlier(Some(3), Some(5)), Some(3));
-        assert_eq!(earlier(Some(u64::MAX), Some(4)), Some(4));
-        assert_eq!(earlier(Some(7), Some(7)), Some(7));
     }
 }
