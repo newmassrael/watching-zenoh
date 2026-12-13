@@ -7613,8 +7613,10 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     entry = ctx.decls.get(lane)
     hosted = ctx.hosted.get(lane)
     image = runci_plan.tree_image(ctx.tree.text(BX_TOML) or "") if hosted is not None and hosted.image else None
-    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part,
-                           None if entry is None else entry.resources, image)
+    resources = None if entry is None else entry.resources
+    if resources is not None and part is not None and lane in runci_plan.PRODUCT_PARTED:
+        resources = runci_plan.part_resources(resources, formal_units.mem_of(_units(ctx, lane)).get(part))
+    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part, resources, image)
 
 
 def _locked_image(ctx: Ctx, image: dict) -> str:
@@ -7899,13 +7901,15 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
     # product cannot be made, the lane has no unit at all: it is unjudged there, never planned
     # under a key the product's units would not have.
     unjudged: set[str] = set()
+    mem_by_part: dict[str, dict[str, int]] = {}
     if only is not None:
         unjudged = {lane for lane in listing if lane in runci_plan.PRODUCT_PARTED and lane not in only}
         if unjudged:
             listing = parted = {k: v for k, v in listing.items() if k not in unjudged}
     for lane in [lane for lane in listing if lane in runci_plan.PRODUCT_PARTED]:
         try:
-            listed[lane] = formal_units.parts_of(_units(ctx, lane))
+            units_there = _units(ctx, lane)
+            listed[lane], mem_by_part[lane] = formal_units.parts_of(units_there), formal_units.mem_of(units_there)
         except DigestError as err:
             if judged and not isinstance(err.__cause__, formal_units.Unavailable):
                 raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
@@ -7943,6 +7947,7 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                                     doors=_doors(ctx), modules_by_lane=tables.get("modules"),
                                     resources_by_lane={lane: e.resources for lane, e in ctx.decls.items()
                                                        if e.resources is not None},
+                                    mem_by_part=mem_by_part,
                                     image=runci_plan.tree_image(ctx.tree.text(BX_TOML) or ""))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
@@ -10661,7 +10666,8 @@ def selftest() -> int:
                     .replace("layer_w_workspace() {\n", 'layer_w_workspace() {\n    local part="${WZ_FM_PART:-}"\n'),
                     lane_decl.DECL_PATH: _DECL_FIXTURE.replace(
                         'id = "W"\nfn = "layer_w_workspace"\nclass = "E"\n',
-                        'id = "FM"\nfn = "layer_w_workspace"\nclass = "E"\ndecl = ["docs/formal/**"]\n'),
+                        'id = "FM"\nfn = "layer_w_workspace"\nclass = "E"\ndecl = ["docs/formal/**"]\n'
+                        'resources = { parallelism = 8, mem_gb = 8 }\n'),
                     WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer FM"),
                     "docs/formal/models.json": "{}\n", "docs/formal/A.tla": "a\n", "docs/formal/A.cfg": "a\n",
                     "docs/formal/B.tla": "b\n", "docs/formal/B.cfg": "b\n", "docs/formal/README.md": "r\n"}
@@ -10679,7 +10685,8 @@ def selftest() -> int:
              "generator": "unavailable",
              "inputs": [{"path": f"docs/formal/{p}",
                          "sha256": hashlib.sha256((tree.text(f"docs/formal/{p}") or "").encode()).hexdigest()}
-                        for p in inputs]} for unit, inputs in planned.items()]})
+                        for p in inputs]} for unit, inputs in planned.items()]},
+            formal_units.read_memory(tree.text(formal_units.MEMORY_RECORD) or formal_units.memory_text({})))
         (into / formal_units.PRODUCT_DIR).mkdir(parents=True)
         (into / formal_units.PRODUCT_DIR / formal_units.PRODUCT_FILE).write_text(json.dumps(product), encoding="utf-8")
         return into / formal_units.PRODUCT_DIR / formal_units.PRODUCT_FILE
@@ -10692,6 +10699,8 @@ def selftest() -> int:
             a_too = fx7.commit({"docs/formal/A.tla": "a2\n"}, None)
             readme = fx7.commit({"docs/formal/README.md": "r2\n"}, None)
             app7 = fx7.commit({"crates/app/src/main.rs": "fn main() { 7; }\n"}, None)
+            weighed = fx7.commit({formal_units.MEMORY_RECORD: formal_units.memory_text({
+                ("docs/formal/models.json", "A/A.cfg"): formal_units.Measured("0" * 64, 2, 1, 5, 8, "1" * 40)})}, None)
             parts7 = ("api-trace", "root.A.A.cfg", "root.B.B.cfg")
 
             def df(rev: str, part: str | None) -> str:
@@ -10707,6 +10716,8 @@ def selftest() -> int:
                                                                              "root.B.B.cfg"],
                 "a file of the models no unit reads moves no unit": moved7(a_too, readme) == [None, "api-trace"],
                 "a file the lane reads elsewhere moves every unit": moved7(readme, app7) == [None, *parts7],
+                "a unit's measurement moves the lane, the trace checker and that unit alone":
+                    moved7(app7, weighed) == [None, "api-trace", "root.A.A.cfg"],
             }
             expect("a unit reads what its judge says it reads and nothing else of the models", all(got.values()),
                    [name for name, held in got.items() if not held])
@@ -10714,7 +10725,14 @@ def selftest() -> int:
                 "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"])}}, only={"FM"})]
             # Red if the lane is listed by running its lister, which reads a product no checkout has.
             expect("the lane is listed from its product", ids7 == [f"FM:{p}" for p in parts7], ids7)
-            expect("a product is laid once for each of its keys", len(laid_at) == len(set(laid_at)) == 4, laid_at)
+            # Red if a unit is planned with the lane's memory though its product says its own, or the
+            # plan and the digest of a part read another memory.
+            mem7 = [u["unit"]["mem_gb"] for u in lanes(fx7.root, weighed, tables={**tables, "parted": {
+                "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"])}}, only={"FM"})]
+            keyed7 = [record(fx7.root, weighed, f"FM:{p}", env_reader=reader)["spec"]["unit"]["mem_gb"] for p in parts7]
+            expect("a unit asks its own memory, in its plan line and its record", mem7 == keyed7 == [8, 2, 8],
+                   (mem7, keyed7))
+            expect("a product is laid once for each of its keys", len(laid_at) == len(set(laid_at)) == 5, laid_at)
             for bad in ("root.Gone.gone.cfg", "core.f"):
                 try:
                     df(start, bad)

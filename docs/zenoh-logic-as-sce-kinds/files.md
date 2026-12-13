@@ -290,6 +290,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
+| `crates/wz-capi-coop/src/held_memory.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_group.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_serial.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_unixpipe.rs` | S7 | |
@@ -423,6 +424,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/plain_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/program_clock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/push_runs.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/publish_fallback.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/put_targets.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/queryable.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/reader_room.rs` | excluded: test | Test-only file by its name. |
@@ -739,6 +741,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-net/src/multicast/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-host-sync/src/atomic.rs` | excluded: test | `core`'s atomic types re-exported in every build but the `model` feature's, whose wrappers hand each access to the model checker (`model.rs`), a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-host-sync/src/counter.rs` | S9 | |
+| `crates/wz-host-sync/src/file.rs` | S9 | |
+| `crates/wz-host-sync/src/file/unix.rs` | S9 | |
+| `crates/wz-host-sync/src/file/windows.rs` | S9 | |
 | `crates/wz-host-sync/src/in_place.rs` | S9 | |
 | `crates/wz-host-sync/src/lib.rs` | S9 | |
 | `crates/wz-host-sync/src/model.rs` | excluded: test | The model checker a test runs threads under, every schedule of them up to a bound; compiled only with the `model` feature, which a test build turns on and no library a program links carries (`lib.rs`). |
@@ -817,6 +822,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-packet-socket/src/live_capture.rs` | S9 | |
 | `crates/wz-packet-socket/src/raweth_socket.rs` | S9 | |
 | `crates/wz-platform/src/caller_span.rs` | S7 | |
+| `crates/wz-platform/src/file.rs` | S7 | |
 | `crates/wz-platform/src/image_stand_in.rs` | excluded: test | The functions an MCU image links for the platform's `os`, made of the test process's own `std` so the kernel arm's callers link as an image would; reached only by `mod image_stand_in` under `all(any(test, feature = "image-stand-in"), not(feature = "std"), not(feature = "os-sys"))` (`lib.rs:49`), the feature named by a dev-dependency alone. |
 | `crates/wz-platform/src/lib.rs` | S7 | |
 | `crates/wz-platform/src/os.rs` | S7 | |

@@ -248,7 +248,7 @@ struct Task {
 /// Start the polling task's thread running `body`; `None` when the host gave none.
 #[cfg(feature = "multi-thread")]
 fn spawn_task(body: impl FnOnce() + Send + 'static) -> Option<TaskThread> {
-    static POLLING: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("wz-stream");
+    static POLLING: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-stream");
     wz_host_sync::spawn_as(&POLLING, body)
 }
 
@@ -916,9 +916,9 @@ mod tests {
         join_task(thread);
         let name = *seen.lock();
         if cfg!(feature = "thread-names") {
-            assert_eq!(&name[..10], b"wz-stream-", "{name:?}");
+            assert_eq!(&name[..12], b"zext-stream-", "{name:?}");
             assert!(
-                name[10..12].iter().all(u8::is_ascii_hexdigit) && name[12] == 0,
+                name[12..14].iter().all(u8::is_ascii_hexdigit) && name[14] == 0,
                 "two hexadecimal digits and the NUL: {name:?}"
             );
         } else {

@@ -194,7 +194,7 @@ impl<'a> ReplyAcceptance<'a> {
         let keyexpr = match self {
             Self::Any => None,
             Self::Matching(keyexpr) => {
-                if !key_quota.admits(keyexpr.len()) {
+                if !key_quota.admits_in::<P>(keyexpr.len()) {
                     return Err(crate::registry_error::RegisterError::KeyexprTooLong);
                 }
                 Some(keys.key(keyexpr).map_err(|unkept| match unkept {

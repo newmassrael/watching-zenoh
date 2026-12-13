@@ -1019,10 +1019,6 @@ impl<C, P: Storage, I> SubscriberTable<C, P, I> {
 }
 
 impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
-    /// The bytes one subscription takes in the table's storage: its pattern's text with it where
-    /// the storage policy keeps the text in the row, and its sink as the table holds it.
-    pub const ROW_BYTES: usize = core::mem::size_of::<Subscriber<C, P>>();
-
     /// Keep a row of each subscriber Interest a peer asks, for its FUTURE half and its AGGREGATE
     /// form, or answer it by subscription and keep nothing of it, as zenoh-pico's multicast answer
     /// does, as `keeps` says: whether the session answers its peers' Interests or its
@@ -1192,7 +1188,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
                 }
             };
         // A pattern past the session's key bound is refused as one the row cannot hold.
-        if !self.key_quota.admits(pattern.len()) {
+        if !self.key_quota.admits_in::<P>(pattern.len()) {
             return Err(RegisterError::KeyexprTooLong);
         }
         // The quota first, before the key gate numbers an entity or an id is taken: a refused
@@ -4842,7 +4838,7 @@ impl<P: Storage> InterestSide<P> {
         // Of the interest side's own policy: the row it is kept in is that side's, and so is
         // where the row keeps its key.
         let text = pattern.unwrap_or("**");
-        let keyexpr = if self.key_quota.admits(text.len()) {
+        let keyexpr = if self.key_quota.admits_in::<P>(text.len()) {
             keys.key(text).ok()
         } else {
             None
@@ -10940,14 +10936,19 @@ mod entity_id_space_tests {
 
     /// A table holding as many subscriptions as its limit admits is full, and refuses the next;
     /// one taken out makes it not full again. The limit is the one its creator resolved: a table
-    /// that was given none holds the build's growable bound, which no count reaches.
+    /// that was given none holds the build's growable bound, which no count reaches. A build that
+    /// keeps its own count alone has no other for a creator to resolve, and refuses the statement.
     #[test]
     fn a_table_at_its_limit_is_full() {
+        use crate::limit_binding::LimitSpec;
         const MOST: usize = 2;
         let mut limits = crate::limits::SessionLimits::defaults();
-        limits
-            .select_max_subscriptions(crate::limit_binding::Quota::at_most(MOST))
-            .expect("inside the build's domain");
+        let stated = limits.select_max_subscriptions(crate::limit_binding::Quota::at_most(MOST));
+        if crate::limits::MaxSubscriptions::DOMAIN.is_singleton() {
+            assert!(stated.is_err(), "a build of one value refuses another");
+            return;
+        }
+        stated.expect("inside the build's domain");
         let mut table = SubscriberTable::<Tagged>::with_sink_backing();
         table.limit_to(limits.max_subscriptions_held());
         let mut held = 0;

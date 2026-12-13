@@ -400,9 +400,9 @@ impl Entry {
 
 const GITLINK_MODE: &str = "160000";
 
-/// The commit a corpus of a commit was read from.
+/// What a corpus of the object store was read from: a tree object, of a commit or of none.
 struct Revision {
-    commit: String,
+    commit: Option<String>,
     tree: String,
 }
 
@@ -572,7 +572,36 @@ impl Corpus {
             ],
         )?;
         let tree = git_line(root, &["rev-parse", &format!("{commit}^{{tree}}")])?;
-        let listing = git(root, &["ls-tree", "-r", "-z", "--full-tree", &commit])?;
+        Corpus::listed(
+            root,
+            Revision {
+                commit: Some(commit),
+                tree,
+            },
+        )
+    }
+
+    /// The tree object `id` of the repository at `root`, of no commit: what `git write-tree`
+    /// answers of an index is the tree of the commit about to be made.
+    pub fn tree(root: &Path, id: &str) -> Result<Corpus> {
+        let tree = git_line(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{id}^{{tree}}"),
+            ],
+        )?;
+        Corpus::listed(root, Revision { commit: None, tree })
+    }
+
+    /// The blobs and the gitlinks of the tree object of `revision`.
+    fn listed(root: &Path, revision: Revision) -> Result<Corpus> {
+        let listing = git(
+            root,
+            &["ls-tree", "-r", "-z", "--full-tree", &revision.tree],
+        )?;
         let store = Arc::new(Store::Commit {
             root: root.to_path_buf(),
             cat: Mutex::new(None),
@@ -622,7 +651,7 @@ impl Corpus {
         }
         Ok(Corpus::of(
             Some(root.to_path_buf()),
-            Some(Revision { commit, tree }),
+            Some(revision),
             listed,
             files,
             tracer,
@@ -712,10 +741,10 @@ impl Corpus {
 
     /// The commit a corpus of a commit was read from, as `rev-parse` names it.
     pub fn commit_id(&self) -> Option<&str> {
-        self.revision.as_ref().map(|r| r.commit.as_str())
+        self.revision.as_ref().and_then(|r| r.commit.as_deref())
     }
 
-    /// The tree object of that commit.
+    /// The tree object a corpus of a commit, or of a tree object, was read from.
     pub fn tree_id(&self) -> Option<&str> {
         self.revision.as_ref().map(|r| r.tree.as_str())
     }
@@ -1378,6 +1407,24 @@ mod tests {
             corpus.file("src/gone.rs").unwrap().text().unwrap(),
             "fn g() {}\n"
         );
+    }
+
+    #[test]
+    fn a_tree_object_is_its_blobs_and_no_commit() {
+        let fx = Fixture::new();
+        fx.commit(&[("a.txt", Some("a\n"))], &[]);
+        std::fs::write(fx.root().join("a.txt"), "staged\n").unwrap();
+        crate::git::git(fx.root(), &["add", "a.txt"]).unwrap();
+        let id = crate::git::git_line(fx.root(), &["write-tree"]).unwrap();
+        std::fs::write(fx.root().join("a.txt"), "on disk\n").unwrap();
+        let corpus = Corpus::tree(fx.root(), &id).unwrap();
+        // Red when the disk is read, or the commit the index was staged on.
+        assert_eq!(corpus.text("a.txt").unwrap(), Some("staged\n"));
+        assert_eq!(corpus.tree_id(), Some(id.as_str()));
+        assert_eq!(corpus.commit_id(), None);
+        // Red when a tree object's corpus is taken for a work tree.
+        assert!(corpus.cargo_metadata("", &[]).is_err());
+        assert!(Corpus::tree(fx.root(), "no-such-tree").is_err());
     }
 
     #[test]

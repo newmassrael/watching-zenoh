@@ -4013,6 +4013,10 @@ layer_c0_test_discipline() {
     # dissector's verdict with the one reason the capture's kernel status answers. The scenarios run on a
     # build host, in the namespace sandbox.
     _runci_leg upstream_traces.selftest -- python3 scripts/formal/upstream_traces.py --selftest
+    # What measures the memory of Layer FM's units (`bx --command formal-unit-memory`): the memory a
+    # unit is given from the runs of a judge that is a function here, the record it writes, and the
+    # bound of a unit nothing measured held to the lane's declared memory. The runs need the judge.
+    _runci_leg unit_memory.selftest -- python3 scripts/formal/unit_memory.py --selftest
     # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
@@ -4266,6 +4270,10 @@ layer_c0_test_discipline() {
     # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
+    _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
+    # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
+    # workspace, whose build scripts rustc compiles and runs.
+    _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
     # its representative input, holds within its budget.
@@ -4341,6 +4349,8 @@ layer_c0_test_discipline() {
     _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
     # The commit hook's offline lock grading, under errexit, with a cargo stub that fails.
     _runci_leg lock_offline_grade.selftest -- bash scripts/lib/lock-offline-grade.sh --selftest
+    # What the commit hook asks of the commit being made, by four of the gates below, each refusing once.
+    _runci_leg change_gates.selftest -- bash scripts/lib/change-gates.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
@@ -5302,8 +5312,10 @@ layer_c0_test_discipline() {
     _runci_leg pico_windows_fuzz.selftest -- python3 scripts/lib/pico_windows_fuzz.py --selftest
     # The size verdict of a tip (scripts/size-verdict.sh) runs on a session's own two trees and in
     # no lane; its judgement of the receipts, by section and by the tools that built them, is held
-    # here by its selftest.
+    # here by its selftest, and so is the program that links its release DLL by this tree's
+    # packager and prints it as a receipt.
     _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
+    _runci_leg ship_image.selftest -- python3 scripts/lib/ship_image.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
@@ -6658,7 +6670,11 @@ layer_c1mc_model_checked_sessions() {
 # the product of the action `formal-units` of bx.toml (runci_plan.py, PRODUCT_PARTED), made once
 # for each SCE commit and tree of docs/formal; the lane finds its part in its own tree's plan, which
 # is the same judge's of the same files, and a part that plan does not hold is a FAIL. Each unit is
-# granted the cores and memory the lane's entry of scripts/lib/lanes.toml says (`resources`).
+# granted the cores the lane's entry of scripts/lib/lanes.toml says (`resources`).
+#
+# THE MEMORY. A unit says its own (scripts/lib/formal_units.py, THE MEMORY OF A UNIT): the plan asks
+# bx for it and the lane hands it to the judge (`--memory`), which sizes the heap of its tools to
+# it, so a unit has one heap on every machine and one that outgrows it is a red that names the unit.
 #
 # Hosted, once a night (nightly.yml, `formal-models`). `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
 # (0 <= K < N), as each job of the matrix sets, takes the units in rounds of N from the heaviest
@@ -6680,7 +6696,7 @@ layer_fm_formal_models() {
     # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
     # it hold their part number in a string named shard.
     local bin fm_shards="${WZ_FM_SHARDS:-1}" fm_shard="${WZ_FM_SHARD:-0}" fm_unit_part="${WZ_FM_PART:-}"
-    local fm_workers fm_units fm_part fm_manifest fm_unit fm_trace=0
+    local fm_workers fm_units fm_part fm_manifest fm_unit fm_mem_gb fm_trace=0
     local -a fm_args=() fm_lines=()
     if [[ -n "$fm_unit_part" ]]; then
         if [[ -n "${WZ_FM_SHARD:-}${WZ_FM_SHARDS:-}" ]]; then
@@ -6703,7 +6719,8 @@ layer_fm_formal_models() {
         echo "Layer FM FAIL: the cores of the run could not be read (scripts/lib/jobs.py --cores)" >&2
         return 1
     fi
-    # The units this run takes, as the pinned judge lists this tree's: `<part> TAB <manifest> TAB <unit>`.
+    # The units this run takes, as the pinned judge lists this tree's: `<part> TAB <manifest> TAB
+    # <unit> TAB <GB>`.
     if ! fm_units="$(python3 scripts/lib/formal_units.py units --bin "$bin" "${fm_args[@]}")"; then
         echo "Layer FM FAIL: the judge's list of this tree's units could not be read (formal_units.py units," \
             "above)" >&2
@@ -6726,11 +6743,12 @@ layer_fm_formal_models() {
             *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; return 1 ;;
         esac
     }
-    # One unit through the pinned tools; 15 is a pinned tool missing.
+    # One unit through the pinned tools, at its memory in GB; 15 is a pinned tool missing.
     _fm_unit() {
-        local manifest="$1" unit="$2" fm_started=$SECONDS rc=0
-        "$bin" formal models --manifest "$manifest" --unit "$unit" --workers "$fm_workers" || rc=$?
-        echo "Layer FM: $manifest $unit, $(( SECONDS - fm_started ))s"
+        local manifest="$1" unit="$2" mem_gb="$3" fm_started=$SECONDS rc=0
+        "$bin" formal models --manifest "$manifest" --unit "$unit" --workers "$fm_workers" \
+            --memory "$(( mem_gb * 1024 ))" || rc=$?
+        echo "Layer FM: $manifest $unit, $(( SECONDS - fm_started ))s at $mem_gb GB"
         case $rc in
             0) ;;
             15) echo "Layer FM FAIL: $manifest $unit: a pinned formal tool is missing although the lane" \
@@ -6750,9 +6768,9 @@ layer_fm_formal_models() {
         _runci_leg api-trace -- _fm_api_trace
     fi
     for fm_part in "${fm_lines[@]}"; do
-        IFS=$'\t' read -r fm_part fm_manifest fm_unit <<<"$fm_part"
+        IFS=$'\t' read -r fm_part fm_manifest fm_unit fm_mem_gb <<<"$fm_part"
         # A leg's name is lowercase; formal_units.py refuses two parts that differ only in case.
-        _runci_leg "unit.${fm_part,,}" -- _fm_unit "$fm_manifest" "$fm_unit"
+        _runci_leg "unit.${fm_part,,}" -- _fm_unit "$fm_manifest" "$fm_unit" "$fm_mem_gb"
     done
     _runci_legs_close
 }
@@ -10639,9 +10657,9 @@ layer_c1ak_cargo_test_transport_stats() {
     # surfacing on hosted CI inside Layer C1o (which compiles this binary only as
     # a side effect of filtering `keyexpr_match`) rather than in a stats lane.
     _runci_leg stats -- _runci_guarded_test "C1ak stats" cargo test -p wz-session-core --no-default-features --lib stats --quiet
-    # R311y810 — adminspace-metrics AND transport-stats together: the combination
+    # R311y810 — the metrics leg AND transport-stats together: the combination
     # a deployment actually runs, which no lane composed before.
-    _runci_leg adminspace -- _runci_guarded_test "C1ak adminspace" cargo test -p wz-admin --features adminspace-metrics,wz-session-core/transport-stats --lib adminspace --quiet
+    _runci_leg adminspace -- _runci_guarded_test "C1ak adminspace" cargo test -p wz-admin --features adminspace-stats,wz-session-core/transport-stats --lib adminspace --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-stats -- \
         _c1ak_cargo clippy -p wz-runtime-tokio --all-targets --features transport-stats --quiet -- -D warnings
     _runci_leg clippy-session-core-alltargets.transport-stats -- \
@@ -10993,7 +11011,7 @@ layer_c1am_cargo_test_adminspace() {
     # Server-layer split, step 7: the admin space is the wz-admin crate's, so its every leg is
     # linted there, with every admin feature on (the MCU write surface among them).
     _runci_leg clippy-admin-alltargets.adminspace-config-hotreload.adminspace-introspection-handlers..adminspace-write.session-unicast -- \
-        _c1am_cargo clippy -p wz-admin --all-targets --features adminspace-config-hotreload,adminspace-introspection-handlers,adminspace-metrics,adminspace-plugins-handlers,adminspace-router-linkstate,adminspace-write,session-unicast --quiet -- -D warnings
+        _c1am_cargo clippy -p wz-admin --all-targets --features adminspace-config-hotreload,adminspace-introspection-handlers,adminspace-metrics,adminspace-plugins-handlers,adminspace-router-linkstate,adminspace-stats,adminspace-write,session-unicast --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.adminspace-core.query-get -- \
         _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-core,query-get --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.adminspace-metrics.query-get -- \
@@ -14010,10 +14028,13 @@ layer_z8c_upstream_suite_coop() {
 # L23). It is where the scenarios a Windows host cannot carry are judged on the library: zenoh-pico
 # itself fails them there (each declared, with why, in HOST_CANNOT_CARRY of
 # scripts/lib/pico_upstream_programs.py), so the Windows night reads the host and not the library,
-# and this host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
+# and this host carries them. The lane provides its router, its Mbed TLS and its kconfiglib itself, each by
 # the script that owns its pin, and ends its last play before the deadline
 # (`WZ_PICO_UPSTREAM_SECONDS` from the layer's start, 6600 when unset), so the limit never cuts a
-# play. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
+# play. The library and the programs are built once and played in two parts side by side, every
+# scenario in one of them (`--part` of the runner), each play at ports and groups of its own; the
+# router is made first and handed to both, so neither part makes it while the other starts it. A part's lines are shown
+# whole when it ends. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
 # The nightly lane names it (`--layer Zpu`); a person asks with `WZ_RUN_LAYER_ZPU=1`.
 layer_zpu_pico_upstream_linux() {
     if [[ "$ONLY_LAYER" != "Zpu" && "${WZ_RUN_LAYER_ZPU:-0}" -ne 1 ]]; then
@@ -14025,9 +14046,17 @@ layer_zpu_pico_upstream_linux() {
         echo "  Zpu FAIL: WZ_PICO_UPSTREAM_SECONDS is a whole number of seconds, not '$seconds'" >&2
         return 1
     fi
-    local until=$(( $(date +%s) + seconds ))
+    local until=$(( $(date +%s) + seconds )) built
+    local router="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}"
+    built="$(_runci_lane_mktemp -d)" || return 1
     _runci_legs_open Zpu || return 1
-    _runci_leg run -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --until "$until"
+    _runci_legs_at_once 2 || return 1
+    _runci_leg router -- _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN
+    _runci_leg build -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --build-into "$built"
+    _runci_leg part-1 --after router,build -- env WZ_ZENOHD_BIN="$router" \
+        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 1/2 --until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"
+    _runci_leg part-2 --after router,build -- env WZ_ZENOHD_BIN="$router" \
+        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 2/2 --until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"
     _runci_legs_close
 }
 

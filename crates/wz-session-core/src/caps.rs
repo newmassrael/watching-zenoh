@@ -607,6 +607,11 @@ pub const MAX_GATED_LINKS: usize = generated::MAX_GATED_LINKS;
 /// `GROUP_READS_PER_MOVE` limit): what they are late by while a group's burst is read.
 pub const GROUP_READS_PER_MOVE: usize = generated::GROUP_READS_PER_MOVE;
 
+/// How many datagrams of a multicast group the host's receive half takes off the group's joined
+/// socket in one call where the host's sockets take several at once, and the slots of the group's
+/// batch each group's receive buffer holds for them (the deploy `GROUP_RECEIVE_BURST` limit).
+pub const GROUP_RECEIVE_BURST: usize = generated::GROUP_RECEIVE_BURST;
+
 /// Maximum byte length of the keyexpr one admin reply is stamped with:
 /// `@/<zid>/<whatami>/<leg>` and, for a per-entity leg, the entity's own
 /// keyexpr of up to [`MAX_KEYEXPR_BYTES`], so two of them cover the prefix and

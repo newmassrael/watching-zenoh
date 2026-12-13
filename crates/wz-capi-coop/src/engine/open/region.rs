@@ -59,7 +59,9 @@ pub(in crate::engine) const fn image_block_layout<
 /// refusal leaves nothing written there. What the engine does not keep as it was lent is handed
 /// back beside it ([`LentBeside`]), in the hold of the whole ([`OpenHold`]). The session's `links`
 /// are lent their records here too, as the arena lends them: they hold nothing of one before a link
-/// opens, so a refusal of the open after this has nothing of theirs to take back.
+/// opens, so a refusal of the open after this has nothing of theirs to take back. The rows of a
+/// program's transport are in its table from here, so they are lent with a count of the block,
+/// which the links keep until the rows are withdrawn (`SessionArena::keeps_rows`).
 #[inline(never)]
 pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
@@ -242,7 +244,9 @@ pub(in crate::engine) fn lend_session<
     let program_queues = plan
         .transport()
         .program_queues_from(arena.arena_mut(), per_link)
-        .map_err(ArenaRefused::Lend)?;
+        .map_err(ArenaRefused::Lend)?
+        // SAFETY: the arena lent the rows' span just now.
+        .map(|queues| unsafe { arena.keeps_rows(queues) });
     // A region of the dial role's face alone builds its one set in the place the region keeps.
     #[cfg(not(wz_face_spans))]
     let sets = registry::Sets::region(keys, *resolve_limits(config));
@@ -318,6 +322,14 @@ pub(in crate::engine) fn lend_session<
         parked::KeptRequests::init_at(
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
             kept,
+        );
+        #[cfg(feature = "memory-rows")]
+        crate::held_memory::HeldMemory::write_at(
+            addr_of_mut!((*engine_at).memory),
+            state.block_bytes(),
+            plan,
+            #[cfg(feature = "app-transport")]
+            per_link.is_some(),
         );
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);

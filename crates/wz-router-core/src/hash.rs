@@ -33,6 +33,14 @@ impl SipKeys {
     pub const fn new(k0: u64, k1: u64) -> Self {
         Self { k0, k1 }
     }
+
+    /// The hasher under two words of `entropy`, the session's one source, which an engine that
+    /// hands its router its keys draws them of: a source that gives nothing makes no keys.
+    pub fn draw<E: wz_session_core::entropy::EntropySource + ?Sized>(
+        entropy: &mut E,
+    ) -> Result<Self, wz_session_core::entropy::EntropyUnavailable> {
+        Ok(Self::new(entropy.try_next_u64()?, entropy.try_next_u64()?))
+    }
 }
 
 impl BuildHasher for SipKeys {
@@ -72,6 +80,40 @@ pub type LocalKeySet<T> = hashbrown::HashSet<T, LocalKeyHasher>;
 mod tests {
     use super::*;
     use std::hash::Hasher;
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+
+    /// The keys an engine hands its router are two words of its source, the first `k0` and the
+    /// second `k1`, and a source that gives nothing makes none. Turned red by keys drawn of
+    /// anything but the source handed (the OS), or a draw that swaps or repeats a word.
+    #[test]
+    fn the_keys_are_two_words_of_the_source_handed() {
+        struct Words(u64);
+        impl EntropySource for Words {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                for chunk in buf.chunks_mut(8) {
+                    self.0 += 1;
+                    chunk.copy_from_slice(&self.0.to_le_bytes()[..chunk.len()]);
+                }
+                Ok(())
+            }
+        }
+        let mut source = Words(0);
+        let drawn = SipKeys::draw(&mut source).expect("the source gives");
+        assert_eq!(source.0, 2, "two words");
+        let mut ours = drawn.build_hasher();
+        ours.write(b"demo/key");
+        let mut theirs = SipKeys::new(1, 2).build_hasher();
+        theirs.write(b"demo/key");
+        assert_eq!(ours.finish(), theirs.finish());
+
+        struct Dry;
+        impl EntropySource for Dry {
+            fn try_fill_bytes(&mut self, _buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                Err(EntropyUnavailable)
+            }
+        }
+        assert!(SipKeys::draw(&mut Dry).is_err());
+    }
 
     /// The hash is std's: under zero keys it is std's `DefaultHasher`, the SipHash-1-3 every
     /// `HashMap` of the router hashed with before the tables left `std`.

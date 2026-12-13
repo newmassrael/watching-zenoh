@@ -5683,3 +5683,105 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
     drop(dialler);
     drop(peers);
 }
+
+/// A droppable put that finds a face's send place held by a hold of the session's own (a read's
+/// look or step, a placing, an operation's leg) waits for the place and is sent once it is let go
+/// of, however long the hold: no such hold drops a put. Behind a publish's send the pico profile
+/// drops it on that face at once and tells its caller, as pico's try of its held transmit lock
+/// fails. Each put is made on a thread of its own while this thread holds the place; its finding
+/// the place held is the witness that the hold is let go of only after. CONTROL: a put with the
+/// place free is heard. Turned red by a droppable leg answered as behind a send whoever holds the
+/// place (`Session::behind_held_place` not reading the row's mark), or by a publish's leg that
+/// leaves the row unmarked (`Session::try_leg`, `Session::wait_leg`), behind which a put would
+/// wait.
+#[cfg(all(wz_face_places, debug_assertions, feature = "std"))]
+#[test]
+fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place_not_a_sends() {
+    use std::sync::mpsc;
+    use wz_capi_port::FanoutError;
+
+    const KEY: &str = "demo/held/face";
+    let (listener, endpoint) = listening(|_| {});
+    let peer = client(&endpoint, 0xc1);
+    until("the face", || listener.faces_up() == 1);
+    let heard = Arc::new(AtomicUsize::new(0));
+    {
+        let heard = Arc::clone(&heard);
+        peer.declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    heard.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the peer declares the subscriber");
+    }
+    until_known_on(&listener, KEY);
+    let engine: &Engine = &listener;
+    let droppable = || {
+        engine.publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"q",
+            &remote().with_congestion_control(CongestionControl::Drop),
+        )
+    };
+    assert!(
+        droppable().is_ok(),
+        "CONTROL: a put with the place free is sent"
+    );
+    until("CONTROL: the peer to hear it", || {
+        heard.load(Ordering::SeqCst) == 1
+    });
+
+    std::thread::scope(|scope| {
+        let (answered, answer) = mpsc::channel();
+        let found = engine.takes.puts_found_held.load(Ordering::SeqCst);
+        engine
+            .holding_the_send_place_of_as_its_read(1, || {
+                scope.spawn(move || {
+                    let _ = answered.send(droppable());
+                });
+                until("the put to find the face's place held", || {
+                    engine.takes.puts_found_held.load(Ordering::SeqCst) > found
+                });
+                assert!(
+                    answer.try_recv().is_err(),
+                    "the put waits while the session's own hold has the place"
+                );
+            })
+            .expect("the client's face holds its link at the first place past the dial role's");
+        let sent = answer
+            .recv_timeout(STALL)
+            .expect("the put returns once the place is let go of");
+        assert!(
+            sent.is_ok(),
+            "a put behind the session's own hold is sent, not dropped: {sent:?}"
+        );
+    });
+    until(
+        "the peer to hear the put made behind the session's hold",
+        || heard.load(Ordering::SeqCst) == 2,
+    );
+
+    std::thread::scope(|scope| {
+        let (answered, answer) = mpsc::channel();
+        let dropped = engine
+            .holding_the_send_place_of(1, || {
+                scope.spawn(move || {
+                    let _ = answered.send(droppable());
+                });
+                answer.recv_timeout(STALL)
+            })
+            .expect("the client's face holds its link at the first place past the dial role's");
+        assert_eq!(
+            dropped,
+            Ok(Err(FanoutError::HeldConduit)),
+            "behind a publish's send the pico profile drops the put at once and tells its caller"
+        );
+    });
+}

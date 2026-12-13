@@ -50,8 +50,7 @@
 //! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
 //! reads it: where each face's place is apart, and in the send-lock form. A bare put a take sent to
 //! every group of a session whose put goes to its groups alone is sent so too, as the cfg
-//! `wz_prepared_group_puts` reads it: where each face's place is apart, and in the send-lock form
-//! where the session's transport is its groups.
+//! `wz_prepared_group_puts` reads it: in the same two forms.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -116,6 +115,11 @@
 //! (`get-to-peer`), a get addressed to one node that falls back to the groups holding it takes
 //! that member's replies and Final alone (`src/engine/group.rs`, `RowCells`).
 //!
+//! And of whether a write fills its caller's report of its sends, as the cfg `wz_write_reports`
+//! reads it: where the build reports sends (`link-report`) and each face's leg is sent apart
+//! (`wz_face_places`) or under the send lock (`wz_send_lock`), the take that decides a write
+//! notes its faces and each leg, a group's too, settles its own (`src/engine/link_report.rs`).
+//!
 //! And of whether the session's state owns a plane its engine reaches by a handle that counts
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
@@ -164,6 +168,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
+    println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
@@ -198,6 +203,17 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
     println!("cargo:rustc-check-cfg=cfg(wz_gossip_rows)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_senders)");
+    println!("cargo:rustc-check-cfg=cfg(wz_write_reports)");
+    println!("cargo:rustc-check-cfg=cfg(wz_tx_coalesce)");
+    // A message sent on a group leaves its frame open for a read's next step, which ends a wait on
+    // the session's wake, where the build carries `group-tx-coalesce`, a read waits on a thread of
+    // its own beside the program's calls (`threads`) and the session joins groups (`group`).
+    if set("CARGO_FEATURE_GROUP_TX_COALESCE")
+        && set("CARGO_FEATURE_THREADS")
+        && set("CARGO_FEATURE_GROUP")
+    {
+        println!("cargo:rustc-cfg=wz_tx_coalesce");
+    }
     // A get addressed to one node may fall back to the groups that hold it, and then takes that
     // member's replies and Final alone: the read of a group names the member each record came from
     // where the build joins groups (`group`) and addresses gets (`get-to-peer`).
@@ -224,6 +240,13 @@ fn main() {
     let policy = table_policy();
     if matches!(policy, TablePolicy::OnUse) {
         println!("cargo:rustc-cfg=wz_on_use");
+    }
+    // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
+    // (`memory-rows`): where it reserves one, as a session whose tables take their memory on use
+    // counts its rows instead.
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_held)");
+    if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_MEMORY_ROWS") {
+        println!("cargo:rustc-cfg=wz_rows_held");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
@@ -293,6 +316,13 @@ fn main() {
     // A face's place is a lock of its own only where the face's locks are made: in the one-lock
     // form it is a flag the session's lock keeps, so every face shares that one place.
     let face_places = takes_faces && !one_lock && set("CARGO_FEATURE_FACE_SEND_PLACES");
+    // A write's report of its sends is filled where each face's leg is sent apart or under the
+    // send lock: the take that decides the write notes the faces it goes to by their places, and
+    // each leg settles its own once the take let the session go. The forms whose one leg holds
+    // the session send by no face's place and refuse a report.
+    if set("CARGO_FEATURE_LINK_REPORT") && (face_places || send_lock) {
+        println!("cargo:rustc-cfg=wz_write_reports");
+    }
     if takes_faces {
         if face_places {
             println!("cargo:rustc-cfg=wz_face_places");
@@ -313,12 +343,9 @@ fn main() {
     if pushes && (face_places || send_lock) {
         println!("cargo:rustc-cfg=wz_prepared_puts");
     }
-    // The same for a bare put a take sent to every group: under each group row's place where the
-    // places are apart, and under the send lock where the session's put goes to its groups alone,
-    // as no face's leg is sent beside them.
-    if set("CARGO_FEATURE_GROUP")
-        && (face_places || (send_lock && !set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST")))
-    {
+    // The same for a bare put a take sent to every group of a session none of whose faces is up:
+    // under each group row's place where the places are apart, and under the send lock elsewhere.
+    if set("CARGO_FEATURE_GROUP") && (face_places || send_lock) {
         println!("cargo:rustc-cfg=wz_prepared_group_puts");
     }
     // A publish to all of its faces or none promises each face's room under the hold every send on
@@ -368,6 +395,14 @@ fn main() {
     // its locks.
     if pushes && threads {
         println!("cargo:rustc-cfg=wz_behind_waiters");
+    }
+    // Where a face's send place is held apart from the session's lock (not one place for every
+    // face, not the one-lock form's flag, not one thread's one link), a publish marks the face's
+    // row while its send holds the place, and a droppable publish that finds the place held tells
+    // that send, which its queue profile answers, from a hold of the session's own, which it waits
+    // to be let go of.
+    if !one_lock && !(takes_faces && !face_places) && (threads || takes_faces) {
+        println!("cargo:rustc-cfg=wz_put_marks");
     }
     // Where a droppable send dropped behind another sender on one of a session's faces may be
     // dropped on every face instead, as the `held-publish-drop` policy says, each face is judged

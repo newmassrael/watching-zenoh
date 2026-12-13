@@ -23,7 +23,7 @@ process's pid. `make` writes into SCRIPT the list of the functions of LIBRARY th
 (`-` prints the figures alone; a SCRIPT that does not exist is made, one that does keeps its head).
 `check` says whether SCRIPT, the committed list when not given, still lays LIBRARY out. `order` writes to
 OUT lld-link's order file (`/ORDER:@OUT`) of the functions SCRIPT lists, by the names LISTING holds: a map
-of the library's first link (`/lldmap` with `/demangle:no`), or `nm`'s output. A 32-bit x86 link writes
+of the library's first link (`/lldmap` with `/demangle:no`), or a list of names. A 32-bit x86 link writes
 each name behind one underscore and reads an order file without it, which `--underscored` says.
 `same` says whether SECOND, a library linked again by a list, holds the functions of FIRST, the link it was made
 from, at their sizes: the second link moves where code lies and never what it is. `key` prints the key a list made
@@ -536,23 +536,47 @@ def list_change(before: list[str], after: list[str]) -> tuple[int, int]:
     return len(set(after) - set(before)), len(set(before) - set(after))
 
 
-def order_names(lines: list[str], names: list[str]) -> list[str]:
-    """The `names` the run-text list `lines` places, for a linker that orders functions by their exact names
-    (lld-link's `/ORDER:@file`, rss.md section 5.4): a name is placed when its own patterns (`section_patterns`)
-    are a line of the list, so a build whose hashes are another target's is placed by the lines a Linux trace
-    made. In the list's order and by name within a line, each name once."""
+def order_names(lines: list[str], sections: list[list[str]]) -> list[str]:
+    """The names that place the functions the run-text list `lines` lists, for a linker that orders sections by
+    the name each is defined by (lld-link's `/ORDER:@file`, rss.md section 5.4). `sections` is the names of each
+    section of a link, its own first (`link_sections`): a section is placed when the patterns
+    (`section_patterns`) of any of its names are a line of the list, by its own name, so a build whose hashes are
+    another target's is placed by the lines a Linux trace made. In the order of the first line that lists each
+    and by name within a line, each name once."""
     rank = {line: at for at, line in enumerate(lines)}
-    keyed = {(rank[pattern], name) for name in names
-             if (pattern := section_patterns(name)) is not None and pattern in rank}
-    return [name for _, name in sorted(keyed)]
+    placed: dict[str, int] = {}
+    for names in sections:
+        listed = [rank[pattern] for name in names
+                  if (pattern := section_patterns(name)) is not None and pattern in rank]
+        if listed:
+            placed[names[0]] = min([*listed, *([placed[names[0]]] if names[0] in placed else [])])
+    return sorted(placed, key=lambda name: (placed[name], name))
 
 
-def link_names(text: str, underscored: bool = False) -> list[str]:
-    """The symbol names a listing holds: the last word of each line, where a list of names, `nm`'s output and
-    lld-link's map (`/lldmap` with `/demangle:no`) each write one; a word that is no function's name places
-    nothing (`order_names`)."""
-    names = [words[-1] for line in text.splitlines() if (words := line.split())]
-    return [name.removeprefix("_") for name in names] if underscored else names
+#: A name in lld-link's map (`/lldmap`): its address and no size and no alignment of its own, under the line of
+#: the section that holds it.
+MAP_NAME_RE = re.compile(r"\s*([0-9a-fA-F]+)\s+0+\s+0\s+(\S+)\s*")
+
+
+def link_sections(text: str, underscored: bool = False) -> list[list[str]]:
+    """The names a listing holds, a section's together. lld-link's map (`/lldmap` with `/demangle:no`) writes
+    under each section the names that start it, its own ahead of the others: functions of one body are one
+    section, the compiler making the rest of their names other names of the first (`z_bytes_move` of
+    `z_bytes_loan`) and the linker folding sections alike. Any other line, a list's or `nm`'s, is a section of the
+    one name its last word is; a word that is no function's name places nothing (`order_names`)."""
+    sections: list[list[str]] = []
+    start = None
+    for line in text.splitlines():
+        if not (words := line.split()):
+            continue
+        name = words[-1].removeprefix("_") if underscored else words[-1]
+        held = MAP_NAME_RE.fullmatch(line)
+        if held is not None and held[1] == start:
+            sections[-1].append(name)
+        else:
+            sections.append([name])
+        start = held[1] if held is not None else None
+    return sections
 
 
 #: The share of a run-text list's lines that must still name a function of the build it lays out (`run_text_held`):
@@ -748,17 +772,17 @@ def plan_key(library: bytes, words: list[str]) -> str:
 
 def order(script: pathlib.Path, listing: pathlib.Path, out: pathlib.Path, underscored: bool = False) -> int:
     """lld-link's order file of the functions the run-text list of `script` places, of the names the link listing
-    `listing` holds (`link_names`), one a line, written to `out` (rss.md section 5.4): exit 0 when written, 2
+    `listing` holds (`link_sections`), one a line, written to `out` (rss.md section 5.4): exit 0 when written, 2
     when an input was refused, 3 when no name of the listing is one the list places, and nothing is written."""
     try:
         _, lines = run_text_parts(script.read_text(encoding="utf-8"))
-        names = link_names(listing.read_text(encoding="utf-8", errors="replace"), underscored)
+        sections = link_sections(listing.read_text(encoding="utf-8", errors="replace"), underscored)
     except (OSError, Refused) as why:
         print(f"run-text order: refused: {why}", file=sys.stderr, flush=True)
         return 2
-    ordered = order_names(lines, names)
+    ordered = order_names(lines, sections)
     if not ordered:
-        print(f"run-text order: NOT-MEASURED, none of the {len(names)} name(s) of {listing} is a "
+        print(f"run-text order: NOT-MEASURED, none of the {sum(map(len, sections))} name(s) of {listing} is a "
               f"function the {len(lines)} line(s) of {script} place", flush=True)
         return 3
     try:
@@ -779,6 +803,82 @@ def trace(out: pathlib.Path, program: list[str]) -> int:
     except OSError as why:
         print(f"run-text trace refused: {command[0]}: {why.strerror}", file=sys.stderr, flush=True)
         return 2
+
+
+def coff_object(functions: list[tuple[bytes, list[str]]]) -> bytes:
+    """An x64 COFF object of `functions`, each a section of its own (a COMDAT) of the code and the names given,
+    written as the compiler writes them: the name the section is defined by beside the section's own symbol, and
+    the other names after every section's."""
+    strings = bytearray(b"\0" * 4)
+
+    def symbol(name: str, section: int, storage: int, aux: bytes = b"") -> bytes:
+        at = len(strings)
+        strings.extend(name.encode() + b"\0")
+        return struct.pack("<IIIhHBB", 0, at, 0, section, 0x20 if storage == 2 else 0, storage, len(aux) // 18) + aux
+
+    code_at = 20 + 40 * len(functions)
+    headers, code, own, others = b"", b"", [], []
+    for number, (body, names) in enumerate(functions, 1):
+        # CNT_CODE, LNK_COMDAT, ALIGN_16BYTES, MEM_EXECUTE and MEM_READ.
+        headers += struct.pack("<8sIIIIIIHHI", b".text", 0, 0, len(body), code_at + len(code), 0, 0, 0, 0, 0x60501020)
+        code += body
+        own += [symbol(".text", number, 3, struct.pack("<IHHIHBxxx", len(body), 0, 0, 0, number, 1)),
+                symbol(names[0], number, 2)]
+        others += [symbol(name, number, 2) for name in names[1:]]
+    symbols = b"".join([*own, *others])
+    strings[:4] = struct.pack("<I", len(strings))
+    return (struct.pack("<HHIIIHH", 0x8664, len(functions), 0, code_at + len(code), len(symbols) // 18, 0, 0)
+            + headers + code + symbols + bytes(strings))
+
+
+def lld_order_cases(expect: Callable[[str, bool], None]) -> None:
+    """The map and the order file held to the linker itself, the `rust-lld` of the pinned toolchain, on a DLL of
+    five functions whose sections have other names and fold into one another. Skipped, and said, where the
+    toolchain has none."""
+    asked = subprocess.run(["rustc", "--print", "sysroot"], cwd=ROOT / "crates", capture_output=True, text=True,
+                           check=False)
+    sysroot = pathlib.Path(asked.stdout.strip())
+    found = sorted(sysroot.glob("lib/rustlib/*/bin/rust-lld")) if asked.returncode == 0 else []
+    if not found:
+        print("run-text selftest: the cases lld itself answers are SKIPPED, the toolchain has no rust-lld")
+        return
+    empty, open_, other = b"\xc3".ljust(16, b"\xcc"), b"\x31\xc0\xc3".ljust(16, b"\xcc"), b"\x0f\x0b".ljust(16, b"\xcc")
+    functions = [(other, ["z_other"]), (empty, ["z_bytes_loan", "z_bytes_move", "z_task_loan"]),
+                 (empty, ["z_task_move"]), (open_, ["z_open"])]
+    with tempfile.TemporaryDirectory() as scratch:
+        where = pathlib.Path(scratch)
+        (where / "in.obj").write_bytes(coff_object(functions))
+
+        def link(names: list[str] | None) -> tuple[str, list[list[str]]]:
+            """What lld said of a link ordered by `names`, and the sections of its map."""
+            given = []
+            if names is not None:
+                (where / "order.txt").write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
+                given = [f"/order:@{where / 'order.txt'}"]
+            done = subprocess.run(
+                [str(found[0]), "-flavor", "link", "/dll", "/noentry", "/opt:ref,icf", "/demangle:no",
+                 f"/lldmap:{where / 'out.map'}", f"/out:{where / 'out.dll'}", *given,
+                 *(f"/export:{name}" for _, names_ in functions for name in names_), str(where / "in.obj")],
+                capture_output=True, text=True, check=False)
+            if done.returncode != 0:
+                return f"exit {done.returncode}: {done.stdout}{done.stderr}", []
+            sections = link_sections((where / "out.map").read_text(encoding="utf-8"))
+            return done.stdout + done.stderr, [names_ for names_ in sections if names_[0].startswith("z_")]
+
+        said, first = link(None)
+        expect("lld's map writes a section's names together, its own first, with those of a section folded into it"
+               + (f": {said}" if not first else ""),
+               [names[0] for names in first] == ["z_other", "z_bytes_loan", "z_open"]
+               and sorted(first[1]) == ["z_bytes_loan", "z_bytes_move", "z_task_loan", "z_task_move"])
+        lines = [section_patterns(name) or "" for name in ("z_open", "z_task_loan", "z_bytes_move")]
+        ordered = order_names(lines, first)
+        said, second = link(ordered)
+        expect("lld lays the listed functions out in the list's order, and misses none of the names it is given",
+               ordered == ["z_open", "z_bytes_loan"] and "LNK4037" not in said
+               and [names[0] for names in second] == ["z_open", "z_bytes_loan", "z_other"])
+        said, _ = link(["z_task_loan"])
+        expect("a name that is another name of a section orders nothing: lld says it is missing",
+               "LNK4037" in said and "z_task_loan" in said)
 
 
 def selftest() -> int:
@@ -958,14 +1058,27 @@ def selftest() -> int:
     ordered = ["_ZN14wz_session_core4open17h2222222222222222E", "_ZN9wz_codecs5frame4read17h1111111111111111E",
                "z_put"]
     expect("lld-link's order is the other build's own names of the functions the list places, in the list's order",
-           order_names(listed, windows) == ordered
-           and order_names(listed, ["z_other"]) == [] and order_names([], windows) == [])
+           order_names(listed, [[name] for name in windows]) == ordered
+           and order_names(listed, [["z_other"]]) == [] and order_names([], [[name] for name in windows]) == [])
+    expect("a section is placed by its own name whichever of its names the list holds, at the first line of them",
+           order_names([section_patterns(n) for n in ("z_open", "z_move", "z_put", "z_loan")],
+                       [["z_put"], ["z_take", "z_loan", "z_move"], ["z_other", "z_more"], ["z_open"]])
+           == ["z_open", "z_take", "z_put"])
     expect("a listing's names are the last word of each line: a list's, nm's, a map's",
-           link_names("z_put\n0000000000001000 T z_open\n\n  140001000 00000010 16  _ZN3foo3bar17h0123456789abcdefE\n")
-           == ["z_put", "z_open", "_ZN3foo3bar17h0123456789abcdefE"])
+           link_sections("z_put\n0000000000001000 T z_open\n\n  140001000 00000010 16  z_bare\n")
+           == [["z_put"], ["z_open"], ["z_bare"]])
+    a_map = ("Address  Size     Align Out     In      Symbol\n00001000 00000030  4096 .text\n"
+             "00001000 00000010    16         a b.o:(.text)\n00001000 00000000     0                 _z_loan\n"
+             "00001000 00000000     0                 _z_move\n00001004 00000000     0                 _z_inner\n"
+             "00001010 00000010    16         a b.o:(.text)\n00001010 00000000     0                 __RNvCs1a_3foo\n")
+    expect("a map's names that start one section are together, and a name inside it is another's",
+           [names for names in link_sections(a_map) if names[0].startswith("_")]
+           == [["_z_loan", "_z_move"], ["_z_inner"], ["__RNvCs1a_3foo"]])
     expect("a 32-bit x86 listing's names are read without the underscore its link writes before each",
-           link_names("_z_put\n10001000 00000010 16 __RNvCs1a_3foo3bar\nz_bare\n", True)
-           == ["z_put", "_RNvCs1a_3foo3bar", "z_bare"])
+           [names for names in link_sections(a_map, True) if names[0].startswith(("z_", "_R"))]
+           == [["z_loan", "z_move"], ["z_inner"], ["_RNvCs1a_3foo"]]
+           and link_sections("_z_put\nz_bare\n", True) == [["z_put"], ["z_bare"]])
+    lld_order_cases(expect)
     with tempfile.TemporaryDirectory() as scratch:
         where = pathlib.Path(scratch)
         (where / "run-text.ld").write_text("/* head */\n" + run_text_body(listed), encoding="utf-8")

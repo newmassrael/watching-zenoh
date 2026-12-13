@@ -515,3 +515,201 @@ fn a_snapshot_ends_with_its_link() {
         assert!(leg.lock().unwrap().replies.is_empty());
     });
 }
+
+/// A snapshot of a session opened from zenoh's configuration document: a current interest, which
+/// the document's `routing/interests/timeout` ends where no peer has.
+#[cfg(feature = "open-plan")]
+mod under_a_document {
+    use wz_open_plan::open_plan::{dial_role, OpenPlan, StatedEndpoints};
+    use wz_session_core::policy::Original;
+    use wz_session_core::session_init_params::TxQueueConf;
+
+    use super::*;
+    use crate::open_plan::{CoopBuild, CoopChoices, PlannedOpen};
+    use crate::InterestTimeout;
+
+    /// How far the clock moves between two looks at the snapshot, in milliseconds.
+    const LOOK_MS: u32 = 100;
+
+    /// What the looks may add to the instant a snapshot ended: the wait of one step and the
+    /// clock's move after it, for the look before the end and the one that finds it.
+    const LOOKS_MS: u64 = 4 * LOOK_MS as u64;
+
+    std::thread_local! {
+        /// The warnings of the session's own work this thread wrote since it last read them.
+        static WARNED: core::cell::RefCell<Vec<String>> =
+            const { core::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Keeps each warning for the thread that wrote it: a simulated session is stepped by its
+    /// test's thread alone, and the binary's other tests write to the same sink.
+    struct ByThread;
+
+    impl wz_session_core::diag::Sink for ByThread {
+        fn write(
+            &self,
+            level: wz_session_core::diag::Level,
+            target: &str,
+            args: core::fmt::Arguments<'_>,
+        ) {
+            if (level, target)
+                == (
+                    wz_session_core::diag::Level::Warn,
+                    wz_session_core::diag::SESSION_TARGET,
+                )
+            {
+                WARNED.with(|warned| warned.borrow_mut().push(args.to_string()));
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// Have the warnings of the process reach [`WARNED`].
+    fn keep_warnings() {
+        static LOGGER: wz_session_core::diag::Logger<ByThread> =
+            wz_session_core::diag::Logger::new(ByThread);
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            assert_eq!(wz_session_core::diag::install(&LOGGER), Ok(()));
+            wz_session_core::diag::set_level(Some(wz_session_core::diag::Level::Warn));
+        });
+    }
+
+    /// The wait a client opened from a document with `routing` gives its current interests.
+    fn stated_by(routing: &str) -> Option<InterestTimeout> {
+        let plan = OpenPlan::resolve::<CoopBuild>(
+            dial_role::<CoopBuild>(Some("client")),
+            StatedEndpoints {
+                connect: vec!["udp/127.0.0.1:7447".into()],
+                listen: Vec::new(),
+            },
+            Some(&format!(r#"{{ mode: "client"{routing} }}"#)),
+            Original::ZenohC,
+        )
+        .expect("a document this engine reads");
+        let choices = CoopChoices {
+            tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
+            idle_wait_ms: 100,
+            initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+            reply_keys: Default::default(),
+            wire_dialect: Default::default(),
+            liveliness_to_self: None,
+            clock_moves: None,
+            lease_beside_read: None,
+        };
+        PlannedOpen::of(plan, choices)
+            .expect("a plan this engine opens")
+            .config
+            .interest_timeout
+    }
+
+    /// How a snapshot that gives itself `timeout_ms` ended, in a session whose current interests
+    /// wait `bound`, under a peer that answers or, where `silent`, never does: after how many
+    /// milliseconds, and the payload of each error it was handed.
+    fn ended(
+        seed: u64,
+        bound: Option<InterestTimeout>,
+        timeout_ms: u32,
+        silent: bool,
+    ) -> (u64, Vec<Vec<u8>>) {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            interest_timeout: bound,
+            ..sim.config()
+        });
+        if silent {
+            settle(&sim, &router, &engine, Command::MuteInterests);
+        }
+        let before = router.seen(|seen| seen.interests);
+        let asked = sim.clock().now_us();
+        let (issued, leg) = ask(&engine, "demo/snap/a", timeout_ms, None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|seen| seen.interests),
+            before + 1,
+            "CONTROL: the Interest went out"
+        );
+        sim.steps_with_time(&engine, LOOK_MS, "the snapshot's end", || {
+            leg.lock().unwrap().ended
+        });
+        let took = (sim.clock().now_us() - asked) / 1_000;
+        let errors = leg
+            .lock()
+            .unwrap()
+            .replies
+            .iter()
+            .map(|(kind, _, payload)| {
+                assert_eq!(*kind, ReplyKind::Err, "no token is alive");
+                payload.clone()
+            })
+            .collect();
+        (took, errors)
+    }
+
+    /// A snapshot nobody answers ends with no reply once the document's wait has passed, upstream's
+    /// ten seconds where the document states none, and by its own timeout, which it is told of,
+    /// where that comes first or with it. The CONTROLs are a peer that answers, whose Final ends
+    /// it at once, and a session opened with no document, whose snapshot waits its whole timeout.
+    /// Turned red by `ask_legs` leaving the session's bound unread, ending a snapshot by it with a
+    /// timeout told, or taking it where the snapshot's own timeout is no later. The log is warned
+    /// of the silent ends alone, each once with the wait that passed; turned red by
+    /// `retire_gets_by` warning of none, or of an end its caller is told of.
+    #[test]
+    fn a_snapshot_nobody_answers_ends_silently_at_the_documents_wait() {
+        const TOLD: &[&[u8]] = &[b"Timeout"];
+        const SILENT: &[&[u8]] = &[];
+        let two_seconds = ", routing: { interests: { timeout: 2000 } }";
+        keep_warnings();
+        each_seed(|seed| {
+            WARNED.take();
+            let (took, errors) = ended(seed, stated_by(two_seconds), 60_000, false);
+            assert_eq!((took, errors.len()), (0, 0), "CONTROL: a peer that answers");
+            assert_eq!(WARNED.take(), [""; 0], "CONTROL: a peer that answers");
+            for (case, bound, timeout_ms, at_ms, told) in [
+                ("CONTROL: no document", None, 60_000, 60_000, TOLD),
+                (
+                    "a wait stated",
+                    stated_by(two_seconds),
+                    60_000,
+                    2_000,
+                    SILENT,
+                ),
+                ("a wait unstated", stated_by(""), 60_000, 10_000, SILENT),
+                (
+                    "a timeout before it",
+                    stated_by(two_seconds),
+                    1_000,
+                    1_000,
+                    TOLD,
+                ),
+                (
+                    "a timeout with it",
+                    stated_by(two_seconds),
+                    2_000,
+                    2_000,
+                    TOLD,
+                ),
+            ] {
+                let (took, errors) = ended(seed, bound, timeout_ms, true);
+                assert!(
+                    (at_ms..=at_ms + LOOKS_MS).contains(&took),
+                    "{case}: ended after {took} ms"
+                );
+                assert_eq!(errors, told, "{case}");
+                let warned = WARNED.take();
+                if told == SILENT {
+                    assert_eq!(warned.len(), 1, "{case}: {warned:?}");
+                    assert!(
+                        warned[0].ends_with(&format!(" within {at_ms} ms")),
+                        "{case}: {warned:?}"
+                    );
+                } else {
+                    assert_eq!(warned, [""; 0], "{case}");
+                }
+            }
+        });
+    }
+}

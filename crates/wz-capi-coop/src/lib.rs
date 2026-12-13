@@ -157,6 +157,9 @@ mod atomic;
 #[cfg(feature = "queryable")]
 mod calls;
 mod engine;
+// What a session's open took of memory, part by part, for a C ABI's report of it.
+#[cfg(feature = "memory-rows")]
+mod held_memory;
 // The one block a session's open takes: its state, its engine's place and, where the build fixes
 // the session's shape, its arena, kept by a count of their holders.
 mod image;
@@ -502,11 +505,12 @@ pub use engine::RuntimeVariableRefused;
 pub use engine::{
     AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
     CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
-    HeldWriteFilter, InitialFinal, KeyWireFormRefused, LeaseBesideRead, LivelinessToSelf, NodeAsk,
-    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
-    ScoutAnswerAsk, Session, SessionCompression, SessionHandshakeOffer, SessionMaxLinks,
-    SessionNamespace, SessionPubKey, SessionSampleJudge, SessionShm, SessionStats,
-    SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StartRefused, StepReport,
+    HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead,
+    LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
+    OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session, SessionCompression,
+    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionSampleJudge,
+    SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StartRefused,
+    StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

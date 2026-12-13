@@ -84,6 +84,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
     ("publication-targets", &["core", "pico"]),
+    ("publication-fallback", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
@@ -166,6 +167,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-locator-keys", &["core", "pico"]),
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
+    ("group-tx-coalesce", &["core", "pico"]),
+    ("group-rx-burst", &["core", "pico"]),
     ("multicast-beside-unicast", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
@@ -187,6 +190,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
+    ("unheld-token-retraction", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose
@@ -347,6 +351,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("MAX_GATED_PUBLISHERS", "WZ_LIMIT_MAX_GATED_PUBLISHERS", 4),
     ("MAX_GATED_LINKS", "WZ_LIMIT_MAX_GATED_LINKS", 8),
     ("GROUP_READS_PER_MOVE", "WZ_LIMIT_GROUP_READS_PER_MOVE", 16),
+    ("GROUP_RECEIVE_BURST", "WZ_LIMIT_GROUP_RECEIVE_BURST", 16),
     (
         "ADVANCED_CACHE_BYTES",
         "WZ_LIMIT_ADVANCED_CACHE_BYTES",
@@ -993,6 +998,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "group-tx-coalesce",
+        "WZ_POLICY_GROUP_TX_COALESCE",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "govern-multicast",
         "WZ_POLICY_GOVERN_MULTICAST",
         &["off", "on"],
@@ -1122,6 +1133,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ),
     ("WZ_POLICY_REASSEMBLY_ROUTER", "reassembly-router"),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
+    ("WZ_POLICY_GROUP_TX_COALESCE", "group-tx-coalesce"),
     ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
@@ -1168,6 +1180,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
     ("WZ_POLICY_CONCURRENT_READS", "zenoh-c", "on"),
     ("WZ_POLICY_CONCURRENT_READS", "zenoh", "on"),
+    ("WZ_POLICY_GROUP_TX_COALESCE", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),

@@ -75,8 +75,8 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LentQueues, LinkHandle,
-    LinkInterest, OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
+    OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, RowsLease, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
@@ -92,11 +92,12 @@ use crate::group_transport::{
 };
 use crate::ip_link::{owned_open_opened, BodyOf, OwnedLink};
 use crate::ip_stack::heap_link;
+use crate::kept::KeptHold;
 use crate::link_body::LinkBody;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
+    Dialled, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
     PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN, LOOK_US,
 };
 use crate::stream_link::{
@@ -1850,8 +1851,8 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// The place the links hold their sockets in.
     place: PhantomData<fn() -> P>,
     /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
-    /// given back as the links are dropped, before the storage the rows lie in.
-    rows: Option<RowsLease>,
+    /// given back as the links are dropped, and a count of the memory the rows lie in after them.
+    rows: Option<RowsLease<KeptHold>>,
 }
 
 /// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
@@ -2280,7 +2281,7 @@ where
     /// Every link opened from now on, its stream dial's among them, and every one the program
     /// accepts on a listener, takes a row of `queues` in the transport's table and none of the
     /// heap; the rows go back as the links are dropped.
-    fn lend_program_queues(&mut self, queues: LentQueues) {
+    fn lend_program_queues(&mut self, queues: LentRows) {
         // The rows a lend before took go back first: the table holds one lend of the session's.
         self.rows = None;
         self.transport.rows = None;
