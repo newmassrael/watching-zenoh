@@ -47,6 +47,18 @@ pub const CHUNK: usize = 16 * PAGE;
 /// pages.
 pub type CommitDoor = unsafe fn(NonNull<u8>, usize) -> bool;
 
+/// Commit the bytes from `from` to `to` of the block at `base`, rounded out to whole pages: `false`
+/// when the memory of `door` has none to give.
+///
+/// # Safety
+/// `base` is a block the memory of `door` reserved, on a page and not given back, of `to` bytes at
+/// least.
+pub unsafe fn commit_span(door: CommitDoor, base: NonNull<u8>, from: usize, to: usize) -> bool {
+    let start = page_of(from);
+    // SAFETY: the caller's: the bytes lie in the block, from a page.
+    to <= from || unsafe { door(base.add(start), to.wrapping_sub(start)) }
+}
+
 /// The account of one reserved block: the door its pages are committed by and the bytes of it that
 /// wait, not committed yet.
 #[derive(Debug)]
@@ -211,19 +223,14 @@ impl OpenCommit {
 
     /// Commit from the walk's place to `to`, and go on from there.
     fn commit_to(&mut self, to: usize) -> bool {
-        let from = self.from;
-        if to > from {
-            // Rounded out to the pages it shares with its neighbours, so the door is asked from a
-            // page and the count of the bytes waiting is untouched by them.
-            let start = page_of(from);
-            // SAFETY: the bytes lie in the block (`Self::new`, and the caller's offsets), whose
-            // start is on a page.
-            if !unsafe { (self.block.block().door)(self.base.add(start), to.wrapping_sub(start)) } {
-                return false;
-            }
+        // Rounded out to the pages it shares with its neighbours, so the door is asked from a page
+        // and the count of the bytes waiting is untouched by them.
+        // SAFETY: the bytes lie in the block (`Self::new`, and the caller's offsets).
+        let whole = unsafe { commit_span(self.block.block().door, self.base, self.from, to) };
+        if whole {
+            self.from = to;
         }
-        self.from = to;
-        true
+        whole
     }
 
     /// Walk past the column of `room` rows of `stride` bytes each that starts `at` bytes into the
