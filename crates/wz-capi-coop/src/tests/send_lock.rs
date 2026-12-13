@@ -735,7 +735,7 @@ mod request_room {
 /// A peer's Pushes of one publisher read by the listener's read task beside its program's calls in
 /// the send-lock form: handed as a run where the build names `push-runs` (`engine::push::repeats`),
 /// each read alone where it does not.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 mod runs {
     use std::sync::atomic::Ordering;
     #[cfg(wz_push_runs)]

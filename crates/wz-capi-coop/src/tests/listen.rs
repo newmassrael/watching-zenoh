@@ -14,11 +14,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(any(feature = "push", wz_face_places))]
+use wz_capi_port::BatchStep;
 #[cfg(feature = "push")]
 use wz_capi_port::ReplyCallback;
 use wz_capi_port::{
-    BatchStep, FilterPlane, QueryRow, QueryableSink, SessionApi, SessionDrive, SubscriberSink,
-    WireKey,
+    FilterPlane, QueryRow, QueryableSink, SessionApi, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;
@@ -1746,7 +1747,7 @@ fn a_listeners_droppable_put_held_on_both_faces_is_told_and_heard_by_none() {
 }
 
 /// The puts at most a test of a wait on a face's room makes before one waits.
-#[cfg(all(feature = "std", wz_send_lock))]
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 const FILL_AT_MOST: usize = 8;
 
 /// What a droppable put of a listener with four clients came to, made inside the wait of a
@@ -1755,7 +1756,7 @@ const FILL_AT_MOST: usize = 8;
 /// times each client heard it. The listener is in the send-lock form (zenoh-pico's transmit lock
 /// for every face), where the faces the blocking put waits on are the faces a droppable put is
 /// dropped on (`BehindWaiters`) under the pico profile the tests' sessions open with.
-#[cfg(all(feature = "std", wz_send_lock))]
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 fn behind_a_wait_on(
     seed: u64,
     withheld: &[usize],
