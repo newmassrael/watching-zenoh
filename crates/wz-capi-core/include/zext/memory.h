@@ -174,7 +174,7 @@ typedef struct zext_object_pool_counts_t {
  * in use, the most in use at once, the objects it refused, the bytes its
  * slots take and how many of those are committed. A library with the
  * commit-rows capability commits the slots of a pool past the ones its build
- * guarantees (WZ_LIMIT_HELD_COMMITTED_SLOTS) as they are first taken, and
+ * guarantees (HELD_COMMITTED_SLOTS) as they are first taken, and
  * refuses the object whose slot the system has no memory for; in every other
  * library, and for counts a program reserved itself, committed_bytes is
  * bytes. */
