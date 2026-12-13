@@ -5940,6 +5940,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5575": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(session-core): Write a face's change where the writer holds it.",
+        "test(session-core): A walk writes what it tells into the writer's place."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -248/-256/-288; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
