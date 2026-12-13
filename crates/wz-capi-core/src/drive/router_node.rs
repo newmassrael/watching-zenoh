@@ -1196,8 +1196,8 @@ async fn run_router(
 mod tests {
     use super::*;
     use wz_runtime_tokio::interceptor::{
-        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, InterceptorConfig, Permission,
-        SubjectSelector,
+        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, InterceptorConfig,
+        InterceptorSink as _, Permission, SubjectSelector,
     };
     use wz_runtime_tokio::multicast_glue::MulticastTxTap;
     use wz_session_core::limits::SessionLimits;
@@ -1269,7 +1269,11 @@ mod tests {
         let (producer, mut tap) = MulticastTxTap::attach(&patient_group());
         hand_group(&forwarder, producer, false, joined_group_link(&opts));
         forwarder
-            .publish("demo/x", b"x")
+            .publish_with(
+                "demo/x",
+                b"x",
+                &wz_session_core::publish_options::PublishOptions::put(),
+            )
             .expect("the node publishes");
         tap.try_next().is_some()
     }
