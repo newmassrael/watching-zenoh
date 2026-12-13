@@ -399,6 +399,8 @@ where
     /// bound of the rows a read walks with it. Under the session's lock, as every change of a
     /// row's face is made, so its writes come one at a time; a read sees a row held once it sees
     /// the bound that reaches it. The dial role's row holds its face for the table's life.
+    // Out of line: a face comes and goes once a link, at more than one place.
+    #[inline(never)]
     pub fn hold_face(&self, at: usize, holds: bool) {
         if at == 0 {
             return;

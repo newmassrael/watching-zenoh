@@ -3049,6 +3049,8 @@ layer_a3_audit_catalog_status() {
 # the catalog to the interop corpus (derived from the harness call graph) and to cargo's
 # feature closure (which mechanically refutes a claim for code that is not compiled in).
 layer_a4_audit_crossimpl_proof() {
+    python3 scripts/lib/crossimpl_links.py --selftest || return 1
+    python3 scripts/lib/crossimpl_links.py --check || return 1
     bash scripts/audit-crossimpl-proof.sh
 }
 
@@ -3917,6 +3919,9 @@ layer_c0_test_discipline() {
     # fabricated target by unit (deps, build, fingerprint, every profile).
     _runci_leg artifact_filenames.selftest -- python3 scripts/lib/artifact_filenames.py --selftest
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
+    # The layout those trees are fabricated in is cargo's, and a toolchain may change it: this
+    # builds a package with the cargo of this tree and holds the reap and the eviction to it.
+    _runci_leg artifact_reap --after artifact_reap.selftest -- python3 scripts/lib/artifact_reap.py --check
     _runci_leg artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint --selftest >/dev/null
     _runci_leg artifact_root_lint --after artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint
     # A TEST NAMES EVERY CHECKOUT FILE IT READS AT RUN TIME (wz_codegen_build::data).
@@ -6427,8 +6432,13 @@ layer_c0_test_discipline() {
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
 #     and only the leg's judge said so, when the leg ran, at night. A text read.
+#   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
+#     each form its locks take: each face's send place, the session's send lock, one thread.
+#     Every leg of shared memory named the first form, and three tests that failed under the
+#     send lock stood on main (2026-12-14). What each leg builds is the engine's build script's
+#     answer, which rustc compiles and the gate runs; nothing else is built.
 #
-# The five read the tree and not each other, so the lane is a leg ledger
+# The gates read the tree and not each other, so the lane is a leg ledger
 # (open-debt item 938): each grade waits only on its own gate's selftest.
 layer_c0s_test_lane_discipline() {
     _runci_legs_open C0s || return 1
@@ -6442,6 +6452,8 @@ layer_c0s_test_lane_discipline() {
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
     _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
     _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
+    _runci_leg lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --selftest
+    _runci_leg lock_form_gate --after lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --check
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     _runci_leg form_coverage_gate.selftest -- python3 scripts/lib/form_coverage_gate.py --selftest
     _runci_leg form_coverage_gate --after form_coverage_gate.selftest,kconfig -- python3 scripts/lib/form_coverage_gate.py --check
@@ -17601,11 +17613,12 @@ layer_c1bs_live_capture() {
         # The privileged half. Build as THIS user and run the binary under sudo, so
         # the cargo target dir never acquires root-owned artefacts.
         # Cargo prints the binary relative to the workspace or absolute under an
-        # artifact root; the suffix is the same in both, and the prefix is ours.
+        # artifact root; the suffix is the same in both, and the prefix is ours. The
+        # directories between the profile and the name are cargo's layout.
     _c1bs_locate_bin() {
         bin="$(cd crates && cargo test -p wz-packet-socket --features tap \
             --lib --no-run --message-format=short 2>&1 \
-            | grep -oE 'target/debug/deps/wz_packet_socket-[a-f0-9]+' | tail -1)"
+            | grep -oE 'target/debug/[^ ()]+/wz_packet_socket-[a-f0-9]+' | tail -1)"
         if [[ -z "$bin" ]]; then
             echo "  C1bs FAIL: could not locate the built test binary" >&2
             return 1
@@ -21089,14 +21102,15 @@ layer_f_codec_footprint() {
 # hosted runner and a developer machine bind different ones, so the same G.6
 # verdict is two measurements; each arm now prints its own. The value is what
 # the loaded library reports (`bindgen::clang_version()` in lwip-sys's build
-# script, which keeps it in the build's `output` file, so a warm build that
-# does not rerun the script still has it). A record, not a verdict. Read from
+# script, whose printed lines cargo keeps beside its `out`, so a warm build that
+# does not rerun the script still has it: `run/stdout`, or `output` before
+# cargo 1.100). A record, not a verdict. Read from
 # the target directory the triple was built in (`_g6_libclang_record <triple>
 # <target dir>`): Layer G gives each triple a directory of its own.
 _g6_libclang_record() {
     local t="$1" dir="$2" outputs=() seen
     shopt -s nullglob
-    outputs=("$dir"/"$t"/debug/build/lwip-sys-*/output)
+    outputs=("$dir"/"$t"/debug/build/lwip-sys/*/run/stdout "$dir"/"$t"/debug/build/lwip-sys-*/output)
     shopt -u nullglob
     seen="$(sed -n 's/^wz-libclang: //p' "${outputs[@]}" /dev/null | sort -u | paste -sd';' -)"
     echo "  G.6 libclang $t: ${seen:-not recorded (no lwip-sys build output for $t names one)}"
