@@ -2220,8 +2220,12 @@ impl StreamSocket for SimStream {
         if timeout_us > 0 {
             run_beside_withheld_room();
         }
-        self.net.spend_us(timeout_us);
-        (false, timeout_us)
+        let clock = self.net.state().clock.clone();
+        let from = clock.now_us();
+        let room = self
+            .net
+            .spend_waiting(&[WaitOn::Socket(self.id)], timeout_us);
+        (room, clock.now_us().saturating_sub(from))
     }
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
