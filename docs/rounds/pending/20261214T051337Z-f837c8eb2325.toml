@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land the system job's site rule and its conserved ceilings (peers-job-w, f91b5904b0): a lock call or a cell access inlined into another body counts in that body's job, on both sides, so the system job no longer holds every caller's sites.
+'''
+changes = '''
+- deploy/size_ledger.json, scripts/lib/size_ledger_gate.py: jobs.sites names the site owners of both sides; inlined site bytes count in the caller's job
+- deploy/size_ledger.json: ceilings moved by the bytes moved (18 Size-Move lines), api job targets moved by pico's moved bytes, sums unchanged
+- docs: the one-session-config step read as a RAM step; api-one-body-per-job 3.3.1 reads the system job by line
+'''
+verification = '''
+Explain of both cases at 245a4e7822 against bfa2e5beed: moves sum to 0 (api system -7,143, client system -753). size_ledger_gate --selftest 250/250. api system becomes 7,774 against pico 4,191.
+'''
+carry = '''
+heap +385 over its ceiling is real growth, attributed by line next; codec +929 was red before.
+'''
