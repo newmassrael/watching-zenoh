@@ -4318,6 +4318,777 @@ mod sessions {
         }
     }
 
+    /// Every refusal a write door documents sends nothing, over a peer that dialled a listening
+    /// session: the session's writes, its publisher's, its querier's gets and the listener's
+    /// replies to a query it kept.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    mod silent {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::*;
+        use crate::pubsub::{
+            z_delete, z_publisher_delete, z_publisher_put_options_default,
+            z_publisher_put_options_t,
+        };
+        use crate::result::{Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED};
+        use crate::{
+            z_closure_query, z_closure_query_move, z_closure_reply, z_closure_reply_move,
+            z_declare_querier, z_declare_queryable, z_loaned_query_t, z_loaned_reply_t,
+            z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_querier_t, z_owned_query_t,
+            z_owned_queryable_t, z_querier_drop, z_querier_get, z_querier_get_matching_status,
+            z_querier_loan, z_querier_move, z_querier_options_default, z_querier_options_t,
+            z_query_clone, z_query_drop, z_query_loan, z_query_move, z_query_reply,
+            z_query_reply_del, z_query_reply_err, z_queryable_drop, z_queryable_move,
+        };
+
+        /// What reached the listening session or came back from it: the samples its subscriber
+        /// heard, the queries its queryable was handed, the first of them kept, and the replies
+        /// the dialler's gets heard.
+        #[derive(Default)]
+        struct Seen {
+            samples: Mutex<Vec<Heard>>,
+            queries: AtomicUsize,
+            kept: Mutex<Option<z_owned_query_t>>,
+            replies: AtomicUsize,
+        }
+
+        impl Seen {
+            /// Everything that reached either end, as one count.
+            fn count(&self) -> usize {
+                self.samples.lock().expect("the list").len()
+                    + self.queries.load(Ordering::SeqCst)
+                    + self.replies.load(Ordering::SeqCst)
+            }
+        }
+
+        /// The queryable's callback: each query counted, the first kept unanswered.
+        unsafe extern "C" fn keep_first(query: *const z_loaned_query_t, context: *mut c_void) {
+            let seen = &*context.cast::<Seen>();
+            seen.queries.fetch_add(1, Ordering::SeqCst);
+            let mut kept = seen.kept.lock().expect("the slot");
+            if kept.is_none() {
+                let mut copy: z_owned_query_t = core::mem::zeroed();
+                if z_query_clone(&mut copy, query) == Z_OK {
+                    *kept = Some(copy);
+                }
+            }
+        }
+
+        /// A get's callback: each reply counted, an error's as a sample's.
+        unsafe extern "C" fn count_reply(_reply: *mut z_loaned_reply_t, context: *mut c_void) {
+            (*context.cast::<Seen>())
+                .replies
+                .fetch_add(1, Ordering::SeqCst);
+        }
+
+        /// The world and what reached it, read around each write: a refusal that did not answer as
+        /// its door documents, or that put anything on a link or before anyone, is kept and named
+        /// with the others, so one run reads every door.
+        struct Silence<'w> {
+            world: &'w World,
+            seen: &'w Seen,
+            failed: Vec<String>,
+        }
+
+        impl Silence<'_> {
+            /// The bytes the links carried since the last look, once the world rests.
+            fn settle(&self) -> usize {
+                self.world.turns_to_rest();
+                self.world.take_carried()
+            }
+
+            /// Make `write`, which must answer `expected`, carry nothing and reach no one.
+            fn refused(&mut self, what: &str, expected: ZResult, write: impl FnOnce() -> ZResult) {
+                let _ = self.settle();
+                let before = self.seen.count();
+                let code = write();
+                let carried = self.settle();
+                let reached = self.seen.count() - before;
+                if code != expected || carried != 0 || reached != 0 {
+                    self.failed.push(format!(
+                        "{what}: answered {code} for {expected}, {carried} bytes on the links, \
+                         {reached} handed on"
+                    ));
+                }
+            }
+
+            /// Make `write`, a CONTROL a refusal is read against, which must answer `Z_OK`, be carried
+            /// and reach its end: the instrument sees a write the door lets through.
+            fn sent(&mut self, what: &str, write: impl FnOnce() -> ZResult) {
+                let _ = self.settle();
+                let before = self.seen.count();
+                let code = write();
+                let carried = self.settle();
+                let reached = self.seen.count() - before;
+                if code != Z_OK || carried == 0 || reached == 0 {
+                    self.failed.push(format!(
+                        "CONTROL {what}: answered {code}, {carried} bytes on the links, \
+                         {reached} handed on"
+                    ));
+                }
+            }
+        }
+
+        /// A one-byte payload of `0x42`.
+        unsafe fn byte() -> z_owned_bytes_t {
+            let mut bytes: z_owned_bytes_t = core::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut bytes, c"B".as_ptr()), Z_OK);
+            bytes
+        }
+
+        /// A put's QoS stating a priority out of its range.
+        fn priority_out_of_range() -> zext_qos_t {
+            zext_qos_t {
+                stated: ZEXT_QOS_PRIORITY,
+                priority: 99,
+                ..zext_qos_t::default()
+            }
+        }
+
+        /// A reply closure counting into `seen`.
+        unsafe fn replies_into(seen: &Seen) -> z_owned_closure_reply_t {
+            let context = core::ptr::from_ref(seen).cast_mut().cast::<c_void>();
+            let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_reply(&mut closure, Some(count_reply), None, context),
+                Z_OK
+            );
+            closure
+        }
+
+        /// Every refusal the write doors document sends nothing: a peer that dialled a listening
+        /// session, its publisher matched by the listener's subscriber and its querier by the
+        /// listener's queryable, makes each refused put, delete and get, and the listener each
+        /// refused reply to a query it kept; the links carry no byte of any and nothing reaches
+        /// either end, while each door's write made whole (the CONTROL) is carried and reaches
+        /// its end. One owned attachment moved into both a put's options and its statements is
+        /// taken once, by the statements, and the put carries it once (`Z_OK`). Turned red by a
+        /// door that hands the engine a write before its refusal is decided, such as a put whose
+        /// attachment is stated twice, or by a moved value read twice.
+        #[test]
+        fn refused_writes_send_nothing() {
+            let world = World::new();
+            let seen = Seen::default();
+            let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
+            // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+            // and is let go before the frame ends, and `seen` outlives both sessions.
+            unsafe {
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let lzs = z_session_loan(&*listener);
+                let mut subscriber = subscribe(lzs, "demo/silent/**", &seen.samples);
+                let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_query(&mut closure, Some(keep_first), None, context),
+                    Z_OK
+                );
+                let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_queryable(
+                        lzs,
+                        &mut queryable,
+                        &key("demo/asked/**"),
+                        z_closure_query_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                world.peer_next_open();
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+                let zs = z_session_loan(&*dialler);
+                let at = key("demo/silent/put");
+                let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_publisher(zs, &mut publisher, &at, core::ptr::null()),
+                    Z_OK
+                );
+                world.turns_until("the publisher matched", || matching(&publisher));
+                let asked = key("demo/asked/x");
+                // Replies handed on as they come: the kept query holds its Final, past which a
+                // consolidating get would hold them.
+                let mut querying: z_querier_options_t = core::mem::zeroed();
+                z_querier_options_default(&mut querying);
+                querying.consolidation = crate::get::z_query_consolidation_none();
+                let mut querier: z_owned_querier_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_querier(zs, &mut querier, &asked, &mut querying),
+                    Z_OK
+                );
+                world.turns_until("the querier matched", || {
+                    let mut status = crate::matching::z_matching_status_t { matching: false };
+                    z_querier_get_matching_status(z_querier_loan(&querier), &mut status) == Z_OK
+                        && status.matching
+                });
+                let mut silence = Silence {
+                    world: &world,
+                    seen: &seen,
+                    failed: Vec::new(),
+                };
+                let dialler_id = z_info_zid(zs);
+                let listener_id = z_info_zid(lzs);
+                let nobody = crate::zid::z_id_t { id: [0; 16] };
+
+                // A put whose upstream options and statements both carry an attachment, reported
+                // where `report` is not null.
+                let put_both = |report: *mut zext_send_report_t| {
+                    let mut options: z_put_options_t = core::mem::zeroed();
+                    z_put_options_default(&mut options);
+                    let mut own = byte();
+                    options.attachment = z_bytes_move(&mut own);
+                    let mut extra = byte();
+                    let stated = zext_put_options_t {
+                        attachment: z_bytes_move(&mut extra),
+                        report,
+                        ..zext_put_options_t::default()
+                    };
+                    let mut bytes = byte();
+                    let code = zext_put(zs, &at, z_bytes_move(&mut bytes), &options, &stated);
+                    assert!(
+                        own.handle.is_null() && extra.handle.is_null() && bytes.handle.is_null(),
+                        "the payload and both attachments spent"
+                    );
+                    code
+                };
+                silence.refused("zext_put, an attachment twice", Z_EINVAL, || {
+                    put_both(core::ptr::null_mut())
+                });
+                let mut report = fresh_report();
+                silence.refused("zext_put, an attachment twice, reported", Z_EINVAL, || {
+                    put_both(&mut report)
+                });
+                if report.outcome != ZEXT_SEND_REFUSED {
+                    silence.failed.push(format!(
+                        "the twice-attached put reported {}",
+                        report.outcome
+                    ));
+                }
+                // A session's put stating `stated` on `on`.
+                let put_on = |on: *const crate::z_loaned_session_t, stated: &zext_put_options_t| {
+                    let mut bytes = byte();
+                    zext_put(on, &at, z_bytes_move(&mut bytes), core::ptr::null(), stated)
+                };
+                let put_stated = |stated: &zext_put_options_t| put_on(zs, stated);
+                let mut short = zext_send_report_t {
+                    struct_size: 1,
+                    ..fresh_report()
+                };
+                silence.refused("zext_put, a short report", Z_EINVAL, || {
+                    put_stated(&zext_put_options_t {
+                        report: &mut short,
+                        ..zext_put_options_t::default()
+                    })
+                });
+                silence.refused("zext_put, a struct short of its base", Z_EINVAL, || {
+                    put_stated(&zext_put_options_t {
+                        struct_size: 8,
+                        ..zext_put_options_t::default()
+                    })
+                });
+                silence.refused(
+                    "zext_put, a QoS bit not named",
+                    ZEXT_ERR_UNSUPPORTED,
+                    || {
+                        put_stated(&zext_put_options_t {
+                            qos: zext_qos_t {
+                                stated: 1 << 7,
+                                ..zext_qos_t::default()
+                            },
+                            ..zext_put_options_t::default()
+                        })
+                    },
+                );
+                silence.refused("zext_put, a priority out of range", Z_EINVAL, || {
+                    put_stated(&zext_put_options_t {
+                        qos: priority_out_of_range(),
+                        ..zext_put_options_t::default()
+                    })
+                });
+                silence.refused("zext_put, an all-zero destination", Z_EINVAL, || {
+                    put_stated(&zext_put_options_t {
+                        destination: &nobody,
+                        ..zext_put_options_t::default()
+                    })
+                });
+                // The listener's targeted-publication is off: it addresses no write.
+                silence.refused(
+                    "zext_put, a destination the policy refuses",
+                    ZEXT_ERR_POLICY_OFF,
+                    || {
+                        put_on(
+                            lzs,
+                            &zext_put_options_t {
+                                destination: &dialler_id,
+                                ..zext_put_options_t::default()
+                            },
+                        )
+                    },
+                );
+                #[cfg(feature = "switch-doors")]
+                silence.refused(
+                    "zext_put, links the policy refuses",
+                    ZEXT_ERR_POLICY_OFF,
+                    || {
+                        put_stated(&zext_put_options_t {
+                            links: zext_link_set_t { slots: 1 },
+                            ..zext_put_options_t::default()
+                        })
+                    },
+                );
+                #[cfg(feature = "publish-retry")]
+                silence.refused(
+                    "zext_put, a retry the policy refuses",
+                    ZEXT_ERR_POLICY_OFF,
+                    || {
+                        put_stated(&zext_put_options_t {
+                            retry: zext_retry_t {
+                                attempts: 2,
+                                delay_us: 0,
+                            },
+                            ..zext_put_options_t::default()
+                        })
+                    },
+                );
+                #[cfg(feature = "publication-targets")]
+                {
+                    let twice = [listener_id, listener_id];
+                    let zero = [nobody];
+                    let one = [listener_id];
+                    for (what, expected, targets, count, destination) in [
+                        (
+                            "a set of no id",
+                            Z_EINVAL,
+                            one.as_ptr(),
+                            0,
+                            core::ptr::null(),
+                        ),
+                        (
+                            "a set with an all-zero id",
+                            Z_EINVAL,
+                            zero.as_ptr(),
+                            1,
+                            core::ptr::null(),
+                        ),
+                        (
+                            "a set repeating an id",
+                            Z_EINVAL,
+                            twice.as_ptr(),
+                            2,
+                            core::ptr::null(),
+                        ),
+                        (
+                            "a count with no set",
+                            Z_ERR_NULL,
+                            core::ptr::null(),
+                            1,
+                            core::ptr::null(),
+                        ),
+                        (
+                            "a set beside a destination",
+                            Z_EINVAL,
+                            one.as_ptr(),
+                            1,
+                            core::ptr::from_ref(&listener_id),
+                        ),
+                    ] {
+                        silence.refused(&format!("zext_put, {what}"), expected, || {
+                            put_stated(&zext_put_options_t {
+                                targets,
+                                target_count: count,
+                                destination,
+                                ..zext_put_options_t::default()
+                            })
+                        });
+                    }
+                    let set = [dialler_id];
+                    silence.refused(
+                        "zext_put, a set the policy refuses",
+                        ZEXT_ERR_POLICY_OFF,
+                        || {
+                            put_on(
+                                lzs,
+                                &zext_put_options_t {
+                                    targets: set.as_ptr(),
+                                    target_count: 1,
+                                    ..zext_put_options_t::default()
+                                },
+                            )
+                        },
+                    );
+                }
+                #[cfg(feature = "publication-reached-targets")]
+                silence.refused(
+                    "zext_put, a way to a set not named",
+                    ZEXT_ERR_UNSUPPORTED,
+                    || {
+                        put_stated(&zext_put_options_t {
+                            targets_mode: 7,
+                            ..zext_put_options_t::default()
+                        })
+                    },
+                );
+                #[cfg(feature = "publication-fallback")]
+                silence.refused(
+                    "zext_put, a fallback with no destination",
+                    ZEXT_ERR_UNSUPPORTED,
+                    || {
+                        put_stated(&zext_put_options_t {
+                            fallback: ZEXT_WRITE_FALLBACK_GROUP,
+                            ..zext_put_options_t::default()
+                        })
+                    },
+                );
+                silence.refused("zext_put, no payload", Z_ERR_NULL, || {
+                    zext_put(
+                        zs,
+                        &at,
+                        core::ptr::null_mut(),
+                        core::ptr::null(),
+                        &zext_put_options_t::default(),
+                    )
+                });
+                silence.refused("z_put, no payload", Z_ERR_NULL, || {
+                    z_put(zs, &at, core::ptr::null_mut(), core::ptr::null())
+                });
+
+                // The deletes of the session.
+                silence.refused("zext_delete, a priority out of range", Z_EINVAL, || {
+                    zext_delete(
+                        zs,
+                        &at,
+                        core::ptr::null(),
+                        &zext_delete_options_t {
+                            qos: priority_out_of_range(),
+                            ..zext_delete_options_t::default()
+                        },
+                    )
+                });
+                silence.refused("zext_delete, an all-zero destination", Z_EINVAL, || {
+                    let mut extra = byte();
+                    zext_delete(
+                        zs,
+                        &at,
+                        core::ptr::null(),
+                        &zext_delete_options_t {
+                            destination: &nobody,
+                            attachment: z_bytes_move(&mut extra),
+                            ..zext_delete_options_t::default()
+                        },
+                    )
+                });
+                silence.refused(
+                    "zext_delete, a destination the policy refuses",
+                    ZEXT_ERR_POLICY_OFF,
+                    || {
+                        zext_delete(
+                            lzs,
+                            &at,
+                            core::ptr::null(),
+                            &zext_delete_options_t {
+                                destination: &dialler_id,
+                                ..zext_delete_options_t::default()
+                            },
+                        )
+                    },
+                );
+                #[cfg(feature = "publish-retry")]
+                silence.refused(
+                    "zext_delete, a retry the policy refuses",
+                    ZEXT_ERR_POLICY_OFF,
+                    || {
+                        zext_delete(
+                            zs,
+                            &at,
+                            core::ptr::null(),
+                            &zext_delete_options_t {
+                                retry: zext_retry_t {
+                                    attempts: 2,
+                                    delay_us: 0,
+                                },
+                                ..zext_delete_options_t::default()
+                            },
+                        )
+                    },
+                );
+
+                // The publisher's writes.
+                let published = z_publisher_loan(&publisher);
+                silence.refused("zext_publisher_put, an attachment twice", Z_EINVAL, || {
+                    let mut options: z_publisher_put_options_t = core::mem::zeroed();
+                    z_publisher_put_options_default(&mut options);
+                    let mut own = byte();
+                    options.attachment = z_bytes_move(&mut own);
+                    let mut extra = byte();
+                    let stated = zext_publisher_put_options_t {
+                        attachment: z_bytes_move(&mut extra),
+                        ..zext_publisher_put_options_t::default()
+                    };
+                    let mut bytes = byte();
+                    zext_publisher_put(published, z_bytes_move(&mut bytes), &options, &stated)
+                });
+                silence.refused(
+                    "zext_publisher_put, a destination",
+                    ZEXT_ERR_UNSUPPORTED,
+                    || {
+                        let mut bytes = byte();
+                        zext_publisher_put(
+                            published,
+                            z_bytes_move(&mut bytes),
+                            core::ptr::null(),
+                            &zext_publisher_put_options_t {
+                                destination: &listener_id,
+                                ..zext_publisher_put_options_t::default()
+                            },
+                        )
+                    },
+                );
+                silence.refused(
+                    "zext_publisher_put, a priority out of range",
+                    Z_EINVAL,
+                    || {
+                        let mut bytes = byte();
+                        zext_publisher_put(
+                            published,
+                            z_bytes_move(&mut bytes),
+                            core::ptr::null(),
+                            &zext_publisher_put_options_t {
+                                qos: priority_out_of_range(),
+                                ..zext_publisher_put_options_t::default()
+                            },
+                        )
+                    },
+                );
+                #[cfg(feature = "publish-retry")]
+                silence.refused(
+                    "zext_publisher_put, a retry its policy refuses",
+                    ZEXT_ERR_POLICY_OFF,
+                    || {
+                        let mut bytes = byte();
+                        zext_publisher_put(
+                            published,
+                            z_bytes_move(&mut bytes),
+                            core::ptr::null(),
+                            &zext_publisher_put_options_t {
+                                retry: zext_retry_t {
+                                    attempts: 2,
+                                    delay_us: 0,
+                                },
+                                ..zext_publisher_put_options_t::default()
+                            },
+                        )
+                    },
+                );
+                silence.refused("z_publisher_put, no payload", Z_ERR_NULL, || {
+                    z_publisher_put(published, core::ptr::null_mut(), core::ptr::null())
+                });
+                silence.refused(
+                    "zext_publisher_delete, a destination",
+                    ZEXT_ERR_UNSUPPORTED,
+                    || {
+                        zext_publisher_delete(
+                            published,
+                            core::ptr::null(),
+                            &zext_publisher_delete_options_t {
+                                destination: &listener_id,
+                                ..zext_publisher_delete_options_t::default()
+                            },
+                        )
+                    },
+                );
+                silence.refused(
+                    "zext_publisher_delete, a priority out of range",
+                    Z_EINVAL,
+                    || {
+                        zext_publisher_delete(
+                            published,
+                            core::ptr::null(),
+                            &zext_publisher_delete_options_t {
+                                qos: priority_out_of_range(),
+                                ..zext_publisher_delete_options_t::default()
+                            },
+                        )
+                    },
+                );
+
+                // The querier's gets: one with no callback, and one of a querier nothing answers,
+                // which its write filter holds back and answers Z_OK.
+                silence.refused("z_querier_get, no callback", Z_ERR_NULL, || {
+                    z_querier_get(
+                        z_querier_loan(&querier),
+                        c"".as_ptr(),
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                    )
+                });
+                let mut unanswered: z_owned_querier_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_querier(
+                        zs,
+                        &mut unanswered,
+                        &key("demo/unasked/x"),
+                        core::ptr::null_mut()
+                    ),
+                    Z_OK
+                );
+                silence.refused("z_querier_get, no queryable matching", Z_OK, || {
+                    let mut replies = replies_into(&seen);
+                    z_querier_get(
+                        z_querier_loan(&unanswered),
+                        c"".as_ptr(),
+                        z_closure_reply_move(&mut replies),
+                        core::ptr::null_mut(),
+                    )
+                });
+                z_querier_drop(z_querier_move(&mut unanswered));
+                silence.refused(
+                    "z_querier_get, the querier dropped",
+                    Z_ERR_SESSION_CLOSED,
+                    || {
+                        let mut replies = replies_into(&seen);
+                        z_querier_get(
+                            z_querier_loan(&unanswered),
+                            c"".as_ptr(),
+                            z_closure_reply_move(&mut replies),
+                            core::ptr::null_mut(),
+                        )
+                    },
+                );
+
+                // CONTROL: each door's write made whole is carried and reaches its end.
+                silence.sent("zext_put, an attachment once", || {
+                    let mut extra = byte();
+                    let stated = zext_put_options_t {
+                        attachment: z_bytes_move(&mut extra),
+                        ..zext_put_options_t::default()
+                    };
+                    let mut bytes = byte();
+                    zext_put(
+                        zs,
+                        &at,
+                        z_bytes_move(&mut bytes),
+                        core::ptr::null(),
+                        &stated,
+                    )
+                });
+                // One owned attachment moved into both: a moved value is taken once, so the
+                // second reads as no attachment and the put is made with the one.
+                silence.sent("zext_put, one attachment moved into both", || {
+                    let mut options: z_put_options_t = core::mem::zeroed();
+                    z_put_options_default(&mut options);
+                    let mut once = byte();
+                    options.attachment = z_bytes_move(&mut once);
+                    let stated = zext_put_options_t {
+                        attachment: z_bytes_move(&mut once),
+                        ..zext_put_options_t::default()
+                    };
+                    let mut bytes = byte();
+                    zext_put(zs, &at, z_bytes_move(&mut bytes), &options, &stated)
+                });
+                let carried_once = seen
+                    .samples
+                    .lock()
+                    .expect("the list")
+                    .last()
+                    .and_then(|sample| sample.attachment.clone());
+                if carried_once.as_deref() != Some(&b"B"[..]) {
+                    silence.failed.push(format!(
+                        "the attachment moved into both was heard as {carried_once:?}"
+                    ));
+                }
+                silence.sent("zext_delete", || {
+                    zext_delete(
+                        zs,
+                        &at,
+                        core::ptr::null(),
+                        &zext_delete_options_t::default(),
+                    )
+                });
+                silence.sent("z_delete", || z_delete(zs, &at, core::ptr::null()));
+                silence.sent("zext_publisher_put", || {
+                    let mut bytes = byte();
+                    zext_publisher_put(
+                        published,
+                        z_bytes_move(&mut bytes),
+                        core::ptr::null(),
+                        &zext_publisher_put_options_t::default(),
+                    )
+                });
+                silence.sent("z_publisher_delete", || {
+                    z_publisher_delete(published, core::ptr::null())
+                });
+                silence.sent("z_querier_get", || {
+                    let mut replies = replies_into(&seen);
+                    z_querier_get(
+                        z_querier_loan(&querier),
+                        c"".as_ptr(),
+                        z_closure_reply_move(&mut replies),
+                        core::ptr::null_mut(),
+                    )
+                });
+
+                // The replies to the query the listener kept.
+                let mut kept = seen.kept.lock().expect("the slot").take();
+                if let Some(query) = kept.as_ref().map(|kept| z_query_loan(kept)) {
+                    let outside = key("demo/other/x");
+                    silence.refused("z_query_reply, no payload", Z_ERR_NULL, || {
+                        z_query_reply(query, &asked, core::ptr::null_mut(), core::ptr::null())
+                    });
+                    silence.refused(
+                        "z_query_reply, a key outside the query",
+                        Z_ERR_KEYEXPR_NOT_MATCH,
+                        || {
+                            let mut bytes = byte();
+                            z_query_reply(
+                                query,
+                                &outside,
+                                z_bytes_move(&mut bytes),
+                                core::ptr::null(),
+                            )
+                        },
+                    );
+                    silence.refused("z_query_reply, a key not in canon form", Z_EINVAL, || {
+                        let mut bytes = byte();
+                        z_query_reply(
+                            query,
+                            &key("demo/asked//x"),
+                            z_bytes_move(&mut bytes),
+                            core::ptr::null(),
+                        )
+                    });
+                    silence.refused(
+                        "z_query_reply_del, a key outside the query",
+                        Z_ERR_KEYEXPR_NOT_MATCH,
+                        || z_query_reply_del(query, &outside, core::ptr::null()),
+                    );
+                    silence.refused("z_query_reply_err, no payload", Z_ERR_NULL, || {
+                        z_query_reply_err(query, core::ptr::null_mut(), core::ptr::null())
+                    });
+                    silence.sent("z_query_reply", || {
+                        let mut bytes = byte();
+                        z_query_reply(query, &asked, z_bytes_move(&mut bytes), core::ptr::null())
+                    });
+                    silence.sent("z_query_reply_err", || {
+                        let mut bytes = byte();
+                        z_query_reply_err(query, z_bytes_move(&mut bytes), core::ptr::null())
+                    });
+                } else {
+                    silence
+                        .failed
+                        .push("no query was kept to reply to".to_owned());
+                }
+                if let Some(mut kept) = kept.take() {
+                    z_query_drop(z_query_move(&mut kept));
+                }
+
+                let failed = core::mem::take(&mut silence.failed);
+                z_querier_drop(z_querier_move(&mut querier));
+                z_publisher_drop(z_publisher_move(&mut publisher));
+                z_queryable_drop(z_queryable_move(&mut queryable));
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                world.end([dialler, listener]);
+                assert!(failed.is_empty(), "{}", failed.join("\n"));
+            }
+        }
+    }
+
     /// A subscriber on `keyexpr` of `zs` that pushes what it hears into `heard`.
     unsafe fn subscribe(
         zs: *const crate::z_loaned_session_t,
