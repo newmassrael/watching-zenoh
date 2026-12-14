@@ -275,7 +275,10 @@ and prints every line its source states it prints (`expect-line:`, `expected_lin
 that arm (`package_examples`), a program of one session per process, which it runs as two processes
 on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two sessions in one
 process, which a session of one thread that dials cannot answer. It holds every DLL of the package
-to the imports and exports `--build` holds it to (`library_findings`). The check program holds the
+to the imports and exports `--build` holds it to (`library_findings`), and the DLLs of each build to
+the package's headers as MSVC's preprocessor reads them for a program (`header_probe`): every
+function of the package's own API they declare is exported by one of them, and every name one exports
+is declared there (`header_export_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
 sample through it. Last, the no-heap reading of the release build (`no_heap_reading`): the DLL held
 to the imports a count can stand in front of (`allocator_import_findings`), then
@@ -397,6 +400,7 @@ import hashlib
 import json
 import os
 import pathlib
+import posixpath
 import queue
 import re
 import secrets
@@ -5789,6 +5793,196 @@ def layout_pins_hold(vs: pathlib.Path, vcvars: str, package: pathlib.Path, work:
                   f'/I"{package / "include"}" /c "{LAYOUT_PINS}" /Fo:"{work / "pico_layout_pins.obj"}"')
 
 
+# The names of a package's own API, zenoh-pico's and wz's: a function its headers declare under one
+# is one a program may call, so a DLL of the package exports it. The headers declare zenoh-pico's
+# internal functions too (`_z_*`), which its macros name and a DLL exports only where they need one.
+HEADER_DOOR_PREFIXES = ("z_", "zp_", "ze_", "zext_")
+# What a C text writes before a parenthesis at file scope that declares no name of its own.
+NON_DECLARATORS = frozenset({"__declspec", "__attribute__", "_Alignas", "alignas", "_Static_assert",
+                             "static_assert", "__typeof__", "typeof", "sizeof", "_Alignof", "__alignof"})
+# A line marker of a preprocessed text, MSVC's (`#line 12 "C:\\dir\\file.h"`) or a GNU one
+# (`# 12 "/dir/file.h" 1`): the file the lines after it are written in.
+LINE_MARK_RE = re.compile(r'^\s*#\s*(?:line\s+)?\d+\s+"((?:\\.|[^"\\])*)"')
+C_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[A-Za-z_]\w*|\d[\w.]*|\S')
+C_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
+POINTER_DECLARATOR_RE = re.compile(r"\(\*[A-Za-z_]\w*\)")
+C_CLOSERS = {"(": ")", "[": "]", "{": "}"}
+
+
+def header_probe(ext_header: str) -> str:
+    """The C file whose preprocessing is every declaration a program of a package reads: the headers
+    `CHECK_PROGRAM` includes, in its order, wz's own under the name `ext_header` the package gives it."""
+    return f'#include <zenoh-pico.h>\n#include "{ext_header}"\n#include "{SPI_HEADER.name}"\n'
+
+
+def path_spelling(path: str) -> str:
+    """A path spelled one way whatever wrote it: `/` for `\\`, `.` and `..` folded and in lower
+    case, as Windows compares a path."""
+    return posixpath.normpath(path.replace("\\", "/")).lower()
+
+
+def marked_path(text: str) -> str:
+    """The file a line marker names (`text`, its quoted part, whose backslashes are escaped), as
+    `path_spelling` spells it."""
+    return path_spelling(re.sub(r"\\(.)", r"\1", text))
+
+
+def header_tokens(preprocessed: str, include: str) -> list[tuple[str, bool]]:
+    """The tokens of a preprocessed C text, each with whether the file it is written in lies under
+    the directory `include` (its line markers say which file), a pragma's apart: a directive line
+    and each `__pragma(...)` or `_Pragma(...)`, which declares nothing and ends no declaration."""
+    within = path_spelling(include).rstrip("/") + "/"
+    ours = False
+    tokens: list[tuple[str, bool]] = []
+    for line in preprocessed.splitlines():
+        mark = LINE_MARK_RE.match(line)
+        if mark:
+            ours = marked_path(mark.group(1)).startswith(within)
+        elif not line.lstrip().startswith("#"):
+            tokens += [(token, ours) for token in C_TOKEN_RE.findall(line)]
+    out: list[tuple[str, bool]] = []
+    at = 0
+    while at < len(tokens):
+        if tokens[at][0] in ("__pragma", "_Pragma") and at + 1 < len(tokens) and tokens[at + 1][0] == "(":
+            depth, at = 0, at + 1
+            while at < len(tokens):
+                depth += {"(": 1, ")": -1}.get(tokens[at][0], 0)
+                at += 1
+                if depth == 0:
+                    break
+            continue
+        out.append(tokens[at])
+        at += 1
+    return out
+
+
+def group_end(tokens: list[tuple[str, bool]], at: int) -> int:
+    """The index past the bracket that closes the one opening at `at`, brackets of every kind counted."""
+    depth = 0
+    while at < len(tokens):
+        token = tokens[at][0]
+        depth += 1 if token in C_CLOSERS else -1 if token in C_CLOSERS.values() else 0
+        at += 1
+        if depth == 0:
+            break
+    return at
+
+
+def collapsed_group(tokens: list[tuple[str, bool]], at: int, end: int) -> tuple[str, bool]:
+    """The bracket group of `tokens` from `at` to `end` as one element of a statement: its two
+    brackets (`()`, `[]`, `{}`), or, for a parenthesis that opens with `*`, the declarator of a
+    pointer to a function, `(*name)`, which declares `name` and is no parameter list."""
+    token, ours = tokens[at]
+    if token == "(" and at + 1 < end and tokens[at + 1][0] == "*":
+        named = next((inner for inner in tokens[at + 1:end] if C_IDENTIFIER_RE.fullmatch(inner[0])), None)
+        return (f"(*{named[0]})", named[1]) if named is not None else ("(*)", ours)
+    return token + C_CLOSERS[token], ours
+
+
+def declarator_before(statement: list[tuple[str, bool]]) -> tuple[str, bool] | None:
+    """The name a function definition's body follows: the statement so far, each bracket group one
+    element (`()`, `[]`, `{}`), ends with a name and its parameters, a trailing attribute apart;
+    None when it does not, so the brace opens a struct's body or an initializer."""
+    end = len(statement)
+    while end >= 2 and statement[end - 1][0] == "()" and statement[end - 2][0] in ("__attribute__", "__declspec"):
+        end -= 2
+    if end < 2 or statement[end - 1][0] != "()":
+        return None
+    name = statement[end - 2]
+    return name if C_IDENTIFIER_RE.fullmatch(name[0]) and name[0] not in NON_DECLARATORS else None
+
+
+def file_scope_names(statement: list[tuple[str, bool]]) -> tuple[list[tuple[str, bool]], list[tuple[str, bool]]]:
+    """What one declaration at file scope (`statement`, as `declarator_before` takes it) declares:
+    the names a program links from a library, and the functions it declares `static`, which are
+    the header's own. A function is a name followed by its parameters that no `=` precedes; a
+    variable the last name of an `extern` declaration of no function. A typedef declares neither."""
+    words = [token for token, _ in statement]
+    if "typedef" in words:
+        return [], []
+    functions = [statement[at] for at in range(len(statement) - 1)
+                 if statement[at + 1][0] == "()" and C_IDENTIFIER_RE.fullmatch(statement[at][0])
+                 and statement[at][0] not in NON_DECLARATORS and "=" not in words[:at]]
+    if "static" in words:
+        return [], functions
+    if functions or "extern" not in words:
+        return functions, []
+    names = [(element[0][2:-1], element[1]) if POINTER_DECLARATOR_RE.fullmatch(element[0]) else element
+             for element in statement
+             if C_IDENTIFIER_RE.fullmatch(element[0]) or POINTER_DECLARATOR_RE.fullmatch(element[0])]
+    return names[-1:], []
+
+
+def header_doors(preprocessed: str, include: str) -> tuple[set[str], set[str]]:
+    """What the headers under the directory `include` declare, read off a preprocessed text of them
+    (`header_tokens`): the functions and variables they declare with external linkage, which a
+    program links from a library, and the functions they define or declare `static`, which a
+    program compiles in. A file outside `include` (a system header) is not read."""
+    tokens = header_tokens(preprocessed, include)
+    declared: set[str] = set()
+    defined: set[str] = set()
+    statement: list[tuple[str, bool]] = []
+    at = 0
+    while at < len(tokens):
+        token, ours = tokens[at]
+        if token == ";":
+            linked, own = file_scope_names(statement)
+            declared |= {name for name, mine in linked if mine}
+            defined |= {name for name, mine in own if mine}
+            statement = []
+            at += 1
+        elif token in C_CLOSERS:
+            end = group_end(tokens, at)
+            name = declarator_before(statement) if token == "{" else None
+            if name is not None:
+                if name[1]:
+                    defined.add(name[0])
+                statement = []
+            else:
+                statement.append(collapsed_group(tokens, at, end))
+            at = end
+        else:
+            statement.append((token, ours))
+            at += 1
+    return declared, defined
+
+
+def header_export_findings(declared: set[str], defined: set[str], exports: dict[str, list[str]]) -> list[str]:
+    """What keeps a package's headers and its DLLs of one build from being one surface (`declared`
+    and `defined` as `header_doors` reads them, `exports` the names each DLL of the build exports,
+    by its path in the package): a function of its own API (`HEADER_DOOR_PREFIXES`) the headers
+    declare that no DLL exports, which a program that calls it fails to link, and a name a DLL
+    exports that no header declares or defines, which no program is told of. The DLLs of a build are
+    one library, so a door either exports is the build's. No declaration at all is a finding: a
+    reader that stopped matching reads as headers that ask nothing."""
+    if not declared:
+        return ["its headers declare no function, so their reader no longer reads them"]
+    exported: dict[str, str] = {}
+    for dll, names in sorted(exports.items()):
+        for name in names:
+            exported.setdefault(name, dll)
+    findings = [f"its headers declare {name}, which no DLL of it exports: a program that calls it does not link"
+                for name in sorted(declared - defined - exported.keys()) if name.startswith(HEADER_DOOR_PREFIXES)]
+    findings += [f"{dll} exports {name}, which no header of it declares"
+                 for name, dll in sorted(exported.items()) if name not in declared | defined]
+    return findings
+
+
+def headers_preprocessed(vs: pathlib.Path, vcvars: str, package: pathlib.Path,
+                         work: pathlib.Path, ext_header: str) -> tuple[str | None, str]:
+    """What MSVC's preprocessor of the package's width reads of its headers as a program includes
+    them (`header_probe`), its line markers kept, so each declaration is read with the file it is
+    written in; None, with cl's words, when they do not preprocess."""
+    probe = work / "header_probe.c"
+    probe.write_text(header_probe(ext_header), encoding="utf-8")
+    out = work / "header_probe.i"
+    done, said = run_cl_said(vs, vcvars, work, "header-probe",
+                             f'/I"{package / "include"}" /P /Fi:"{out}" "{probe}"')
+    if not done or not out.is_file():
+        return None, " / ".join(line.strip() for line in said.splitlines() if line.strip())[:800]
+    return out.read_text(encoding="utf-8", errors="replace"), said
+
+
 def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
     if sys.platform != "win32":
         raise Refusal("the package is tested on a Windows host: its programs are compiled with MSVC's cl")
@@ -5877,6 +6071,23 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
                 failed += bool(misnamed)
                 say(f"pico-package-test on Windows {arch}: {where} {file} and lib/{library}.lib name "
                     f"{file}: {'FAIL' if misnamed else 'PASS'}")
+        headers_work = pathlib.Path(tmp) / "work-headers"
+        headers_work.mkdir()
+        include = package.resolve() / "include"
+        text, said = headers_preprocessed(vs, vcvars, package.resolve(), headers_work, header)
+        for where, _ in NOSTD_BUILDS:
+            if text is None:
+                found = [f"its headers do not preprocess: {said}"]
+            else:
+                declared, defined = header_doors(text, str(include))
+                found = header_export_findings(declared, defined, {
+                    shipped_dll(where, library, named): pe_exports((package / shipped_dll(where, library, named)).read_bytes())
+                    for library in libraries})
+            for finding in found:
+                say(f"pico-package-test on Windows {arch}: {where} {finding}")
+            failed += bool(found)
+            say(f"pico-package-test on Windows {arch}: {where} its headers declare what its DLLs export, and no "
+                f"more: {'FAIL' if found else 'PASS'}")
         if preset is not None:
             say(f"pico-package-test on Windows {arch}: the examples and {CHECK_PROGRAM.name}: not run, "
                 f"they call wz's own doors, which {preset}'s preset is built without")
@@ -8313,6 +8524,66 @@ def selftest() -> int:
            families_the_build_lacks(zeros + no_log_line, ratchet_table, single_families, logging) == {}
            and families_the_build_lacks("no-heap: nostd-put not-built\n", ratchet_table, single_families, silent) == {}
            and families_the_build_lacks(zeros, ratchet_table, single_families, silent) == {})
+
+    # The package's headers read off a preprocessed text of them: MSVC's markers, escapes and all, and
+    # a GNU one; a system header's declarations are not the package's.
+    preprocessed = "\n".join((
+        '#line 1 "C:\\\\t\\\\probe.c"',
+        '#line 1 "C:\\\\t\\\\package\\\\include\\\\zenoh-pico.h"',
+        '#line 1 "C:\\\\Kits\\\\um\\\\winsock2.h"',
+        "__declspec(dllimport) int __stdcall WSAStartup(unsigned short v, void *d);",
+        "__pragma(pack(push, 8))",
+        '#line 40 "C:\\\\t\\\\package\\\\include\\\\zenoh-pico/api/primitives.h"',
+        "z_result_t z_open(z_owned_session_t *zs, z_moved_config_t *config,",
+        "                  const z_open_options_t *options);",
+        "#pragma warning(disable: 4200)",
+        "typedef void (*z_closure_drop_callback_t)(void *context);",
+        "typedef struct { void (*call)(void *arg, void *context); void *context; } z_owned_closure_hello_t;",
+        "extern const z_owned_encoding_t ZP_ENCODING_TEXT_PLAIN;",
+        "extern void (*zp_hook)(int);",
+        "void (*zp_slot)(int);",
+        "static inline z_locality_t z_locality_default(void) { return Z_LOCALITY_ANY; }",
+        "inline void __asm__(char *instruction) { (void)(instruction); }",
+        "z_moved_hello_t *z_hello_move(z_owned_hello_t *x); void z_hello_drop(z_moved_hello_t *x);",
+        '_Static_assert(sizeof(int) == 4, "int is four bytes");',
+        "struct __declspec(align(16)) z_aligned { int a; };",
+        "typedef struct __declspec(align(16)) { int b; } z_aligned_t;",
+        "static z_result_t _z_kept(int x);",
+        'const char *z_text = "{(;";',
+        '#line 12 "C:\\\\t\\\\package\\\\include\\\\zext/../zext/session.h"',
+        "__declspec(dllimport) z_result_t __cdecl zext_session_step(const z_loaned_session_t *s, int *out);",
+        "void _z_pending_clear(void *p);",
+        '#line 3 "C:\\\\t\\\\probe.c"',
+        "int z_probe_own(void);",
+    ))
+    declared, defined = header_doors(preprocessed, "c:\\t\\Package\\include")
+    expect("the headers' declarations are read with the files they are written in, a system header's apart",
+           declared == {"z_open", "ZP_ENCODING_TEXT_PLAIN", "zp_hook", "z_hello_move", "z_hello_drop",
+                        "zext_session_step", "_z_pending_clear"}
+           and defined == {"z_locality_default", "__asm__", "_z_kept"})
+    gnu = '# 1 "/w/package/include/zenoh-pico.h" 1\nint z_close(void);\n# 2 "/usr/include/stdio.h" 1\nint printf(const char *f, ...);\n'
+    expect("a GNU line marker places a declaration as an MSVC one does",
+           header_doors(gnu, "/w/package/include") == ({"z_close"}, set()))
+    expect("a marker that names another directory reads nothing",
+           header_doors(gnu, "/w/other/include") == (set(), set()))
+    exports = {"release/bin/l.dll": ["z_open", "z_hello_move", "_z_pending_clear", "zext_session_step",
+                                     "ZP_ENCODING_TEXT_PLAIN", "zp_hook"]}
+    expect("headers and DLLs that agree are no finding, a door either DLL of a build exports being the build's",
+           header_export_findings(declared, defined, {**exports, "release/bin/e.dll": ["z_hello_drop"]}) == [])
+    expect("a door the headers declare and no DLL exports is a finding, an internal function of pico's is not",
+           header_export_findings(declared | {"_z_unexported"}, defined, exports)
+           == ["its headers declare z_hello_drop, which no DLL of it exports: a program that calls it does not link"])
+    expect("a name a DLL exports that no header declares is a finding, one a header defines is not",
+           header_export_findings(declared, defined, {"release/bin/l.dll": [
+               *exports["release/bin/l.dll"], "z_hello_drop", "z_whatami_to_view_string", "z_locality_default"]})
+           == ["release/bin/l.dll exports z_whatami_to_view_string, which no header of it declares"])
+    expect("headers read as declaring nothing are a finding, whatever the DLLs export",
+           header_export_findings(set(), defined, exports) != [])
+    expect("the probe includes what the check program includes, wz's header by the package's name",
+           header_probe("checked_ext.h")
+           == '#include <zenoh-pico.h>\n#include "checked_ext.h"\n#include "zext_spi.h"\n'
+           and all(f"#include {name}" in CHECK_PROGRAM.read_text(encoding="utf-8")
+                   for name in ("<zenoh-pico.h>", '"zext.h"', '"zext_spi.h"')))
 
     def pe_exported(*names: str) -> list[str]:
         """The exports of a DLL that exports `names`, as `pe_exports` reads them back."""
