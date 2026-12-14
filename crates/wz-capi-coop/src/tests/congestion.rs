@@ -1286,9 +1286,12 @@ mod stalled_link {
     }
 
     /// `tx_queue` with each message written as it is sent, and a blocking publish that finds no
-    /// room within [`CLOSE_WAIT_US`] closing the session.
+    /// room within [`CLOSE_WAIT_US`] closing the session. A lane holds one batch, as a link of the
+    /// arena does whatever its queue says, so [`FILL_AT_MOST`] publishes fill a link with lanes of
+    /// its own (`link-pipeline`) too.
     fn stalling(tx_queue: TxQueueConf) -> TxQueueConf {
         TxQueueConf {
+            sizes: [1; wz_session_core::qos::Priority::NUM],
             wait_before_close_us: CLOSE_WAIT_US,
             no_progress_us: None,
             expiry_keeps_session: false,
@@ -2326,6 +2329,63 @@ mod stalled_link {
         });
         sim.rest(&sender);
         sender
+    }
+
+    /// On a link with lanes of its own a blocking publish waits for room once every batch its
+    /// queue states is full, and not before: with the link's room withheld from its open on, as
+    /// many publishes as batches are answered at once, and the one after them waits. Turned red by
+    /// a lane that keeps another count than its queue states (`TxLanes::shape`), and by a blocking
+    /// publish that is dropped, or answered, with no batch free.
+    #[cfg(wz_link_pipeline)]
+    #[test]
+    fn a_blocking_publish_waits_once_every_batch_of_its_queue_is_full() {
+        use wz_session_core::qos::Priority;
+
+        for batches in [1, 2, 16] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let sender = sim.open_ip(CoopConfig {
+                    zid: config_zid(0xbe),
+                    tx_queue: TxQueueConf {
+                        sizes: [batches; Priority::NUM],
+                        ..keeping(zenohs())
+                    },
+                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                    ..sim.config()
+                });
+                sim.rest(&sender);
+                sim.withhold_room(STAND_IN_AT);
+                let waited = Rc::new(std::cell::Cell::new(false));
+                {
+                    let waited = Rc::clone(&waited);
+                    sim.beside_withheld_room(move || {
+                        waited.set(true);
+                        super::super::sim::room_again(STAND_IN_AT);
+                    });
+                }
+                for made in 1..=batches {
+                    assert!(blocking_on_stall(&sender, b"queued").is_ok());
+                    assert!(
+                        !waited.get(),
+                        "publish {made} of {batches} waits for none (seed {seed:#x})"
+                    );
+                }
+                assert!(blocking_on_stall(&sender, b"queued").is_ok());
+                assert!(
+                    waited.get(),
+                    "the publish past {batches} batches waits for room (seed {seed:#x})"
+                );
+                assert!(rested_with_room(&sim, &sender), "the session is kept");
+                let heard = peer.seen(|seen| {
+                    seen.samples
+                        .iter()
+                        .filter(|(_, heard)| heard.as_slice() == b"queued")
+                        .count()
+                });
+                assert_eq!(heard, batches + 1, "each is heard once (seed {seed:#x})");
+            });
+        }
     }
 
     /// A subscriber on `keyexpr` declared on the wire, which hears nothing the test reads.
