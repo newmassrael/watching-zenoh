@@ -188,8 +188,8 @@ static void run_group(const char *iface) {
 int main(void) {
     run_pair("tcp");
     run_pair("udp");
-    const char *iface = getenv("ZEXT_EXAMPLE_GROUP_IFACE");
-    if (iface != NULL && iface[0] != '\0') {
+    char iface[256];
+    if (ex_env("ZEXT_EXAMPLE_GROUP_IFACE", iface, sizeof iface) && iface[0] != '\0') {
         run_group(iface);
     } else {
         printf("%s: the group was not joined: ZEXT_EXAMPLE_GROUP_IFACE names no interface\n", EXAMPLE_NAME);

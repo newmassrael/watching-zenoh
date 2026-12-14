@@ -142,7 +142,7 @@ int main(void) {
             char seen[32];
             ex_payload_text(z_sample_payload(z_sample_loan(&sample)), seen, sizeof seen);
             int seq = -1;
-            if (sscanf(seen, "tick-%d", &seq) == 1) {
+            if (ex_number_after(seen, "tick-", &seq)) {
                 if (seq != pulled) in_order = 0;
                 pulled = seq + 1;
             }
@@ -166,7 +166,7 @@ int main(void) {
             char seen[32];
             ex_payload_text(z_sample_payload(z_sample_loan(&sample)), seen, sizeof seen);
             int seq = -1;
-            if (sscanf(seen, "tick-%d", &seq) == 1) {
+            if (ex_number_after(seen, "tick-", &seq)) {
                 if (seq != pulled) in_order = 0;
                 pulled = seq + 1;
             }
