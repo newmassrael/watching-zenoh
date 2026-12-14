@@ -20,7 +20,7 @@ pub struct Parts<'w> {
     pub protocol: TransferProtocol,
     messages: Box<[Option<MessageSlot<'w>>]>,
     receivers: Box<[Option<ReceiverSlot>]>,
-    places: Box<[Option<PlaceSlot>]>,
+    places: Box<[PlaceSlot]>,
 }
 
 impl<'w> Parts<'w> {
@@ -37,7 +37,7 @@ impl<'w> Parts<'w> {
             protocol: TransferProtocol::parse(text)?,
             messages: empty(messages),
             receivers: empty(receivers),
-            places: empty(places),
+            places: (0..places).map(|_| PlaceSlot::default()).collect(),
         }))
     }
 

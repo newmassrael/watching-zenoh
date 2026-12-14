@@ -42,10 +42,7 @@
 # capability is exported (core is the model under both ABIs and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
-# capability off. `coop_only_abis` names the ABIs of two engines (the zenoh-c ABI's) that carry the
-# capability on their cooperative engine alone: their feature of it hands the tokio engine nothing,
-# and their crate refuses a build of it on that engine by name (docs/design/tokio-engine-exit.md A8:
-# no door is ported onto the engine that is leaving). A build of the pico ABI that names nothing
+# capability off. A build of the pico ABI that names nothing
 # is zenoh-pico's own default build, and one of the zenoh-c ABI zenoh-c's: a capability is on
 # there exactly where `upstream_on` names that
 # original, so no extension of wz's is on until a build or a document turns it on (owner,
@@ -124,8 +121,12 @@
 # `wz_config.py` finds in wz-zenoh's byte copy of that file; `cite` is the upstream code that
 # reads it, each citation in the anchored form `upstream_citation_anchor_gate.py` resolves at the
 # pin. Where no key states it, `zenoh` is `none` and `reason` says why; `cite` may then show
-# what upstream holds instead. The zenoh-pico counterpart is not stated here: it is the value switch
-# whose `[[upstream_switch]]` row anchors to the limit (`limit:<ID>`), written there once. A
+# what upstream holds instead. The zenoh-pico counterpart is stated once in one of three places,
+# and a limit with none of them, or with two, is refused (`wz_config.py --check`): the value switch
+# whose `[[upstream_switch]]` row anchors to the limit (`limit:<ID>`); `[limit.pico_preset]`, a
+# bound of zenoh-pico's that is not the limit's default; or `[limit.pico]`, whose `bound` is `same`
+# where zenoh-pico has that bound and it is the limit's default, cited in `reason`, or `none` where
+# zenoh-pico bounds it by nothing, `reason` saying what it does instead. A
 # counterpart is a comparison, not a second way to set the limit: a document sets a limit only under
 # `zext/limits`, and an upstream key keeps its own meaning.
 #
@@ -144,8 +145,10 @@
 # examples or tests happen to hold) has none: the preset does not lower it below the build's value
 # (owner decision of 2026-12-01, superseding decision Q3 of docs/c-abi-engine-and-memory.md). It
 # only lowers the default, and a limit a zenoh-pico value switch anchors to has none, as its default
-# is pico's own constant. The generated Kconfig makes each preset the limit's default under one
-# switch, which zenoh-pico's defconfig turns on; a build that does not turn it on keeps the defaults.
+# is pico's own constant. Both routes to a build read it: a session core that serves the pico ABI
+# alone compiles it where the build states no value (`original-zenoh-pico` and no other original's
+# feature), and the generated Kconfig makes it the limit's default under one switch, which every
+# defconfig but zenoh-pico's turns off.
 #
 # `[limit.no_os]` states a default for a build whose target has no operating system (`target_os =
 # "none"`, a microcontroller's image): `value`, under `default`, which sizes a host's session, and
@@ -237,17 +240,10 @@ core = ["rx-busy-poll", "open-plan"]
 # pico ABI has no other engine.
 pico = ["os-host"]
 
-# The zenoh-c ABI has two engines and no base of its own: which one a build runs its sessions on
-# is `[engine]`'s to say.
-c = []
-
-# The engine a build of an ABI of two engines runs its sessions on, chosen by one capability
-# (docs/design/tokio-engine-exit.md, T6): `with` where the build carries `by`, `without` where it
-# does not. Neither is a capability, as pico's `os-host` is not. zenoh-c's router is the tokio
-# node's until the router's swap (T5), so a build that carries `router-node` stays on
-# `engine-tokio`, and a client's or a peer's runs on the cooperative engine (`os-host`).
-[engine]
-c = { by = "router-node", with = "engine-tokio", without = "os-host" }
+# `os-host`: the engine a zenoh-c build runs its sessions on, the cooperative one on the host's
+# `std` (docs/design/tokio-engine-exit.md, T5). It is not a capability: no plane comes or goes
+# with it. The zenoh-c ABI has no other engine.
+c = ["os-host"]
 
 # The operating-system facilities every HOST build asks for whatever its capabilities
 # (docs/target-build-contract.md T9): the runtime keeps threads, dials TCP, and draws entropy for
@@ -1697,7 +1693,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["multi-thread"]
 help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors)."
 
@@ -1712,7 +1707,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["multi-thread"]
 help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors)."
 
@@ -2450,7 +2444,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["unstable-api"]
 help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors)."
 
@@ -3530,7 +3523,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = []
 help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
 
@@ -3968,9 +3960,8 @@ note = "the matching status and listeners"
 [[upstream_switch]]
 original = "zenoh-pico"
 switch = "Z_FEATURE_RX_CACHE"
-class = "always"
-anchor = "crates/wz-session-core/src/pubsub.rs"
-note = "a receive-path memo of which subscriptions a key matched (`MatchMemo`), on by default where upstream's default is off; behaviour-neutral. The limit MATCH_MEMO_SLOTS sizes it (MATCH_MEMO_FIXED_SLOTS for a build of fixed tables), and 0 leaves it out"
+class = "n/a"
+note = "a receive cache of which subscriptions a key matched, which no delivery shows: off by zenoh-pico's default, and a session of the pico library keeps none (its tables are `SessionTables`, which have no such memory). wz's own (`MatchMemo`, of `SubscriberTable`) is a limit's, MATCH_MEMO_SLOTS and MATCH_MEMO_FIXED_SLOTS, not this switch's"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -4231,6 +4222,10 @@ pattern, or a key a peer declared. A longer one is refused, never cut short.
 Every table that stores keys sizes its rows by this.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each key expression at its own length on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the length of a key expression; wz bounds it to size the rows of the tables that store keys."
@@ -4261,6 +4256,10 @@ peer sends is dropped and counted. A key given back is taken again. It must be
 at least 1.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the text of each key expression on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
@@ -4290,6 +4289,10 @@ every row. A page a guaranteed row shares with the rows after it is committed
 with it.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico allocates each row of its lists as it is declared, so its open commits none and states no count."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: a zenoh session and zenoh-pico take each entity's memory from the heap as it is declared, so neither guarantees a row before it is used."
@@ -4312,6 +4315,10 @@ help = '''
 The subscribers a session holds at once. Declaring one more is refused
 while the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its subscriptions on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -4342,6 +4349,10 @@ size reads MATCH_MEMO_FIXED_SLOTS instead: its cache is paid for in RAM
 whether used or not, a heap's only as it fills.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico's default build keeps no receive cache (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_RX_CACHE 0 CACHE STRING \"Toggle RX_CACHE\")`), and no session of the pico library reads this limit."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the receive match cache is wz's own, and zenoh-pico's counterpart is a build switch, not a number."
@@ -4368,6 +4379,10 @@ reaches the same subscribers in the same order. A closed key set needs no
 cache for the keys of its table.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico's default build keeps no receive cache (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_RX_CACHE 0 CACHE STRING \"Toggle RX_CACHE\")`), so nothing sizes one, and 0 keeps none."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: it sizes the receive match cache of a wz build whose tables are fixed in size."
@@ -4388,6 +4403,10 @@ The longest key, in bytes, the receive match cache of a fixed-size build
 remembers. A longer key is matched every time it arrives, never cut short.
 Read only where MATCH_MEMO_FIXED_SLOTS is above 0.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico bounds no key of its receive cache, and its default build keeps none (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_RX_CACHE 0 CACHE STRING \"Toggle RX_CACHE\")`)."
 
 [limit.upstream]
 zenoh = "none"
@@ -4411,6 +4430,10 @@ How many samples the delivery lane of an offloaded subscriber holds at once:
 the samples the receive path has copied in and its callback has not yet run
 on. A sample past this is refused and counted. It must be at least 1.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no delivery lane: a subscriber's callback runs on the task that read the sample."
 
 [limit.upstream]
 zenoh = "none"
@@ -4439,6 +4462,10 @@ the end of the byte area a sample skipped to stay in one piece. A sample that
 does not fit is refused and counted. It must be at least 1.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no delivery lane: a subscriber's callback runs on the task that read the sample."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the delivery lane of an offloaded subscriber is wz's own."
@@ -4464,6 +4491,10 @@ admits a sample once for all its subscriptions owes several. It must be at
 least 1.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no delivery lane: a subscriber's callback runs on the task that read the sample."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the delivery lane of an offloaded subscriber is wz's own."
@@ -4486,6 +4517,10 @@ help = '''
 The queryables a session holds at once, a background one included until
 the session closes. Declaring one more is refused while the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its queryables on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -4515,6 +4550,10 @@ is reserved; an application's queryable never takes one. 0 (the default)
 reserves none.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a history cache's queryable, as any other, on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh history cache declares its queryable as an application declares one, into the session's one map of queryables (`zenoh-ext/src/advanced_cache.rs` @ `.declare_queryable(&queryable_key_expr)`), and zenoh-pico's through its public door, onto the session's one list of queryables, which no constant of its own bounds (`vendor/zenoh-pico/src/collections/advanced_cache.c` @ `res = z_declare_queryable(zs, &cache->_queryable, z_keyexpr_loan(&ke), z_closure_query_move(&callback), NULL);`). Neither keeps room for a cache apart from the application's queryables, so the default reserves none and a cache takes a row of MAX_QUERYABLES, as it does there."
@@ -4538,6 +4577,10 @@ help = '''
 The queries (gets) a session has waiting for their replies at once.
 Issuing one more is refused while the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the queries that wait for replies on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -4566,6 +4609,10 @@ peer cannot grow the table. It sizes a memory, not a bound: a query past it is
 still answered.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no link that names keys by key ids its nodes share."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: it sizes wz's memory of the key form of the queries a peer sent over a link that names keys by the shared key ids."
@@ -4591,6 +4638,10 @@ kind and per direction. They are installed once at start, so few are
 needed; one more is refused.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no observer of its peers' declarations."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: the observers of the declarations of peers are a door of wz."
@@ -4613,6 +4664,10 @@ help = '''
 The liveliness subscribers a session holds at once. Declaring one more
 is refused while the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its liveliness subscribers on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -4640,6 +4695,10 @@ The liveliness tokens a session itself declares and holds at once.
 Declaring one more is refused while the table is full.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its liveliness tokens on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the liveliness tokens a session declares."
@@ -4663,6 +4722,10 @@ The publishers a session holds at once, each with the write filter that
 asks whether anything subscribes to its key. Declaring one more is
 refused while the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a publisher in its program's own struct and its write filter on the heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -4688,6 +4751,10 @@ asks whether anything answers on its key. Declaring one more is refused
 while the table is full.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a querier in its program's own struct and its write filter on the heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the queriers a session declares, and zenoh-pico has no constant for them; the default holds sixteen, more than any of zenoh-pico's own tests holds on one session at once."
@@ -4710,6 +4777,10 @@ help = '''
 The matching listeners a session holds at once, over all its publishers
 and queriers. Declaring one more is refused while the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its matching listeners on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -4734,6 +4805,10 @@ The declaration watches a session holds at once (what its peers declare
 and retract, told to the program), over every kind of entity watched.
 Declaring one more is refused while the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no watch of its peers' declarations."
 
 [limit.upstream]
 zenoh = "none"
@@ -4762,6 +4837,10 @@ what fills them, not its faces. One that finds every slot taken waits for one
 when it blocks, and is refused and counted when it may be dropped.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no plan of a send: each operation writes on its caller's thread under the transport's lock."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico send each operation on the calling thread under the transport's locks, so as many operations write at once as threads call; the default holds four threads that declare, answer and ask at once."
@@ -4785,6 +4864,10 @@ The transport events listeners a session holds at once, each told when a
 transport to a peer opens or closes. Declaring one more is refused while
 the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its transport event listeners in a map on its heap (`vendor/zenoh-pico/include/zenoh-pico/net/session.h` @ `_connectivity_transport_event_listeners;`), bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -4811,6 +4894,10 @@ is full. Apart from the transport events listeners' bound, so a profile
 that holds more of one kind spends nothing on the other.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its link event listeners in a map on its heap (`vendor/zenoh-pico/include/zenoh-pico/net/session.h` @ `_connectivity_link_event_listeners;`), bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the link events listeners a session declares, and zenoh-pico has no constant for them; the default holds four, more than any of zenoh-pico's own examples or tests holds on one session at once."
@@ -4835,6 +4922,10 @@ the entities that name it and by the program's declarations. Declaring
 one more distinct key is refused while the table is full.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the key expressions it declared on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the key expressions a session declares, and zenoh-pico has no constant for them; the default is one key for each entity the other defaults admit (100 subscribers, 100 queryables, 8 tokens, 8 liveliness subscribers, 100 publishers, 16 queriers)."
@@ -4855,6 +4946,10 @@ The sessions a program of the pico C ABI holds open at once: the slots of
 the pool of sessions the library reserves at its first object when the
 program reserved none (object-pool). One more is refused at its open.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each session on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -4880,6 +4975,10 @@ program thread whose call delivers in place. A thread past it answers with
 no answer of its own. The single-threaded arm takes one row whatever this
 says, as one thread calls the library at a time.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no record of the threads inside its callbacks."
 
 [limit.upstream]
 zenoh = "none"
@@ -4909,6 +5008,10 @@ is vacant, and the table keeps the row for the next open, as zenoh-pico
 allocates each session it opens.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each session on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a process opens: zenoh-pico allocates each session on its heap (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`) and reaches it from a weak handle there. The count binds a build on the fixed storage policy, whose table lies in static memory, two words a row under one lock (4 KiB on a 64-bit host); a build on the heap policy takes a row of the heap for an open that finds none vacant and keeps it for the next open, so nothing bounds its sessions but the heap, as zenoh-pico's. Two hundred fifty-six rows hold the sessions a host program opens at once, and the parallel run of a test suite, whose tests open their sessions side by side in one process, stays under them."
@@ -4936,6 +5039,10 @@ full is. The default guarantees every slot; a build without commit-rows
 commits the pools whole whatever it states.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico allocates each object a program owns as it is made, so it commits none ahead and states no count."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh-pico allocates each object a program holds on its heap as it is made, and guarantees none before."
@@ -4961,6 +5068,10 @@ none, unless the program reserved the pools itself (object-pool). One more
 is refused, its source untouched.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each sample a program owns on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the samples a program holds, and zenoh-pico allocates each on the heap with no constant; eighteen is the largest sample channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `z_fifo_channel_sample_new(&subscriber_callback1, &subscriber_handler1, 16);`), the one handed to it while it is full and the one the program took."
@@ -4984,6 +5095,10 @@ first open, the count that open's config states (ZEXT_CONFIG_LIMITS_KEY)
 and this value where it states none, unless the program reserved the pools
 itself (object-pool). One more is refused, its source untouched.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each reply a program owns on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5010,6 +5125,10 @@ program reserved the pools itself (object-pool). One more is refused, its
 source untouched.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each query a program owns on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the queries a program keeps, and zenoh-pico allocates each on the heap with no constant; eighteen is the query channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_queryable_test.c` @ `z_fifo_channel_query_new(&cb1, &h1, 16);`), the one handed to it while it is full and the one the program took."
@@ -5032,6 +5151,10 @@ scout, or its drop: the slots of the pool of configs the library reserves at
 its first object, each the size of one config of the build. One more is
 refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the keys of each config a program owns on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5058,6 +5181,10 @@ else at its first open, from the count that open's config states
 refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each Hello a program owns on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the hellos a program keeps, and zenoh-pico allocates each clone on the heap with no constant; sixteen is MAX_SCOUT_HELLOS's default, a kept hello for each Hello one scouting window records."
@@ -5081,6 +5208,10 @@ of each block included and rounded up to 16. A payload takes a block of the
 smallest of the three pools whose blocks hold it and its head and that has one
 free. At least 32.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each payload at its own length on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5108,6 +5239,10 @@ payload a session hands a program always has a block that holds it. At least
 32.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each payload at its own length on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration sizes the bytes a program's payloads carry, and zenoh-pico allocates each payload's on the heap at its own length. 1,040 bytes hold a 16-byte head and a payload of 1,024 bytes, MAX_REPLY_PAYLOAD_BYTES's default, so a reply's payload a program keeps takes one of these blocks and no block of the largest."
@@ -5134,6 +5269,10 @@ block of a pool that holds them takes is refused with
 _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. 256 blocks of 64 bytes are 16 KiB, an eighth of the 128 KiB the three pools of the default hold together: eight short payloads, strings or kept query texts for each of the thirty-two payloads a host program whose threads each build theirs holds at once."
@@ -5159,6 +5298,10 @@ where it states none. A payload whose bytes no free
 block of a pool that holds them takes is refused with
 _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5187,6 +5330,10 @@ PICO_MULTICAST_BATCH_BYTES) and a 16-byte head. A payload larger than such a
 block, or one no free block of a pool that holds it takes, is refused with
 _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5218,6 +5365,10 @@ query a program keeps lies in the payloads' area. One more is refused with
 _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the schema of each encoding a program owns on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the encodings a program holds, and zenoh-pico copies each schema onto the heap with no constant (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); sixteen is half of the thirty-two payloads a host program holds at once, an encoding beside every other payload it builds."
@@ -5244,6 +5395,10 @@ ze_serializer_empty until it is finished into a payload or dropped; the
 bytes it writes lie in the payload blocks. One more is refused with
 _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a writer in its program's own struct and what it wrote on the heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5272,6 +5427,10 @@ where it lies and is not bound by this. At most 255, the longest schema zenoh
 reads; zenoh-pico reads and builds a longer one.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the schema of an encoding at its own length on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the schema of an encoding, and zenoh-pico copies each onto the heap at its own length (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); 255 is the longest schema zenoh reads or writes, its length a ZInt bounded to a byte's range (`commons/zenoh-codec/src/core/encoding.rs` @ `schema = Some(zodec.read(&mut *reader)?);`), so the default refuses no schema zenoh can send. zenoh-pico reads and writes a schema of any length (`vendor/zenoh-pico/src/protocol/codec.c` @ `_Z_RETURN_IF_ERR(_z_string_decode(&en->schema, zbf));`), which this bound does not reach."
@@ -5293,6 +5452,10 @@ zp_config_insert): the rows of its table, part of the config object. A new key
 past them is refused with _Z_ERR_CONFIG_FAILED_INSERT and the config keeps what
 it held; a key it holds is still replaced. From 1 to 255.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the keys of a config on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5319,6 +5482,10 @@ still runs its budget out. The open's lookup, which ends at the first Hello,
 takes one.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the Hellos of a scout on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico collect a window's Hellos in a list of their heap. Sixteen holds a scout on a segment of a dozen nodes with room."
@@ -5340,6 +5507,10 @@ MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the open's
 lookup keeps. A locator past them, or a longer one, is skipped, never cut
 short, and counted with the Hello.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the locators of a Hello on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5371,6 +5542,10 @@ than the bytes left is read cut short; a Hello cut so, or past
 MAX_SCOUT_HELLOS, is not recorded and the window counts it.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico reads each datagram of a scout into a buffer of its multicast batch and keeps the Hellos on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico keep a window's Hellos in a list of their heap, and zenoh-pico reads each datagram of the window into a buffer of its multicast batch, which is where this starts."
@@ -5393,6 +5568,10 @@ walks the document keeping no tree, and this bounds the values it steps over.
 A deeper document is refused with _Z_ERR_CONFIG_INVALID_VALUE and the config
 keeps what it held. From 3, which the zext member's policies and limits take.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no configuration document to read."
 
 [limit.upstream]
 zenoh = "none"
@@ -5417,6 +5596,10 @@ finds no room is refused with _Z_ERR_CONFIG_FAILED_INSERT and the config keeps
 what it held. At least 1.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each value of a config on its heap, bounded by no constant but the 64 KiB of one TLS value given in base64 (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `#define Z_TLS_BASE64_MAX_VALUE_LEN (64 * 1024)`)."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh-pico copies each value into an allocation of its own length (`vendor/zenoh-pico/src/protocol/config.c` @ `res = _z_str_intmap_insert(ps, key, _z_str_clone(value));`). The default holds the five inline certificates and keys of zenoh-pico's TLS example, a trust bundle of 1,608 bytes and a certificate of 1,552 and a key of 2,052 for each of listen and connect, 8,816 bytes, with its other values and room to replace them."
@@ -5440,6 +5623,10 @@ The liveliness gets (snapshots of the tokens alive) a session has waiting
 for their answer at once. A get ends as soon as its answer is complete, so
 few are waiting together; one more is refused while the table is full.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its liveliness gets on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5469,6 +5656,10 @@ per publisher a peer holds with a write filter. Past it a peer still gets
 the subscribers of the moment, not the later ones.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps nothing of an Interest a peer of its unicast session sends (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so it has no count of them."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the interests of its peers a session remembers."
@@ -5493,6 +5684,10 @@ The key expressions one peer may have declared to this session at a time,
 to name them by a short id. One more is refused and counted, and a message
 that names it is dropped, as one naming an undeclared id is.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the key expressions a peer declared on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5519,6 +5714,10 @@ The entries of the key-id dictionary every node of a deployment shares
 (shared-key-ids) that one session may be given. A dictionary of more is
 refused when it is handed over, and no session holds it.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no dictionary of key ids its nodes share."
 
 [limit.upstream]
 zenoh = "none"
@@ -5548,6 +5747,10 @@ no key and is counted as refused; its other series are counted as ever.
 The payload family itself is not bounded by it: it holds every label set.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no statistics by key."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh makes a per-key series on its heap the first time a payload of a label set meets a configured key, with no count. wz reserves a fixed number of rows for each key when the filter list is set, so a label set past them is counted as refused where zenoh would make one more series."
@@ -5571,6 +5774,10 @@ one peer may hold open to this session at a time. One more is refused and
 counted, and the application is not told of it. Until that peer's link is
 lost, writes and queries to it are then sent past its filter rather than lost.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its peers' declarations in a list on its heap (`vendor/zenoh-pico/include/zenoh-pico/net/session.h` @ `_z_declare_data_slist_t *_remote_declares;`), bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5599,6 +5806,10 @@ unconsolidated, and counted. A queryable writes each reply as it makes
 it, so no count bounds how many replies it gives one query.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the replies a get holds back on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a queryable writes each reply as it makes it, in wz as upstream, so it bounds no queryable's replies. Upstream's Latest get holds one reply per key on the heap, of any count, and delivers each key's latest at the Final; wz holds them in rows of the session's memory, and a reply of a key past the rows is delivered at once instead of held, so such a get may deliver two replies of one key where upstream delivers one, and loses none."
@@ -5626,6 +5837,10 @@ queryables run: an answer that could not be ended would leave the asker
 waiting until its own timeout.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no table of the Finals it owes: each is sent as the last hold on its query goes."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: wz holds the ends of answers it owes between two sends in a table of its own."
@@ -5648,6 +5863,10 @@ The largest payload of one reply, in bytes, and the largest attachment
 beside it. A larger reply is refused, never cut short.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico writes a reply of any length, in fragments past a batch, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the payload of every reply; wz bounds it to size the reply buffers of a fixed-memory build."
@@ -5669,6 +5888,10 @@ and answered to the asker as an error, never cut short. It cannot exceed
 the largest reply payload (WZ_LIMIT_MAX_REPLY_PAYLOAD_BYTES).
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the text of an admin space reply at its own length on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: it sizes the admin space reply of a wz build."
@@ -5689,6 +5912,10 @@ The listening locators a node without an allocator reports in its admin
 space. One more is refused when the node starts, never dropped.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps what its admin space reports on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: it sizes the locators a wz node without an allocator reports in its admin space."
@@ -5708,6 +5935,10 @@ help = '''
 The links one session's row lists in the admin space. A unicast session
 has one; a row with more is refused and counted, not listed in part.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps what its admin space reports on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5731,6 +5962,10 @@ The replies a node holds for a multicast group before it sends them, with or
 without an allocator. One more is dropped and counted: a group is best
 effort, and an asker whose reply was dropped asks again.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no queue of replies to a group: each is written as its queryable makes it."
 
 [limit.upstream]
 zenoh = "none"
@@ -5786,6 +6021,10 @@ that sleeps, so its sessions reserve no entry. A sleep past them is refused an
 entry and counted, and ends by polling.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico holds its periodic jobs among its executor's tasks, whose count (Z_RUNTIME_MAX_TASKS) is that executor's, which wz's engines do not run."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: it is a ceiling on the timer table of a wz runtime whose tables are fixed."
@@ -5808,6 +6047,10 @@ session reserves when it opens. Starting one more is refused, as an engine
 with no periodic jobs refuses it.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico holds its periodic jobs among its executor's tasks, whose count (Z_RUNTIME_MAX_TASKS) is that executor's, which wz's engines do not run."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds them; zenoh-pico holds its runtime's periodic tasks in tables of a build constant, 64 by default (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_RUNTIME_MAX_TASKS 64 CACHE STRING`). Sixteen holds a heartbeat for each of sixteen publishers of a session."
@@ -5829,6 +6072,10 @@ link by their history at once (link-history-gate): the rows of the table the
 session keeps beside its write filters'. Gating one more is refused, as the
 table being full. A build without link-history-gate keeps no row.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no gate of a new link on a publisher's history."
 
 [limit.upstream]
 zenoh = "none"
@@ -5853,6 +6100,10 @@ publisher's table are the fewer of this and the face sets the session holds. A
 link that comes up past them is not gated, and takes the publisher's puts at
 once.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no gate of a new link on a publisher's history."
 
 [limit.upstream]
 zenoh = "none"
@@ -5881,6 +6132,10 @@ to the session meanwhile are late by the time this many datagrams take to read,
 at most. At least 1, which moves the links after each datagram.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico's read task of a group reads one datagram a turn and states no count of them."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh-pico's multicast read task reads one datagram and then looks at its lease, and upstream's group link is read by a task of its own. The bound is the cooperative engine's, which reads a group's input under the session's lock."
@@ -5906,6 +6161,10 @@ burst costs the reader one call where each datagram cost one. Elsewhere a
 datagram is read a call and a buffer holds one batch. From 1, which reads a
 datagram a call, to 1024, the most one call takes.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico's read task of a group takes one datagram a receive and states no count of them."
 
 [limit.upstream]
 zenoh = "none"
@@ -5933,6 +6192,10 @@ all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
 sent, letting nothing go.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each sample its caches keep on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in fixed chunks of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. 1712 holds the deepest cache zenoh-pico's tests declare (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`) of the longest payload their buffer holds (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`, 15 bytes), with room to spare: a sample of that payload lies in one chunk of 96 bytes (its 80-byte header and 16 of stream; no key is kept, every sample of a cache being on its publisher's key), so ten samples and the cache's queue take eleven chunks, 1056 bytes; the open lays the table over as many whole chunks as the bytes hold, seventeen of 1712, 1632 bytes, the table itself kept beside them."
@@ -5957,6 +6220,10 @@ the publisher, its cache and its detection token, which are counted in
 their own tables. Declaring one more is refused with
 _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps what its advanced publishers hold on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -5983,6 +6250,10 @@ detection token, which are counted in their own tables. Declaring one more
 is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps what its advanced subscribers hold on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the advanced subscribers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
@@ -6006,6 +6277,10 @@ interface holds at once, owned or background, each in a room of the
 subscriber's place. Declaring one more is refused with
 _Z_ERR_SYSTEM_OUT_OF_MEMORY while every room is taken.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the sample-miss listeners of an advanced subscriber on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -6032,6 +6307,10 @@ row is taken takes the row of the one met longest ago that holds no sample
 back and waits on no get; while every row does, its samples are delivered as
 they come, unordered.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the sources of an advanced subscriber on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -6060,6 +6339,10 @@ sized for the most records it holds. A subscriber the program lends bytes of
 its own (zext_declare_advanced_subscriber) holds its samples and that queue
 there instead, sized for it.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the samples an advanced subscriber holds back on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -6090,6 +6373,10 @@ the longest scheme, with the widest port and the metadata a link writes
 operating system defaults to 64.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps each locator at its own length on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that names the MAX_LOCATOR_LEN limit to raise, so a deployment that needs a longer one raises the limit."
@@ -6119,6 +6406,10 @@ locator row of a node. The default holds a raweth group endpoint with an
 interface name of fifteen bytes and two whitelisted addresses (90 bytes).
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a group's endpoint at its own length on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the length of an endpoint, and zenoh-pico keeps an endpoint's text on the heap with no constant; wz bounds it to size the row a group member's link is reported in."
@@ -6147,6 +6438,10 @@ raweth transport. The default holds an endpoint that states all four keys
 with two mapping entries and one whitelisted address (141 bytes).
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a raweth group's endpoint at its own length on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "zenoh-pico reads a raweth endpoint's four keys (`vendor/zenoh-pico/src/transport/raweth/link.c` @ `#define RAWETH_CONFIG_ARGC 4`) off text it keeps on the heap with no bound on its length, and its own raweth test joins by an endpoint of 60 bytes (`vendor/zenoh-pico/tests/raweth.py` @ `whitelist=30:03:8c:c8:00:a1,`); wz bounds the endpoint to size the mapping, whitelist and interface rows of a raweth group."
@@ -6169,6 +6464,10 @@ member's transport and link from, and the member table of the group's
 session. A JOIN from one more member is not admitted while every row is
 held, and is heard again once a member is lost.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the peers of a group on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -6195,6 +6494,10 @@ zext_config_group, zext/groups and the group entries of listen/endpoints).
 An open whose groups are more is refused before anything is joined. At most
 32, the group slots of a set of links, whatever the build's value.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico's session holds one transport, so it joins at most the one group its locator names; more groups are a door of wz (`session-groups`)."
 
 [limit.upstream]
 zenoh = "none"
@@ -6225,6 +6528,10 @@ A session with that policy off reserves MAX_PEER_KEYEXPR_ALIASES, one
 peer's, for the whole group. The default is MAX_PEER_KEYEXPR_ALIASES.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the key expressions a peer of a group declared on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids a peer declared in a map of its face that grows with each declaration, and zenoh-pico keeps the resources each member of a group declared in a list of that peer with no count, dropped with the peer (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`)."
@@ -6252,6 +6559,10 @@ far end finds no row is held and told nothing. Read only by a build with
 gossip, and reserved only by a session that gossips.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no gossip."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the nodes a peer's gossip holds: zenoh keeps each in a graph on the heap that grows with every node a list names, and zenoh-pico runs no gossip. 16 is a mesh of peers that each hold a face to every other, as many as the default MAX_FACES holds and as many again told of beyond them."
@@ -6277,6 +6588,10 @@ the node is dialled at the first of the kept locators a dial begins to. Read
 only by a build with gossip, and reserved only by a session that gossips.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no gossip."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the locators a peer keeps of a node it was told of: zenoh keeps each node's locators in a vector on the heap, as many as the node advertised. 4 is a node that listens on a port of each of tcp, udp, quic and ws."
@@ -6297,6 +6612,10 @@ The interfaces a scouting window asks on, one socket each, held in rows of
 the window's own beside the scouting group's socket. An interface past them
 is left out of the window and counted, and the window asks on the others.
 '''
+
+[limit.pico]
+bound = "same"
+reason = "zenoh-pico's scout opens a link on at most ten interfaces (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_MAX_NUM_SCOUT_INTERFACES 10`)."
 
 [limit.upstream]
 zenoh = "none"
@@ -6320,6 +6639,10 @@ The locators a node is told to connect to. A fixed image holds this many
 rows and names a few peers; on the heap the list grows with no bound unless
 one is stated, and an open whose list is longer is refused by name.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the locators a config connects to on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -6345,6 +6668,10 @@ link holds this many names in place, on the heap as in a fixed image, so a
 link made after the open takes no memory for them. A link whose stack names
 more is reported as on interfaces it could not tell, never on a part of them.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no report of a link's interfaces."
 
 [limit.upstream]
 zenoh = "none"
@@ -6372,6 +6699,10 @@ link whose stack names a longer one is reported as on interfaces it could not
 tell, never with the name cut short.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no report of a link's interfaces."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds an interface name: a link's facts hold each name as an owned string of the length the host's interface table gives it."
@@ -6397,6 +6728,10 @@ short. The default holds the longest common name X.509 allows,
 ub-common-name, 64 characters, each of up to four bytes in UTF-8.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no report of the name in a peer's certificate."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the common name a link reports: upstream reads it off the peer's leaf certificate into an owned string of any length. wz holds it in place in the link and its snapshot, sized to the longest name RFC 5280 lets a certificate carry (ub-common-name, 64 characters), so a conforming certificate is never refused for it."
@@ -6419,6 +6754,10 @@ a face holds in place. An open that states more is refused, asked to raise
 this value. Read only by a build with multilink; a face of any other build
 holds one link.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no transport of several links to one peer."
 
 [limit.upstream]
 zenoh = "none"
@@ -6444,6 +6783,10 @@ peer tables, so the default is 0: a node that is never asked to open a peer
 by its zid declares none of that, and refuses the open. One more than this
 is refused.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no open of a peer by its zid."
 
 [limit.upstream]
 zenoh = "none"
@@ -6537,6 +6880,10 @@ and its withdrawal finds nothing. A declaration of an id the face holds
 already changes no count and is taken.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no router."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a router holds each face's subscribers in a map that grows with each one."
@@ -6563,6 +6910,10 @@ would add one more is refused and counted: it is not held, not passed on,
 and its withdrawal finds nothing. A declaration of an id the face holds
 already changes no count and is taken.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no router."
 
 [limit.upstream]
 zenoh = "none"
@@ -6591,6 +6942,10 @@ and its withdrawal finds nothing. A declaration of an id the face holds
 already changes no count and is taken.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no router."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a router holds each face's liveliness tokens in a map that grows with each one."
@@ -6617,6 +6972,10 @@ add a row past it is answered with what the node holds now and its final, and
 is not kept: nothing declared later is pushed for it, and the refusal is
 counted. An interest of an id the face holds already changes no count.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no router."
 
 [limit.upstream]
 zenoh = "none"
@@ -6691,6 +7050,10 @@ hold at once: a link that rejoins in its own buffers holds one for each
 reliability, so a session of one such link is lent two.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico rejoins messages in a heap buffer for each peer and reliability (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `_z_wbuf_t _dbuf_reliable;`), which no count bounds."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh bounds the bytes of a rejoined message (transport/link/rx/max_message_size) and not how many messages are rejoined at once, and the count of the buffers a session's links share is wz's own."
@@ -6722,6 +7085,10 @@ the default MAX_FACES and the dial's, so it refuses nothing a face's bound
 admits.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps the key expressions its peers declared on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids each peer declared in a map of its face that grows with each declaration, and bounds the session by its heap."
@@ -6751,6 +7118,10 @@ the fewer of this and as many as its faces could hold. The default is
 MAX_REMOTE_DECLS for each face of the default MAX_FACES and the dial's, so
 it refuses nothing a face's bound admits.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps its peers' declarations on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
@@ -6784,6 +7155,10 @@ default MAX_FACES and the dial's, so it refuses nothing a face's bound
 admits.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps nothing of an Interest a peer of its unicast session sends (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so it has no count of them."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the interests of its peers a session remembers."
@@ -6811,6 +7186,10 @@ table: it only refuses the one more. It binds the queriers of the Rust session
 API and the replay subscriber of the zenoh-pico interface.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico's querier refuses no get for the number of its own in flight."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh querier refuses no query for the number in flight, which a value of 0 keeps."
@@ -6833,6 +7212,10 @@ when the tx-no-progress-deadline policy is on: no fragment of it going out.
 It is read only when that policy is on, and must be at least 1 and no more
 than the total wait before the session is closed, which is set as before.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no bound on a write that makes no progress: it waits on its socket."
 
 [limit.upstream]
 zenoh = "none"
@@ -6865,6 +7248,10 @@ closes the session, which is the policy as it was before this limit. At most
 It is read only when that policy is on.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no count of writes that found no room: none of them closes its session."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the count serves the tx-expiry-keeps-session policy, which is wz's own."
@@ -6886,6 +7273,10 @@ How many fragments of a message a UDP link's writer writes in a row when the
 datagram-fragment-pacing policy is on, before the next one waits for
 DATAGRAM_FRAGMENT_GAP_US. At least 1. It is read only when that policy is on.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no pacing of fragments."
 
 [limit.upstream]
 zenoh = "none"
@@ -6911,6 +7302,10 @@ second): a longer wait would hold a message's fragments past the time a peer
 keeps a partly received message. The tokio engine rounds it up to its timer's
 millisecond. It is read only when that policy is on.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no pacing of fragments."
 
 [limit.upstream]
 zenoh = "none"
@@ -6943,6 +7338,10 @@ end of its peer: the thread that closes it reads the session's other links.
 Upstream's TCP link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
 '''
 
+[limit.pico]
+bound = "same"
+reason = "zenoh-pico's TCP socket lingers its transport lease, ten seconds (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `ling.l_linger = Z_TRANSPORT_LEASE / 1000;`)."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh's TCP link lingers a constant of its build at its close, 10 seconds."
@@ -6970,6 +7369,10 @@ which is how a node behaved before this limit. A query of the node's own
 session is not bounded: the caller already holds what it passed.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico runs a query whatever the length of its parameters."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the parameters of a query a node runs."
@@ -6994,6 +7397,10 @@ reaches no queryable, is counted as refused for its size, and the query is
 still owed its final. 0 sets no bound, which is how a node behaved before this
 limit.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico runs a query whatever the length of its attachment."
 
 [limit.upstream]
 zenoh = "none"
@@ -7042,6 +7449,10 @@ so the value is memory. The growable profile keeps a cookie of any length and
 does not read it.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a peer's cookie at its own length on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: it sizes the cookie buffers of a fixed-memory wz session."
@@ -7071,6 +7482,10 @@ allocation: a frame takes heap only while it is queued, so a larger value
 costs memory only under a peer that does not drain.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no transmit queue: a send writes to its socket on its caller's thread."
+
 [limit.upstream]
 zenoh = "transport/link/tx/queue/size"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// The size of each priority queue indicates the number of batches a given queue can contain.`", "`commons/zenoh-config/src/defaults.rs` @ `pub const MAX: usize = 16;`", "`io/zenoh-transport/src/manager.rs` @ `self = self.queue_size(link.tx().queue().size().clone());`"]
@@ -7093,6 +7508,10 @@ and how its messages are spaced. The node holds no timer for it: the program
 asks for a sample on its own cadence, and one is taken when this much time has
 passed since the last. At least 1 and at most 2147483 (about 35 minutes).
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no snapshot of a node."
 
 [limit.upstream]
 zenoh = "none"
@@ -7125,6 +7544,10 @@ snapshot longer; the snapshot states its count in its header. At least 1 and at
 most 32; a run-time document may only lower the build's value.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no snapshot of a node."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the snapshot of a node is a wz capability."
@@ -7152,6 +7575,10 @@ supervised has been fed in time. At least 1 and at most 64. The build's value
 sizes the supervisor; a run-time document may only lower it.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no supervisor of a program's checkpoints."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the supervisor of a node is a wz capability."
@@ -7178,6 +7605,10 @@ per stream, so this bounds how many rows of it are used and sizes nothing; a
 stream added past it is refused. At least 1. A run-time document may only lower
 the build's value.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no supervisor of a stream."
 
 [limit.upstream]
 zenoh = "none"
@@ -7251,6 +7682,10 @@ serializers fail on no value; every preset states none. A process that
 serializes values a peer or the program does not bound states one.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps what a serializer wrote on its heap, bounded by no constant."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: upstream's serialization grows without a bound, which a quota of 0 keeps."
@@ -7282,6 +7717,10 @@ number times that size. At least 1. A run-time document may only lower the
 build's value.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no ring of event records."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the event ring is a wz capability."
@@ -7303,6 +7742,10 @@ has no text: the format an event is read with is a constant the reader holds,
 and the arguments fill it. An event with more arguments than this keeps the
 first of them. At most 255.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no ring of event records."
 
 [limit.upstream]
 zenoh = "none"
@@ -7327,6 +7770,10 @@ that is the ring's memory. A record written while every place holds one is
 dropped and counted, and the next delivery tells how many first.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no log held for its program: it prints each line."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the library's log handed to the program is a wz capability."
@@ -7347,6 +7794,10 @@ The most bytes of one message of the library's log (log-sink), before the
 NUL that ends it. A longer message is cut at the last whole character that
 fits and handed on marked truncated.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no log held for its program: it prints each line."
 
 [limit.upstream]
 zenoh = "none"
@@ -7380,6 +7831,10 @@ none, which leaves the system clock as the only source. A run-time document
 may only lower the build's value.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no clock a program registers but the one it overrides the system clock with."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: registered clock sources are a wz capability."
@@ -7412,6 +7867,10 @@ arrival order; a frame of a sender no slot holds is not judged and is counted.
 At least 1. A run-time document may only lower the build's value.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no end-to-end protection."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: end-to-end protection is a wz capability."
@@ -7438,6 +7897,10 @@ they were sent, a publisher holds for a subscriber that arrives later and asks
 for them. Each message states its own depth, from 1 to this; a depth above it
 is refused when the message is declared. At least 1.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no replay of sent frames."
 
 [limit.upstream]
 zenoh = "none"
@@ -7467,6 +7930,10 @@ the generator of a fixed-memory image refuses to write its tables. At least 1.
 A run-time document may only lower the build's value.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no message catalog."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the message catalog is a wz capability."
@@ -7495,6 +7962,10 @@ or a depth of 0, is refused when it is read. A session's replay cache judges the
 depth again against that session's REPLAY_DEPTH_MAX when it is made. At least 1.
 A run-time document may only lower the build's value.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no message catalog."
 
 [limit.upstream]
 zenoh = "none"
@@ -7528,6 +7999,10 @@ field read through the message's schema; the instance is the position of their
 values in the product of the lists of values each may take. A description that
 names more fields is refused. At least 1.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no instance key."
 
 [limit.upstream]
 zenoh = "none"
@@ -7563,6 +8038,10 @@ description whose lists make more is refused. At least 1. A run-time document
 may only lower the build's value.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no instance key."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the instance key is a wz capability."
@@ -7591,6 +8070,10 @@ refused by name: the open fails with that reason, where zenoh panics. 0
 refuses any timestamp ahead of the clock.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no hybrid logical clock, so it reads no clock of another node's."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh takes the bound from the environment variable UHLC_MAX_DELTA_MS, read by its clock crate, which wz reads as well."
@@ -7612,6 +8095,10 @@ How many declarations one turn of a paced declaration replay sends, when the
 declaration-sync-pacing policy is on. It is read only when that policy is on.
 It must be at least 1: a turn that sends nothing would never finish.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no pacing of its declarations."
 
 [limit.upstream]
 zenoh = "none"
@@ -7637,6 +8124,10 @@ answers an interest does not hold a node unsynced for ever. It is read whether
 or not the declaration-sync-pacing policy is on, and must be at least 1.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no wait for the answer to an Interest that ends by a timeout."
+
 [limit.upstream]
 zenoh = "routing/interests/timeout"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// The timeout to wait for incoming interests declarations.`", "`zenoh/src/net/routing/dispatcher/tables.rs` @ `Duration::from_millis(unwrap_or_default!(config.routing().interests().timeout()));`", "`zenoh/src/net/routing/dispatcher/interests.rs` @ `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`"]
@@ -7659,6 +8150,10 @@ turns, when the declaration-sync-pacing policy is on. The session keeps being
 served during the wait. Waiting for the declarations to be stable steps by it
 whether or not that policy is on. Must be at least 1.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no pacing of its declarations."
 
 [limit.upstream]
 zenoh = "none"
@@ -7688,6 +8183,10 @@ upstream keeps none. Only the tokio engine reads it, since only it notes the
 end of the peer's declarations.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no watch on a peer's initial declarations."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh keeps no watch on the initial declarations of a peer, as a value of 0 keeps none."
@@ -7715,6 +8214,10 @@ limit. The tokio engine, the cooperative engine and the fixed-memory slot
 client read it alike.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no pacing of its declarations."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the declaration-sync-pacing policy is wz's own."
@@ -7739,6 +8242,10 @@ retries. Each declaration sent starts the stretch again. 0 gives up only when
 the link itself ends. The tokio engine, the cooperative engine and the
 fixed-memory slot client read it alike.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no pacing of its declarations."
 
 [limit.upstream]
 zenoh = "none"
@@ -7778,6 +8285,10 @@ finds every place held, is dropped on every face. The room is reserved only
 when the held-publish-drop policy keeps such publishes for the other faces. At
 least 1; a session may lower it and never raise it.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no publish owed to another peer: a send writes to each peer in turn."
 
 [limit.upstream]
 zenoh = "none"
@@ -8050,6 +8561,10 @@ this many packets. When every row is held the connection sends nothing more a
 peer must acknowledge until one is acknowledged or declared lost. At least 1.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no quic/ link."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, which keeps what it sent in a map on the heap that grows with the congestion window."
@@ -8075,6 +8590,10 @@ rows of each table of received ranges, 8 bytes each. A packet whose bytes would
 need one more row is dropped whole and not acknowledged, which a receiver may
 always do; the peer sends it again. At least 1.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no quic/ link."
 
 [limit.upstream]
 zenoh = "none"
@@ -8103,6 +8622,10 @@ owed. The default is the send buffer of the slot profile's tcp/ link over lwIP
 and a packet. At least one packet of 1,200 bytes.
 '''
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no quic/ link."
+
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose send buffer is quinn's own send window, held on the heap."
@@ -8129,6 +8652,10 @@ profile's tcp/ link over lwIP (3,072 bytes, at least lwIP's window of two
 segments of 1,460 bytes). At least one packet of 1,200 bytes, so a packet is
 never dropped for want of room the window allowed.
 '''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no quic/ link."
 
 [limit.upstream]
 zenoh = "none"
@@ -8167,8 +8694,10 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # build, an MCU image's, decides by its capabilities alone, as before the policy existed, and its
 # domain of one value holds no byte.
 #
-# `[policy.original_default]` states an original's own behaviour where it is not the `default`,
-# keyed by the original (zenoh, zenoh-c, zenoh-pico): that original's defconfig states it, and an
+# `[policy.original_default]` states an original's own behaviour, keyed by the original (zenoh,
+# zenoh-c, zenoh-pico): zenoh-pico's in every policy, as wz's defaults are held to it, so a policy
+# declared without it is refused (`wz_config.py --check`), and zenoh's and zenoh-c's where theirs is
+# not the `default`. Where a value is not the `default`, that original's defconfig states it, and an
 # ABI that stands in for it opens its sessions at it (`SessionPolicy::of_original`), so a build
 # of a preset, and a plain build of its ABI, behave as that original. Each value cites the
 # upstream line that makes it so. A sentence of the `upstream` note that names one of the
@@ -8196,6 +8725,10 @@ node opens: `on` is for nodes that share a host and must hear one another,
 `off` for a node that must not hear its own host's traffic.
 '''
 
+[policy.original_default]
+# No source of zenoh-pico sets IP_MULTICAST_LOOP.
+zenoh-pico = "os-default"
+
 [[policy]]
 id = "tx-no-progress-deadline"
 kind = "bool"
@@ -8214,6 +8747,12 @@ given up when TX_NO_PROGRESS_WINDOW_US passes with no fragment out, and the
 total wait still ends it, whichever comes first. A fragment out is progress
 and starts the window again, and the total wait is never made longer.
 '''
+
+[policy.original_default]
+# zenoh-pico's send waits for its transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) and then on
+# its socket, and states no bound of its own on either wait.
+zenoh-pico = "off"
 
 [[policy]]
 id = "tx-expiry-keeps-session"
@@ -8269,6 +8808,12 @@ everything it depends on; the retraction of one the peer was never told of
 sends nothing.
 '''
 
+[policy.original_default]
+# zenoh-pico tells a new peer everything it declared in one call
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`).
+zenoh-pico = "off"
+
 [[policy]]
 id = "datagram-fragment-pacing"
 kind = "bool"
@@ -8294,12 +8839,17 @@ The tokio engine's timer has a resolution of one millisecond, so a gap is
 rounded up to it. Only the tokio engine reads this policy.
 '''
 
+[policy.original_default]
+# zenoh-pico writes the fragments of a message one after another
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `while (_z_wbuf_len(frag_buff) > 0) {`).
+zenoh-pico = "off"
+
 [[policy]]
 id = "multicast-link-requires-iface"
 kind = "bool"
 kconfig = "WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE"
 default = "off"
-upstream = "Opens a multicast link whose locator names no interface on the first interface that can carry multicast, or on the kernel's choice when the host has none, so the link may sit on an interface nobody chose."
+upstream = "Opens a multicast link whose locator names no interface on the first interface that can carry multicast, or on the kernel's choice when the host has none, so the link may sit on an interface nobody chose. zenoh-pico's listen has no link for a group that names no interface: `on`."
 scope = "link"
 binding = "open"
 mutability = "fixed"
@@ -8314,8 +8864,17 @@ never joins a group or sends to it on an interface nobody named. The refusal
 is an invalid-input error from the link's open. Scouting is not a link and is
 not refused. The tokio engine reads this policy, and so does the cooperative
 engine for a group it joins on the host's sockets; a group an image joins on its
-own stack does not read it.
+own stack does not read it. The pico library reads it of the group its config
+listens on, before anything is opened: on, as zenoh-pico, the open answers that
+the locator names no link it has; off, the group is joined as zenoh joins it.
 '''
+
+[policy.original_default]
+# zenoh-pico's multicast link takes a group only with the iface key
+# (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`), and its listen has no
+# other link a group's address opens (`vendor/zenoh-pico/src/link/link.c` @
+# `z_result_t _z_listen_link(`).
+zenoh-pico = "on"
 
 [[policy]]
 id = "reliable-gap-reconnect"
@@ -8351,6 +8910,12 @@ peer that began them is held to their end as under `until-declarations-synced`.
 With that limit at 0 nothing settles an accepted link early.
 '''
 
+[policy.original_default]
+# zenoh-pico takes a reliable frame whose number is past the next one as it comes
+# (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `// @TODO: amend once reliability is in place. For the time being only`).
+zenoh-pico = "off"
+
 [[policy]]
 id = "entity-link-restriction"
 kind = "bool"
@@ -8375,6 +8940,12 @@ a link that has no slot, and a link that comes up later is used if its slot
 is named.
 '''
 
+[policy.original_default]
+# zenoh-pico writes a message to each peer of its transport
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `// Send on peer socket`), whichever entity it
+# is of.
+zenoh-pico = "off"
+
 [[policy]]
 id = "targeted-query"
 kind = "bool"
@@ -8398,6 +8969,12 @@ carries such a query out in every build. The cooperative engine carries it out
 in a build with its get-to-peer, which the get-to-peer capability selects, and
 refuses a query that names a peer in any other build.
 '''
+
+[policy.original_default]
+# zenoh-pico writes a query to each peer of its transport
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `// Send on peer socket`) and its get names
+# none.
+zenoh-pico = "off"
 
 [[policy]]
 id = "targeted-publication"
@@ -8424,6 +9001,12 @@ reports whether anything matches. The identity names a node, not a link or a
 subscriber. The tokio engine addresses a write but refuses a publisher declared
 for one node; the cooperative engine does both.
 '''
+
+[policy.original_default]
+# zenoh-pico writes a put to each peer of its transport
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `// Send on peer socket`) and no option of it
+# names one.
+zenoh-pico = "off"
 
 [[policy]]
 id = "publisher-admission-retry"
@@ -8460,6 +9043,12 @@ link, since only a send that waits for room can begin it. Every other
 cooperative build refuses a publish that states a retry, whatever the policy.
 '''
 
+[policy.original_default]
+# zenoh-pico's send makes one attempt and answers its failure
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `_Z_INFO("Dropping zenoh message because of congestion control");`).
+zenoh-pico = "off"
+
 [[policy]]
 id = "multi-route-atomic-tx"
 kind = "bool"
@@ -8494,6 +9083,12 @@ memory reserves nothing and is refused when it asks. Only the tokio engine
 reads this policy; the others refuse a publish that asks.
 '''
 
+[policy.original_default]
+# zenoh-pico writes to each peer in turn and goes on past one whose write failed
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`).
+zenoh-pico = "off"
+
 [[policy]]
 id = "entity-timestamp-opt-in"
 kind = "bool"
@@ -8516,6 +9111,12 @@ the default for the ones that do not. A publisher given a time supplies its
 own node identity, so a caller cannot sign a sample as another node.
 '''
 
+[policy.original_default]
+# zenoh-pico hands a sample's timestamp to whoever reads it off the sample
+# (`vendor/zenoh-pico/src/api/api.c` @
+# `const z_timestamp_t *z_sample_timestamp(const z_loaned_sample_t *sample) {`).
+zenoh-pico = "off"
+
 [[policy]]
 id = "reply-auto-timestamp"
 kind = "bool"
@@ -8537,6 +9138,12 @@ not to stamp (see entity-timestamp-opt-in) sends none. A node with no clock, or
 whose clock does not know the date or is not trusted to stamp, stamps nothing
 and its replies go out as they would with this off.
 '''
+
+[policy.original_default]
+# zenoh-pico's reply carries the timestamp its options state, none by default
+# (`vendor/zenoh-pico/src/api/api.c` @
+# `void z_query_reply_options_default(z_query_reply_options_t *options) {`).
+zenoh-pico = "off"
 
 [[policy]]
 id = "subscriber-overload"
@@ -8566,6 +9173,12 @@ it is refused under every choice. Each declaration can still state its own
 choice; this sets the default for the ones that do not.
 '''
 
+[policy.original_default]
+# zenoh-pico runs a subscriber's callback on its read task, and the fifo handler's waits there for
+# room (`vendor/zenoh-pico/src/collections/fifo_mt.c` @
+# `_Z_RETURN_IF_ERR(_z_condvar_wait(&f->_cv_not_full, &f->_mutex))`).
+zenoh-pico = "block"
+
 [[policy]]
 id = "key-set"
 kind = "choice"
@@ -8589,6 +9202,13 @@ cargo feature `key-set-closed` of wz-session-core, which compiles the mode in; a
 states it without the feature does not compile, and an open build has neither the code
 nor its bytes.
 '''
+
+[policy.original_default]
+# zenoh-pico looks the key of each message up among its subscriptions
+# (`vendor/zenoh-pico/src/session/subscription.c` @
+# `_Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &out->ke, wireexpr, peer, true));`) and has no
+# list of keys it takes.
+zenoh-pico = "open"
 
 [[policy]]
 id = "sn-resolution"
@@ -8619,6 +9239,9 @@ of 8 bits wraps after 128 frames in flight, so a narrow width asks a deployment
 to know its traffic. The request-id resolution is not part of this policy.
 '''
 
+[policy.original_default]
+zenoh-pico = "bits-32"
+
 [[policy]]
 id = "supervision-after-expiry"
 kind = "choice"
@@ -8640,6 +9263,10 @@ checkpoint that recovers makes the node healthy again. The expiry hook runs once
 per expiry either way.
 '''
 
+[policy.original_default]
+# zenoh-pico supervises no checkpoint, so neither value is its behaviour.
+zenoh-pico = "latch"
+
 [[policy]]
 id = "e2e-supervision-notify"
 kind = "choice"
@@ -8660,6 +9287,10 @@ carried, which the supervisor keeps in a cell of the application's storage per
 stream, for an application that delivers a value with every loss as it does
 with every sample. Decided when the supervisor is made, and fixed for its life.
 '''
+
+[policy.original_default]
+# zenoh-pico supervises no stream, so neither value is its behaviour.
+zenoh-pico = "status-only"
 
 [[policy]]
 id = "replay-reply-shape"
@@ -8685,6 +9316,10 @@ never came. Decided when the cache or the subscriber is made, and fixed for its
 life.
 '''
 
+[policy.original_default]
+# zenoh-pico keeps no ring of sent frames, so neither value is its behaviour.
+zenoh-pico = "frame-per-sample"
+
 [[policy]]
 id = "replay-serve-holds-sends"
 kind = "bool"
@@ -8705,6 +9340,10 @@ deferred to a queue of max(1, depth/2) frames that gives up the oldest when it
 is full; the held frames go out in the order they were sent, before any later
 send. Decided when the cache is made, and fixed for its life.
 '''
+
+[policy.original_default]
+# zenoh-pico keeps no ring of sent frames, and holds no send for a replay.
+zenoh-pico = "off"
 
 [[policy]]
 id = "replay-live-before-answer"
@@ -8729,6 +9368,10 @@ application never sees a newer sample before the replay that precedes it.
 Decided when the subscriber is made, and fixed for its life.
 '''
 
+[policy.original_default]
+# zenoh-pico asks for no replay of frames, and delivers each live sample as it arrives.
+zenoh-pico = "deliver"
+
 [[policy]]
 id = "event-ring-full"
 kind = "choice"
@@ -8750,6 +9393,10 @@ counts the refusals, so the ring holds the beginning until a reader frees it:
 it is what a boot trace wants, and the events are lost whenever no reader is
 reading.
 '''
+
+[policy.original_default]
+# zenoh-pico keeps no ring of events, so neither value is its behaviour.
+zenoh-pico = "overwrite-oldest"
 
 [[policy]]
 id = "clock-quality-stamping"
@@ -8775,6 +9422,12 @@ the clock's standing, because only the host knows it: a time daemon, a
 satellite receiver, a fieldbus master.
 '''
 
+[policy.original_default]
+# zenoh-pico stamps with the reading of the system clock (`vendor/zenoh-pico/src/api/api.c` @
+# `z_result_t z_timestamp_new(z_timestamp_t *ts, const z_loaned_session_t *zs) {`) and asks nothing
+# of its standing.
+zenoh-pico = "always"
+
 [[policy]]
 id = "routing-face-drive"
 kind = "choice"
@@ -8797,6 +9450,10 @@ the order the task polled them, which a run replayed for a test needs, and a
 host with one core loses nothing by it. Neither changes what a peer is sent or
 in what order one link's messages are routed.
 '''
+
+[policy.original_default]
+# zenoh-pico routes nothing between its links, so neither value is its behaviour.
+zenoh-pico = "task-per-face"
 
 [[policy]]
 id = "routing-table-sharing"
@@ -8826,6 +9483,10 @@ sessions come and go while it routes: a change waits for no message being
 routed, and a message costs what it costs under `rwlock`.
 '''
 
+[policy.original_default]
+# zenoh-pico routes nothing between its links, so neither value is its behaviour.
+zenoh-pico = "rwlock"
+
 [[policy]]
 id = "reassembly-pool-overflow"
 kind = "choice"
@@ -8854,6 +9515,12 @@ A peer already holding its quota of messages is refused before the pool is
 looked at, whatever the value.
 '''
 
+[policy.original_default]
+# zenoh-pico keeps a rejoin buffer for each peer and reliability
+# (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `_z_wbuf_t _dbuf_reliable;`), so
+# it has no pool to fill and none of the values is its behaviour.
+zenoh-pico = "reject"
+
 [[policy]]
 id = "link-tie-order"
 kind = "choice"
@@ -8877,6 +9544,11 @@ byte, as zenoh-pico compares ids. The two orders disagree on most pairs of zids,
 so both ends of a link must state the same value: a peer that keeps one link by
 the other order closes the link this node kept, and neither link survives.
 '''
+
+[policy.original_default]
+# zenoh-pico keeps each link of two nodes that dialled each other (`crossing-links`), so it orders
+# no two zids for it.
+zenoh-pico = "zid-number"
 
 [[policy]]
 id = "crossing-links"
@@ -8938,6 +9610,12 @@ peer's queries whose key it cannot resolve with that final under either value
 too, since the key may be one the peer did declare.
 '''
 
+[policy.original_default]
+# zenoh-pico leaves a query whose key it cannot resolve before it runs a queryable or sends a Final
+# (`vendor/zenoh-pico/src/session/queryable.c` @
+# `_Z_CLEAN_RETURN_IF_ERR(_z_session_queryable_get_infos(zn, &qle_infos, q_key, peer), _z_wireexpr_clear(q_key);`).
+zenoh-pico = "none"
+
 [[policy]]
 id = "zid-derivation"
 kind = "choice"
@@ -8965,6 +9643,11 @@ and whose listeners name none is refused at open rather than given a random
 zid. A zid the configuration states is used under either value. Only the C
 ABIs' open reads this policy.
 '''
+
+[policy.original_default]
+# zenoh-pico fills its zid from its random source (`vendor/zenoh-pico/src/session/utils.c` @
+# `z_random_fill((uint8_t *)bs->id, size);`).
+zenoh-pico = "random"
 
 [[policy]]
 id = "handshake-stray-message"
@@ -8998,6 +9681,13 @@ sent, so its cookie is the one already issued. A build whose domain allows this
 value holds one answer per establishment in flight, released when the
 establishment ends; an answer longer than the hold is not sent again.
 '''
+
+[policy.original_default]
+# zenoh-pico's handshake fails on a message its step does not read
+# (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). That it then writes no Close is
+# `establishment-failure`.
+zenoh-pico = "fail"
 
 [[policy]]
 id = "handshake-cookie"
@@ -9076,6 +9766,12 @@ a get and an Interest name their keys whole. A session opened with `on-use`
 in a build without that capability is refused.
 '''
 
+[policy.original_default]
+# zenoh-pico names a key by the id it declared it under, or by its whole text
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`).
+zenoh-pico = "declared"
+
 [[policy]]
 id = "held-publish-drop"
 kind = "choice"
@@ -9136,6 +9832,11 @@ no write back: every write goes to every link its entity may use, for a
 deployment whose peers declare nothing.
 '''
 
+[policy.original_default]
+# zenoh-pico reads a publisher's one write filter before its one send
+# (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`).
+zenoh-pico = "session"
+
 [[policy]]
 id = "querier-matching-includes"
 kind = "bool"
@@ -9167,6 +9868,7 @@ zenoh-pico's the first and zenoh's and zenoh-c's the second.
 # is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "aggregate-filter-match"
@@ -9227,6 +9929,9 @@ write no member of the group declared a match for. A build without the
 multicast-declarations capability has only off.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 [[policy]]
 id = "local-subscriber"
 kind = "bool"
@@ -9263,6 +9968,7 @@ with it on, as zenoh-pico's built with that switch.
 # zenoh-c's session is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "local-queryable"
@@ -9298,6 +10004,7 @@ header, so its sessions open with it on, as zenoh-pico's built with that switch.
 # and zenoh-c's session is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "advanced-source-retention"
@@ -9319,6 +10026,9 @@ retention period a source not heard from and whose liveliness token is gone
 lets go of its row. A build without the advanced-source-retention capability
 has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "advanced-node-clock"
@@ -9342,6 +10052,9 @@ trusted-only then refuses a sample while the clock is not trusted. A build
 without the advanced-node-clock capability has only off.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 [[policy]]
 id = "advanced-time-grammar"
 kind = "bool"
@@ -9362,6 +10075,9 @@ zenoh's whole grammar: RFC3339 instants, the `[t;d]` form and a duration's
 number read whole. A build without the advanced-time-grammar capability has only
 off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "scout-group-socket"
@@ -9384,6 +10100,9 @@ the asker is not heard, and a host that lists no interface finds nobody. On, the
 window joins the group as well. A build without the scout-group-socket
 capability has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "scout-wildcard-ask"
@@ -9415,6 +10134,7 @@ scout-wildcard-ask capability has only off.
 # `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`).
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "scout-rx-verdicts"
@@ -9437,6 +10157,9 @@ it at the verdict's severity. A datagram not taken is dropped either way. A
 build without the scout-rx-verdicts capability has only off.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 [[policy]]
 id = "scouting-ext-read-past"
 kind = "bool"
@@ -9457,6 +10180,9 @@ not take the Hello and a responder does not answer the Scout. On, the message
 is read past that extension. A build without the scouting-ext-read-past
 capability has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "tx-fragment-credit"
@@ -9479,6 +10205,9 @@ tx-fragment-credit capability, whatever this policy says. A build without the
 capability has only off.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 [[policy]]
 id = "tx-held-wait"
 kind = "bool"
@@ -9498,6 +10227,9 @@ sender told, under every queue profile. On, it waits for room out of its own
 wait_before_drop, as zenoh's queue does. A build without the tx-held-wait
 capability has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "dial-in-flight"
@@ -9521,6 +10253,9 @@ next address its host resolved to. A build without the dial-in-flight
 capability has only off.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 
 [[policy]]
 id = "dial-address-reader"
@@ -9543,6 +10278,9 @@ by wz's own reader, held to zenoh's grammar of a socket address, and the
 resolver is handed names alone, a name being a text whose last label opens with
 a letter. A build without the dial-address-reader capability has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "handshake-sieve"
@@ -9572,6 +10310,7 @@ does not know. A build without the handshake-sieve capability has only off.
 # and zenoh-c's session is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 
 [[policy]]
@@ -9604,6 +10343,7 @@ capability has only off.
 # `self.face_hat_mut(ctx.src_face).remote_interests.insert(`), and zenoh-c's session is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "interest-answer"
@@ -9636,6 +10376,7 @@ off too, unanswered, for its router to answer once it holds the client's face.
 # session is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "lookup-after-loss"
@@ -9688,6 +10429,9 @@ config states it for a peer that is to behave as zenoh-pico's. The
 cooperative engine reads it; the tokio engine dials again as zenoh does.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 [[policy]]
 id = "listen-in-background"
 kind = "bool"
@@ -9718,6 +10462,7 @@ the listen-in-background capability has only off.
 # `self.spawn_add_listener(endpoint, retry_config).await`), and zenoh-c's session is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "accept-pending-close"
@@ -9746,6 +10491,7 @@ accept-pending-close capability has only off.
 # is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "concurrent-reads"
@@ -9777,6 +10523,7 @@ thread at a time. A build without the concurrent-reads capability has only off.
 # handed on at once, and zenoh-c's session is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "query-replies-with-final"
@@ -9797,6 +10544,9 @@ after the callbacks, possibly in a later frame. On, the replies wait in the
 face's open frame and leave with the Final in one send. A build without the
 query-replies-with-final capability has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "reassembly-router"
@@ -9824,6 +10574,9 @@ fragment that finds no buffer free left unread on its link until one is given
 back. A build without the reassembly-router capability has only off.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 
 [[policy]]
 id = "multicast-send-hold"
@@ -9844,6 +10597,9 @@ On, the datagram is held in its slot and the send returns; the next send offers
 it first, waits for the socket within its own wait and is a congestion drop when
 the wait ends. A build without the multicast-send-hold capability has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "group-tx-coalesce"
@@ -9876,6 +10632,7 @@ without the group-tx-coalesce capability has only off.
 # (`io/zenoh-transport/src/common/pipeline.rs` @ `fn try_pull_deep(&mut self) -> Pull {`). The
 # zenoh-c ABI carries no group-tx-coalesce capability, so its sessions have only off.
 zenoh = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "govern-multicast"
@@ -9900,6 +10657,10 @@ whose members are not authenticated. A node refuses to open with it on and a
 group until its router holds group faces. A build without the
 access-acl-multicast capability has only off.
 '''
+
+[policy.original_default]
+# zenoh-pico has no access control, rate, size or QoS rule on any link.
+zenoh-pico = "off"
 
 [[policy]]
 id = "link-admission"
@@ -9932,6 +10693,7 @@ the link-admission capability has only off.
 # zenoh-c's session is zenoh's.
 zenoh = "on"
 zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "handshake-regions"
@@ -9954,6 +10716,9 @@ malformed one refuses the handshake, and the bound this node announces for the
 peer is decided before its Open, as zenoh's establishment does. A build without
 the handshake-regions capability has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "ext-body-rules"
@@ -9978,6 +10743,9 @@ codec, as zenoh reads it. A build without the ext-body-rules capability has
 only off.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 [[policy]]
 id = "outbound-key-canon"
 kind = "bool"
@@ -9997,6 +10765,9 @@ it. On, a key not in canon form is refused, as zenoh refuses one where a key is
 made, and so is a key a zenoh-pico peer's canonizer aborts on, before anything
 is declared. A build without the outbound-key-canon capability has only off.
 '''
+
+[policy.original_default]
+zenoh-pico = "off"
 
 [[policy]]
 id = "tls-material-at-link"
@@ -10031,6 +10802,8 @@ build without the tls-material-at-link capability has only off.
 zenoh = "on"
 # zenoh-c's open is zenoh's (zenoh-c `src/session.rs` @ `match zenoh::open(config).wait() {`).
 zenoh-c = "on"
+# zenoh-pico's default build has no tls/ link, so neither value is its behaviour.
+zenoh-pico = "off"
 
 [[policy]]
 id = "tls-empty-roots-refused"
@@ -10206,6 +10979,12 @@ is refused unless its `key-wire-form` and the value stated for each of its
 endpoints are all `shared`, and a build without the shared-key-ids capability
 and a router node refuse `omit` always.
 '''
+
+[policy.original_default]
+# zenoh-pico asks for key expressions with the tokens of its liveliness subscriber and its
+# liveliness get (`vendor/zenoh-pico/src/net/liveliness.c` @
+# `&wireexpr, s._id, _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_TOKENS | _Z_INTEREST_FLAG_RESTRICTED | mode);`).
+zenoh-pico = "ask"
 # zenoh-pico asks the same two kinds (`vendor/zenoh-pico/src/net/liveliness.c` @
 # `_Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_TOKENS | _Z_INTEREST_FLAG_RESTRICTED | mode);`).
 
@@ -10233,6 +11012,12 @@ its undeclaration sends nothing. What the session receives is read the same
 under either value.
 '''
 
+[policy.original_default]
+# zenoh-pico sends a key's declaration as its program declares it
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
+zenoh-pico = "at-declare"
+
 [[policy]]
 id = "declared-key-retire"
 kind = "choice"
@@ -10255,6 +11040,12 @@ the same key takes it back under that id with nothing sent. Such a key keeps its
 row; when the table is full, one of them is undeclared on the wire to make
 room. A key that never went on the wire sends nothing under either value.
 '''
+
+[policy.original_default]
+# zenoh-pico sends a key's undeclaration as its last holder lets go of it
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `z_result_t _z_undeclare_resource(_z_session_t *zn, uint16_t rid) {`).
+zenoh-pico = "at-undeclare"
 
 [[policy]]
 id = "link-refusal"
@@ -10286,9 +11077,39 @@ accept_pending admits is not refused here (accept-pending-close).
 # `_Z_INFO("Refusing connection as max connections currently reached");`).
 zenoh-pico = "fin"
 
-# zenoh-pico opens the session's transport in its open, before the read task the options may start
-# (`vendor/zenoh-pico/src/api/api.c` @ `ret = _z_open(&zs->_rc, cfg, &zid);`), so its own value is
-# the default and no original states another.
+[[policy]]
+id = "establishment-failure"
+kind = "choice"
+kconfig = "WZ_POLICY_ESTABLISHMENT_FAILURE"
+choices = ["close-with-reason", "fin"]
+default = "close-with-reason"
+upstream = "Closes the link of a unicast establishment that fails with a Close that says why, at either end (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let _ = link_unicast.close(reason).await;`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the peer reads a Close with its reason, or the stream's end alone.
+wire = "visible"
+since = 2
+help = '''
+What a session tells its peer when the establishment of a unicast link fails:
+a message out of its step, sizes or extensions it refuses, or an answer that
+does not come in time. `close-with-reason` is upstream's: the peer is sent a
+Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
+and accept do, writes nothing and closes the link, and the peer reads the end
+of the stream. The session's own record of why the link ended is the same
+under either value. An established session that closes tells its peer under
+either value, a peer a full listener has no room for is answered by
+link-refusal, and a link refused for another to the same node by link-admission.
+'''
+
+[policy.original_default]
+# zenoh-pico's accept task closes the socket of a handshake that failed
+# (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# `_Z_INFO("Connection accept handshake failed with error %d", ret);`), and its dial lets the link
+# go (`vendor/zenoh-pico/src/transport/manager.c` @
+# `ret = _z_unicast_open_client(&tp_param, zl, local_zid);`): neither writes a Close.
+zenoh-pico = "fin"
+
 [[policy]]
 id = "link-activation"
 kind = "choice"
@@ -10315,6 +11136,11 @@ program declared meanwhile goes out in each link's first replay. A session
 whose read task starts with its open, and one the application drives, open
 their links at the open under either value.
 '''
+
+[policy.original_default]
+# zenoh-pico opens the session's transport in its open, before the read task the options may start
+# (`vendor/zenoh-pico/src/api/api.c` @ `ret = _z_open(&zs->_rc, cfg, &zid);`).
+zenoh-pico = "at-open"
 
 [[policy]]
 id = "lease-expiry"
@@ -10454,6 +11280,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
@@ -10549,6 +11376,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
@@ -10641,6 +11469,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
 link-refusal = "close-with-reason"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────

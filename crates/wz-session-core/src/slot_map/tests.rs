@@ -2297,11 +2297,58 @@ const SPAN_COLUMNS_BYTES: usize = {
     spans
 };
 
-/// A slot map of the lent policy holds no pointer to its rows: its two columns are offsets from
-/// its set's handle and a count of slots, the region's size ([`SPAN_COLUMNS_BYTES`]). Turned red
-/// if a pointer returns to the lent policy's column.
+/// A slot map whose set lends it its rows holds no pointer to them: lent the handle of another
+/// block laid out as its own, the same table finds both its columns there, the rows that lie there
+/// and the metadata that says which of them its handles still name. The lent policy's columns are
+/// the region's, by type. Turned red if a pointer to the rows or to the metadata returns to the
+/// columns (`SpanCols`), which would go on answering from the block the table was first lent.
 #[test]
 fn a_lent_slot_map_holds_offsets_not_a_pointer() {
+    let _one_type: fn(
+        <Lent as crate::bounded::Storage>::SlotColumns<u32, 4>,
+    ) -> <Region as crate::bounded::Storage>::SlotColumns<u32, 4> = |columns| columns;
+
+    let mut own = placed::<u32, 4>();
+    let mut other = placed::<u32, 4>();
+    let first = own.insert(10).unwrap();
+    let second = own.insert(11).unwrap();
+    assert_eq!(
+        (other.insert(20).unwrap(), other.insert(21).unwrap()),
+        (first, second),
+        "CONTROL: the same handles name a row of each block"
+    );
+    assert_eq!(other.remove(second), Some(Removal::Taken(21)));
+    let renewed = other.insert(22).unwrap();
+    assert_eq!(renewed.place(), second.place());
+
+    let table = own.table();
+    assert_eq!(
+        (
+            table.get_in(own.lend(), first),
+            table.get_in(own.lend(), second)
+        ),
+        (Some(&10), Some(&11)),
+        "CONTROL: the table's own block"
+    );
+    let there = other.lend();
+    assert_eq!(
+        table.get_in(there, first),
+        Some(&20),
+        "the other block's row"
+    );
+    assert_eq!(
+        (table.get_in(there, second), table.get_in(there, renewed)),
+        (None, Some(&22)),
+        "a handle is judged by the other block's metadata"
+    );
+}
+
+/// The columns a set lends take no more than their spans, their count of slots and, with
+/// `commit-rows`, how far their rows are committed ([`SPAN_COLUMNS_BYTES`]). Turned red by a field
+/// added to them, a bound among them. That none of these is a pointer is
+/// `a_lent_slot_map_holds_offsets_not_a_pointer`'s to say: a span is as large as a pointer.
+#[test]
+fn a_lent_slot_maps_columns_are_their_spans_and_a_count() {
     assert_eq!(
         core::mem::size_of::<<Lent as crate::bounded::Storage>::SlotColumns<u32, 4>>(),
         SPAN_COLUMNS_BYTES
