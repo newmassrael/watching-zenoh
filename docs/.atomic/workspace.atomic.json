@@ -10675,6 +10675,54 @@
       "carry_forward_bullets": [
         "No real build has used the toolchain flag yet; the next verdict against a new receipt does."
       ]
+    },
+    "Round 5844": {
+      "decision_summary": "Close a publisher's gate per link and leave a subscriber's gate open at a second link, asking its history again.",
+      "changes_bullets": [
+        "docs(size): Record what the last two capability steps took together.",
+        "fix(link-gate): Leave a node's first link be as a second comes up."
+      ],
+      "verification_bullets": [
+        "Red first in one coop and two ext-pubsub tests; 18 + 12 + 6 + 3 named tests, clippy of three crates and 16 static gates green; release DLL -44 B, nostd, pdef, api +0, RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A history answer may pass a sample still on its way on the first link where the depth is small, as in the pinned upstream."
+      ]
+    },
+    "Round 5845": {
+      "decision_summary": "Record the Windows x64 size rows from one table, lock the doors that reached their budget, and ask the memory four builds at once hold.",
+      "changes_bullets": [
+        "fix(windows): Reserve the size table what four builds at once held.",
+        "chore(size): Set the x64 Windows rows to the reading of d15c50cbd2."
+      ],
+      "verification_bullets": [
+        "The x64 table of 110 builds ran whole at d15c50cbd2: 49 ratios lowered, 23 blank rows filled, 7 doors locked, no budget moved; selftests and 14 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Eight locked doors stay over their budget until they are cut; the x86 table is running."
+      ]
+    },
+    "Round 5846": {
+      "decision_summary": "Run one crate's named library tests on Windows by a declared command, and fail a name that runs no test.",
+      "changes_bullets": [
+        "build(bx): Reserve what one crate's tests took on Windows.",
+        "build(bx): Run one crate's named tests on a Windows machine."
+      ],
+      "verification_bullets": [
+        "First run on the Windows machine: eight interface tests pass, a name with no test there is refused; selftest 41/41 and 14 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A crate larger than wz-runtime-posix needs its own measured memory."
+      ]
     }
   },
   "inventory_entries": {

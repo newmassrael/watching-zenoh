@@ -160,11 +160,12 @@ publisher-host = [
 ]
 # The gate of each link a hosted subscriber's live samples come over
 # (`AdvancedSubscriberOptions::link_history`): a link that comes up asks the history of its node
-# alone, and its live samples are dropped until that get ends. Upstream holds a new source's live
+# alone, and its live samples are dropped until that get ends, where no other link reaches the
+# node. Upstream holds a new source's live
 # samples while a history get is out instead. It reads the link each sample came over and closes
 # a gate as a face comes up. And the gate of each link a hosted publisher's puts go on
 # (`AdvancedPublisherOptions::link_history`): a link that comes up takes none of them until the
-# publisher's cache has answered its node or a wait has passed, which the publisher's host states
+# publisher's cache has answered a query that came over it or a wait has passed, which the publisher's host states
 # on the engine (`SessionApi::gate_write_filter_links`). The C ABIs' `link-history-gate`
 # capability and the Rust API's turn it on.
 link-history-gate = [
