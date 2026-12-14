@@ -479,19 +479,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
         self.send_to(actions, how, sender)
     }
 
-    /// Settled in the put's report as the send it stands for, where the put states one.
-    #[cfg(wz_window_joins)]
-    fn joins_window(&self, at: usize, actions: &LinkActions<C, D>) -> bool {
-        let joined = self.in_one_step(actions).is_some();
-        #[cfg(wz_write_reports)]
-        if joined {
-            self.settle_fate(at, LegFate::Took, &Ok(0));
-        }
-        #[cfg(not(wz_write_reports))]
-        let _ = at;
-        joined
-    }
-
     /// Sent, and settled in the put's report by the face's place where it states one.
     #[cfg(wz_write_reports)]
     fn send_on(
@@ -3277,9 +3264,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a frame its face's link holds open in the program's batch window took the leg
     /// `joins` appends to it (`LinkLeg::in_one_step`), tried only where `windowed`, and the leg's
     /// `wait` told so: the one step a leg sent after its take makes on a face before it asks the
-    /// link anything, under each face's own place (`Self::legs_unheld`) as under the session's
-    /// send lock (`Self::legs_after_take`). A leg so taken was asked nothing of what a pass
-    /// asks, the link's room among it, so a put in the window costs its append alone.
+    /// link anything, under each face's own place (`Self::legs_unheld`). A leg so taken was asked
+    /// nothing of what a pass asks, the link's room among it, so a put in the window costs its
+    /// append alone.
     #[cfg(wz_window_joins)]
     #[inline(always)]
     pub(in crate::engine) fn joined_window(

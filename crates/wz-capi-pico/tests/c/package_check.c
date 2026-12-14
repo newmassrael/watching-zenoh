@@ -24,22 +24,24 @@
  * 4. A set of links is the slots it names (zext_link_set_from_slots): the dialled link's slot 0
  *    and the first group's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
  *    as it was.
- * 5. The QoS and locality defaults are zenoh-pico's: the library's default priority and
+ * 5. A capability held where the build is (rest-puts, window-joins: no switch of its own) is
+ *    answered by zext_capability_present as the package's header states it by ZEXT_FEATURE_*.
+ * 6. The QoS and locality defaults are zenoh-pico's: the library's default priority and
  *    reliability, what it writes into each options struct a program defaults (the congestion
  *    control of a put and of a request, the priority, express, the reliability and, in a build
  *    with session-local delivery, the locality), and, with the locality door, its reading of the
  *    default locality, each held to the value zenoh-pico's own header states.
- * 6. zenoh-pico's session check (Z_FEATURE_SESSION_CHECK): a publisher and a querier that outlive
+ * 7. zenoh-pico's session check (Z_FEATURE_SESSION_CHECK): a publisher and a querier that outlive
  *    their session's z_close answer a put, a delete and a get with _Z_ERR_SESSION_CLOSED rather
  *    than success into a session that sends nothing, and the refused get still drops its closure.
  *    The session listens on a loopback port of its own, with no peer; the same put before the
  *    close is the control, answering Z_OK.
- * 7. A message larger than one batch crosses in fragments and is rejoined whole
+ * 8. A message larger than one batch crosses in fragments and is rejoined whole
  *    (Z_FEATURE_FRAGMENTATION): a client of a listening session of this process puts a patterned
  *    payload halfway between the build's Z_BATCH_UNICAST_SIZE and Z_FRAG_MAX_SIZE, and the
  *    listener's subscriber is handed it once, every byte as sent. A put of one frame, heard first,
  *    is the control that the path delivers at all.
- * 8. The library ran every callback the checks above handed it: zext_callbacks_get_refused(), the
+ * 9. The library ran every callback the checks above handed it: zext_callbacks_get_refused(), the
  *    count of callbacks a library without std leaves unrun when the threads inside callbacks fill
  *    its table, reads 0 through the DLL.
  *
@@ -506,6 +508,19 @@ int main(int argc, char **argv) {
           "slot 64 was taken, or the refusal wrote the set");
 #else
     NOT_RUN("the set of links: not run, the build has no link sets");
+#endif
+
+#if defined(ZEXT_FEATURE_CAPABILITY_QUERY) && ZEXT_FEATURE_CAPABILITY_QUERY == 1
+    /* A capability held where the build is has no switch: the header states what the build is, and
+     * the library answers from the form it was built in, so the two say the same. */
+    CHECK(zext_capability_present(ZEXT_CAP_REST_PUTS) == (ZEXT_FEATURE_REST_PUTS == 1),
+          "the library answers rest-puts %d and its header states %d",
+          (int)zext_capability_present(ZEXT_CAP_REST_PUTS), (int)ZEXT_FEATURE_REST_PUTS);
+    CHECK(zext_capability_present(ZEXT_CAP_WINDOW_JOINS) == (ZEXT_FEATURE_WINDOW_JOINS == 1),
+          "the library answers window-joins %d and its header states %d",
+          (int)zext_capability_present(ZEXT_CAP_WINDOW_JOINS), (int)ZEXT_FEATURE_WINDOW_JOINS);
+#else
+    NOT_RUN("the held capabilities' answers: not run, the build has no capability query");
 #endif
 
     check_defaults();

@@ -1502,10 +1502,17 @@ config WZ_CAP_READER_NEVER_WAITS
 	  Exported by: pico.
 
 config WZ_CAP_WINDOW_JOINS
-	bool "window-joins"
-	default n
+	bool
+	default y if WZ_CAP_FACE_SEND_PLACES
 	help
-	  A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies.
+	  A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link, under its face's own send place; what reaches the peer is the same either way (wz-own). Held where each face has its own send place; where the faces share one, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room.
+	  Exported by: pico.
+
+config WZ_CAP_REST_PUTS
+	bool
+	default y if !WZ_CAP_TRANSPORT_MULTILINK
+	help
+	  A publisher's plain put on a link at rest (no frame open, no batch window, nothing kept to go first, and room now) is written into the bytes the link lends and handed over in one step; what reaches the peer is the same either way (wz-own). Held wherever no link runs the multilink extension, whose links each keep their own ring.
 	  Exported by: pico.
 
 config WZ_CAP_PREPARED_GROUP_PUTS

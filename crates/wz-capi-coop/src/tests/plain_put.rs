@@ -1124,18 +1124,18 @@ fn joined(engine: &IpEngine) -> usize {
 }
 
 /// A publisher's bare puts sent as prepared, while the program's batch window is open, are
-/// appended to the frame the first of them opened where the build names `window-joins`, and every
-/// put of the window reaches the router once the window stops, in a build that counts the
-/// network's messages as in one that does not: there each put of the window is counted once, the
-/// joined ones as the one that opened the frame. A build without the switch joins none, each put
-/// sent as any send is. CONTROL: the puts before the window and after it join none. Turned red by
-/// a put that asks the link as any send does while a frame is open (`LinkLeg::in_one_step`), by one
-/// that joins a frame outside a window or in a build without the switch, by a build whose counters
-/// keep a put from joining, or by a joined put the counters miss
-/// (`SessionLinkActions::count_one_step_push`), in each form that sends a prepared put, each face's
-/// own place's and the session's send lock's. A put of the window asks the session's links for no
-/// wait and spends none of the clock, a frame held open being no reason to wait: turned red by a
-/// put of the window that waits, asked of the links or spent on the clock.
+/// appended to the frame the first of them opened where each face has its own send place
+/// (`wz_window_joins`), and every put of the window reaches the router once the window stops, in a
+/// build that counts the network's messages as in one that does not: there each put of the window
+/// is counted once, the joined ones as the one that opened the frame. The send-lock form joins
+/// none, each put sent as any send is. CONTROL: the puts before the window and after it join none.
+/// Turned red by a put that asks the link as any send does while a frame is open
+/// (`LinkLeg::in_one_step`), by one that joins a frame outside a window or under the send lock, by
+/// a build whose counters keep a put from joining, or by a joined put the counters miss
+/// (`SessionLinkActions::count_one_step_push`), in each form that sends a prepared put.
+/// A put of the window asks the session's links for no wait and spends none of the clock, a frame
+/// held open being no reason to wait: turned red by a put of the window that waits, asked of the
+/// links or spent on the clock.
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it() {
@@ -1378,7 +1378,7 @@ fn a_prepared_put_to_one_face_goes_behind_the_answers_its_link_is_owed() {
 /// The puts of a batch window that state a report each settle it as sent: the first, which opens
 /// the frame, by its send, and the one after it, which the open frame takes with nothing asked of
 /// the link, as it is joined. CONTROL: the second put is joined to the first's frame. Turned red
-/// by a joined put that settles nothing (`LegAfterTake::joins_window`, `Session::legs_unheld`),
+/// by a joined put that settles nothing (`Session::legs_unheld`),
 /// whose entry stays as its take noted it, dropped.
 #[cfg(all(wz_write_reports, wz_window_joins, feature = "link-sets"))]
 #[test]

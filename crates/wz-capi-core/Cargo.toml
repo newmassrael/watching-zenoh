@@ -659,10 +659,6 @@ face-send-places = ["reader-never-waits"]
 # runtime writes each link through a writer of its own whatever is named, so the feature only carries
 # the capability's name.
 reader-never-waits = []
-# A put of the program's batch window appended to its link's open frame
-# (`wz-capi-pico/window-joins`): this engine's runtime writes each link through a writer of its own
-# whatever is named, so the feature only carries the capability's name.
-window-joins = []
 # A bare put to the groups kept for the puts after it (`wz-capi-pico/prepared-group-puts`): this
 # engine's runtime keeps its own send path, which reads no kept put of the cooperative engine's,
 # so the feature only carries the capability's name.

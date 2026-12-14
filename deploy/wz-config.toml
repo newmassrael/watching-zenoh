@@ -3854,20 +3854,36 @@ help = "The session's read waits for no link's room: an answer it makes to a que
 [[capability]]
 id = "window-joins"
 kconfig = "WZ_CAP_WINDOW_JOINS"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico writes each put of a
-# batch through its transport's serialization of a message
-# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). It changes what
-# a put costs, never what reaches the peer, and is off in that preset all the same, its bodies
-# being the library's size. A behaviour of the cooperative engine's sends (wz-capi-coop's feature of
-# the same name, `wz_window_joins`): a library that sends no put under its face's place alone (no
-# peer, or one thread with every face under the session's lock) joins nothing whatever is named,
-# so it implies nothing. The tokio engine's runtime writes each link through a writer of its own.
+# Held where each face has its own send place (`face-send-places`): no switch of its own, as the join
+# costs a put in the window its append alone and a library whose faces keep their places apart has
+# its bodies anyway. The cooperative engine's cfg `wz_window_joins` (wz-capi-coop's build.rs) is
+# also the library's fixed form: a face takes its place apart only where the faces' locks are made
+# (no one lock: a host target with 8- and 64-bit atomics, `WZ_COOP_VALUE_LOCKS` unset), and the
+# library names `push`. The send lock of a library whose faces share their place joins nothing, as
+# zenoh-pico writes each put of a batch through its transport's serialization of a message
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`).
+held_when = "face-send-places"
 os_needs = []
-upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies."
+help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link, under its face's own send place; what reaches the peer is the same either way (wz-own). Held where each face has its own send place; where the faces share one, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room."
+
+[[capability]]
+id = "rest-puts"
+kconfig = "WZ_CAP_REST_PUTS"
+# Held where no link of a session runs the multilink extension (`transport_multilink`): no switch
+# of its own, as the one put body of the session core (`SessionLinkActions::send_put`) takes the
+# step wherever a link lends its one ring record. The session core's cfg `wz_rest_puts` (its
+# build.rs) is also the library's fixed form: the links lend (`tx-lend-only`), allocate (`alloc`),
+# and keep no slot table (`session-slot`), no QoS lanes (`transport-qos`) and no pipeline
+# (`link-pipeline`), and the library writes the Push (`codec-push`). zenoh-pico sends each put
+# through its transport's serialization of a message
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`).
+held_when = "!transport_multilink"
+os_needs = []
+abis = ["core", "pico"]
+implies = []
+help = "A publisher's plain put on a link at rest (no frame open, no batch window, nothing kept to go first, and room now) is written into the bytes the link lends and handed over in one step; what reaches the peer is the same either way (wz-own). Held wherever no link runs the multilink extension, whose links each keep their own ring."
 
 [[capability]]
 id = "prepared-group-puts"

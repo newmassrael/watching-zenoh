@@ -13,7 +13,8 @@ use crate::version_info::zext_capability_t;
 
 /// Each capability's id, as `zext/revision.h` declares it, and whether this build has it, which is
 /// whether it has the crate's feature of the capability's name in the catalog
-/// (`deploy/wz-config.toml`). An id is never reused or renumbered; a new capability takes the next
+/// (`deploy/wz-config.toml`), or for one held where its build is (`held_when`), what the engine
+/// says of its build (`built!`). An id is never reused or renumbered; a new capability takes the next
 /// number, and a retired one (`RETIRED`) leaves its gap. The rows are generated
 /// (`capabilities_generated.rs`, from the register `docs/abi/capi-pico/register.toml`).
 ///
@@ -21,12 +22,27 @@ use crate::version_info::zext_capability_t;
 /// hold the name's address, which the loader of a shared library relocates in every process.
 macro_rules! capabilities {
     ($($id:literal $name:tt)*) => {
-        const CAPABILITIES: &[(zext_capability_t, bool)] = &[$(($id, cfg!(feature = $name)),)*];
+        const CAPABILITIES: &[(zext_capability_t, bool)] = &[$(($id, built!($name)),)*];
 
         /// Each row of [`CAPABILITIES`] with its name.
         #[cfg(test)]
-        const NAMED: &[(zext_capability_t, &str, bool)] =
-            &[$(($id, $name, cfg!(feature = $name)),)*];
+        const NAMED: &[(zext_capability_t, &str, bool)] = &[$(($id, $name, built!($name)),)*];
+    };
+}
+
+/// Whether this build has the capability `$name`: a capability held where its build is
+/// (`held_when` in the catalog) has no feature, and the engine answers it from the form it was
+/// built in, which is what the header's `ZEXT_FEATURE_*` of it states (`wz_config.py` holds each
+/// held capability to an arm here); every other one is its feature.
+macro_rules! built {
+    ("rest-puts") => {
+        wz_capi_coop::CARRIES_REST_PUTS
+    };
+    ("window-joins") => {
+        wz_capi_coop::CARRIES_WINDOW_JOINS
+    };
+    ($name:tt) => {
+        cfg!(feature = $name)
     };
 }
 
@@ -88,6 +104,28 @@ mod tests {
         table.sort();
         declared.sort();
         assert_eq!(table, declared);
+    }
+
+    /// A capability held where its build is answers what the engine says of the form it was built
+    /// in, never a feature of its name, which the crate has not. Turned red by a held capability's
+    /// row answered from `cfg!(feature = ...)`, which is false in every build.
+    #[test]
+    fn a_held_capability_answers_what_the_engine_says_of_its_build() {
+        for (name, built) in [
+            ("rest-puts", wz_capi_coop::CARRIES_REST_PUTS),
+            ("window-joins", wz_capi_coop::CARRIES_WINDOW_JOINS),
+        ] {
+            let row = NAMED
+                .iter()
+                .find(|&&(_, named, _)| named == name)
+                .expect("a held capability has an id");
+            assert_eq!(row.2, built, "{name}: the table's answer");
+            assert_eq!(
+                zext_capability_present(row.0),
+                built,
+                "{name}: the door's answer"
+            );
+        }
     }
 
     /// Each id answers whether its feature is in this build, this door's own among them; 0 and an

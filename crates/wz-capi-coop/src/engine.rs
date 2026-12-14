@@ -3643,7 +3643,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
-    /// (`LinkLeg::in_one_step`), which a build that does not name `window-joins` makes none of.
+    /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes.
     #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
     /// Of those, the sends written and handed over in one step on a link at rest
@@ -6181,14 +6181,6 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The face at place `at`, which the take found up, holds no link by now. Nothing by default:
     /// a put passes over a link that is down.
     fn on_no_link(&self, _at: usize) {}
-
-    /// Append it to the frame the link of `actions` holds open in the program's batch window,
-    /// with nothing asked of the link (`Session::joined_window`), as a send of it to the face at
-    /// place `at`: whether it was. Not by default: a get's request is sent as every send is.
-    #[cfg(all(wz_send_lock, wz_window_joins))]
-    fn joins_window(&self, _at: usize, _actions: &LinkActions<C, D>) -> bool {
-        false
-    }
 }
 
 /// Which of the session's faces a fan-out of a put sends to, and how
@@ -18939,10 +18931,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// to answer (`LegAfterTake::on_no_link`): a put passes it by, as a link that is down. A
     /// droppable put is dropped on a face a blocking send waits on for its room (`BehindWaiters`),
     /// counted once. One body for every send made after its take, a put's and a get's request
-    /// (`Self::own_after_take`). While the program's batch window is open a leg is first offered
-    /// to the frame its face's link holds open (`Self::joined_window`), but on a face still owed
-    /// changes of the declarations, which go before it. A leg names only what its face's link was
-    /// told (`Replays::names_everywhere`, `GetSend::to_face`), so it waits for none of them.
+    /// (`Self::own_after_take`). A leg names only what its face's link was told
+    /// (`Replays::names_everywhere`, `GetSend::to_face`), so it waits for none of them.
     #[cfg(all(wz_send_legs, wz_send_lock, not(wz_in_place)))]
     fn legs_after_take(
         &self,
@@ -18956,8 +18946,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
         let asks_room = fan.no_room.is_some();
-        #[cfg(wz_window_joins)]
-        let windowed = self.batching.load(Ordering::Relaxed);
         let mut from = 0;
         // Under `every-face` a put that may be dropped is judged once before any face is sent,
         // and one that a send waiting for room anywhere drops goes to none
@@ -18980,14 +18968,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // What the link made of the leg, its failure kept in `outcome`: handed out by the hold
             // of the place as a fate alone.
             let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-                #[cfg(wz_window_joins)]
-                if self.joined_window(
-                    windowed && !face.owes_told(),
-                    || leg.joins_window(at, actions),
-                    wait,
-                ) {
-                    return LegFate::Took;
-                }
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 #[cfg(feature = "queryable")]
@@ -19052,8 +19032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), the face
     /// marked as the send's (`SendingOn`) for as long as it is sent, which a droppable put that
     /// finds the send lock held reads. A face the take found up whose place holds no link by now
-    /// is the leg's to answer (`LegAfterTake::on_no_link`). While the program's batch window is
-    /// open a leg is first offered to the frame its face's link holds open (`Self::joined_window`).
+    /// is the leg's to answer (`LegAfterTake::on_no_link`).
     /// What the last leg that failed came to, else `Ok(0)`; `wait` is told which links took it.
     #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
     fn legs_after_take(
@@ -19063,15 +19042,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
-        #[cfg(wz_window_joins)]
-        let windowed = self.batching.load(Ordering::Relaxed);
         let last = to.last();
         for at in (0..=last.unwrap_or(0)).filter(|at| last.is_some() && to.contains(*at)) {
             let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-                #[cfg(wz_window_joins)]
-                if self.joined_window(windowed, || leg.joins_window(at, actions), Some(wait)) {
-                    return LegSent::of(Ok(0), LegFate::Took);
-                }
                 let _sending =
                     SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
                 #[cfg(all(test, feature = "std", feature = "push"))]

@@ -8500,15 +8500,15 @@ fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_th
 }
 
 /// A put sent after its take joins the frame its link holds open in the program's batch window
-/// (`wz_window_joins`) in exactly the builds that name `window-joins` among those that send such a
-/// put with nothing of the session taken but its place (`wz_prepared_puts`): each face's own place's
-/// and the send-lock form. Turned red by a script that keeps the join in a build that does not name
-/// the switch, or leaves it out of one of the two forms.
+/// (`wz_window_joins`) in exactly the builds that give each face a send place of its own, among
+/// those that send such a put with nothing of the session taken but its place (`wz_prepared_puts`):
+/// the C library answers the capability `window-joins` from that cfg. Turned red by a script that
+/// joins under the session's send lock, or leaves the join out of a face-place build.
 #[test]
-fn window_joins_are_made_in_exactly_the_prepared_builds_that_name_them() {
+fn window_joins_are_made_in_exactly_the_face_place_builds() {
     assert_eq!(
         cfg!(wz_window_joins),
-        cfg!(feature = "window-joins") && cfg!(wz_prepared_puts)
+        cfg!(all(feature = "push", wz_face_places))
     );
     assert_eq!(
         cfg!(wz_prepared_puts),
