@@ -3274,6 +3274,13 @@ def side_by_side(items: list[Item], places: Places, make: Callable[[Item, pathli
         pool.shutdown(wait=True, cancel_futures=True)
 
 
+def whole_path(path: pathlib.Path, windows: bool = sys.platform == "win32") -> pathlib.Path:
+    """The absolute `path` as a program on Windows opens it whatever its length: one of more than
+    `PATH_LIMIT` characters is not found there by its plain name on a host that does not turn long paths
+    on, and a submodule's documents are named that long under a build machine's checkout."""
+    return type(path)(f"\\\\?\\{path}") if windows else path
+
+
 def source_word(path: pathlib.Path) -> str:
     """What `sources_digest` counts of the file or link `path`: a file's content; a link's text, with the
     content of the file it leads to. One that leads to a directory, or to nothing, has its text alone:
@@ -3298,6 +3305,7 @@ def sources_digest(root: pathlib.Path, products: pathlib.Path) -> str:
     because no crate names it. The files a link to a directory leads to are counted where they stand in
     the tree. Such a link is listed among the directories or among the files, by system."""
     digest = hashlib.sha256()
+    root, products = whole_path(root), whole_path(products)
     for directory, names, files in os.walk(root):
         here = pathlib.Path(directory)
         left_out = {"__pycache__"} | (UNBUILT_DIRS if here == root else frozenset())
@@ -8847,6 +8855,10 @@ def selftest() -> int:
         moves.append(sources_digest(tree, tree / "built"))
         expect("a tree's digest moves with each file a build may read and with its name, and with none of the "
                "documents or the products", unmoved == first and len({first, *moves}) == 5)
+        wide = whole_path(pathlib.PureWindowsPath("C:\\r\\0"), windows=True)
+        expect("a long path is opened on Windows by the name that has no limit, and its place in the tree is the same",
+               (str(wide), (wide / "a" / "b").relative_to(wide).as_posix()) == ("\\\\?\\C:\\r\\0", "a/b")
+               and whole_path(tree, windows=False) == tree)
         # The links as git checks them out, one to a directory and one to a file.
         led = {}
         for at, (name, to) in enumerate((("dir", "src"), ("dir", "docs"), ("dir", "gone"),

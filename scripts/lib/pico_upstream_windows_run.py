@@ -80,6 +80,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -173,12 +174,25 @@ def programs_command(python: pathlib.Path, zenohd: pathlib.Path, arch: str, buil
     return [python, LIB / "pico_upstream_programs.py", *of, "--zenohd", zenohd, *words]
 
 
-def package_zip(directory: pathlib.Path, arch: str) -> pathlib.Path:
-    """The one package without `std` of `arch` that `--build` left in `directory`."""
-    found = sorted(directory.glob(f"*-windows-{arch}-nostd-*.zip"))
+def package_zip(directory: pathlib.Path, arch: str, commit: str) -> pathlib.Path:
+    """The package without `std` of `arch` that `--build` left in `directory` of the tree at `commit`, by
+    its name (`pico_windows_package.package_name`): another commit's package may lie beside it."""
+    found = sorted(directory.glob(f"*-windows-{arch}-nostd-{commit[:10]}.zip"))
     if len(found) != 1:
-        raise Refusal(f"{directory} holds {len(found)} packages without std of {arch}, not one")
+        raise Refusal(f"{directory} holds {len(found)} packages without std of {arch} made from {commit[:10]}, not one")
     return found[0]
+
+
+def emptied(directory: pathlib.Path) -> pathlib.Path:
+    """`directory`, with nothing in it: the next run of a command is made in the checkout the last one
+    was, so what that one left there would be read, or sent back, as this one's."""
+    if directory.exists():
+        try:
+            shutil.rmtree(directory)
+        except OSError as err:
+            raise Refusal(f"{directory}, left by an earlier run, cannot be emptied: {err}") from err
+    directory.mkdir(parents=True)
+    return directory
 
 
 def venv_python(venv: pathlib.Path) -> pathlib.Path:
@@ -195,6 +209,14 @@ def source_command(sizes: bool) -> list:
     return [sys.executable, LIB / "pico_windows_package.py", "--source", *(["--clean"] if sizes else [])]
 
 
+def commit_of(said: str) -> str:
+    """The commit `pico_windows_package.py --source`, which printed `said`, has the tree at."""
+    found = re.search(r"^commit=([0-9a-f]{40}),", said, re.MULTILINE)
+    if found is None:
+        raise Refusal(f"the packager names no commit of the tree: {said.strip()!r}")
+    return found.group(1)
+
+
 def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tuple[pathlib.Path, dict]:
     """The interpreter of the run's venv, with the pinned CMake and Kconfig interpreter in it, and the
     environment its commands run in, on a host held to the pinned MSVC toolset and CMake where the run
@@ -202,9 +224,11 @@ def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tu
     if call(source_command(sizes), dict(os.environ)) != 0:
         raise Refusal("the tree's source is not one the run can build from")
     venv = out / "venv"
-    if not venv_python(venv).is_file() and call([sys.executable, "-m", "venv", venv], dict(os.environ)) != 0:
-        raise Refusal(f"no venv could be made at {venv}")
     python = venv_python(venv)
+    # One a stopped run left half made, or whose interpreter has moved since, starts no pip.
+    if not (python.is_file() and call([python, "-m", "pip", "--version"], dict(os.environ)) == 0) \
+            and call([sys.executable, "-m", "venv", "--clear", venv], dict(os.environ)) != 0:
+        raise Refusal(f"no venv could be made at {venv}")
     env = {**os.environ, "PATH": os.pathsep.join([str(python.parent), os.environ.get("PATH", "")])}
     if call([python, "-m", "pip", "install", "-q", "--require-hashes", "--no-deps",
              *[a for r in REQUIREMENTS for a in ("-r", r)]], env) != 0:
@@ -215,17 +239,17 @@ def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tu
 
 
 def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: str, arch: str) -> pathlib.Path:
-    """The package of `profile` for `arch`, built in `directory`."""
-    if call([python, LIB / "pico_windows_package.py", "--build", directory, "--profile", profile, "--arch", arch,
+    """The package of `profile` for `arch`, built in `directory`, which then holds nothing else."""
+    if call([python, LIB / "pico_windows_package.py", "--build", emptied(directory), "--profile", profile, "--arch", arch,
              "--form", "single", *LICENSING], env) != 0:
         raise Refusal(f"the package of {profile} did not build")
-    return package_zip(directory, arch)
+    said = subprocess.run([str(a) for a in source_command(False)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8").stdout
+    return package_zip(directory, arch, commit_of(said))
 
 
-def report_into(out: pathlib.Path, env: dict) -> None:
-    """Have each verdict line of the commands run in `env` written to the run's report too."""
-    report = out / "report"
-    report.mkdir(parents=True, exist_ok=True)
+def report_into(report: pathlib.Path, env: dict) -> None:
+    """Have each verdict line of the commands run in `env` written to the run's `report` too."""
     env["GITHUB_STEP_SUMMARY"] = str(report / "summary.md")
 
 
@@ -261,6 +285,7 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
         raise Refusal("WZ_PICO_PROGRAMS names programs, and a reading of sizes runs none")
     if sys.platform != "win32":
         raise Refusal("the run builds and reads Windows DLLs: a Windows host makes them")
+    report = emptied(out / "report")
     python, env = build_environment(out, sizes=True)
 
     def rustc(*words: str) -> str:
@@ -270,11 +295,9 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
     linker = toolchain_linker(rustc("--print", "sysroot"), rustc("-vV"))
     if not linker.is_file():
         raise Refusal(f"the Rust toolchain ships no {linker}")
-    report_into(out, env)
+    report_into(report, env)
     built = built_package(python, env, out / "package", profile, arch)
-    work = out / "size"
-    work.mkdir(parents=True, exist_ok=True)
-    *make, grade = size_steps(python, built, work, linker, features)
+    *make, grade = size_steps(python, built, emptied(out / "size"), linker, features)
     if any(call(argv, env) != 0 for argv in make):
         said = "no reading was made"
     elif call(grade, env) != 0:
@@ -298,9 +321,10 @@ def build_into(out: pathlib.Path) -> int:
     words = build_arguments(os.environ)
     if sys.platform != "win32":
         raise Refusal("the run builds a Windows package and programs of it: a Windows host makes them")
+    report = emptied(out / "report")
     python, env = build_environment(out, sizes=False)
     built = tested_package(python, env, out, arch)
-    report_into(out, env)
+    report_into(report, env)
     return call([python, LIB / "pico_upstream_programs.py", "--package", built, "--build-into", out / "programs",
                  *words], env)
 
@@ -315,9 +339,10 @@ def run(out: pathlib.Path, measure: bool) -> int:
     if not zenohd.is_file():
         raise Refusal(f"no router at {zenohd}: bx installs it as [platform.windows.tools.zenohd]")
     prebuilt = plays_prebuilt(programs)
+    report = emptied(out / "report")
     python, env = build_environment(out, sizes=False, builds=not prebuilt)
     built = None if prebuilt else tested_package(python, env, out, arch)
-    report_into(out, env)
+    report_into(report, env)
     return call(programs_command(python, zenohd, arch, built, programs), env)
 
 
@@ -459,17 +484,30 @@ def selftest() -> int:
             expect(f"a measurement with no scenario or no repetitions is refused ({words!r})", True)
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)
-        (d / "wz-pico-1.0-windows-x64-nostd-single.zip").write_bytes(b"")
-        (d / "wz-pico-1.0-windows-x86-nostd-single.zip").write_bytes(b"")
-        (d / "wz-pico-1.0-windows-x64-std-single.zip").write_bytes(b"")
-        expect("the package of the width without std is found among the others",
-               package_zip(d, "x64").name == "wz-pico-1.0-windows-x64-nostd-single.zip")
-        (d / "wz-pico-1.1-windows-x64-nostd-single.zip").write_bytes(b"")
+        here, before = "a" * 40, "b" * 40
+        named = {at: f"{pico_windows_package.package_name('1.0', 'p', *at)}.zip"
+                 for at in (("x64", here), ("x64", before), ("x86", here))}
+        for name in (*named.values(), named["x64", here].replace("-nostd-", "-std-")):
+            (d / name).write_bytes(b"")
+        # Red when the packages in a directory are counted: an earlier run's, of another commit, is there.
+        expect("the package of the width and the commit is found among the others",
+               [package_zip(d, *at).name for at in named] == list(named.values()), named)
         try:
-            package_zip(d, "x64")
-            expect("two packages of one width are refused", False)
+            package_zip(d, "x64", "c" * 40)
+            expect("a package of another commit is not taken for the one that was built", False)
         except Refusal:
-            expect("two packages of one width are refused", True)
+            expect("a package of another commit is not taken for the one that was built", True)
+        (d / "in").mkdir()
+        (d / "in" / "left").write_bytes(b"")
+        expect("what an earlier run left is gone from a directory that is emptied, and one that is not there is made",
+               [list(emptied(at).iterdir()) for at in (d, d / "a" / "b")] == [[], []])
+    expect("the commit a package is named by is read from what the packager says of the tree",
+           commit_of("a warning\n" + pico_windows_package.Source(here, True, 1, before).word() + "\n") == here)
+    try:
+        commit_of("REFUSED: no commit\n")
+        expect("a tree the packager names no commit of is refused", False)
+    except Refusal:
+        expect("a tree the packager names no commit of is refused", True)
     sized = [size_steps(pathlib.Path("py"), pathlib.Path("p.zip"), pathlib.Path("w"), pathlib.Path("l.exe"), features)
              for features in (False, True)]
     expect("the release DLL's row is read without a library built over it, and the table without that row",
