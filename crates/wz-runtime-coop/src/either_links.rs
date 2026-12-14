@@ -29,8 +29,9 @@ use wz_session_core::link_settings::LinkCarrier;
 use crate::group_transport::EitherGroup;
 use crate::link_cells::{CellRef, CountKind};
 use crate::session_drive::{
-    CloseTurn, Dialled, DynLink, DynSink, LinkListener, LinkWait, LinkWaits, Locator, OpenedLink,
-    PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump, WaitOn,
+    CloseTurn, Dialled, DynLink, DynSink, LinkListener, LinkWait, LinkWaits, Locator, OnUnit,
+    OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump,
+    WaitOn,
 };
 #[cfg(feature = "link-settings")]
 use crate::session_drive::{StackWake, LOOK_US};
@@ -411,6 +412,10 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.recv_with(f))
     }
 
+    fn lend(&self, f: OnUnit<'_>) -> bool {
+        on_side!(EitherPump, self, link => link.lend(f))
+    }
+
     fn lost(&self) -> Option<LostCause> {
         on_side!(EitherPump, self, link => link.lost())
     }
@@ -450,6 +455,10 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
 
     fn keep(&self) {
         on_side!(EitherPump, self, link => link.keep())
+    }
+
+    fn read_on(&self) {
+        on_side!(EitherPump, self, link => link.read_on())
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -1491,6 +1500,11 @@ mod tests {
                     tag = Some(*only);
                 }
             }));
+            let mut thin = None;
+            assert!(link.lend(OnUnit::new(
+                &mut |bytes: &[u8]| thin = bytes.first().copied()
+            )));
+            assert_eq!(thin, tag, "both entries of the link lend the one datagram");
             tag
         }
         assert_eq!(lent(&left), Some(LEFT));

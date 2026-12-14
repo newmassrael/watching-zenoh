@@ -29,8 +29,8 @@ pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::session_drive::{
-    CloseTurn, HeldLink, HoldsLink, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump,
-    WaitOn,
+    CloseTurn, HeldLink, HoldsLink, OnUnit, OpenedLink, SessionDatagramLink, SessionLinks,
+    SharedPump, WaitOn,
 };
 use crate::stream_link::StreamFlow;
 #[cfg(any(
@@ -542,6 +542,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.recv_with(f)
     }
 
+    fn lend(&self, f: OnUnit<'_>) -> bool {
+        self.0.lend(f)
+    }
+
     fn lost(&self) -> Option<LostCause> {
         self.0.lost()
     }
@@ -581,6 +585,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
 
     fn keep(&self) {
         self.0.keep();
+    }
+
+    fn read_on(&self) {
+        self.0.read_on();
     }
 
     #[cfg(feature = "transport-lowlatency")]

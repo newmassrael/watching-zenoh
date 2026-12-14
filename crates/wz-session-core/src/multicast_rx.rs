@@ -3307,6 +3307,22 @@ mod batch_walk_tests {
         assert!(ran > 0, "no mode of the policy is in this build's domain");
     }
 
+    /// One fragment of the member's reliable channel at `sn`, with no markers.
+    #[cfg(all(feature = "reassembly", feature = "codec-push"))]
+    fn fragment(sn: u8, more: bool, payload: &[u8]) -> Vec<u8> {
+        let more = if more {
+            wz_codecs::wire_const::FLAG_T_FRAGMENT_M
+        } else {
+            0
+        };
+        let mut unit = alloc::vec![
+            wire_const::T_MID_FRAGMENT | wz_codecs::wire_const::FLAG_T_FRAGMENT_R | more,
+            sn,
+        ];
+        unit.extend_from_slice(payload);
+        unit
+    }
+
     /// A member's message in two fragments rejoins in the member's own buffers on the walk of a
     /// datagram the transport keeps, and is handed once, whole, at its last fragment; the buffer
     /// goes back then. A jump of the member's reliable channel lets the member go and gives back
@@ -3316,21 +3332,6 @@ mod batch_walk_tests {
     #[test]
     #[cfg(all(feature = "reassembly", feature = "codec-push"))]
     fn a_members_fragments_rejoin_in_its_own_buffers_on_the_kept_walk() {
-        /// One fragment of the member's reliable channel at `sn`, with no markers.
-        fn fragment(sn: u8, more: bool, payload: &[u8]) -> Vec<u8> {
-            let more = if more {
-                wz_codecs::wire_const::FLAG_T_FRAGMENT_M
-            } else {
-                0
-            };
-            let mut unit = alloc::vec![
-                wire_const::T_MID_FRAGMENT | wz_codecs::wire_const::FLAG_T_FRAGMENT_R | more,
-                sn,
-            ];
-            unit.extend_from_slice(payload);
-            unit
-        }
-
         /// What the walk handed: the messages decoded, the ones that did not, the departures.
         #[derive(Debug, Default, PartialEq, Eq)]
         struct Walked {
@@ -3431,6 +3432,186 @@ mod batch_walk_tests {
             assert_eq!(claims_left(&rows), 4, "which the next member may claim");
         }
     }
+
+    /// Where a session chose its members' fragments to rejoin, the Router of the group's face or
+    /// each member's own buffers, every call the one walk makes of the chains goes to that kind
+    /// and to no other: a fragment staged and its message handed once, whole; a partial message
+    /// dropped by a stale frame, with the member's Close, past a Router's deadline, with the
+    /// member's lease, past the bound of a message, and with every chain of the group. The CONTROL of each drop is the partial message
+    /// held before it. Turned red by an arm of `ChosenChains` that hands a call to the other kind
+    /// or to none.
+    #[test]
+    #[cfg(all(feature = "reassembly", feature = "codec-push"))]
+    fn chosen_chains_rejoin_a_members_fragments_where_the_session_chose() {
+        use crate::group_step::{ChosenChains, GroupChains, GroupRead};
+        use crate::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+        type Router = ReassemblyDispatcher<4, 4096>;
+        type OwnRow = crate::member_row::RowWithChains<core::cell::Cell<u64>, OwnBufs>;
+        type Fixed = crate::table_growth::FixedTable;
+
+        /// One group: its table, both kinds of chains, and which one its session chose.
+        struct Group {
+            table: OwnTable,
+            router: Router,
+            own: OwnChains,
+            to_router: bool,
+            local: MulticastParams,
+        }
+
+        impl Group {
+            /// `f` over the chosen chains and the table.
+            fn with<T>(
+                &mut self,
+                f: impl FnOnce(&mut ChosenChains<'_, Router, OwnChains>, &mut OwnTable) -> T,
+            ) -> T {
+                let mut chosen = if self.to_router {
+                    ChosenChains::Router(&mut self.router)
+                } else {
+                    ChosenChains::Own(&mut self.own)
+                };
+                f(&mut chosen, &mut self.table)
+            }
+
+            /// The messages `unit` handed, and the departures.
+            fn feed(&mut self, unit: &[u8], now_ms: u64) -> (usize, usize) {
+                let local = self.local.clone();
+                let (mut handed, mut lost) = (0, 0);
+                let mut sink = |event: IterationEvent<'_, '_>| match event {
+                    IterationEvent::Poll(_) | IterationEvent::InPlace(_) => handed += 1,
+                    IterationEvent::MulticastPeerLost(_) => lost += 1,
+                    _ => {}
+                };
+                let stopped = self.with(|chains, table| {
+                    chains.walk(
+                        &mut TableRef::of(table),
+                        &local,
+                        GroupRead {
+                            datagram: GroupDatagram {
+                                bytes: unit,
+                                src: PEER,
+                                now_ms,
+                            },
+                            resume: None,
+                            may_stop: false,
+                        },
+                        &mut sink,
+                        &(),
+                    )
+                });
+                assert_eq!(stopped, None);
+                (handed, lost)
+            }
+
+            /// Whether the Router holds a partial message, and whether the members' own buffers do.
+            fn holds(&self) -> (bool, bool) {
+                (
+                    self.router.active_chains() != 0,
+                    claims_left(&self.own) != 4,
+                )
+            }
+
+            fn due_ms(&mut self) -> u64 {
+                self.with(|chains, _| GroupChains::<4, Fixed, OwnRow>::due_ms(chains))
+            }
+
+            /// The departures a sweep at `now_ms` told.
+            fn sweep(&mut self, now_ms: u64) -> usize {
+                let mut lost = 0;
+                let mut sink = |event: IterationEvent<'_, '_>| {
+                    if let IterationEvent::MulticastPeerLost(_) = event {
+                        lost += 1;
+                    }
+                };
+                self.with(|chains, table| {
+                    chains.sweep(&mut TableRef::of(table), now_ms, &mut Held::of(&mut sink));
+                });
+                lost
+            }
+        }
+
+        let member = params(&[0x22; 4]);
+        let join = crate::multicast_join::join_without_chain(&encode_join(
+            &member,
+            &MulticastTxConduits::new(sn::mask_from_res(member.seq_num_res)),
+        ));
+        let push = wz_codecs_test_support::TestWire::wire(
+            &crate::push_build::build_push_literal("a/1", b"v").expect("a literal put"),
+        );
+        let (first, last) = push.split_at(push.len() / 2);
+        let mut close = [0u8; 2];
+        let len = crate::handshake_encode::encode_multicast_close_into_slice(&mut close)
+            .expect("a Close fits two bytes");
+        let close = &close[..len];
+
+        for to_router in [true, false] {
+            let held = (to_router, !to_router);
+            let (table, own) = running_own();
+            let mut group = Group {
+                table,
+                router: Router::new(ReassemblyConfig::new(4, 1_000)),
+                own,
+                to_router,
+                local: params(&[0x11; 4]),
+            };
+            group.feed(&join, 0);
+            assert_eq!(group.feed(&fragment(0, true, first), 1), (0, 0));
+            assert_eq!(group.holds(), held, "staged where it chose: {to_router}");
+            assert_eq!(
+                group.due_ms() != u64::MAX,
+                to_router,
+                "a Router's chain has a deadline, a member's own buffer none"
+            );
+            assert_eq!(
+                group.feed(&fragment(1, false, last), 2),
+                (1, 0),
+                "handed once, whole: {to_router}"
+            );
+            assert_eq!(group.holds(), (false, false));
+
+            group.feed(&fragment(2, true, first), 3);
+            assert_eq!(group.holds(), held, "CONTROL: a partial message");
+            group.feed(&frame_at(0, true), 4);
+            assert_eq!(group.holds(), (false, false), "a stale frame: {to_router}");
+
+            group.feed(&fragment(3, true, first), 5);
+            assert_eq!(group.holds(), held, "CONTROL: a partial message");
+            assert_eq!(group.feed(close, 6), (0, 1));
+            assert_eq!(group.holds(), (false, false), "its Close: {to_router}");
+
+            group.feed(&join, 7);
+            group.feed(&fragment(0, true, first), 8);
+            assert_eq!(group.holds(), held, "CONTROL: a partial message");
+            assert_eq!(group.sweep(1_508), 0);
+            assert_eq!(
+                group.holds(),
+                (false, !to_router),
+                "a Router's chain past its deadline, a member's own buffer with none"
+            );
+            group.feed(&fragment(1, true, first), 1_509);
+            assert_eq!(group.holds(), held, "CONTROL: a partial message");
+            let lost = group.sweep(60_000) + group.sweep(120_000);
+            assert_eq!(lost, 1, "its lease: {to_router}");
+            assert_eq!(group.holds(), (false, false), "its lease: {to_router}");
+
+            group.with(|chains, _| {
+                GroupChains::<4, Fixed, OwnRow>::bound_messages(chains, push.len() - 1);
+            });
+            group.feed(&join, 120_001);
+            group.feed(&fragment(0, true, first), 120_002);
+            assert_eq!(group.holds(), held, "CONTROL: under the bound so far");
+            assert_eq!(
+                group.feed(&fragment(1, false, last), 120_003),
+                (0, 0),
+                "past the bound: {to_router}"
+            );
+
+            group.feed(&fragment(2, true, first), 120_004);
+            assert_eq!(group.holds(), held, "CONTROL: a partial message");
+            group.with(|chains, _| GroupChains::<4, Fixed, OwnRow>::let_go_every(chains));
+            assert_eq!(group.holds(), (false, false), "every chain: {to_router}");
+        }
+    }
+
     /// The frames a member's datagram `unit` lends on the walk of a datagram the transport keeps,
     /// counted by the report of each (an empty frame reports one).
     #[cfg(feature = "reassembly")]

@@ -930,6 +930,35 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
     });
 }
 
+/// Two Interests of a peer, each in a frame of its own and both in the stream when the link has no
+/// room, are each answered whole once it has: the second waits in the stream until nothing of the
+/// first one's answer is owed. CONTROL: neither answer ended while the link had no room. Turned
+/// red by a read that goes on to the next frame with the rest of an answer owed
+/// (`DirectSink::reads_on`), whose Interest then takes the place the rest was kept in.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn two_interests_in_two_frames_on_a_full_link_are_each_answered_whole() {
+    /// An Interest asked on the full link, after [`STOPPED`].
+    const SECOND: u64 = 62;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, session, _rows) = interests_stopped_for_room(&sim, seed, &[STOPPED, SECOND]);
+        assert!(
+            !stopped_answered(&peer, SECOND).1,
+            "CONTROL: the second answer did not end (seed {seed:#x})"
+        );
+        sim.rest(&session);
+        for interest in [STOPPED, SECOND] {
+            assert_eq!(
+                stopped_answered(&peer, interest),
+                (STOPPED_SUBSCRIBERS, true),
+                "Interest {interest} is answered whole (seed {seed:#x})"
+            );
+        }
+        assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    });
+}
+
 /// The Interest a client asks of [`interest_stopped_for_room`]: its subscribers on `demo/**`,
 /// those it holds now and those it declares later.
 #[cfg(feature = "interest-answer")]
@@ -939,14 +968,29 @@ const STOPPED: u64 = 61;
 #[cfg(feature = "interest-answer")]
 const STOPPED_SUBSCRIBERS: usize = 24;
 
-/// A session holding [`STOPPED_SUBSCRIBERS`] subscribers, the first declared first, whose answer
-/// to Interest [`STOPPED`] of a client stopped for room partway; room is given back and nothing
-/// more is stepped. The CONTROL is the answer's Final, not told while the link had no room. The
-/// stand-in, the session and the subscribers' rows in the order declared.
+/// [`interests_stopped_for_room`] of the one Interest [`STOPPED`].
 #[cfg(feature = "interest-answer")]
 fn interest_stopped_for_room(
     sim: &Sim,
     seed: u64,
+) -> (
+    super::sim::StandIn,
+    EngineHold<IpEngine>,
+    Vec<wz_capi_port::EntityRow>,
+) {
+    interests_stopped_for_room(sim, seed, &[STOPPED])
+}
+
+/// A session holding [`STOPPED_SUBSCRIBERS`] subscribers, the first declared first, whose answer
+/// to the first of `interests`, each asked by a client in a frame of its own, stopped for room
+/// partway; room is given back and nothing more is stepped. The CONTROL is that answer's Final, not
+/// told while the link had no room. The stand-in, the session and the subscribers' rows in the
+/// order declared.
+#[cfg(feature = "interest-answer")]
+fn interests_stopped_for_room(
+    sim: &Sim,
+    seed: u64,
+    interests: &[u64],
 ) -> (
     super::sim::StandIn,
     EngineHold<IpEngine>,
@@ -983,30 +1027,32 @@ fn interest_stopped_for_room(
         .collect();
     sim.rest(&session);
     sim.withhold_room(STAND_IN_AT);
-    peer.send(Command::AskSubscribers(STOPPED, "demo/**"));
+    for interest in interests {
+        peer.send(Command::AskSubscribers(*interest, "demo/**"));
+    }
     let mut steps = 0;
     sim.steps_until(&session, 0, "steps with the link taking no bytes", || {
         steps += 1;
         steps > 20
     });
     assert!(
-        !stopped_answered(&peer).1,
+        !stopped_answered(&peer, interests[0]).1,
         "CONTROL: the answer stopped for room (seed {seed:#x})"
     );
     sim.give_room(STAND_IN_AT);
     (peer, session, rows)
 }
 
-/// How many declarations answered [`STOPPED`] and whether its Final came.
+/// How many declarations answered `interest` and whether its Final came.
 #[cfg(feature = "interest-answer")]
-fn stopped_answered(peer: &super::sim::StandIn) -> (usize, bool) {
+fn stopped_answered(peer: &super::sim::StandIn, interest: u64) -> (usize, bool) {
     peer.seen(|seen| {
         let told = seen
             .subscriber_answers
             .iter()
-            .filter(|asked| **asked == STOPPED)
+            .filter(|asked| **asked == interest)
             .count();
-        (told, seen.interest_finals.contains(&STOPPED))
+        (told, seen.interest_finals.contains(&interest))
     })
 }
 
@@ -1024,7 +1070,7 @@ fn a_subscriber_declared_while_an_answer_waits_for_room_is_told_once() {
         let (peer, session, _rows) = interest_stopped_for_room(&sim, seed);
         let _late = silent_subscriber(&session, LATE);
         sim.rest(&session);
-        let (answered, ended) = stopped_answered(&peer);
+        let (answered, ended) = stopped_answered(&peer, STOPPED);
         assert!(ended, "CONTROL: the answer ends (seed {seed:#x})");
         let late = peer.seen(|seen| {
             seen.subscribers_told
@@ -1059,7 +1105,7 @@ fn a_subscriber_gone_while_an_answer_waits_for_room_passes_none_over() {
         let _ = session.undeclare_entity(rows.remove(0));
         sim.rest(&session);
         assert_eq!(
-            stopped_answered(&peer),
+            stopped_answered(&peer, STOPPED),
             (STOPPED_SUBSCRIBERS, true),
             "every subscriber held at the read is answered once (seed {seed:#x})"
         );

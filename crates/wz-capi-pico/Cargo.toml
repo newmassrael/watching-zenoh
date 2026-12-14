@@ -520,6 +520,12 @@ link-settings = [
     "wz-capi-coop?/stream-socket-buffers",
     "wz-runtime-posix?/stream-socket-buffers",
 ]
+# `link-times`: the times that statement names for one link or one group
+# (`docs/design/link-paths.md`, section 3): a send's wait for its room, the waits between the tries
+# of its endpoint, its handshake's exchanges, `z_open`'s wait for its first link, and a group's
+# keep-alives in a lease. zenoh-pico builds one value of each a node, so off as the reference build
+# is; without it the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
+link-times = ["link-settings", "wz-session-core/link-times", "wz-capi-coop?/link-times"]
 # `link-tasks`: a path's receive task, asked by `zext_path_tasks_t`'s `receive` at
 # `zext_config_set_path` (`docs/design/link-paths.md` section 4): the path's links are read by a
 # thread of its own, named as the path is, which the session task doors count, name, arm and run
@@ -1586,6 +1592,18 @@ publication-fallback = [
     "wz-session-core/publish-fallback",
     "wz-capi-coop?/publish-fallback",
 ]
+# `publication-reached-targets`: the `targets_mode` member of the options of `zext_put`,
+# `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`: the write sent to each node of
+# `targets` an established link reaches, the others passed over, where a set is sent all or none. Its
+# member lies past the write's link report, whose counts say whether some links alone took it, so it
+# implies `publication-fallback`. A build without it refuses the mode with `ZEXT_ERR_UNSUPPORTED`, by
+# the sized-struct rule, and holds no code of it. The cooperative engine sends a list with its
+# `publish-reached-targets`, selected here.
+publication-reached-targets = [
+    "publication-fallback",
+    "wz-session-core/publish-reached-targets",
+    "wz-capi-coop?/publish-reached-targets",
+]
 # `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
 # publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`,
 # the encoding its puts go with read as `encoding-parts` reads one. The settings are the
@@ -1855,11 +1873,13 @@ pinning-lock = [
     "publication-options",
     "publication-targets",
     "publication-fallback",
+    "publication-reached-targets",
     "publisher-settings",
     "publisher-metadata",
     "key-set-closed",
     "token-state",
     "link-settings",
+    "link-times",
     "link-tasks",
     "link-dispatch",
     "gossip",

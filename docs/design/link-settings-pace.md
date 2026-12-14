@@ -60,6 +60,9 @@ No gain is claimed until it is counted.
 the session's value: `batch_size`, `lease_ms`, `keep_alive`, `join_interval_ms`, `max_members`.
 A member of a group's kind stated for an endpoint that is not a group, or of a link's kind stated
 for a group, is refused at the open with the endpoint named, as a statement that reaches no link is.
+The times of a link's tries, of its handshake's exchanges, of a send's wait and of the open's wait
+for its first link, and a group's count of keep-alives, are members of the same statement; their
+table is `docs/design/link-paths.md`, section 3.
 The judgement of each member against the session's layer is `LinkSettings::admit_under`, which
 the open already calls for the origin.
 

@@ -99,7 +99,8 @@ pub struct PublishOptions<'a> {
     /// default) for every node. A publish addressed to a set goes on the link of each node it
     /// names and on no other, to no multicast group, and to the session's own subscribers only
     /// where the set names the session itself; where a named node is reached by no link it may use
-    /// when it is decided, it is sent to none. Borrowed for the publish: options kept past their
+    /// when it is decided, it is sent to none, unless the set is a list sent to the nodes of it
+    /// that are reached (`TargetNodes::reached`). Borrowed for the publish: options kept past their
     /// call keep no set ([`Self::lend_apart`]).
     #[cfg(feature = "publish-targets")]
     pub target_nodes: Option<TargetNodes<'a>>,
@@ -422,7 +423,7 @@ impl<'a> PublishOptions<'a> {
         self
     }
 
-    /// Address the publish to the nodes `nodes` names, all of them or none
+    /// Address the publish to the nodes `nodes` names, all of them or none, or those reached
     /// ([`Self::target_nodes()`]). The entry point admits it by the session's policy before it
     /// reaches an engine, and an engine that cannot send to a set refuses it by name.
     #[cfg(feature = "publish-targets")]
@@ -431,7 +432,7 @@ impl<'a> PublishOptions<'a> {
         self
     }
 
-    /// The nodes the publish is addressed to, all of them or none; `None` for every node: always
+    /// The nodes the publish is addressed to, all of them or none, or those reached; `None` for every node: always
     /// `None` in a build without `publish-targets`, which holds no set, so an engine reads it
     /// whatever the build.
     #[inline(always)]
