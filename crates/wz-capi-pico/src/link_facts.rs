@@ -859,6 +859,7 @@ mod world_tests {
                 zext_session_links_t {
                     accepted: 1,
                     accepted_synced: 1,
+                    declared_links_lost_result: Z_OK,
                     ..zext_session_links_t::default()
                 }
             )
@@ -870,6 +871,7 @@ mod world_tests {
                 zext_session_links_t {
                     dialled: 1,
                     dialled_synced: 1,
+                    declared_links_lost_result: Z_OK,
                     ..zext_session_links_t::default()
                 }
             )
