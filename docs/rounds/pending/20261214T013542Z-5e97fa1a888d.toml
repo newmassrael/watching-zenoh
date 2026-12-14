@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+State a write retry in microseconds and 32-bit counts, answer busy where it ends with nothing sent, and make matching a publisher setting.
+'''
+changes = '''
+- docs(publish-retry): Say how long a host's wait really is.
+- fix(capi-pico): Build the sized read only where a door calls it.
+- feat(capi-pico): Take a retry whole and say when it was spent.
+- feat(host-sync): Sleep the microseconds a waiter asks for.
+- test(capi-pico): State a retry of every count and every wait.
+'''
+verification = '''
+- Red first on 256 retries; 90 pico tests with every setting on, 27 in the default form, 10 in the retry form; nostd, api, pdef +0 and the release DLL -84 B; clippy and 14 static gates green.
+'''
+carry = '''
+- No Windows reading of the sleep yet; the publisher-settings door stays over its budget of 1,837 B.
+'''
