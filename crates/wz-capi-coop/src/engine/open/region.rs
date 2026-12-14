@@ -139,7 +139,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "udp-listen")]
     let ports = plan.transport().ports_from(&mut lend);
     // The place of the Requests the reader keeps, none for a session of datagram links alone.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     let kept = crate::arena::HandlePlace::lent_from(&mut lend, plan.session().kept_bytes());
     // The rows of the session's gossip, none for a session that does not gossip.
     #[cfg(wz_gossip_rows)]
@@ -350,7 +350,7 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).plane).write(plane);
         #[cfg(feature = "lookup-walk")]
         addr_of_mut!((*core).engine.lookup).write(lookup);
-        #[cfg(feature = "queryable")]
+        #[cfg(wz_owes_answers)]
         parked::KeptRequests::init_at(
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
             kept,

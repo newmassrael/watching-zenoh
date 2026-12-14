@@ -17,10 +17,20 @@
 //!
 //! The links that stand at the declaration are asked by the startup get, so their gates stand
 //! open. A link is met by its face coming up ([`SessionApi::watch_face_rows`]) or, when its first
-//! sample comes before that, by the sample, which is dropped as the gate closes; a face that goes
-//! down lets go of its gate. A sample whose link the engine does not name (one of the session's
-//! own, or a group's) is never gated. The gates are rows of the subscriber's part, read and written
-//! in its column's turn alone ([`super::in_turn`]).
+//! sample comes before that, by the sample, which is dropped as the gate closes.
+//!
+//! A sample names the node its link reaches and not the link, so the gate is the node's. A second
+//! link to a node that is reached already leaves the gate as it stands: closing it would drop what
+//! the first link carries, whose history is in. The node's history is asked again all the same, as
+//! nothing here tells a first link that lives from one that died and is not yet known to have: what
+//! the dead one lost is in that answer, and a publisher that holds the new link back until it is
+//! asked over it lets it go. Upstream stops no more for a source it has delivered from
+//! (`state.last_delivered` above), and asks nothing at a second link, as its transport to a node is
+//! one and its tokens come again only after the whole of it was lost. The gate goes with the last
+//! link to the node.
+//!
+//! A sample whose link the engine does not name (one of the session's own, or a group's) is never
+//! gated. The gates are rows of the subscriber's part, read and written in its column's turn alone ([`super::in_turn`]).
 //!
 //! [`AdvancedSubscriberOptions::link_history`]: super::super::options::AdvancedSubscriberOptions::link_history
 
@@ -32,7 +42,7 @@ use alloc::sync::Arc;
 use wz_capi_port::column::{Ask, AskOn, Entry};
 use wz_capi_port::{EntityRow, Refusal, SessionApi};
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
-use wz_session_core::link_gate::{Admission, GatePeer, GateTicket, LinkGates};
+use wz_session_core::link_gate::{Admission, GateKey, GateTicket, LinkGates};
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_parts::QueryAsk;
@@ -104,24 +114,58 @@ pub(super) unsafe fn stops<E: SubscriberHost>(
 ///
 /// # Safety
 /// In the column's turn.
-unsafe fn close<E: SubscriberHost>(shared: &Shared<E>, peer: GatePeer, now: u64) -> bool {
+unsafe fn close<E: SubscriberHost>(shared: &Shared<E>, peer: GateKey, now: u64) -> bool {
     let until = now.saturating_add(u64::from(shared.timeout_ms));
     // SAFETY: the caller's.
     let Some(Ok(ticket)) = (unsafe { with_gates(shared, |gates| gates.close(peer, until)) }) else {
         return false;
     };
     // SAFETY: the caller's.
-    unsafe { ask_soon(shared, ticket) };
+    if !unsafe { ask_soon(shared, ticket) } {
+        // Nothing else would open it before its deadline.
+        // SAFETY: the caller's.
+        unsafe { with_gates(shared, |gates| gates.open(ticket)) };
+    }
     true
 }
 
-/// Ask the history get of the closing `ticket` names: kept for the walk around this one when a
-/// walk holds the state, and asked now otherwise. One with no place left among the afters is not
-/// asked, and its gate opens, as nothing else would before its deadline.
+/// Meet a face of `peer` that came up at `now`, `links` of them reaching the node as it is told,
+/// the new one among them: where another does and a gate names the node, its history is asked once
+/// more and the gate is left as it stands, and otherwise its gate closes ([`close`]). A gate a
+/// sample of the face closed before waits on the get that sample asked.
 ///
 /// # Safety
 /// In the column's turn.
-unsafe fn ask_soon<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket) {
+unsafe fn came<E: SubscriberHost>(shared: &Shared<E>, peer: GateKey, links: usize, now: u64) {
+    // SAFETY: the caller's.
+    let Some((admission, stands)) = (unsafe {
+        with_gates(shared, |gates| {
+            (gates.admits(&peer, now), gates.ticket_of(&peer))
+        })
+    }) else {
+        return;
+    };
+    match (stands, admission) {
+        (Some(ticket), _) if links > 1 => {
+            // One that finds no place to wait in is not asked, and the gate keeps the end it has.
+            // SAFETY: the caller's.
+            unsafe { ask_soon(shared, ticket) };
+        }
+        (_, Admission::Closed) => {}
+        _ => {
+            // SAFETY: the caller's.
+            unsafe { close(shared, peer, now) };
+        }
+    }
+}
+
+/// Ask the history get of the gate `ticket` names: kept for the walk around this one when a walk
+/// holds the state, and asked now otherwise. `false` for one with no place left among the afters,
+/// which is not asked.
+///
+/// # Safety
+/// In the column's turn.
+unsafe fn ask_soon<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket) -> bool {
     let ask = Ask {
         tag: Finish::Link(ticket).tag(),
         on: AskOn::History,
@@ -131,25 +175,23 @@ unsafe fn ask_soon<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket) {
     let kept = unsafe {
         shared.with_afters(|afters| afters.walking.then(|| afters.push(After::Ask(ask)).is_ok()))
     };
-    match kept {
-        Some(true) => {}
-        Some(false) => {
-            // SAFETY: the caller's.
-            unsafe { with_gates(shared, |gates| gates.open(ticket)) };
-        }
-        // SAFETY: the caller's, and no walk holds the state.
-        None => unsafe { ask_now(shared, ticket) },
+    if let Some(kept) = kept {
+        return kept;
     }
+    // SAFETY: the caller's, and no walk holds the state.
+    unsafe { ask_now(shared, ticket) };
+    true
 }
 
-/// Ask the history of the node whose gate `ticket` closed, of that node alone, if no later
-/// closing or a face's going took the gate since: its end opens the gate ([`stops`]).
+/// Ask the history of the node whose gate `ticket` names, of that node alone, if no later closing
+/// or the going of the node's last face took the gate since: its end opens a gate still closed
+/// ([`stops`]).
 ///
 /// # Safety
 /// In the column's turn, no walk holding the state.
 pub(super) unsafe fn ask_now<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket) {
     // SAFETY: the caller's.
-    let Some(Some(peer)) = (unsafe { with_gates(shared, |gates| gates.peer_of(ticket)) }) else {
+    let Some(Some(peer)) = (unsafe { with_gates(shared, |gates| gates.key_of(ticket)) }) else {
         return;
     };
     let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
@@ -158,7 +200,7 @@ pub(super) unsafe fn ask_now<E: SubscriberHost>(shared: &Shared<E>, ticket: Gate
 
 /// `query` addressed to `peer` alone, over the link that reaches it: a node no link reaches is
 /// asked nothing, and the get ends at once.
-pub(super) fn addressed(query: QueryAsk<'_>, peer: GatePeer) -> QueryAsk<'_> {
+pub(super) fn addressed(query: QueryAsk<'_>, peer: GateKey) -> QueryAsk<'_> {
     QueryAsk {
         allowed_destination: Locality::Remote,
         target_peer: Some(SessionZid::from_array(peer)),
@@ -187,9 +229,9 @@ struct FaceReach<E: SubscriberHost> {
     row: EntityRow,
 }
 
-/// Watch the faces of `engine`'s session for the subscription `row` names: one that comes up
-/// closes its node's gate and asks its history, and one that goes down lets go of its gate.
-/// Refused as the engine refuses a watch of its faces.
+/// Watch the faces of `engine`'s session for the subscription `row` names: one that comes up asks
+/// its node's history, its gate closed where no other face reaches the node, and the last to its
+/// node that goes down lets go of the gate. Refused as the engine refuses a watch of its faces.
 pub(super) fn watch<E: SubscriberHost>(engine: &E, row: EntityRow) -> Result<u64, Refusal> {
     let reach = Arc::new(FaceReach::<E> {
         engine: E::downgrade(engine),
@@ -230,16 +272,18 @@ unsafe fn tell_face<E: SubscriberHost>(
         return;
     };
     let now = engine.now_ms();
+    // Read off the session as the change is told and not counted from the changes: a face that went
+    // before another came, both told late, is not met as two. Before the turn, which holds the
+    // session.
+    let mut links = 0;
+    wz_capi_port::each_peer(&*engine, |peer| {
+        links += usize::from(peer.zid.to_padded() == face.zid);
+    });
     in_turn(&engine, reach.row, |shared| {
         if kind == FaceEventKind::Up {
-            // SAFETY: in the column's turn; a gate already closed waits on the get it asked.
-            let closed = unsafe { with_gates(shared, |gates| gates.admits(&face.zid, now)) }
-                == Some(Admission::Closed);
-            if !closed {
-                // SAFETY: in the column's turn.
-                unsafe { close(shared, face.zid, now) };
-            }
-        } else if kind == FaceEventKind::Down {
+            // SAFETY: in the column's turn.
+            unsafe { came(shared, face.zid, links, now) };
+        } else if kind == FaceEventKind::Down && links == 0 {
             // SAFETY: in the column's turn.
             unsafe { with_gates(shared, |gates| gates.forget(&face.zid)) };
         }

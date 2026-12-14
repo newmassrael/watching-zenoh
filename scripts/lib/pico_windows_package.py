@@ -745,15 +745,18 @@ REFERENCE_HEADER = "config.h"
 # row could be found only by building its libraries again. The twin's are kept whatever its rows
 # read (`kept_after`): its DLL and PDB are the like-for-like library's by area, which no Linux run reads.
 SIZE_LIBRARIES = "libraries"
-# The memory one library's build is counted at (`build_width`), of what Windows commits, the measure a
-# reservation there is held to. The most one took, beside every other program of its run, is 4,242 MB,
-# over two runs of the whole table one library at a time with 16 and 18 cargo jobs (4,343,796 and
-# 4,308,100 KB, 2026-12-13): the crates beneath it, compiled together into an empty target directory.
-# The link alone, with them in place, took 2,286 MB. A run prints what each build took (`tree_memory`),
-# from which this is read again.
-LIBRARY_BUILD_READ_MB = 4242
-# What is above the most is room for a library that grows.
+# The memory the libraries' builds are counted at (`build_width`), of what Windows commits, the measure
+# a reservation there is held to: one build at the most any one took, and each other at what it took
+# beside that one, since builds side by side are not at their most at once. Read over the 110 libraries
+# of x64 built four at a time, six cargo jobs each, on 22 cores (2026-12-14): the most one took was
+# 3,362 MB, the whole run 10,417 MB (10,667,340 KB). A run prints what each build took (`tree_memory`),
+# from which these are read again. One library at a time with 16 and 18 jobs took 4,242 MB, so a wider
+# share of the cores takes more than is counted here.
+LIBRARY_BUILD_READ_MB = 3362
+LIBRARY_BESIDE_READ_MB = (10417 - LIBRARY_BUILD_READ_MB) // 3
+# What is above what was read is room for a library that grows.
 LIBRARY_BUILD_MB = LIBRARY_BUILD_READ_MB * 13 // 12
+LIBRARY_BESIDE_MB = LIBRARY_BESIDE_READ_MB * 13 // 12
 # The most target directories `build_places` names beside the first, each with a number of two digits.
 MOST_PLACES = 100
 # Where a machine keeps the libraries `--size-features` built, under its user cache, each named by what
@@ -3227,10 +3230,12 @@ def kept_after(red: set[tuple[str, ...]]) -> set[tuple[str, ...]]:
 
 def build_width(libraries: int, env: Mapping[str, str], given: wz_jobs.Limits) -> tuple[int, int]:
     """How many of `libraries` builds run at once in a run given `given`, and the cargo jobs of each:
-    the cores and the memory the run was given bound them (`wz_jobs.derive`, `LIBRARY_BUILD_MB` a
-    build), and the cores are shared among them. A library's link is one thread, so builds side by
-    side are what keeps the cores busy."""
-    at_once, _, _ = wz_jobs.derive(env.get(wz_jobs.JOBS_ENV), env.get(wz_jobs.GRANT_ENV), given, LIBRARY_BUILD_MB)
+    the cores and the memory the run was given bound them (`wz_jobs.derive`: `LIBRARY_BUILD_MB` for one
+    build and `LIBRARY_BESIDE_MB` for each beside it), and the cores are shared among them. A library's
+    link is one thread, so builds side by side are what keeps the cores busy."""
+    if given.memory_mb is not None:
+        given = given._replace(memory_mb=max(0, given.memory_mb - LIBRARY_BUILD_MB + LIBRARY_BESIDE_MB))
+    at_once, _, _ = wz_jobs.derive(env.get(wz_jobs.JOBS_ENV), env.get(wz_jobs.GRANT_ENV), given, LIBRARY_BESIDE_MB)
     width = max(1, min(libraries, at_once, MOST_PLACES))
     return width, max(1, -(-wz_jobs.cores(env, given) // width))
 
@@ -8891,13 +8896,17 @@ def selftest() -> int:
     def given(cpus: int, memory_mb: int | None) -> wz_jobs.Limits:
         return wz_jobs.Limits(cpus, None, memory_mb, "a grant")
 
-    per = LIBRARY_BUILD_MB
+    per, beside = LIBRARY_BUILD_MB, LIBRARY_BESIDE_MB
+    ample = per + 17 * beside
     expect("as many libraries are built at once as the cores and the memory given hold, no more than there are, the "
            "cores shared among them",
-           [build_width(112, {}, given(18, 18 * per)), build_width(112, {}, given(18, 6 * per - 1)),
-            build_width(3, {}, given(18, 18 * per)), build_width(112, {wz_jobs.GRANT_ENV: "4"}, given(18, 18 * per)),
+           [build_width(112, {}, given(18, ample)), build_width(112, {}, given(18, per + 5 * beside - 1)),
+            build_width(3, {}, given(18, ample)), build_width(112, {wz_jobs.GRANT_ENV: "4"}, given(18, ample)),
             build_width(112, {}, given(4, None)), build_width(112, {}, given(18, 100))]
            == [(18, 1), (5, 4), (3, 6), (4, 1), (4, 1), (1, 18)])
+    expect("the most one build took is the whole of one, and of each beside it what was read beside it",
+           [build_width(112, {}, given(18, mb))[0] for mb in (per, per + beside - 1, per + beside)] == [1, 1, 2]
+           and beside < per)
     expect("the most one build of a run held is said, and one past what a build is counted at is named",
            memory_lines({(): per, ("a",): per + 1, ("b",): None})
            == [f"a build is counted at {per} MB and the most one of 2 held is {per + 1} MB ({LIKE_PROFILE} with a), "

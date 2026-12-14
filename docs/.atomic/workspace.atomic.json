@@ -10639,6 +10639,116 @@
       "carry_forward_bullets": [
         "Windows was not run."
       ]
+    },
+    "Round 5842": {
+      "decision_summary": "State a write retry in microseconds and 32-bit counts, answer busy where it ends with nothing sent, and make matching a publisher setting.",
+      "changes_bullets": [
+        "docs(publish-retry): Say how long a host's wait really is.",
+        "fix(capi-pico): Build the sized read only where a door calls it.",
+        "feat(capi-pico): Take a retry whole and say when it was spent.",
+        "feat(host-sync): Sleep the microseconds a waiter asks for.",
+        "test(capi-pico): State a retry of every count and every wait."
+      ],
+      "verification_bullets": [
+        "Red first on 256 retries; 90 pico tests with every setting on, 27 in the default form, 10 in the retry form; nostd, api, pdef +0 and the release DLL -84 B; clippy and 14 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No Windows reading of the sleep yet; the publisher-settings door stays over its budget of 1,837 B."
+      ]
+    },
+    "Round 5843": {
+      "decision_summary": "Build a size pair wherever bx finds the tools of the base, and name no machine.",
+      "changes_bullets": [
+        "docs(tests): Name the size verdict's selftest a host one.",
+        "fix(size): Keep the census row of the size verdict's script.",
+        "fix(size): Pair a verdict by its tools, not by a machine."
+      ],
+      "verification_bullets": [
+        "size_verdict selftest green with the script run whole over a fake bx, red with a machine or a reason named again; four images +0; census, tool memory and 16 gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No real build has used the toolchain flag yet; the next verdict against a new receipt does."
+      ]
+    },
+    "Round 5844": {
+      "decision_summary": "Close a publisher's gate per link and leave a subscriber's gate open at a second link, asking its history again.",
+      "changes_bullets": [
+        "docs(size): Record what the last two capability steps took together.",
+        "fix(link-gate): Leave a node's first link be as a second comes up."
+      ],
+      "verification_bullets": [
+        "Red first in one coop and two ext-pubsub tests; 18 + 12 + 6 + 3 named tests, clippy of three crates and 16 static gates green; release DLL -44 B, nostd, pdef, api +0, RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A history answer may pass a sample still on its way on the first link where the depth is small, as in the pinned upstream."
+      ]
+    },
+    "Round 5845": {
+      "decision_summary": "Record the Windows x64 size rows from one table, lock the doors that reached their budget, and ask the memory four builds at once hold.",
+      "changes_bullets": [
+        "fix(windows): Reserve the size table what four builds at once held.",
+        "chore(size): Set the x64 Windows rows to the reading of d15c50cbd2."
+      ],
+      "verification_bullets": [
+        "The x64 table of 110 builds ran whole at d15c50cbd2: 49 ratios lowered, 23 blank rows filled, 7 doors locked, no budget moved; selftests and 14 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Eight locked doors stay over their budget until they are cut; the x86 table is running."
+      ]
+    },
+    "Round 5846": {
+      "decision_summary": "Run one crate's named library tests on Windows by a declared command, and fail a name that runs no test.",
+      "changes_bullets": [
+        "build(bx): Reserve what one crate's tests took on Windows.",
+        "build(bx): Run one crate's named tests on a Windows machine."
+      ],
+      "verification_bullets": [
+        "First run on the Windows machine: eight interface tests pass, a name with no test there is refused; selftest 41/41 and 14 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A crate larger than wz-runtime-posix needs its own measured memory."
+      ]
+    },
+    "Round 5847": {
+      "decision_summary": "End a send in its own call where the session read may wait for room, as the pinned zenoh-pico does, and keep the reader that waits for no room as the capability reader-never-waits.",
+      "changes_bullets": [
+        "refactor(query): End a turn of an answer by one search of its row.",
+        "build(deploy): State what the waiting read costs the release DLL.",
+        "test(coop): End a link's own wait at the room the clock gives.",
+        "refactor(coop): Send a put and a get in place by one body.",
+        "test(coop): Run the sends that end in their call in each lock form.",
+        "fix(coop): Hand the face's row only where answers are owed.",
+        "docs(design): State what the pinned zenoh-pico does where links fill.",
+        "refactor(coop): Let a change's send wait for its link's room.",
+        "test(coop): Name the capability in the legs of a kept room.",
+        "test(capi-coop): Name the Push in each leg whose tests put or hear one.",
+        "fix(coop): Build only what a send that ends in its call uses.",
+        "test(pico): Run the overlapping sends with the reader that never waits."
+      ],
+      "verification_bullets": [
+        "Against a1c47a482d: ship -60 B, nostd -512, pdef -29,818, api -28,706, RAM +0 on all four; 71 session-core query tests and 131/119/90/87 coop tests in four forms; the tree merged with main compiles its tests in three coop forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz-capi-pico and wz-capi-c suites and the coop clippy of the off form were not rerun on this tip."
+      ]
     }
   },
   "inventory_entries": {

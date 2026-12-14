@@ -191,18 +191,18 @@ fn link_refusal(refusal: LinkRestrictionError) -> ZResult {
     }
 }
 
-/// The retry two numbers state: none when both are zero. A retry of no passes or of no delay is
-/// no retry, and one whose numbers do not fit what a retry holds cannot be built; both are
-/// `Z_EINVAL` here, in the statement's shape, so they answer so whatever the session and its
-/// policy.
+/// The retry two numbers state: none when both are zero. A retry of no passes or of no delay, and
+/// one past the most this ABI's header takes, is `Z_EINVAL` here, in the statement's shape, so it
+/// answers so whatever the session and its policy: the engine's retry takes more of both, and a
+/// delay of none, which this header never offered.
 fn retry_value(attempts: u32, delay_ms: u32) -> Result<Option<AdmissionRetry>, ZResult> {
     if attempts == 0 && delay_ms == 0 {
         return Ok(None);
     }
-    let (Ok(attempts), Ok(delay_ms)) = (u8::try_from(attempts), u16::try_from(delay_ms)) else {
+    if delay_ms == 0 || attempts > u32::from(u8::MAX) || delay_ms > u32::from(u16::MAX) {
         return Err(Z_EINVAL);
-    };
-    AdmissionRetry::new(attempts, delay_ms)
+    }
+    AdmissionRetry::new(attempts, delay_ms * 1_000)
         .map(Some)
         .map_err(retry_refusal)
 }
@@ -211,7 +211,7 @@ fn retry_value(attempts: u32, delay_ms: u32) -> Result<Option<AdmissionRetry>, Z
 fn retry_refusal(refusal: AdmissionRetryError) -> ZResult {
     match refusal {
         AdmissionRetryError::PolicyOff => WZ_CAPI_C_E_POLICY_OFF,
-        AdmissionRetryError::ZeroAttempts | AdmissionRetryError::ZeroDelay => Z_EINVAL,
+        AdmissionRetryError::ZeroAttempts => Z_EINVAL,
     }
 }
 
@@ -661,10 +661,7 @@ mod tests {
             super::admitted_by(Some(&publish), &on),
             Ok(PublishStatement {
                 links: LinkRestriction::only([0]).expect("one slot"),
-                retry: Some(AdmissionRetry {
-                    attempts: 2,
-                    delay_ms: 10
-                }),
+                retry: Some(AdmissionRetry::new(2, 10_000).expect("a further pass")),
                 atomic: true,
             })
         );
@@ -825,17 +822,15 @@ mod tests {
         assert_eq!(retry_value(0, 0), Ok(None));
         assert_eq!(
             retry_value(3, 20),
-            Ok(Some(AdmissionRetry {
-                attempts: 3,
-                delay_ms: 20
-            }))
+            Ok(Some(
+                AdmissionRetry::new(3, 20_000).expect("a further pass")
+            ))
         );
         assert_eq!(
             retry_value(255, 65535),
-            Ok(Some(AdmissionRetry {
-                attempts: 255,
-                delay_ms: 65535
-            }))
+            Ok(Some(
+                AdmissionRetry::new(255, 65_535_000).expect("a further pass")
+            ))
         );
         assert_eq!(retry_value(256, 20), Err(Z_EINVAL));
         assert_eq!(retry_value(3, 65536), Err(Z_EINVAL));
@@ -872,7 +867,6 @@ mod tests {
             WZ_CAPI_C_E_POLICY_OFF
         );
         assert_eq!(retry_refusal(AdmissionRetryError::ZeroAttempts), Z_EINVAL);
-        assert_eq!(retry_refusal(AdmissionRetryError::ZeroDelay), Z_EINVAL);
         assert_eq!(
             atomic_refusal(AtomicTxError::PolicyOff),
             WZ_CAPI_C_E_POLICY_OFF
@@ -949,10 +943,7 @@ mod tests {
         decided(
             retry_on(),
             PublishStatement {
-                retry: Some(AdmissionRetry {
-                    attempts: 3,
-                    delay_ms: 20,
-                }),
+                retry: Some(AdmissionRetry::new(3, 20_000).expect("a further pass")),
                 ..PublishStatement::default()
             },
             publish_statement(Some(&publish)),
@@ -1035,10 +1026,7 @@ mod tests {
                 got,
                 Ok(PublishStatement {
                     links: LinkRestriction::only([0]).expect("one slot"),
-                    retry: Some(AdmissionRetry {
-                        attempts: 2,
-                        delay_ms: 10
-                    }),
+                    retry: Some(AdmissionRetry::new(2, 10_000).expect("a further pass")),
                     atomic: true,
                 })
             );

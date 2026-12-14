@@ -7603,7 +7603,7 @@ impl Stated {
                 self.put_stated(wz_capi_pico::publication::zext_put_options_t {
                     retry: wz_capi_pico::publication::zext_retry_t {
                         attempts: 1,
-                        delay_ms: 1,
+                        delay_us: 1_000,
                     },
                     ..Default::default()
                 });

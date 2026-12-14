@@ -271,9 +271,9 @@ pub struct zext_qos_t {
 }
 
 /// A bounded retry of a write no link has room for, a bundle of the options of every write door
-/// (rule N1): the frame is offered to the links without waiting for room, and when none took it
-/// the write waits `delay_ms` and offers it again to those that had none, up to `attempts`
-/// further passes. All zero states none; otherwise each member is required in its range.
+/// (rule N1): the frame is offered to the links without waiting for room, and when some had none
+/// the write waits `delay_us` and offers it again to those, up to `attempts` further passes. No
+/// attempts state none, whatever the delay.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -283,10 +283,11 @@ pub struct zext_qos_t {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct zext_retry_t {
-    /// The further passes after the first, 1 to 255.
+    /// The further passes after the first; zero for no retry.
     pub attempts: u32,
-    /// The wait before each further pass in milliseconds, 1 to 65535.
-    pub delay_ms: u32,
+    /// The wait before each further pass in microseconds; zero gives the processor up once and
+    /// sleeps not at all.
+    pub delay_us: u32,
 }
 
 /// What a put states beside its upstream options (`zext_put`), read from a struct the program
@@ -1697,6 +1698,9 @@ impl WriteStatements {
         self.outcome.set(Some(match sent {
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
+            // Its retry ended with no link having had room for it.
+            #[cfg(feature = "publish-retry")]
+            Err(FanoutError::RetrySpent) => ZEXT_SEND_DROPPED,
             // A node of the write's set that nothing reached, or a list of which none was: sent to
             // none.
             #[cfg(feature = "publication-targets")]
@@ -1801,7 +1805,7 @@ unsafe fn retry_on(
 fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
     #[cfg(feature = "publish-retry")]
     {
-        DoorRetry::of(crate::publish_retry::retry_of(retry))
+        DoorRetry::of(Ok(crate::publish_retry::retry_of(retry)))
     }
     #[cfg(not(feature = "publish-retry"))]
     {
@@ -2679,7 +2683,7 @@ mod members {
         let retried = zext_put_options_t {
             retry: zext_retry_t {
                 attempts: 3,
-                delay_ms: 5,
+                delay_us: 5,
             },
             ..zext_put_options_t::default()
         };
@@ -2805,7 +2809,7 @@ mod members {
         let retry = if cfg!(feature = "publish-retry") {
             zext_retry_t {
                 attempts: 4,
-                delay_ms: 5,
+                delay_us: 5,
             }
         } else {
             zext_retry_t::default()
@@ -3604,7 +3608,7 @@ mod tests {
         };
         // What the write does, what its door answers, and what the report then says.
         type Case<'a> = (&'a dyn Fn(&WriteStatements), ZResult, zext_send_outcome_t);
-        let cases: [Case<'_>; 6] = [
+        let cases: &[Case<'_>] = &[
             (&|_| {}, Z_OK, ZEXT_SEND_SENT),
             (&|_| {}, Z_ERR_NULL, ZEXT_SEND_REFUSED),
             (&|stated| stated.held_back(), Z_OK, ZEXT_SEND_HELD_BACK),
@@ -3614,9 +3618,15 @@ mod tests {
                 Z_OK,
                 ZEXT_SEND_DROPPED,
             ),
+            #[cfg(feature = "publish-retry")]
+            (
+                &|stated| stated.sent(&Err(FanoutError::RetrySpent)),
+                crate::result::ZEXT_ERR_BUSY,
+                ZEXT_SEND_DROPPED,
+            ),
             (&|stated| stated.sent(&Ok(0)), Z_OK, ZEXT_SEND_SENT),
         ];
-        for (body, code, outcome) in cases {
+        for &(body, code, outcome) in cases {
             let mut report = fresh();
             let stated = read(&mut report);
             body(&stated);
