@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS, TLS_OUT_OF_INDEXES,
 };
-#[cfg(feature = "thread-names")]
+#[cfg(any(feature = "thread-names", feature = "thread-attributes"))]
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
@@ -536,7 +536,7 @@ pub(crate) fn current_thread() -> usize {
 
 /// Give the calling thread `name`, NUL-ended, as its description, a wide text: each byte one
 /// unit, as a name of the library's is ASCII.
-#[cfg(feature = "thread-names")]
+#[cfg(any(feature = "thread-names", feature = "thread-attributes"))]
 pub(crate) fn name_this_thread(name: &[u8; 16]) {
     let mut wide = [0u16; 16];
     for (unit, &byte) in wide.iter_mut().zip(name) {

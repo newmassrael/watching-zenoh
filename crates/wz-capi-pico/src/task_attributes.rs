@@ -20,11 +20,25 @@
 //! the read task, so its deadlines are the read task's, and one stated of it is refused. The
 //! members are in the struct of every build, and a build without the capability refuses a deadline
 //! stated as one it has no form of.
+//!
+//! A task's threads are given the name stated (`name`), copied into the attributes, so the
+//! program's text need not outlive the call. zenoh-pico's task attributes carry a name on its
+//! FreeRTOS platforms alone, a borrowed `const char *` the kernel copies at most
+//! `configMAX_TASK_NAME_LEN` (16) bytes of as it makes the task
+//! (`vendor/zenoh-pico/include/zenoh-pico/system/platform/freertos/lwip.h` @
+//! `const char *name;`, `vendor/zenoh-pico/src/system/freertos/system.c` @
+//! `xTaskCreate(z_task_wrapper, attr->name`, `vendor/freertos-kernel/tasks.c` @
+//! `pxNewTCB->pcTaskName[ x ] = pcName[ x ];`); on Unix and Windows its attributes are the host's
+//! own, which name no thread. The name is shown where the host names a thread (Linux, Android,
+//! Apple's hosts, Windows) and left out elsewhere, never refused.
 
+use core::ffi::c_char;
 #[cfg(feature = "task-deadlines")]
 use wz_capi_coop::ReadTaskTiming;
+
 use wz_capi_coop::{
-    AttributeRefused, SchedulingPolicy, TaskAttributesRefused, ThreadAttributes, ThreadPriority,
+    AttributeRefused, SchedulingPolicy, TaskAttributesRefused, ThreadAttributes, ThreadName,
+    ThreadPriority, THREAD_NAME_BYTES,
 };
 
 #[cfg(feature = "task-deadlines")]
@@ -43,6 +57,9 @@ pub const ZEXT_TASK_POLICY_SYSTEM: zext_task_policy_t = 0;
 pub const ZEXT_TASK_POLICY_FIFO: zext_task_policy_t = 1;
 /// Round robin at a fixed level (POSIX's `SCHED_RR`).
 pub const ZEXT_TASK_POLICY_ROUND_ROBIN: zext_task_policy_t = 2;
+/// The bytes of `zext_task_attributes_t`'s `name`, its NUL among them.
+pub const ZEXT_TASK_NAME_BYTES: usize = 16;
+const _: () = assert!(ZEXT_TASK_NAME_BYTES == THREAD_NAME_BYTES);
 
 /// What a program states of the thread a task of a session is started on, sized by the program
 /// (`crate::sized_in`). Zero is the host's default for each member.
@@ -71,18 +88,29 @@ pub struct zext_task_attributes_t {
     /// The milliseconds a stop of the read task waits for its threads to end, 0 for no deadline;
     /// the read task's alone, and a build with `task-deadlines`'s.
     pub stop_ms: u32,
+    /// The name each thread of the task is given, NUL-ended: at most 15 bytes of printable ASCII,
+    /// empty for the name the library gives it.
+    pub name: [c_char; ZEXT_TASK_NAME_BYTES],
 }
 
 // SAFETY: `#[repr(C)]`, its first field `struct_size`, and all-zero bytes the host's default for
-// every member.
+// every member. A program built before `name` sizes the struct to it, and states no name.
 unsafe impl crate::sized_in::SizedIn for zext_task_attributes_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, name);
+}
+
+/// The name `raw` holds, or `Z_EINVAL` for one with no NUL in its room or holding a byte that is
+/// not printable ASCII.
+fn name_of(raw: &[c_char; ZEXT_TASK_NAME_BYTES]) -> Result<ThreadName, ZResult> {
+    let bytes = raw.map(|unit| u8::from_ne_bytes(unit.to_ne_bytes()));
+    let end = bytes.iter().position(|&byte| byte == 0).ok_or(Z_EINVAL)?;
+    ThreadName::new(&bytes[..end]).map_err(|_| Z_EINVAL)
 }
 
 /// The attributes `raw` states, or the code a malformed struct is refused with: `Z_EINVAL` for a
 /// policy the header names not or a priority stated otherwise than by 0 or 1, a policy or a level
-/// given with no priority stated, or a stack past the target's addresses; `ZEXT_ERR_UNSUPPORTED`
-/// for reserved bytes set.
+/// given with no priority stated, a stack past the target's addresses, or a malformed name;
+/// `ZEXT_ERR_UNSUPPORTED` for reserved bytes set.
 fn attributes_of(raw: &zext_task_attributes_t) -> Result<ThreadAttributes, ZResult> {
     if raw.reserved != [0; 2] || raw.reserved_size.iter().any(|&byte| byte != 0) {
         return Err(ZEXT_ERR_UNSUPPORTED);
@@ -106,6 +134,7 @@ fn attributes_of(raw: &zext_task_attributes_t) -> Result<ThreadAttributes, ZResu
         stack_bytes,
         affinity: raw.affinity,
         priority,
+        name: name_of(&raw.name)?,
     })
 }
 
@@ -230,7 +259,17 @@ mod tests {
         reserved: [0; 2],
         start_ms: 0,
         stop_ms: 0,
+        name: [0; ZEXT_TASK_NAME_BYTES],
     };
+
+    /// `text` in the room of `name`, the rest of it NUL.
+    fn name_room(text: &[u8]) -> [c_char; ZEXT_TASK_NAME_BYTES] {
+        let mut room = [0; ZEXT_TASK_NAME_BYTES];
+        for (cell, &byte) in room.iter_mut().zip(text) {
+            *cell = c_char::from_ne_bytes([byte]);
+        }
+        room
+    }
 
     /// The struct is laid as the header declares it. Turned red by a member moved or resized.
     #[test]
@@ -243,7 +282,76 @@ mod tests {
         assert_eq!(offset_of!(zext_task_attributes_t, priority_stated), 29);
         assert_eq!(offset_of!(zext_task_attributes_t, start_ms), 32);
         assert_eq!(offset_of!(zext_task_attributes_t, stop_ms), 36);
-        assert_eq!(size_of::<zext_task_attributes_t>(), 40);
+        assert_eq!(offset_of!(zext_task_attributes_t, name), 40);
+        assert_eq!(size_of::<zext_task_attributes_t>(), 56);
+    }
+
+    /// A program built before the name sizes the struct to it and is read with no name; the base
+    /// is that size, so it is not refused as short. Turned red by a base moved past `stop_ms`.
+    #[test]
+    fn a_struct_without_the_name_is_read_with_none() {
+        use crate::sized_in::SizedIn;
+        assert_eq!(zext_task_attributes_t::BASE, 40);
+        let stated = zext_task_attributes_t {
+            affinity: 0b1,
+            name: name_room(b"wz-read"),
+            ..HOST
+        };
+        crate::sized_in::the_size_rule_holds(&stated, Z_OK, |at| {
+            // SAFETY: the rule hands a struct of its `struct_size` readable bytes.
+            match unsafe { crate::sized_in::read_in(at) } {
+                Ok(read) => {
+                    let name = attributes_of(&read).map(|read| read.name);
+                    let whole = read.struct_size >= core::mem::size_of::<zext_task_attributes_t>();
+                    let expected = if whole {
+                        ThreadName::new(b"wz-read").expect("printable and short")
+                    } else {
+                        ThreadName::NONE
+                    };
+                    assert_eq!(name, Ok(expected), "a struct of {} bytes", read.struct_size);
+                    Z_OK
+                }
+                Err(code) => code,
+            }
+        });
+    }
+
+    /// The name is copied as stated up to its NUL, empty none, and one with no NUL in its room or
+    /// holding a byte that is not printable ASCII is refused. Turned red by a name read past its
+    /// NUL, cut instead of refused, or let in with a control byte (`name_of`).
+    #[test]
+    fn the_name_is_copied_to_its_nul_or_refused() {
+        let read = |name| attributes_of(&zext_task_attributes_t { name, ..HOST });
+        assert_eq!(
+            read(name_room(b"wz-read-task")).map(|read| read.name),
+            Ok(ThreadName::new(b"wz-read-task").expect("printable and short"))
+        );
+        let mut past_nul = name_room(b"wz");
+        past_nul[5] = c_char::from_ne_bytes([b'x']);
+        assert_eq!(
+            read(past_nul).map(|read| read.name.as_bytes().to_vec()),
+            Ok(b"wz".to_vec()),
+            "nothing past the NUL is read"
+        );
+        assert_eq!(
+            read(name_room(b"")).map(|read| read.is_host()),
+            Ok(true),
+            "an empty name is none"
+        );
+        let mut whole_room = name_room(b"wz-sixteen-bytes");
+        assert_eq!(read(whole_room), Err(Z_EINVAL), "no NUL in the room");
+        whole_room[15] = 0;
+        assert!(read(whole_room).is_ok(), "CONTROL: 15 bytes and the NUL");
+        assert_eq!(
+            read(name_room(b"wz\tread")),
+            Err(Z_EINVAL),
+            "a control byte"
+        );
+        assert_eq!(
+            read(name_room(b"wz-\xff")),
+            Err(Z_EINVAL),
+            "a byte past ASCII"
+        );
     }
 
     /// Each member is read as stated, zero the host's default. Turned red by a member read as
@@ -268,6 +376,7 @@ mod tests {
                     policy: SchedulingPolicy::RoundRobin,
                     level: 7,
                 }),
+                name: ThreadName::NONE,
             })
         );
         for (policy, expected) in [

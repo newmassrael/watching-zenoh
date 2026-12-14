@@ -533,7 +533,10 @@ pub use engine::{EngineHandle, RowClaim, RowsRefused};
 pub use engine::{LeaseTurn, LeaseTurnRefused};
 /// What a program states of a thread the engine makes for a session's task.
 #[cfg(feature = "task-attributes")]
-pub use wz_platform::os::{AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadPriority};
+pub use wz_platform::os::{
+    AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadName, ThreadPriority,
+    THREAD_NAME_BYTES,
+};
 /// Why the session's runtime had no task for a link or a group ([`OpenError::NoTask`]).
 pub use wz_runtime_core::error::SpawnRefusal;
 

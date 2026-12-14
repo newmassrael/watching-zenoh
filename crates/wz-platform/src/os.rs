@@ -343,18 +343,20 @@ mod kernel {
     /// What a program states of a thread the library starts (`wz_host_sync::attributes`).
     #[cfg(feature = "thread-attributes")]
     pub use wz_host_sync::attributes::{
-        AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadPriority,
+        AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadName, ThreadPriority,
+        THREAD_NAME_BYTES,
     };
 
     /// [`spawn`] with `attributes`: an image's kernel starts a thread by the image's call, which
-    /// takes none, so any attribute stated is refused as one the host has no form of.
+    /// takes none, so any attribute stated is refused as one the host has no form of, but for a
+    /// name, which only labels the thread and is left out.
     #[cfg(feature = "thread-attributes")]
     pub fn spawn_attributed(
         _role: Option<&'static ThreadRole>,
         attributes: &ThreadAttributes,
         body: impl FnOnce() + Send + 'static,
     ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
-        if !attributes.is_host() {
+        if !attributes.unnamed().is_host() {
             return Err(AttributeRefused::Unsupported);
         }
         spawn(body).ok_or(AttributeRefused::NoThread)
@@ -773,7 +775,8 @@ mod sys {
     /// What a program states of a thread the library starts (`wz_host_sync::attributes`).
     #[cfg(feature = "thread-attributes")]
     pub use wz_host_sync::attributes::{
-        AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadPriority,
+        AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadName, ThreadPriority,
+        THREAD_NAME_BYTES,
     };
 
     /// [`spawn`] with `attributes` (`wz_host_sync::spawn_attributed`), named by `role` where one

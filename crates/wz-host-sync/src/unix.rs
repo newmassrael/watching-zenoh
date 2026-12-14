@@ -516,7 +516,7 @@ pub(crate) fn current_thread() -> usize {
 
 /// Give the calling thread `name`, NUL-ended: the system's own call where it has one that names
 /// the calling thread, and nothing on a host without one.
-#[cfg(feature = "thread-names")]
+#[cfg(any(feature = "thread-names", feature = "thread-attributes"))]
 pub(crate) fn name_this_thread(name: &[u8; 16]) {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

@@ -21,10 +21,15 @@
 //! - a priority: POSIX's `SCHED_FIFO` and `SCHED_RR` between the host's least and most level on a
 //!   POSIX host; the time-sharing scheduler's own scale on Linux and Android (the thread's nice
 //!   value) and on Windows (`SetThreadPriority`'s levels), its first-in-first-out and round-robin
-//!   policies none.
+//!   policies none;
+//! - a name ([`ThreadName`]): given by the system's own call where it has one that names the
+//!   calling thread (`PR_SET_NAME` on Linux and Android, `pthread_setname_np` on Apple's hosts,
+//!   `SetThreadDescription` on Windows), and left out, never refused, where it has none, as a
+//!   name only labels a thread for a person reading the system.
 //!
 //! An image's build (neither POSIX nor Windows) takes none: its kernel's call that starts a thread
-//! is the image's, so a stated attribute is refused as one the host has no form of.
+//! is the image's, so a stated attribute is refused as one the host has no form of, a name left
+//! out as above.
 
 #[cfg(any(unix, windows))]
 use alloc::boxed::Box;
@@ -62,6 +67,67 @@ pub struct ThreadPriority {
     pub level: i32,
 }
 
+/// The bytes a [`ThreadName`] is kept in, its NUL included: the room Linux keeps a thread's name
+/// in (`TASK_COMM_LEN`) and the one FreeRTOS keeps a task's in by default
+/// (`configMAX_TASK_NAME_LEN`), so a name the library takes is the whole name each host shows.
+pub const THREAD_NAME_BYTES: usize = 16;
+
+/// A thread's name, copied into the attributes and NUL-ended: at most `THREAD_NAME_BYTES - 1`
+/// bytes of printable ASCII, empty for none. zenoh-pico's task attributes on a FreeRTOS platform
+/// borrow the program's text (`z_task_attr_t`'s `name`, a `const char *`) and hand it to the
+/// kernel, which copies at most `configMAX_TASK_NAME_LEN` bytes of it as the task is made; a name
+/// kept here outlives the program's text and is never cut by a host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadName([u8; THREAD_NAME_BYTES]);
+
+impl ThreadName {
+    /// No name: the thread keeps the one its maker gives it.
+    pub const NONE: Self = Self([0; THREAD_NAME_BYTES]);
+
+    /// The name `text`, copied, or [`AttributeRefused::OutOfRange`] for one longer than
+    /// `THREAD_NAME_BYTES - 1` bytes or holding a byte that is not printable ASCII, which a host
+    /// would cut or show otherwise (Windows reads a description as UTF-16). Empty is [`Self::NONE`].
+    pub const fn new(text: &[u8]) -> Result<Self, AttributeRefused> {
+        if text.len() >= THREAD_NAME_BYTES {
+            return Err(AttributeRefused::OutOfRange);
+        }
+        let mut name = [0u8; THREAD_NAME_BYTES];
+        let mut at = 0;
+        while at < text.len() {
+            let byte = text[at];
+            if !(byte.is_ascii_graphic() || byte == b' ') {
+                return Err(AttributeRefused::OutOfRange);
+            }
+            name[at] = byte;
+            at += 1;
+        }
+        Ok(Self(name))
+    }
+
+    /// Whether a name is stated.
+    pub const fn is_stated(&self) -> bool {
+        self.0[0] != 0
+    }
+
+    /// The name's bytes, its NUL left out.
+    pub fn as_bytes(&self) -> &[u8] {
+        let end = self
+            .0
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(THREAD_NAME_BYTES);
+        &self.0[..end]
+    }
+
+    /// Give the calling thread the name, where one is stated and the host has a call for it.
+    #[cfg(any(unix, windows))]
+    fn give_here(&self) {
+        if self.is_stated() {
+            crate::host::name_this_thread(&self.0);
+        }
+    }
+}
+
 /// What a program states of a thread the library starts; what it leaves zero, or `None`, is the
 /// host's default or its maker's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,6 +138,8 @@ pub struct ThreadAttributes {
     pub affinity: u64,
     /// The thread's priority, `None` for its maker's.
     pub priority: Option<ThreadPriority>,
+    /// The thread's name, [`ThreadName::NONE`] for the one its maker gives it.
+    pub name: ThreadName,
 }
 
 /// Why a thread with attributes was not started.
@@ -99,11 +167,23 @@ impl ThreadAttributes {
         stack_bytes: 0,
         affinity: 0,
         priority: None,
+        name: ThreadName::NONE,
     };
 
     /// Whether nothing is stated.
     pub const fn is_host(&self) -> bool {
-        self.stack_bytes == 0 && self.affinity == 0 && self.priority.is_none()
+        self.stack_bytes == 0
+            && self.affinity == 0
+            && self.priority.is_none()
+            && !self.name.is_stated()
+    }
+
+    /// These attributes with no name: what a host that cannot name a thread takes of them.
+    pub const fn unnamed(self) -> Self {
+        Self {
+            name: ThreadName::NONE,
+            ..self
+        }
     }
 
     /// Whether the thread sets an attribute on itself: its CPUs or its priority, which a host sets
@@ -115,7 +195,8 @@ impl ThreadAttributes {
 
     /// Whether the host takes every attribute stated, as far as it can be told before a thread is
     /// made: the refusal of the first it does not. A host may still refuse one as the thread sets
-    /// it (`NotPermitted`, a CPU taken away since), which the spawn answers.
+    /// it (`NotPermitted`, a CPU taken away since), which the spawn answers. A name is never
+    /// refused: one [`ThreadName::new`] took is one every host shows whole or leaves out.
     pub fn check(&self) -> Result<(), AttributeRefused> {
         if self.stack_bytes != 0 {
             on_host::check_stack(self.stack_bytes)?;
@@ -242,8 +323,8 @@ impl Told {
     }
 }
 
-/// Run `body` on a thread of the system with `attributes`, named by `role` where one is given and
-/// `thread-names` is on: the thread, once it set the attributes stated on itself, or the refusal of
+/// Run `body` on a thread of the system with `attributes`, named by their name where one is stated,
+/// and otherwise by `role` where one is given and `thread-names` is on: the thread, once it set the attributes stated on itself, or the refusal of
 /// the first the host did not take, the body then dropped unrun and the thread joined. Nothing
 /// stated is [`crate::spawn_fn`]'s thread; a stack alone is set as the thread is made, with no wait
 /// for it.
@@ -285,6 +366,17 @@ fn spawn_told<F: FnOnce() + Send + 'static>(
     body: F,
 ) -> Result<Thread, AttributeRefused> {
     attributes.check()?;
+    // A stated name is the thread's whole name, so the role does not number one of its own too.
+    let role = if attributes.name.is_stated() {
+        None
+    } else {
+        role
+    };
+    let name = attributes.name;
+    let body = move || {
+        name.give_here();
+        body();
+    };
     #[cfg(not(feature = "thread-deadlines"))]
     let waits = attributes.set_on_thread();
     #[cfg(feature = "thread-deadlines")]
@@ -849,6 +941,67 @@ mod tests {
         }
     }
 
+    /// The calling thread's name, as Linux reads it.
+    fn name_here() -> [u8; THREAD_NAME_BYTES] {
+        let mut name = [0u8; THREAD_NAME_BYTES];
+        // SAFETY: 16 writable bytes, which the call fills with the calling thread's NUL-ended
+        // name.
+        unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+        name
+    }
+
+    /// A thread given a name has it before its body runs, whether it sets nothing else on itself
+    /// or its CPUs too, and one given none keeps its maker's. Turned red by a name not given on
+    /// the thread (`ThreadName::give_here` in `spawn_told`), or one given another thread.
+    #[test]
+    fn a_thread_has_the_name_it_is_given_before_its_body_runs() {
+        let maker = name_here();
+        assert_eq!(
+            seen_with(ThreadAttributes::HOST, name_here),
+            Ok(maker),
+            "CONTROL: a thread with no name keeps its maker's"
+        );
+        let mut whole = [0u8; THREAD_NAME_BYTES];
+        whole[..15].copy_from_slice(b"wz-named-task-0");
+        assert_ne!(maker, whole, "CONTROL: the maker has another name");
+        let named = ThreadAttributes {
+            name: ThreadName::new(b"wz-named-task-0").expect("15 printable bytes"),
+            ..ThreadAttributes::HOST
+        };
+        assert!(!named.is_host());
+        assert_eq!(seen_with(named, name_here), Ok(whole), "a name alone");
+        let allowed = on_host::allowed_here().expect("the host reads a thread's CPUs");
+        let placed = ThreadAttributes {
+            affinity: 1u64 << (63 - allowed.leading_zeros()),
+            ..named
+        };
+        assert_eq!(
+            seen_with(placed, name_here),
+            Ok(whole),
+            "a name beside an attribute the thread sets on itself"
+        );
+    }
+
+    /// A stated name is the thread's whole name: a role given beside it numbers none of its own.
+    /// Turned red by a spawn that hands the role on with a name stated (`spawn_told`).
+    #[cfg(feature = "thread-names")]
+    #[test]
+    fn a_stated_name_is_kept_over_the_role_given_beside_it() {
+        static ROLE: ThreadRole = ThreadRole::new("zext-role");
+        let named = ThreadAttributes {
+            name: ThreadName::new(b"wz-own").expect("printable and short"),
+            ..ThreadAttributes::HOST
+        };
+        let (tx, rx) = channel();
+        let thread = spawn_attributed(Some(&ROLE), &named, move || {
+            let _ = tx.send(name_here());
+        })
+        .expect("a name alone is never refused");
+        let seen = rx.recv().expect("the body ran and answered");
+        thread.join();
+        assert_eq!(&seen[..7], b"wz-own\0");
+    }
+
     /// Nothing stated starts a thread as any spawn does. Turned red by a host thread refused, or
     /// a body that does not run.
     #[test]
@@ -931,6 +1084,58 @@ mod tests {
                 .is_ok(),
             "a thread that ended is joined"
         );
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    /// A name of printable ASCII up to the room less its NUL is copied whole, empty is none, and
+    /// a longer one or one holding another byte is refused. Turned red by a name cut instead of
+    /// refused, a NUL or a byte past ASCII let in (`ThreadName::new`), or an empty one stated.
+    #[test]
+    fn a_name_is_copied_whole_or_refused() {
+        let none = ThreadName::new(b"").expect("empty is none");
+        assert_eq!(none, ThreadName::NONE);
+        assert!(!none.is_stated());
+        assert_eq!(none.as_bytes(), b"");
+        let longest = b"wz name ~15 B.!";
+        assert_eq!(longest.len(), THREAD_NAME_BYTES - 1);
+        let taken = ThreadName::new(longest).expect("15 printable bytes");
+        assert!(taken.is_stated());
+        assert_eq!(taken.as_bytes(), longest);
+        for (text, why) in [
+            (&b"wz-name-of-16-B!"[..], "a 16th byte, the NUL's room"),
+            (&b"wz\nname"[..], "a control byte"),
+            (&b"wz\0name"[..], "a NUL inside"),
+            (&b"wz-\xc3\xa9"[..], "a byte past ASCII"),
+        ] {
+            assert_eq!(
+                ThreadName::new(text),
+                Err(AttributeRefused::OutOfRange),
+                "{why}"
+            );
+        }
+    }
+
+    /// A name is an attribute stated, which a host that names no thread leaves out and none
+    /// refuses. Turned red by attributes with a name read as nothing stated (`is_host`), a name
+    /// kept by `unnamed`, or one refused by `check`.
+    #[test]
+    fn a_name_is_stated_and_never_refused() {
+        let named = ThreadAttributes {
+            name: ThreadName::new(b"wz-task").expect("printable and short"),
+            ..ThreadAttributes::HOST
+        };
+        assert!(!named.is_host());
+        assert_eq!(named.check(), Ok(()));
+        assert_eq!(named.unnamed(), ThreadAttributes::HOST);
+        let placed = ThreadAttributes {
+            stack_bytes: 1 << 20,
+            ..named
+        };
+        assert!(!placed.unnamed().is_host(), "a stack stays stated");
     }
 }
 

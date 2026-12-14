@@ -304,11 +304,20 @@ zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
  * end, Z_ETIMEDOUT past it, the rest of them ending at their next turn and
  * waited for by a later zp_stop_read_task or the close, a start answering
  * ZEXT_ERR_READ_TASK_RUNS until one has. 0 for either: no deadline. Both are
- * the read task's alone: a path's task starts and stops with it. */
+ * the read task's alone: a path's task starts and stops with it.
+ *
+ * Since revision @abi-revision(task-names): name, the name each thread of the
+ * task is given, copied by the door: at most ZEXT_TASK_NAME_BYTES - 1 bytes of
+ * printable ASCII and a NUL, empty for the library's own. It is shown where
+ * the host names a thread (Linux and Android, as the kernel's 16 bytes; Apple's
+ * hosts; Windows, as the thread's description) and left out elsewhere, never
+ * refused. A program built before it sizes the struct short of it and states
+ * no name. */
 typedef uint8_t zext_task_policy_t;
 #define ZEXT_TASK_POLICY_SYSTEM ((zext_task_policy_t)0)
 #define ZEXT_TASK_POLICY_FIFO ((zext_task_policy_t)1)
 #define ZEXT_TASK_POLICY_ROUND_ROBIN ((zext_task_policy_t)2)
+#define ZEXT_TASK_NAME_BYTES ((size_t)16)
 
 typedef struct zext_task_attributes_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -323,6 +332,7 @@ typedef struct zext_task_attributes_t {
   uint8_t reserved[2];       /* zero */
   uint32_t start_ms;         /* 0: a start waits until each thread begins */
   uint32_t stop_ms;          /* 0: a stop waits until every thread ends */
+  char name[ZEXT_TASK_NAME_BYTES]; /* NUL-ended; empty: the library's */
 } zext_task_attributes_t;
 
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
@@ -338,7 +348,8 @@ typedef struct zext_task_attributes_t {
  * a value it does not take, Z_ERR_FAILED_TO_SPAWN_TASK for one refused to the
  * process). Z_OK; ZEXT_ERR_NULL for a NULL session or attributes; Z_EINVAL for
  * an index past the count, a struct_size under the struct's, a malformed
- * member, or a value the host does not take; ZEXT_ERR_UNSUPPORTED for an
+ * member (a name with no NUL or a byte that is not printable ASCII), or a
+ * value the host does not take; ZEXT_ERR_UNSUPPORTED for an
  * attribute the host has no form of, reserved bytes set, a deadline in a build
  * without task-deadlines or on a platform that keeps none, or on the tokio
  * engine; Z_EINVAL for a deadline stated of a path's task. A refused call
