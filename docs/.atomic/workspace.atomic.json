@@ -11614,6 +11614,21 @@
       "carry_forward_bullets": [
         "wz-capi-c Windows: 11 tests fail on the posted read slot count (posted.rs debug_assert, owed below 0); its cause is being diagnosed on pc3-win."
       ]
+    },
+    "Round 5900": {
+      "decision_summary": "A session not started or whose close began refuses every write and get as pico does: one door check, life_refusal, reads the session's life once (closed or closing, links held) and each write and get door calls it. Residue nostd +32, api +48 (pdef 0, ship -64): the one check each door needs.",
+      "changes_bullets": [
+        "crates/wz-capi-pico pubsub and get call life_refusal; docs/design triage of the parity-surface gaps; session-core gates the lent Declare's alias take by its callers; tests for prepared and closing sessions; docs/abi/pending prepared-session-writes."
+      ],
+      "verification_bullets": [
+        "Red 92d60736b6: two pico tests FAILED (0 vs -24; (0,0) vs (-103,-73)). Green e28430d4aa: pico 3 named tests, coop 4, clippy clean. Size against fa99385260: nostd +32, pdef 0, api +48, ship -64. Merge eeffb58133 takes main's form of the alias-take gate (the same fix landed as c41551d8df); session-core diff to main empty; clippy session-core two forms, capi-port, capi-coop clean; pico 3 ran=3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
