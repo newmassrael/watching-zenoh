@@ -61,7 +61,20 @@
               "x-zext-wire": "visible"
             },
             "declaration-sync-pacing": {
-              "description": "How a node tells a peer its declarations again after a reconnect.",
+              "description": "How a node tells the peer of a link that comes up the declarations it holds.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "link",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "quiescent",
+              "x-zext-boundary": "the start of the next replay of declarations",
+              "x-zext-wire": "timing"
+            },
+            "declaration-sync-final-in-burst": {
+              "description": "Whether the DeclareFinal of the initial interest that ends a paced replay of declarations counts as one message of a turn, when the declaration-sync-pacing policy is on.",
               "enum": [
                 "off",
                 "on"

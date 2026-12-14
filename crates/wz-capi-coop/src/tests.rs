@@ -8073,6 +8073,8 @@ mod region;
 #[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
 mod late_rows;
 mod replay;
+// What a new link's peer reads of the session's declarations, for each value of the pace.
+mod declaration_pace;
 #[cfg(all(
     feature = "shared-key-ids",
     feature = "listen",

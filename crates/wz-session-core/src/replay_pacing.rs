@@ -23,8 +23,8 @@ use crate::limits::{
     DeclarationSyncRetryIntervalMs, DeclarationSyncRetryIntervalMsHeld,
     DeclarationSyncTxNoProgressMs, DeclarationSyncTxNoProgressMsHeld, SessionLimits,
 };
-use crate::policy::{DeclarationSyncPacing, SessionPolicy};
-use crate::policy_binding::PolicyValue;
+use crate::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing, SessionPolicy};
+use crate::policy_binding::{Bound, PolicyValue};
 
 /// A pace of `burst` declarations a turn and `interval_ms` between turns, and the answer to a turn
 /// the link refused. A host holds it as an `Option`, so a test, or a caller that wants pacing on
@@ -39,7 +39,14 @@ pub struct ReplayPacing {
     retry_interval_ms: DeclarationSyncRetryIntervalMsHeld,
     /// `DECLARATION_SYNC_TX_NO_PROGRESS_MS` of this pace, held as the retry interval is.
     no_progress_ms: DeclarationSyncTxNoProgressMsHeld,
+    /// `declaration-sync-final-in-burst` of this pace ([`Self::final_fits`]): no byte where the
+    /// build's domain of the policy is one value, which is then the value read.
+    final_in_burst: FinalInBurstBound,
 }
+
+/// How a pace holds `declaration-sync-final-in-burst`: in no byte where its domain is one value.
+type FinalInBurstBound =
+    Bound<DeclarationSyncFinalInBurst, { <DeclarationSyncFinalInBurst as PolicyValue>::HELD }>;
 
 /// What a paced replay does after the link refused a turn it had room to try again
 /// ([`ReplayPacing::after_refusal`]).
@@ -78,6 +85,7 @@ impl ReplayPacing {
                 interval_ms,
                 retry_interval_ms: DeclarationSyncRetryIntervalMsHeld::build_default(),
                 no_progress_ms: DeclarationSyncTxNoProgressMsHeld::build_default(),
+                final_in_burst: FinalInBurstBound::build_default(),
             })
         }
     }
@@ -133,6 +141,14 @@ impl ReplayPacing {
             Some(pace) => Some(Self {
                 retry_interval_ms: limits.declaration_sync_retry_interval_ms_held(),
                 no_progress_ms: limits.declaration_sync_tx_no_progress_ms_held(),
+                // The snapshot holds a value of the build's domain only.
+                final_in_burst: FinalInBurstBound::inside(
+                    if policy.declaration_sync_final_in_burst() {
+                        DeclarationSyncFinalInBurst::On
+                    } else {
+                        DeclarationSyncFinalInBurst::Off
+                    },
+                ),
                 ..pace
             }),
             None => None,
@@ -157,6 +173,15 @@ impl ReplayPacing {
     /// Milliseconds with no declaration out after which a retrying replay gives up; `0` never.
     pub const fn no_progress_ms(&self) -> u64 {
         self.no_progress_ms.get() as u64
+    }
+
+    /// Whether the `DeclareFinal` of the initial interest that ends a replay goes out in the turn
+    /// that told `told` declarations, its last: always where the Final counts toward no burst
+    /// (`declaration-sync-final-in-burst` off), as upstream sends it in the call that tells the
+    /// last declaration; where it counts, only while that turn's burst has room for one more, and
+    /// otherwise the next turn sends it alone.
+    pub const fn final_fits(&self, told: usize) -> bool {
+        !self.final_in_burst.get().is_on() || told < self.burst
     }
 }
 
@@ -283,6 +308,50 @@ mod tests {
                 crate::caps::DECLARATION_SYNC_TX_NO_PROGRESS_MS as u64
             );
         }
+    }
+
+    /// The Final of the initial interest takes room in a turn's burst only where the snapshot's
+    /// `declaration-sync-final-in-burst` is on: off, it fits a turn whatever the turn told, as
+    /// upstream's one call sends it right after the last declaration; on, it fits only a turn that
+    /// left room in its burst. A pace a caller states holds the build's value. The CONTROL is the
+    /// burst the snapshot's limits state. Turned red by a `final_fits` that reads no policy, or
+    /// that counts the Final where the policy is off.
+    #[test]
+    fn the_final_takes_room_in_a_turn_only_where_the_snapshot_counts_it() {
+        let mut policy = SessionPolicy::defaults();
+        let mut limits = SessionLimits::defaults();
+        if policy
+            .select_declaration_sync_pacing(DeclarationSyncPacing::On)
+            .is_err()
+            || limits.select_declaration_sync_burst_messages(2).is_err()
+        {
+            // The build reaches no pace, or fixes its burst: no snapshot states this one.
+            return;
+        }
+        for (value, fits) in [
+            (DeclarationSyncFinalInBurst::Off, [true, true, true]),
+            (DeclarationSyncFinalInBurst::On, [true, true, false]),
+        ] {
+            if policy
+                .select_declaration_sync_final_in_burst(value)
+                .is_err()
+            {
+                continue;
+            }
+            let pace = ReplayPacing::of_snapshot(&policy, &limits).expect("pacing on is a pace");
+            assert_eq!(pace.burst(), 2, "CONTROL: the burst the limits state");
+            assert_eq!(
+                [0, 1, 2].map(|told| pace.final_fits(told)),
+                fits,
+                "{value:?}: the turns the Final fits after 0, 1 and 2 declarations"
+            );
+        }
+        let stated = ReplayPacing::new(1, 10).expect("a real pace");
+        assert_eq!(
+            stated.final_fits(1),
+            !DeclarationSyncFinalInBurst::DEFAULT.is_on(),
+            "a stated pace counts the Final as the build's default says"
+        );
     }
 
     /// The snapshot a session replays under decides its pace, not the build: on is the limits,
