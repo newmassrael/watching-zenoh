@@ -890,10 +890,10 @@ mod start_later {
         }
     }
 
-    /// A put, a delete and a publisher's put on a prepared session are refused
-    /// `ZEXT_ERR_SESSION_NOT_STARTED` before its start, and taken once it started. The CONTROL is
-    /// the same put after the start, `Z_OK`. Turned red by a write that reads no start
-    /// (`Session::write_refused`), which a prepared session answers `Z_OK` with nothing sent.
+    /// A put, a delete, a publisher's put and a get on a prepared session are refused
+    /// `ZEXT_ERR_SESSION_NOT_STARTED` before its start, and a put is taken once it started. The
+    /// CONTROL is the same put after the start, `Z_OK`. Turned red by a door that reads no start
+    /// (`life_refusal`), where a prepared session answers a write `Z_OK` with nothing sent.
     #[test]
     fn a_write_before_the_start_is_refused() {
         use wz_capi_pico::{
@@ -958,6 +958,32 @@ mod start_later {
                 ZEXT_ERR_SESSION_NOT_STARTED,
                 "a publisher's put before the start"
             );
+            #[cfg(feature = "query")]
+            {
+                use wz_capi_pico::{
+                    z_closure_reply, z_closure_reply_move, z_get, z_get_options_default,
+                    z_get_options_t, z_loaned_reply_t,
+                };
+                unsafe extern "C" fn no_reply(_: *mut z_loaned_reply_t, _: *mut c_void) {}
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_reply(&mut closure, Some(no_reply), None, std::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut options: z_get_options_t = std::mem::zeroed();
+                z_get_options_default(&mut options);
+                assert_eq!(
+                    z_get(
+                        z_session_loan(&dialler),
+                        z_view_keyexpr_loan(&ke),
+                        std::ptr::null(),
+                        z_closure_reply_move(&mut closure),
+                        &mut options,
+                    ),
+                    ZEXT_ERR_SESSION_NOT_STARTED,
+                    "a get before the start"
+                );
+            }
 
             assert_eq!(zext_session_start(z_session_loan(&dialler)), Z_OK);
             assert_eq!(put(&dialler), Z_OK, "CONTROL: a put after the start");

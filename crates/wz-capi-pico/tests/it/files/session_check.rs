@@ -647,9 +647,9 @@ mod closing {
     /// A session's put and a publisher's put made once the session's close has begun are refused
     /// as on the closed session, no transport and the closed session, though the close still waits
     /// for the read task, whose callback makes them, before it marks the session closed. The
-    /// CONTROL is the session's put before the close, sent. Turned red by a write that reads not
-    /// the close's mark (`Session::put_on_links`), which a callback's put still sends on the link
-    /// the close has not ended.
+    /// CONTROL is the session's put before the close, sent. Turned red by a door that reads the
+    /// session closed only once its close has ended (`life_refusal` reading `Session::is_closed`),
+    /// which sends a callback's put on the link the close has not ended.
     #[test]
     fn a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session() {
         let _program = crate::programs::admit();
