@@ -577,10 +577,7 @@ fn publisher_stating(
 
     let mut statements = LinkStatements::new();
     for (at, send_ms) in links {
-        let stated = LinkSettings {
-            send_ms: *send_ms,
-            ..LinkSettings::default()
-        };
+        let stated = LinkSettings::default().with_send_ms(*send_ms);
         if send_ms.is_some() {
             statements
                 .state(&format!("tcp/{at}"), stated)

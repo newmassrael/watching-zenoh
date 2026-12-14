@@ -6662,8 +6662,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.group() {
             let groups = &state.engine.groups;
             return group_at(&state.faces, groups, self.face.at())
-                .and_then(|group| groups.plan(group.row())?.stated())
-                .map(|stated| stated.life_times())
+                .and_then(|group| groups.plan(group.row()))
+                .map(|plan| plan.stated().life_times())
                 .unwrap_or_default();
         }
         let transport = &state.engine.transport;

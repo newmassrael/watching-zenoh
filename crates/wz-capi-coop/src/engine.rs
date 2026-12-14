@@ -11366,7 +11366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             .engine
             .groups
             .plan(at)
-            .and_then(|plan| plan.stated()?.retry);
+            .and_then(|plan| plan.stated().retry());
         self.listen_retrying(
             #[cfg(feature = "link-times")]
             retry,
@@ -14284,7 +14284,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (0..transport.endpoints.dials()).map(|row| {
                 transport
                     .link_settings_for(transport.endpoints.dial_text(row), None)
-                    .and_then(|stated| stated.first_open_ms)
+                    .first_open_ms()
             }),
         );
         core.engine.config.persistence.connect = first.retry;

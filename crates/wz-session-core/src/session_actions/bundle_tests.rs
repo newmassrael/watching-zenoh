@@ -7111,16 +7111,14 @@ mod facts_lock {
         let crossing = [CrossingLinks::KeepEach, CrossingLinks::TieByZid]
             .into_iter()
             .find(|rule| <CrossingLinks as PolicyValue>::DOMAIN.contains(*rule));
-        let node = LinkSettings {
-            batch_size: Some(512),
-            lease_ms: Some(4_000),
-            keep_alive: Some(2),
-            initial_sn: Some(9),
-            crossing,
-            #[cfg(feature = "link-times")]
-            send_ms: Some(6_000),
-            ..LinkSettings::default()
-        };
+        let node = LinkSettings::default()
+            .with_batch_size(Some(512))
+            .with_lease_ms(Some(4_000))
+            .with_keep_alive(Some(2))
+            .with_initial_sn(Some(9))
+            .with_crossing(crossing);
+        #[cfg(feature = "link-times")]
+        let node = node.with_send_ms(Some(6_000));
         let mut statements = LinkStatements::new();
         assert_eq!(statements.state_node(&NODE, node), Ok(()));
         let session = super::params();
