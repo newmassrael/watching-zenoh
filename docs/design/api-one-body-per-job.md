@@ -290,9 +290,50 @@ What shrinks those bytes is not in this job: the number of holds (a take and a r
 
 | step | change | deletes | est. B (image) | waits on |
 |---|---|---|---:|---|
-| SY-1 | the counting rule: a take's or a release's call and a cell's access counted in the job of the code it is inlined into, on both sides by one rule (the `sites` of the ledger's `jobs`: `wz_host_sync`'s wrappers and guards, `runtime_cell`; zenoh-pico's `session/utils.h` and `collections/atomic.h`); the system job keeps the lock's, the cell's and the host's own bodies left out of line | none | 0 (moves the inlined part of 8,337 B out of the system job; read at the commit that moves the ceilings) | none: a counting rule, not C3 |
+| SY-1 | the counting rule: a take's or a release's call and a cell's access counted in the job of the code it is inlined into, on both sides by one rule (the `sites` of the ledger's `jobs`: `wz_host_sync`'s wrappers and guards, `runtime_cell`; zenoh-pico's `session/utils.h` and `collections/atomic.h`); the system job keeps the lock's, the cell's and the host's own bodies left out of line | none | 0 (moves 7,143 B out of the api system job and 753 B out of the client's, the table below) | none: a counting rule, not C3 |
 | SY-2 | the holds of the session's operations fewer | holds | counted where SY-1 places it | `one-message-paths.md` R2, LR-6 |
 | SY-3 | the panic report and the C heap's shims | none: the report is the no_std library's contract, and its form as parts was measured larger and withdrawn (`docs/size/steps/panic-report-parts.md` 6) | 0 | none |
+
+SY-1 as built (`jobs.sites` of `deploy/size_ledger.json`, `site_caller` in
+`scripts/lib/size_ledger_gate.py`), read on main `bfa2e5beed` before and after the rule. Every job
+moved on both sides sums to 0: bytes moved, none removed. Each case's ceilings and the API case's job
+targets (zenoh-pico's bytes) moved by exactly these bytes; the doors families' targets are the edge
+design's and do not move.
+
+| api job | wz before | wz after | moved | zenoh-pico before | after | moved |
+|---|---:|---:|---:|---:|---:|---:|
+| session | 169,856 | 173,497 | +3,641 | 54,881 | 54,007 | -874 |
+| tasks | 9,908 | 10,132 | +224 | 10,533 | 10,703 | +170 |
+| unicast | 29,723 | 30,950 | +1,227 | 17,681 | 17,681 | 0 |
+| multicast | 29,930 | 30,227 | +297 | 10,601 | 10,626 | +25 |
+| links | 19,710 | 20,622 | +912 | 6,712 | 6,712 | 0 |
+| doors | 51,983 | 52,377 | +394 | 39,510 | 40,033 | +523 |
+| doors/payload | 9,424 | 9,618 | +194 | 5,463 | 5,463 | 0 |
+| doors/keyexpr | 4,623 | 4,623 | 0 | 2,207 | 2,305 | +98 |
+| doors/ownership | 506 | 526 | +20 | 747 | 747 | 0 |
+| doors/session | 7,353 | 7,387 | +34 | 3,634 | 3,674 | +40 |
+| doors/advanced | 4,874 | 4,919 | +45 | 16,668 | 17,020 | +352 |
+| doors/other | 5,986 | 6,087 | +101 | 540 | 573 | +33 |
+| advanced | 38,822 | 39,005 | +183 | 29,361 | 29,361 | 0 |
+| connectivity | 7,401 | 7,532 | +131 | 10,332 | 10,696 | +364 |
+| system | 14,917 | 7,774 | -7,143 | 4,399 | 4,191 | -208 |
+| heap | 4,913 | 5,047 | +134 | 1,521 | 1,521 | 0 |
+
+| client job | wz before | wz after | moved | zenoh-pico before | after | moved |
+|---|---:|---:|---:|---:|---:|---:|
+| session | 52,711 | 52,926 | +215 | 27,282 | 27,325 | +43 |
+| tasks | 5,856 | 5,873 | +17 | 4,104 | 4,104 | 0 |
+| unicast | 14,944 | 15,292 | +348 | 12,082 | 12,082 | 0 |
+| links | 12,627 | 12,753 | +126 | 6,559 | 6,559 | 0 |
+| doors | 26,934 | 26,934 | 0 | 18,508 | 18,524 | +16 |
+| doors/keyexpr | 4,502 | 4,502 | 0 | 2,046 | 2,062 | +16 |
+| system | 4,497 | 3,744 | -753 | 3,008 | 2,949 | -59 |
+| heap | 2,759 | 2,806 | +47 | 1,521 | 1,521 | 0 |
+
+The system job after the rule is 7,774 B on the API image against zenoh-pico's 4,191 (SY-2, SY-3
+and C3 are what is left of it). The heap job's +134 is the cells' own accesses inside the heap's
+bodies; the 385 B it reads over its ceiling are growth of the heap's code since 2026-12-08, not
+this rule.
 
 No code step of this job's own owners is estimated to shrink the image: after SY-1 what stays over
 zenoh-pico's 4,399 (2,181 B) is the panic report (778), the C heap's shims (246), the
