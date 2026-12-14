@@ -33,6 +33,7 @@ use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_in_place))]
 use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::link_restriction::RowLinks;
+use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::session_tables::DeclaredRow;
 #[cfg(feature = "liveliness")]
 use wz_session_core::session_tables::DeclaredTable;
@@ -219,10 +220,9 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
 /// Tell the peer of the face at `at`, through `legs`, the rows that stand at the places `rows` in
 /// the order of the tables (`SessionTables::next_declared`), `most` of them at most, but no
 /// liveliness subscriber's ask unless `asks`: how the walk ended, the place it goes on from, and
-/// how many changes the link took.
-// Out of line: an operation's row and a link's replay are told by this one walk.
-#[inline(never)]
-fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+/// how many changes the link took ([`tell_rows`] with the count).
+#[inline(always)]
+fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
@@ -268,6 +268,37 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     }
 }
 
+/// [`walk_rows`] with no count: how the walk ended, and the place it goes on from.
+// Out of line: an operation's row and a link's replay are told by this one walk. The count is
+// dropped here, so a build in which no pace counts the end in a burst computes none.
+#[inline(never)]
+fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    at: usize,
+    legs: &Legs<'_, C, L, Abi>,
+    rows: Range<usize>,
+    most: usize,
+    asks: bool,
+) -> (usize, Walked) {
+    let (next, walked, _) = walk_rows(core, at, legs, rows, most, asks);
+    (next, walked)
+}
+
+/// [`walk_rows`] of a link's replay, with its count: called only where the build sends the end
+/// and a pace of it can count the end in its burst (`ReplayPacing::FINAL_IN_BURST_REACHABLE`), so
+/// every other build holds the one walk out of line, [`tell_rows`].
+#[inline(never)]
+fn tell_turn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    at: usize,
+    legs: &Legs<'_, C, L, Abi>,
+    rows: Range<usize>,
+    most: usize,
+    asks: bool,
+) -> (usize, Walked, usize) {
+    walk_rows(core, at, legs, rows, most, asks)
+}
+
 /// End the link of the face at `at`, which refused a change: its peer, which holds not what the
 /// others do, leaves the view, and its return is a join whose transfer repairs what it missed.
 #[cfg(feature = "declaration-refusal-excludes")]
@@ -307,7 +338,7 @@ pub(super) fn declared<
     for at in 0..core.faces.places() {
         if told_now(core, at, row) {
             let rows = row..row.saturating_add(1);
-            let (_, walked, _) = tell_rows(core, at, legs, rows, usize::MAX, true);
+            let (_, walked) = tell_rows(core, at, legs, rows, usize::MAX, true);
             #[cfg(feature = "declaration-refusal-excludes")]
             if matches!(walked, Walked::Refused)
                 // A client's one link refusing fails the declaration whole, which takes it back.
@@ -386,7 +417,12 @@ pub(super) fn transfer<
     };
     #[cfg(not(feature = "liveliness"))]
     let asks = true;
-    let (next, walked, sent) = tell_rows(core, at, legs, from..usize::MAX, most, asks);
+    let (next, walked, sent) = if cfg!(wz_initial_final) && ReplayPacing::FINAL_IN_BURST_REACHABLE {
+        tell_turn(core, at, legs, from..usize::MAX, most, asks)
+    } else {
+        let (next, walked) = tell_rows(core, at, legs, from..usize::MAX, most, asks);
+        (next, walked, 0)
+    };
     let Some(face) = core.engine.transport.links.face_mut(&mut core.faces, at) else {
         return TurnEnd::Kept;
     };

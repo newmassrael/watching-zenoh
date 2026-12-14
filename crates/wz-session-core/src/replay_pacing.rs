@@ -70,6 +70,14 @@ impl ReplayPacing {
     pub const REACHABLE: bool =
         DeclarationSyncPacing::DOMAIN.contains_index(DeclarationSyncPacing::On as usize);
 
+    /// Whether a pace of this build can count the `DeclareFinal` that ends a replay in a turn's
+    /// burst: the build reaches a pace and its domain of `declaration-sync-final-in-burst` holds
+    /// `on`. A host reads it to leave out the count of a turn's declarations where no pace of the
+    /// build reads it ([`Self::final_fits`]).
+    pub const FINAL_IN_BURST_REACHABLE: bool = Self::REACHABLE
+        && DeclarationSyncFinalInBurst::DOMAIN
+            .contains_index(DeclarationSyncFinalInBurst::On as usize);
+
     /// A pace of `burst` declarations a turn and `interval_ms` between turns. Both must be at least
     /// 1: a turn that sends nothing would never finish, and no wait would run the turns together.
     /// A refused turn is answered as the build's two limits state
@@ -308,6 +316,20 @@ mod tests {
                 crate::caps::DECLARATION_SYNC_TX_NO_PROGRESS_MS as u64
             );
         }
+    }
+
+    /// A pace can count the Final in its burst exactly when a snapshot of the build can select
+    /// pacing and the Final's count both `on`, in a build of any of their domains.
+    #[test]
+    fn the_final_can_take_room_exactly_where_a_snapshot_can_select_it() {
+        let mut policy = SessionPolicy::defaults();
+        let selectable = policy
+            .select_declaration_sync_pacing(DeclarationSyncPacing::On)
+            .is_ok()
+            && policy
+                .select_declaration_sync_final_in_burst(DeclarationSyncFinalInBurst::On)
+                .is_ok();
+        assert_eq!(ReplayPacing::FINAL_IN_BURST_REACHABLE, selectable);
     }
 
     /// The Final of the initial interest takes room in a turn's burst only where the snapshot's

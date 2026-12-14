@@ -434,7 +434,7 @@ impl Replay {
     /// that tells the last declaration (see the module's note).
     #[cfg(wz_initial_final)]
     fn end_waits_a_turn(&self, told: usize, pacing: Option<ReplayPacing>) -> bool {
-        ReplayPacing::REACHABLE
+        ReplayPacing::FINAL_IN_BURST_REACHABLE
             && self.under_way
             && self.initial_final
             && pacing.is_some_and(|pace| !pace.final_fits(told))
@@ -1183,8 +1183,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.up.facts.declare_to();
         #[cfg(feature = "interest-answer")]
         let mut asked = asked_by(asks, face.up.facts.get(), held.row);
-        // How many changes the link took this turn: what a turn's burst the end may take room in
-        // was spent by.
+        let mut told = false;
+        // How many changes the link took this turn, counted only where a pace of the build can
+        // count the end in its burst: what that burst was spent by.
         let mut sent = 0usize;
         // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
         let mut sends_ended = false;
@@ -1202,7 +1203,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             match took {
                 Some(true) => {
-                    sent = sent.saturating_add(1);
+                    told = true;
+                    if ReplayPacing::FINAL_IN_BURST_REACHABLE {
+                        sent = sent.saturating_add(1);
+                    }
                     return Wrote::Took;
                 }
                 None => return Wrote::NoRoom,
@@ -1221,7 +1225,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Wrote::Took
             }
         });
-        let told = sent > 0;
+        #[cfg(not(wz_initial_final))]
+        let _ = sent;
         match ended {
             _ if sends_ended => {}
             // The last declaration's turn spent the burst the end takes room in: the next sends it.
