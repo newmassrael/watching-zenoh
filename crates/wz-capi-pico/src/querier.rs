@@ -494,25 +494,22 @@ unsafe fn declare_querier_into(
     // complete (`vendor/zenoh-pico/src/api/api.c` @
     // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let declared = unsafe {
-        crate::write_filter::declare_door_filtered(
-            zs,
-            keyexpr,
-            links,
-            crate::write_filter::FilteredAsk {
-                plane: FilterPlane::Queryables {
-                    complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
-                },
-                destination: shape.qos.destination,
-                schema: None,
-                node: None,
-            },
-        )
-    }?;
-    let crate::write_filter::Filtered { filter, loan, .. } = declared.filtered;
-    let engine = declared.session.engine;
+    let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
+    let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
+        entity.session,
+        FilterPlane::Queryables {
+            complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
+        },
+        entity.key,
+        entity.existing,
+        shape.qos.destination,
+        None,
+        entity.links,
+        None,
+    )?;
+    let engine = entity.session.engine;
     #[cfg(feature = "switch-doors")]
-    let links = declared.links;
+    let links = entity.links;
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size and alignment
     // assertion of `QuerierHandle`).
     unsafe {
@@ -581,10 +578,10 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     )
 }
 
-/// What a get through the querier `querier` names asks under: the querier's key, shape and
-/// encoding, the querier's write filter as the owner the querier's release ends the get by, and the
-/// get's callback made of `closure`, which the engine's row of the get holds until the closure's
-/// drop has run, whatever the querier does meanwhile.
+/// Ask `get` through the querier `querier` names: under the querier's key, shape and encoding, with
+/// the querier's write filter as the owner the querier's release ends the get by, and the get's
+/// callback made of `closure`, which the engine's row of the get holds until the closure's drop has
+/// run, whatever the querier does meanwhile.
 ///
 /// pico checks the session first, then the write filter, and on either refusal runs the closure's
 /// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session and a querier
@@ -595,11 +592,12 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
 /// session on a multicast transport proceeds whatever the filter says.
 ///
 /// # Safety
-/// `querier` is null or a live loaned querier, which stands for `'a`.
-pub(crate) unsafe fn source_of<'a>(
+/// `querier` is null or a live loaned querier, which stands for the call.
+pub(crate) unsafe fn get_through(
     querier: *const z_loaned_querier_t,
     closure: crate::get::CReplyClosure,
-) -> Result<GetSource<'a>, ZResult> {
+    get: &mut crate::get::Getting<'_>,
+) -> Result<ZResult, ZResult> {
     // SAFETY: the caller's.
     let handle = unsafe { querier_at(querier.cast()) }
         .ok_or_else(|| crate::abi::vacant_code(querier, Z_ERR_SESSION_CLOSED))?;
@@ -610,7 +608,7 @@ pub(crate) unsafe fn source_of<'a>(
     if handle.filter.holds_back(engine) {
         return Err(Z_OK);
     }
-    Ok(GetSource {
+    let source = GetSource {
         engine,
         keyexpr: handle.keyexpr(),
         // SAFETY: the loan is the filter's row's, which stands while the querier does, on the
@@ -631,8 +629,8 @@ pub(crate) unsafe fn source_of<'a>(
             filter: Some(handle.filter.id()),
             links: handle.links(),
         },
-        callback: crate::get::reply_callback(closure, None),
-    })
+    };
+    Ok(get.ask(&source, crate::get::reply_callback(closure, None)))
 }
 
 // --- matching (the R311y527 asymmetry, closed) ------------------------------

@@ -816,31 +816,6 @@ why = "D2: the shared-memory host layer stands on the zenoh family's segment cra
 
 [[accepted]]
 rule = "EXCLUSIVE"
-subject = "wz-capi-c: app-transport | engine-tokio"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: config-drive | engine-tokio"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | os-host"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | reassembly-router"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | session-step"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
 subject = "wz-capi-c: os-host | transport_serial"
 why = "D3: the cooperative engine of the zenoh-c library has no serial or unixpipe link, so the selection refuses them. Repaid when the engine carries the link and the feature only adds."
 

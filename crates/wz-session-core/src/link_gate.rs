@@ -100,6 +100,93 @@ impl Gate {
     }
 }
 
+/// The place of the row of `rows` that names `peer`.
+///
+/// The rules of a table are written on its rows as a slice, this one out of line: the tables of a
+/// session's publishers and of its subscribers differ in their length alone, and one body reads
+/// and writes both.
+#[inline(never)]
+fn naming(rows: &[Gate], peer: &GatePeer) -> Option<usize> {
+    rows.iter().position(|gate| gate.names(peer))
+}
+
+/// The row of `rows` that names `peer`.
+fn row_mut<'r>(rows: &'r mut [Gate], peer: &GatePeer) -> Option<&'r mut Gate> {
+    let place = naming(rows, peer)?;
+    rows.get_mut(place)
+}
+
+/// The row of `rows` that names `peer`, else a free one, with its place.
+#[inline(never)]
+fn place_of<'r>(rows: &'r mut [Gate], peer: &GatePeer) -> Option<(usize, &'r mut Gate)> {
+    let place =
+        naming(rows, peer).or_else(|| rows.iter().position(|gate| matches!(gate, Gate::Free)))?;
+    rows.get_mut(place).map(|gate| (place, gate))
+}
+
+/// [`LinkGates::close`], the table's last closing `generation`.
+#[inline(never)]
+fn close(
+    rows: &mut [Gate],
+    generation: &mut u32,
+    peer: GatePeer,
+    until_ms: u64,
+) -> Result<GateTicket, GateRefusal> {
+    let (row, gate) = place_of(rows, &peer).ok_or(GateRefusal::Full)?;
+    let next = match generation.wrapping_add(1) {
+        0 => 1,
+        next => next,
+    };
+    *gate = Gate::Closed {
+        peer,
+        until_ms,
+        generation: next,
+    };
+    *generation = next;
+    Ok(GateTicket {
+        row: row as u16,
+        generation: next,
+    })
+}
+
+/// [`LinkGates::forget`].
+#[inline(never)]
+fn forget(rows: &mut [Gate], peer: &GatePeer) -> bool {
+    match row_mut(rows, peer) {
+        Some(gate) => {
+            *gate = Gate::Free;
+            true
+        }
+        None => false,
+    }
+}
+
+/// [`LinkGates::admission`].
+#[inline(never)]
+fn admission(rows: &[Gate], peer: &GatePeer, now_ms: u64) -> Admission {
+    match naming(rows, peer).and_then(|place| rows.get(place)) {
+        None => Admission::Unknown,
+        Some(&Gate::Closed { until_ms, .. }) if now_ms < until_ms => Admission::Closed,
+        Some(_) => Admission::Open,
+    }
+}
+
+/// [`LinkGates::admits`].
+#[inline(never)]
+fn admits(rows: &mut [Gate], peer: &GatePeer, now_ms: u64) -> Admission {
+    let Some(gate) = row_mut(rows, peer) else {
+        return Admission::Unknown;
+    };
+    match *gate {
+        Gate::Closed { peer, until_ms, .. } if now_ms >= until_ms => {
+            *gate = Gate::Open(peer);
+            Admission::Open
+        }
+        Gate::Closed { .. } => Admission::Closed,
+        Gate::Open(_) | Gate::Free => Admission::Open,
+    }
+}
+
 /// The gates of one entity, a row for each node a link reaches, `N` rows at most.
 #[derive(Debug, Clone)]
 pub struct LinkGates<const N: usize> {
@@ -127,46 +214,17 @@ impl<const N: usize> LinkGates<N> {
         }
     }
 
-    /// The row that names `peer`, else a free one, with its place.
-    fn place_of(&mut self, peer: &GatePeer) -> Option<(usize, &mut Gate)> {
-        let row = self
-            .rows
-            .iter()
-            .position(|gate| gate.names(peer))
-            .or_else(|| self.rows.iter().position(|gate| matches!(gate, Gate::Free)))?;
-        self.rows.get_mut(row).map(|gate| (row, gate))
-    }
-
-    /// The row that names `peer`.
-    fn row_mut(&mut self, peer: &GatePeer) -> Option<&mut Gate> {
-        self.rows.iter_mut().find(|gate| gate.names(peer))
-    }
-
     /// Close the gate of `peer`, a link to it newly come up, until `until_ms` at the latest:
     /// the ticket that opens it. A gate already closed is closed anew, so the ticket of the closing
     /// before opens nothing; refused when no row is free.
     pub fn close(&mut self, peer: GatePeer, until_ms: u64) -> Result<GateTicket, GateRefusal> {
-        let generation = match self.generation.wrapping_add(1) {
-            0 => 1,
-            next => next,
-        };
-        let (row, gate) = self.place_of(&peer).ok_or(GateRefusal::Full)?;
-        *gate = Gate::Closed {
-            peer,
-            until_ms,
-            generation,
-        };
-        self.generation = generation;
-        Ok(GateTicket {
-            row: row as u16,
-            generation,
-        })
+        close(&mut self.rows, &mut self.generation, peer, until_ms)
     }
 
     /// Let the traffic of `peer` pass from now on, a link the entity met before its history was
     /// asked of every node, unless a gate names it already: whether a row names it after.
     pub fn open_known(&mut self, peer: GatePeer) -> bool {
-        match self.place_of(&peer) {
+        match place_of(&mut self.rows, &peer) {
             Some((_, gate)) => {
                 if matches!(gate, Gate::Free) {
                     *gate = Gate::Open(peer);
@@ -207,24 +265,14 @@ impl<const N: usize> LinkGates<N> {
     /// Let go of the gate of `peer`, its link gone: whether one named it. A link that comes up to
     /// it again meets no gate, and is closed anew.
     pub fn forget(&mut self, peer: &GatePeer) -> bool {
-        match self.row_mut(peer) {
-            Some(gate) => {
-                *gate = Gate::Free;
-                true
-            }
-            None => false,
-        }
+        forget(&mut self.rows, peer)
     }
 
     /// What the gate of `peer` says of its traffic at `now_ms`, read without writing: a closed
     /// gate whose deadline has come reads open, as [`Self::admits`] would leave it. For a reader
     /// that holds the table shared, as a put decided under a shared hold of its session does.
     pub fn admission(&self, peer: &GatePeer, now_ms: u64) -> Admission {
-        match self.rows.iter().find(|gate| gate.names(peer)) {
-            None => Admission::Unknown,
-            Some(&Gate::Closed { until_ms, .. }) if now_ms < until_ms => Admission::Closed,
-            Some(_) => Admission::Open,
-        }
+        admission(&self.rows, peer, now_ms)
     }
 
     /// Let go of every row but the gates still closed at `now_ms`: for an entity to which an open
@@ -242,17 +290,7 @@ impl<const N: usize> LinkGates<N> {
     /// What the gate of `peer` says of its traffic at `now_ms`: a closed gate whose deadline has
     /// come stands open from here on.
     pub fn admits(&mut self, peer: &GatePeer, now_ms: u64) -> Admission {
-        let Some(gate) = self.row_mut(peer) else {
-            return Admission::Unknown;
-        };
-        match *gate {
-            Gate::Closed { peer, until_ms, .. } if now_ms >= until_ms => {
-                *gate = Gate::Open(peer);
-                Admission::Open
-            }
-            Gate::Closed { .. } => Admission::Closed,
-            Gate::Open(_) | Gate::Free => Admission::Open,
-        }
+        admits(&mut self.rows, peer, now_ms)
     }
 }
 

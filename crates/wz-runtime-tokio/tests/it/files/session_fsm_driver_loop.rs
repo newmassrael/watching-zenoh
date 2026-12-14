@@ -21,17 +21,19 @@
 
 use std::sync::Arc;
 
+use wz_runtime_tokio::policy::EstablishmentFailure;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, new_session_actions, new_session_engine, poll_and_dispatch_one,
-    BoxedLinkDriver, DriverLoopOutcome, SessionActionsBinding, SessionLinkActions,
-    WiderInitAckBatch,
+    BoxedLinkDriver, DriverLoopOutcome, SessionActionsBinding, SessionInitParams,
+    SessionLinkActions, WiderInitAckBatch,
 };
 use wz_runtime_tokio::{LinkEvent, LostCause, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
 };
 // R311it — craft_initack_wire + the transport constants come from the
@@ -1940,35 +1942,45 @@ fn fresh_recording_setup() -> (
     Arc<SessionLinkActions>,
     SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
+    recording_setup_of(fixture_session_init_params())
+}
+
+/// [`fresh_recording_setup`] of a session of `params`.
+fn recording_setup_of(
+    params: SessionInitParams,
+) -> (
+    Arc<LifecycleRecordingDriver>,
+    Arc<SessionLinkActions>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
+) {
     let recorder = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = recorder.clone();
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
+    let actions =
+        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (recorder, actions, engine)
 }
 
-/// The reason byte of the sole Close frame this session put on the wire.
-/// Panics when there is not exactly one: a silent teardown is a different
-/// defect from a wrong reason, and folding them together would let either
-/// pass as the other.
-fn sole_close_reason_byte(recorder: &LifecycleRecordingDriver) -> u8 {
+/// The reason byte of the Close frame this session put on the wire, `None`
+/// when it put none there. Panics when there is more than one. A silent
+/// teardown is a different defect from a wrong reason, so each caller names
+/// which of the two it expects.
+fn close_reason_byte(recorder: &LifecycleRecordingDriver) -> Option<u8> {
     let snap = recorder.snapshot();
     let closes: Vec<&(Vec<u8>, wz_runtime_tokio::Reliability)> = snap
         .sends
         .iter()
         .filter(|(bytes, _)| bytes.first().map(|h| h & 0x1f) == Some(T_MID_CLOSE))
         .collect();
-    assert_eq!(
-        closes.len(),
-        1,
-        "expected exactly one Close frame on the wire; sends were {:?}",
+    assert!(
+        closes.len() <= 1,
+        "expected at most one Close frame on the wire; sends were {:?}",
         snap.sends
     );
-    let bytes = &closes[0].0;
+    let bytes = &closes.first()?.0;
     assert_eq!(bytes.len(), 2, "Close is a header plus one reason byte");
-    bytes[1]
+    Some(bytes[1])
 }
 
 // ── R311y823 A: an InitAck announcing a PATCH level above ours closes
@@ -1978,32 +1990,34 @@ async fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
     use wz_runtime_tokio::session_glue::CloseReason;
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
 
-    let (recorder, actions, mut engine) = fresh_recording_setup();
-    drive_to_sent_init_syn(&mut engine);
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (recorder, actions, mut engine) = recording_setup_of(params);
+        drive_to_sent_init_syn(&mut engine);
 
-    // wz advertises CURRENT_PATCH = 1; the acceptor claims 2.
-    let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
-    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
+        // wz advertises CURRENT_PATCH = 1; the acceptor claims 2.
+        let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
+        let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    assert!(
-        matches!(outcome, DriverLoopOutcome::InitAckPatchRejected),
-        "an InitAck patch above our InitSyn's must surface \
-         InitAckPatchRejected; got {outcome:?}"
-    );
-    assert_eq!(engine.get_current_state(), S::Closing);
-    assert_eq!(
-        actions.close_reason(),
-        Some(CloseReason::Generic),
-        "an EXTENSION reject closes GENERIC (zenoh routes every ext \
-         handler's error through the GENERIC map_err, not the body's \
-         INVALID arm)"
-    );
-    assert_eq!(
-        sole_close_reason_byte(&recorder),
-        CloseReason::Generic as u8,
-        "the byte the peer reads must be GENERIC(0), not INVALID(1)"
-    );
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        assert!(
+            matches!(outcome, DriverLoopOutcome::InitAckPatchRejected),
+            "an InitAck patch above our InitSyn's must surface \
+             InitAckPatchRejected; got {outcome:?}"
+        );
+        assert_eq!(engine.get_current_state(), S::Closing);
+        assert_eq!(
+            actions.close_reason(),
+            Some(CloseReason::Generic),
+            "an EXTENSION reject closes GENERIC (zenoh routes every ext \
+             handler's error through the GENERIC map_err, not the body's \
+             INVALID arm)"
+        );
+        assert_eq!(
+            close_reason_byte(&recorder),
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}: the byte the peer reads must be GENERIC(0), not INVALID(1)"
+        );
+    }
 }
 
 // ── R311y823 B (the NEGATIVE half of the pair): an InitAck enlarging a BODY
@@ -2014,32 +2028,34 @@ async fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
     use wz_runtime_tokio::session_glue::CloseReason;
     use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
-    let (recorder, actions, mut engine) = fresh_recording_setup();
-    drive_to_sent_init_syn(&mut engine);
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (recorder, actions, mut engine) = recording_setup_of(params);
+        drive_to_sent_init_syn(&mut engine);
 
-    // sn_res byte 0x01 = seq_num_res 1, above the fixture's advertised 0.
-    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
-    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
+        // sn_res byte 0x01 = seq_num_res 1, above the fixture's advertised 0.
+        let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
+        let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    assert!(
-        matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
-        "enlarged InitAck caps must surface InitAckCapsRejected; got {outcome:?}"
-    );
-    assert_eq!(engine.get_current_state(), S::Closing);
-    assert_eq!(
-        actions.close_reason(),
-        Some(CloseReason::Invalid),
-        "a BODY size-parameter reject keeps INVALID (zenoh reserves it \
-         for exactly these fields)"
-    );
-    assert_eq!(
-        sole_close_reason_byte(&recorder),
-        // The literal, not `Invalid as u8`: this is the byte a stock peer names,
-        // and a cast would agree with whatever the enum happened to say.
-        0x02,
-        "the byte the peer reads must stay INVALID(2), upstream's value"
-    );
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        assert!(
+            matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
+            "enlarged InitAck caps must surface InitAckCapsRejected; got {outcome:?}"
+        );
+        assert_eq!(engine.get_current_state(), S::Closing);
+        assert_eq!(
+            actions.close_reason(),
+            Some(CloseReason::Invalid),
+            "a BODY size-parameter reject keeps INVALID (zenoh reserves it \
+             for exactly these fields)"
+        );
+        assert_eq!(
+            close_reason_byte(&recorder),
+            // The literal, not `Invalid as u8`: this is the byte a stock peer names,
+            // and a cast would agree with whatever the enum happened to say.
+            (failure == EstablishmentFailure::CloseWithReason).then_some(0x02),
+            "{failure:?}: the byte the peer reads must stay INVALID(2), upstream's value"
+        );
+    }
 }
 
 // ── R311y823 C: a PAYLOAD framing error is not an establishment reject and
@@ -2048,29 +2064,31 @@ async fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
 async fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
     use wz_runtime_tokio::session_glue::CloseReason;
 
-    let (recorder, actions, mut engine) = fresh_recording_setup();
-    drive_to_sent_init_syn(&mut engine);
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (recorder, actions, mut engine) = recording_setup_of(params);
+        drive_to_sent_init_syn(&mut engine);
 
-    // A truncated InitAck: the header claims a body the bytes do not carry.
-    let wire = vec![T_MID_INIT | FLAG_T_INIT_A | FLAG_T_INIT_S, 0x00];
-    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
+        // A truncated InitAck: the header claims a body the bytes do not carry.
+        let wire = vec![T_MID_INIT | FLAG_T_INIT_A | FLAG_T_INIT_S, 0x00];
+        let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    assert!(
-        matches!(outcome, DriverLoopOutcome::ParseError(_)),
-        "a truncated frame is a parse error; got {outcome:?}"
-    );
-    assert_eq!(engine.get_current_state(), S::Closing);
-    assert_eq!(
-        actions.close_reason(),
-        Some(CloseReason::Invalid),
-        "a framing error is not an establishment-extension reject"
-    );
-    assert_eq!(
-        sole_close_reason_byte(&recorder),
-        0x02,
-        "INVALID is 2 on upstream's wire"
-    );
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        assert!(
+            matches!(outcome, DriverLoopOutcome::ParseError(_)),
+            "a truncated frame is a parse error; got {outcome:?}"
+        );
+        assert_eq!(engine.get_current_state(), S::Closing);
+        assert_eq!(
+            actions.close_reason(),
+            Some(CloseReason::Invalid),
+            "a framing error is not an establishment-extension reject"
+        );
+        assert_eq!(
+            close_reason_byte(&recorder),
+            (failure == EstablishmentFailure::CloseWithReason).then_some(0x02),
+            "{failure:?}: INVALID is 2 on upstream's wire"
+        );
+    }
 }
 
 // ── R2389: the SCOPE BIT (`FLAG_T_CLOSE_S`) an establishment-phase
@@ -2204,25 +2222,27 @@ async fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
 //               place. Without this the fix would read as "always clear".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r2389_an_established_session_still_closes_session_scoped() {
-    let (recorder, actions, mut engine) = fresh_recording_setup();
-    drive_to_sent_init_syn(&mut engine);
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (recorder, actions, mut engine) = recording_setup_of(params);
+        drive_to_sent_init_syn(&mut engine);
 
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
-    assert!(
-        actions.is_established(),
-        "precondition: this link now carries a session",
-    );
+        engine.process_event(E::InitAckReceived);
+        engine.process_event(E::OpenAckReceived);
+        assert_eq!(engine.get_current_state(), S::Established);
+        assert!(
+            actions.is_established(),
+            "precondition: this link now carries a session",
+        );
 
-    engine.process_event(E::SessionClose);
-    assert_eq!(engine.get_current_state(), S::Closing);
-    assert!(
-        sole_close_scope(&recorder),
-        "closing the only link of an ESTABLISHED session is closing the \
-         session -- that byte is R311y839's deliberate pico-shaped choice \
-         and this round does not move it",
-    );
+        engine.process_event(E::SessionClose);
+        assert_eq!(engine.get_current_state(), S::Closing);
+        assert!(
+            sole_close_scope(&recorder),
+            "{failure:?}: closing the only link of an ESTABLISHED session is closing the \
+             session -- that byte is R311y839's deliberate pico-shaped choice \
+             and this round does not move it",
+        );
+    }
 }
 
 /// R2782 — the initiator's twin of the acceptor's spent nonce: the OpenAck
@@ -2322,12 +2342,13 @@ impl wz_session_core::link_admission::LinkAdmission for RefusesAtTheZid {
     }
 }
 
-/// The outcome, the reason byte on the wire and whether an OpenSyn went out, for a dial whose
-/// node's admission is `admission` and whose InitAck it refuses.
+/// The outcome, the reason byte on the wire if a Close was sent and whether an OpenSyn went out,
+/// for a dial of `params` whose node's admission is `admission` and whose InitAck it refuses.
 async fn dial_refused_at_the_init_ack(
+    params: SessionInitParams,
     admission: RefusesAtTheZid,
-) -> (DriverLoopOutcome, S, u8, bool) {
-    let (recorder, actions, mut engine) = fresh_recording_setup();
+) -> (DriverLoopOutcome, S, Option<u8>, bool) {
+    let (recorder, actions, mut engine) = recording_setup_of(params);
     actions.install_link_admission(Arc::new(admission), true);
     drive_to_sent_init_syn(&mut engine);
     let wire = craft_initack_wire(&[0xC0, 0x01]);
@@ -2336,7 +2357,7 @@ async fn dial_refused_at_the_init_ack(
     (
         outcome,
         engine.get_current_state(),
-        sole_close_reason_byte(&recorder),
+        close_reason_byte(&recorder),
         sent_an_open(&recorder),
     )
 }
@@ -2345,23 +2366,25 @@ async fn dial_refused_at_the_init_ack(
 async fn a_link_the_node_holds_the_peer_by_another_for_is_refused_max_links() {
     use wz_runtime_tokio::session_glue::CloseReason;
 
-    let (outcome, state, reason, opened) =
-        dial_refused_at_the_init_ack(RefusesAtTheZid { room: true }).await;
-    assert!(
-        matches!(outcome, DriverLoopOutcome::LinkRefused),
-        "a link refused for another link to the node is LinkRefused; got {outcome:?}"
-    );
-    assert_eq!(
-        state,
-        S::SentInitSyn,
-        "the refusal leaves the FSM where it was"
-    );
-    assert_eq!(
-        reason,
-        CloseReason::MaxLinks as u8,
-        "the peer reads MAX_LINKS: the node holds it by another link"
-    );
-    assert!(!opened, "no OpenSyn follows a refused InitAck");
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (outcome, state, reason, opened) =
+            dial_refused_at_the_init_ack(params, RefusesAtTheZid { room: true }).await;
+        assert!(
+            matches!(outcome, DriverLoopOutcome::LinkRefused),
+            "a link refused for another link to the node is LinkRefused; got {outcome:?}"
+        );
+        assert_eq!(
+            state,
+            S::SentInitSyn,
+            "the refusal leaves the FSM where it was"
+        );
+        assert_eq!(
+            reason,
+            Some(CloseReason::MaxLinks as u8),
+            "{failure:?}: the peer reads MAX_LINKS: the node holds it by another link"
+        );
+        assert!(!opened, "no OpenSyn follows a refused InitAck");
+    }
 }
 
 /// Turned red by a refusal for want of room that reads as a second link: the peer is then told
@@ -2372,23 +2395,25 @@ async fn a_link_the_node_holds_the_peer_by_another_for_is_refused_max_links() {
 async fn a_link_the_node_has_no_room_for_closes_invalid_before_the_open() {
     use wz_runtime_tokio::session_glue::CloseReason;
 
-    let (outcome, state, reason, opened) =
-        dial_refused_at_the_init_ack(RefusesAtTheZid { room: false }).await;
-    assert!(
-        matches!(outcome, DriverLoopOutcome::LinkNoRoom),
-        "a link the node has no room for is LinkNoRoom; got {outcome:?}"
-    );
-    assert_eq!(
-        state,
-        S::Closing,
-        "the open fails: the FSM takes framing.error"
-    );
-    assert_eq!(
-        reason,
-        CloseReason::Invalid as u8,
-        "the peer reads INVALID, upstream's reason for a node past max_sessions"
-    );
-    assert!(!opened, "no OpenSyn follows a refused InitAck");
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (outcome, state, reason, opened) =
+            dial_refused_at_the_init_ack(params, RefusesAtTheZid { room: false }).await;
+        assert!(
+            matches!(outcome, DriverLoopOutcome::LinkNoRoom),
+            "a link the node has no room for is LinkNoRoom; got {outcome:?}"
+        );
+        assert_eq!(
+            state,
+            S::Closing,
+            "the open fails: the FSM takes framing.error"
+        );
+        assert_eq!(
+            reason,
+            close_the_peer_reads(failure, CloseReason::Invalid),
+            "{failure:?}: the peer reads INVALID, upstream's reason for a node past max_sessions"
+        );
+        assert!(!opened, "no OpenSyn follows a refused InitAck");
+    }
 }
 
 // ── Decision D4: a dial made for a node closes at the InitAck of another.
@@ -2413,30 +2438,32 @@ fn sent_an_open(recorder: &LifecycleRecordingDriver) -> bool {
 async fn an_init_ack_from_another_node_than_the_dial_named_closes_invalid_before_the_open() {
     use wz_runtime_tokio::session_glue::CloseReason;
 
-    let (recorder, actions, mut engine) = fresh_recording_setup();
-    let mut another = [0u8; 16];
-    another[..4].copy_from_slice(&[0xB0, 0xB1, 0xB2, 0xB3]);
-    actions.expect_peer_zid(another);
-    drive_to_sent_init_syn(&mut engine);
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (recorder, actions, mut engine) = recording_setup_of(params);
+        let mut another = [0u8; 16];
+        another[..4].copy_from_slice(&[0xB0, 0xB1, 0xB2, 0xB3]);
+        actions.expect_peer_zid(another);
+        drive_to_sent_init_syn(&mut engine);
 
-    let wire = craft_initack_wire(&[0xC0, 0x01]);
-    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    assert!(
-        matches!(outcome, DriverLoopOutcome::InitAckPeerMismatch),
-        "an InitAck from another zid must surface InitAckPeerMismatch; got {outcome:?}"
-    );
-    assert_eq!(engine.get_current_state(), S::Closing);
-    assert_eq!(actions.close_reason(), Some(CloseReason::Invalid));
-    assert_eq!(
-        sole_close_reason_byte(&recorder),
-        CloseReason::Invalid as u8,
-        "the peer reads INVALID, upstream's reason for this check"
-    );
-    assert!(
-        !sent_an_open(&recorder),
-        "no OpenSyn reaches a node the dial was not made for"
-    );
+        let wire = craft_initack_wire(&[0xC0, 0x01]);
+        let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        assert!(
+            matches!(outcome, DriverLoopOutcome::InitAckPeerMismatch),
+            "an InitAck from another zid must surface InitAckPeerMismatch; got {outcome:?}"
+        );
+        assert_eq!(engine.get_current_state(), S::Closing);
+        assert_eq!(actions.close_reason(), Some(CloseReason::Invalid));
+        assert_eq!(
+            close_reason_byte(&recorder),
+            close_the_peer_reads(failure, CloseReason::Invalid),
+            "{failure:?}: the peer reads INVALID, upstream's reason for this check"
+        );
+        assert!(
+            !sent_an_open(&recorder),
+            "no OpenSyn reaches a node the dial was not made for"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

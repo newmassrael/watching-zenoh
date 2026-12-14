@@ -105,8 +105,8 @@ impl<T> Slot<T> {
     /// session's entities never take another's: `None` when every one is held, or the kind or `T`
     /// is not one the session keeps places for.
     ///
-    /// The lender is written in the place as it is lent, so the slot is the place alone and its
-    /// fill writes the object only.
+    /// The place is zeroed whole as it is lent and the lender written in it, so the slot is the
+    /// place alone and its fill writes of the object only what is not empty.
     // The advanced entities take their places here; a test of the get plane's places asks it too.
     #[cfg(any(
         feature = "advanced",
@@ -197,7 +197,8 @@ impl Lender {
     /// A place of `engine`'s session for an entity of `kind` whose object, with its lender, is
     /// laid out by `needed`, the lender written in it `lender_at` bytes past its start: `None`
     /// when every place of the kind is held, or the kind or the layout is not one the session keeps
-    /// places for. One body for every kind of entity, out of the line of each declare, so the layout
+    /// places for. The rest of the place is zero: the object's empty state, which its fill leaves
+    /// where it lies. One body for every kind of entity, out of the line of each declare, so the layout
     /// and the lender's offset are values, and no declare carries a copy of the take or moves the
     /// lender to its object's fill.
     #[inline(never)]
@@ -224,6 +225,7 @@ impl Lender {
         // SAFETY: the place is at least as large and as aligned as `needed`, the layout of an
         // `InSession` whose lender lies `lender_at` bytes in, which nothing has written yet.
         unsafe {
+            base.as_ptr().write_bytes(0, needed.size());
             base.as_ptr()
                 .add(lender_at)
                 .cast::<core::mem::ManuallyDrop<Self>>()
@@ -424,7 +426,7 @@ const BUILT_KINDS: [Option<Kind>; wz_session_core::session_tables::ENTITY_KINDS]
 pub(crate) struct Answering<T, K = ()> {
     value: core::mem::ManuallyDrop<T>,
     open: crate::ffi::OpenClosures,
-    kept: core::mem::ManuallyDrop<K>,
+    pub(crate) kept: core::mem::ManuallyDrop<K>,
 }
 
 #[cfg(feature = "advanced")]

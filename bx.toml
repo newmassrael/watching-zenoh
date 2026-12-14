@@ -576,28 +576,48 @@ paths = ["profile-input/*.conf"]
 # `WZ_PICO_PROGRAMS` (scenarios: `--only tests/c11/z_sub`). Its verdict is the programs' verdicts, and
 # it refuses `--measure`: a time is read by `pico-upstream-windows-measure` alone, which goes to a
 # measurement machine and nowhere else, as every measurement here does (`only_on`), and is refused
-# while the fleet has no Windows measurement machine. Each holds its machine alone because the router
-# listens on zenoh's fixed port and scouts on its multicast group, which another run on the machine
-# would share. The package, the router's and the programs' reports come back.
+# while the fleet has no Windows measurement machine. Runs of it share a machine, each play at ports and
+# a multicast group it holds (`PlayAddresses`), so a caller splits the scenarios across runs
+# (`--part K/N`, `--until`); the measurement holds its machine alone, since a time read beside another
+# run is none. The package, the router's and the programs' reports come back.
 [commands.pico-upstream-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run build/pico-upstream-windows"
 artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows/report"]
-alone = true
 network = "allow"
 keep = false
 # It builds the package `pico-size-windows` reads the sizes of, the same optimised build one rustc for
 # each core, which took 4.2 GB there.
 memory = { floor_mb = 8192, want_mb = 16384 }
 
-# The release's Windows size rows, every blank one of a width in one run. WZ_PICO_ARCH is x64 or x86;
-# the rows to write are in report/summary.md, and a run that finds a blank row ends 1.
+# The release DLL's Windows size row, one command for each threading arm a release ships: the package and
+# zenoh-pico built as its same build, and nothing else. WZ_PICO_ARCH is x64 or x86; the row to write is
+# in report/summary.md, and a run that finds a blank row ends 1.
 [commands.pico-size-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size build/pico-size-windows"
 artifacts = ["build/pico-size-windows/report"]
 network = "allow"
 keep = false
+
+[commands.pico-size-windows-st]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size build/pico-size-windows-st --profile host-peer-ext-admin-st"
+artifacts = ["build/pico-size-windows-st/report"]
+network = "allow"
+keep = false
+
+# The rest of a width's rows: the like-for-like library and each door and behaviour over it, about a
+# hundred libraries, each build counted at the most memory one was read to hold
+# (pico_windows_package.py, LIBRARY_BUILD_MB), so the memory asked is what decides how many are built at
+# once: four with what it wants, one at the floor.
+[commands.pico-size-features-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size-features build/pico-size-features-windows"
+artifacts = ["build/pico-size-features-windows/report"]
+network = "allow"
+keep = false
+memory = { floor_mb = 8192, want_mb = 20480 }
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"
@@ -809,26 +829,6 @@ alone_starve_cycles = 4
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
 artifacts = ["target/pico-compare/last/parity-c"]
-alone = true
-only_on = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
-# The router's engine swap (docs/design/tokio-engine-exit.md, A5): the cells of the router swap of
-# deploy/engine_swap_perf.json, read off the router pair of the AP matrix with a router node of each
-# engine in place of zenohd and the wz router (`ap_matrix.py run --router-engines`), both on the
-# document the matrix gives its routers and checked to have read it. The cells land in the run's
-# engine_swap.json, which `engine_swap_perf_gate.py --fill` puts in the table, and the command prints
-# that file into its log too, since a run placed on a build machine leaves its files there. It names no CPUs: the
-# client, server and router sides are derived from the machine's topology by the one rule
-# (scripts/host-bench/cpu_layout.py, plan routed), a machine no tier of it fits is refused before the
-# build, and the reading records the layout. It holds the machine as the measurements above do.
-[commands.ap-router-engines]
-run = "R=target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run $R; rc=$? && cat $R/engine_swap.json && exit $rc"
 alone = true
 only_on = ["measure"]
 capabilities = ["quiet-measurement"]

@@ -115,6 +115,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
 | `crates/wz-app-schema/src/message_layout.rs` | S11 | |
+| `crates/wz-app-schema/src/piece_runs.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_nanopb.rs` | S11 | |
@@ -126,7 +127,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/transfer_endpoint.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/parts.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/receiving.rs` | S11 | |
-| `crates/wz-app-schema/src/transfer_endpoint/runs.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/sending.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-schema/src/transfer_message.rs` | S11 | |
@@ -195,7 +195,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/tests/one_transport.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/reply_replier.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/quiet_peer.rs` | excluded: test | The quiet session the doors' unit tests declare on, reached only by `#[cfg(all(test, feature = "peer"))] mod quiet_peer` (`session.rs:63`). |
-| `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/session_step.rs` | S8 | |
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
 | `crates/wz-capi-c/src/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions over a transport the program supplies, driven by the application and stepped from the test's thread; compiled only under `#[cfg(test)]` (`lib.rs`). |
@@ -1344,6 +1343,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/json.rs` | S3, S10 | |
 | `crates/wz-session-core/src/json5.rs` | S3 | |
 | `crates/wz-session-core/src/json5_lex.rs` | S3 | |
+| `crates/wz-session-core/src/json5_rows.rs` | S3 | |
 | `crates/wz-session-core/src/judged.rs` | S1 | |
 | `crates/wz-session-core/src/key_allowance.rs` | S2 | |
 | `crates/wz-session-core/src/key_arena.rs` | S3 | |

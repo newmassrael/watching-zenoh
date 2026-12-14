@@ -99,7 +99,35 @@ that passes over an empty pair, inlined in its reader in a build without groups,
 is out of line in every build. A key's value read over the same walk was 37 larger and keeps its
 own two cuts.
 
-What is left is jobs zenoh-pico does not do, each one body: a scout that stops at the first Hello
-and the session's lookup over the same window, a scout by every interface and by an IPv6 one, the
-index of the interface that holds an address, the endpoint of a dial and of a listener written back
-for the admin space, and an address read with a scope.
+Four of the jobs left were then read against zenoh-pico 1.10.2, and three of them it does: an open's
+scout ends at its first Hello (`vendor/zenoh-pico/src/session/scout.c` @
+`const bool exit_on_first) {`), a scout asks by every interface of its group's family, IPv6's too
+(`vendor/zenoh-pico/src/session/scout.c` @ `while (_z_udp_unicast_interface_iterator_next(&iter)) {`),
+and a link's endpoint is written back for its admin space
+(`vendor/zenoh-pico/src/api/admin_space.c` @ `static z_result_t _ze_admin_space_encode_link(`). The
+fourth it does not: its link compares `iface` with the interfaces' names alone
+(`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+`if (_z_str_eq(tmp->ifa_name, iface) == true) {`). An interface named by an address it holds is
+therefore the capability `multicast-locator-keys`, off in the zenoh-pico preset and on in the
+release's library. What the other three held beside their job, and two texts zenoh-pico's preset
+has no use of, are the step text-2:
+
+| job | where it lay | now |
+|---|---|---|
+| an interface by an address it holds | `indices_of_address_in`, in every build | `interface-by-address`, which `multicast-locator-keys` names |
+| a scout's, an unpinned link's and an `iface` name's question of the walk | one visit each, and the name's index asked again | `interfaces_in` |
+| a lookup's one Hello | a record of its own beside the table's marks | the marks, told to keep the first |
+| the keys of a scout's locator | a walk of its own | the link's keys, by `link_config` |
+| the name of a link's end that is no address | each reader of a row | `link-end-names`, which the links that name one bring |
+| an endpoint's `?metadata` span | read, judged and told by every dial | `endpoint-metadata`; the zenoh-pico preset's door leaves the span out |
+
+Measured against `7018e3b413`: the client -352, the pico-default image -2,768, the api image -4,184,
+the release's library -2,960, RAM unchanged in each. The three families together
+were 4,041 over zenoh-pico's in the api image before it and are 2,203 after: an estimate, each
+body's bytes shared among its families as the reading above shared them, until the reports are
+read again. The walk's one question is 800 of it, more than any of the texts.
+
+What is left over zenoh-pico's is the text, about 1,150, most of it the reader of an address
+(`read_socket_addr` and what it calls, about 1,050), which zenoh-pico leaves to the C library's
+`getaddrinfo` for a port, a group and a scout as well as for a dial; the interfaces, about 560; and
+the scout, about 500.

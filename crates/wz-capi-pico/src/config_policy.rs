@@ -54,7 +54,16 @@ use wz_session_core::caps;
 #[cfg(feature = "config-document")]
 use wz_session_core::json5::number_as_u64;
 #[cfg(feature = "config-document")]
-use wz_session_core::json5_lex::{Json5Error, Json5Keyword, Json5Str, Lexer};
+use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+use wz_session_core::json5_rows::{after_element, next_element, open_list};
+#[cfg(feature = "config-document")]
+use wz_session_core::json5_rows::{after_member, first, next_member, open_object, Refused};
+#[cfg(all(
+    feature = "config-document",
+    any(feature = "entity-link-table", feature = "session-groups")
+))]
+use wz_session_core::json5_rows::{read_rows, RowMember, RowValue};
 #[cfg(feature = "config-document")]
 use wz_session_core::limit_binding::{LimitValue, UNBOUNDED};
 use wz_session_core::limits::SessionLimits;
@@ -369,7 +378,7 @@ impl PolicyStatements {
     /// `policy` is to take `value` in the API layer; an earlier statement of the policy is
     /// replaced. A policy the build does not have, or a value the policy does not have, is
     /// `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution gives it.
-    fn state_policy(&mut self, policy: &str, value: &str) -> Result<(), ZResult> {
+    pub(crate) fn state_policy(&mut self, policy: &str, value: &str) -> Result<(), ZResult> {
         self.api
             .state(Statement::new(policy, value))
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
@@ -478,10 +487,6 @@ struct DocumentRows {
     e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
 }
 
-/// A document the reader refuses: `Z_ERR_CONFIG_INVALID_VALUE` at the door.
-#[cfg(feature = "config-document")]
-pub(crate) struct Refused;
-
 /// The limits of a runtime the `zext/limits` of a runtime's document states, each once, in the
 /// document's order: what `zext_runtime_limits_apply_document` resolves over the build's. Each id is
 /// the build's own, from its table, so the rows keep no text of the document, and the table has a
@@ -544,13 +549,6 @@ impl RuntimeRows {
         )
         .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
         Ok(runtime)
-    }
-}
-
-#[cfg(feature = "config-document")]
-impl From<Json5Error> for Refused {
-    fn from(_: Json5Error) -> Self {
-        Self
     }
 }
 
@@ -632,144 +630,6 @@ fn read_version(lex: &mut Lexer<'_>) -> Result<(), Refused> {
         return Err(Refused);
     }
     Ok(())
-}
-
-/// The first reading of a member: a second one is refused, as the document's resolution refuses
-/// a member stated twice.
-#[cfg(feature = "config-document")]
-fn first(seen: &mut bool) -> Result<(), Refused> {
-    if core::mem::replace(seen, true) {
-        Err(Refused)
-    } else {
-        Ok(())
-    }
-}
-
-/// Into an object whose `{` is next, or `Refused` for a value that is not an object.
-#[cfg(feature = "config-document")]
-pub(crate) fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
-    if lex.peek() != Some(b'{') {
-        return Err(Refused);
-    }
-    lex.bump();
-    Ok(())
-}
-
-/// The name of the next member of an open object, past its `:`, or `None` past the object's `}`.
-#[cfg(feature = "config-document")]
-pub(crate) fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
-    lex.skip_trivia()?;
-    match lex.peek() {
-        Some(b'}') => {
-            lex.bump();
-            return Ok(None);
-        }
-        None => return Err(Refused),
-        _ => {}
-    }
-    let name = lex.member_name()?;
-    lex.skip_trivia()?;
-    lex.consume(b':', ": after a member name")?;
-    lex.skip_trivia()?;
-    Ok(Some(name))
-}
-
-/// Into a list whose `[` is next, when `depth` admits one more level, or `Refused`.
-#[cfg(all(
-    feature = "config-document",
-    any(
-        feature = "entity-link-table",
-        feature = "gossip",
-        feature = "session-groups"
-    )
-))]
-fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
-    if depth == 0 || lex.peek() != Some(b'[') {
-        return Err(Refused);
-    }
-    lex.bump();
-    Ok(())
-}
-
-/// Whether an open list has another element, `false` past its `]`.
-#[cfg(all(
-    feature = "config-document",
-    any(
-        feature = "entity-link-table",
-        feature = "gossip",
-        feature = "session-groups"
-    )
-))]
-fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
-    lex.skip_trivia()?;
-    match lex.peek() {
-        Some(b']') => {
-            lex.bump();
-            Ok(false)
-        }
-        None => Err(Refused),
-        _ => Ok(true),
-    }
-}
-
-/// Past an element's value: its `,`, or the list's `]`, which the next [`next_element`] reads.
-#[cfg(all(
-    feature = "config-document",
-    any(
-        feature = "entity-link-table",
-        feature = "gossip",
-        feature = "session-groups"
-    )
-))]
-fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
-    lex.skip_trivia()?;
-    match lex.peek() {
-        Some(b',') => {
-            lex.bump();
-            Ok(())
-        }
-        Some(b']') => Ok(()),
-        _ => Err(Refused),
-    }
-}
-
-/// The slots of a row's set, a list of whole numbers below `LINK_SLOTS`, each once, as the one
-/// bit a slot the door is lent; `depth` is how deep the list may nest.
-#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
-fn read_slots(lex: &mut Lexer<'_>, depth: usize) -> Result<u64, Refused> {
-    use wz_session_core::link_restriction::LINK_SLOTS;
-    open_list(lex, depth)?;
-    let mut slots = 0u64;
-    while next_element(lex)? {
-        if !lex.at_number() {
-            return Err(Refused);
-        }
-        let bit = number_as_u64(lex.number()?)
-            .and_then(|slot| u8::try_from(slot).ok())
-            .filter(|slot| *slot < LINK_SLOTS)
-            .map(|slot| 1u64 << slot)
-            .ok_or(Refused)?;
-        if slots & bit != 0 {
-            return Err(Refused);
-        }
-        slots |= bit;
-        after_element(lex)?;
-    }
-    Ok(slots)
-}
-
-/// Past a member's value: its `,`, or the object's `}`, which the next [`next_member`] reads.
-#[cfg(feature = "config-document")]
-pub(crate) fn after_member(lex: &mut Lexer<'_>) -> Result<(), Refused> {
-    lex.skip_trivia()?;
-    match lex.peek() {
-        Some(b',') => {
-            lex.bump();
-            Ok(())
-        }
-        Some(b'}') => Ok(()),
-        _ => Err(Refused),
-    }
 }
 
 /// The member of a zenoh document whose `gossip` member states how a peer gossips.
@@ -1059,17 +919,6 @@ impl DocumentRows {
     }
 }
 
-/// A string of the document, decoded, or `Refused` for a value that is none.
-#[cfg(all(feature = "config-document", feature = "session-groups"))]
-fn read_text(lex: &mut Lexer<'_>) -> Result<alloc::string::String, Refused> {
-    if !lex.at_string() {
-        return Err(Refused);
-    }
-    let mut text = alloc::string::String::new();
-    lex.string()?.decode_into(&mut text)?;
-    Ok(text)
-}
-
 /// The rows of the group entries a document's listen list names beside the one its listen key
 /// takes, each unnamed and judged as `zext_config_group` judges a locator, in the list's order:
 /// `Z_ERR_CONFIG_INVALID_VALUE` for one it refuses, `Z_ERR_CONFIG_FAILED_INSERT` past the rows a
@@ -1092,33 +941,18 @@ fn listened_rows<'t>(
     Ok(rows)
 }
 
-/// A whole number of two bytes, or `Refused`.
+/// A group row's `loopback` by its name: `session`, which states none, `os-default`, `on` or
+/// `off`, the names `zext_config_group`'s constants stand for.
 #[cfg(all(feature = "config-document", feature = "session-groups"))]
-fn read_u16(lex: &mut Lexer<'_>) -> Result<u16, Refused> {
-    if !lex.at_number() {
-        return Err(Refused);
-    }
-    number_as_u64(lex.number()?)
-        .and_then(|value| u16::try_from(value).ok())
-        .ok_or(Refused)
-}
-
-/// A group row's `loopback`: `"session"`, which states none, `"os-default"`, `"on"` or
-/// `"off"`, the names `zext_config_group`'s constants stand for.
-#[cfg(all(feature = "config-document", feature = "session-groups"))]
-fn read_loopback(
-    lex: &mut Lexer<'_>,
+fn loopback_named(
+    name: &str,
 ) -> Result<Option<wz_session_core::policy::MulticastLoopback>, Refused> {
     use wz_session_core::policy::MulticastLoopback;
-    if !lex.at_string() {
-        return Err(Refused);
-    }
-    let name = KnownText::of(&lex.string()?).ok_or(Refused)?;
-    match name.as_bytes() {
-        b"session" => Ok(None),
-        b"os-default" => Ok(Some(MulticastLoopback::OsDefault)),
-        b"on" => Ok(Some(MulticastLoopback::On)),
-        b"off" => Ok(Some(MulticastLoopback::Off)),
+    match name {
+        "session" => Ok(None),
+        "os-default" => Ok(Some(MulticastLoopback::OsDefault)),
+        "on" => Ok(Some(MulticastLoopback::On)),
+        "off" => Ok(Some(MulticastLoopback::Off)),
         _ => Err(Refused),
     }
 }
@@ -1127,52 +961,51 @@ fn read_loopback(
 impl DocumentRows {
     /// `zext/groups`: a list of rows, each `{ endpoint, id, loopback, members, batch_bytes }`,
     /// the arguments of `zext_config_group` written as members: `endpoint` required, each member
-    /// at most once, `loopback` a name [`read_loopback`] reads. A row is judged as the door judges
+    /// at most once, `loopback` a name [`loopback_named`] reads. A row is judged as the door judges
     /// its arguments (`crate::session_groups::GroupRow::judged`); a member a row does not have, an
     /// id an earlier row has, more rows than the group slots and a list nested deeper than the
     /// document's depth are refused too. A list of no row states none.
     fn read_groups(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
         use crate::session_groups::{GroupOptions, GroupRow, GroupRows};
-        // The list and each row: two levels from the member down.
-        open_list(lex, Self::EXT_MEMBER_DEPTH)?;
+        const ROW: [RowMember; 5] = [
+            RowMember {
+                name: "endpoint",
+                value: RowValue::Text,
+            },
+            RowMember {
+                name: "id",
+                value: RowValue::Text,
+            },
+            RowMember {
+                name: "loopback",
+                value: RowValue::Text,
+            },
+            RowMember {
+                name: "members",
+                value: RowValue::Whole,
+            },
+            RowMember {
+                name: "batch_bytes",
+                value: RowValue::Whole,
+            },
+        ];
+        let two_bytes = |value: Option<u64>| value.map(u16::try_from).transpose();
         let mut rows = GroupRows::default();
-        while next_element(lex)? {
-            if Self::EXT_MEMBER_DEPTH < 2 {
-                return Err(Refused);
-            }
-            open_object(lex)?;
-            let (mut id, mut endpoint) = (None, None);
-            let mut options = GroupOptions::default();
-            let (mut loopback, mut members, mut batch) = (false, false, false);
-            while let Some(field) = next_member(lex)? {
-                let field = KnownText::of(&field).ok_or(Refused)?;
-                match field.as_bytes() {
-                    b"endpoint" if endpoint.is_none() => endpoint = Some(read_text(lex)?),
-                    b"id" if id.is_none() => id = Some(read_text(lex)?),
-                    b"loopback" => {
-                        first(&mut loopback)?;
-                        options.loopback = read_loopback(lex)?;
-                    }
-                    b"members" => {
-                        first(&mut members)?;
-                        options.members = Some(read_u16(lex)?);
-                    }
-                    b"batch_bytes" => {
-                        first(&mut batch)?;
-                        options.batch_bytes = Some(read_u16(lex)?);
-                    }
-                    _ => return Err(Refused),
-                }
-                after_member(lex)?;
-            }
-            let endpoint = endpoint.ok_or(Refused)?;
+        read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |mut row| {
+            let endpoint = row.text(0).ok_or(Refused)?;
+            let id = row.text(1);
+            let loopback = row.text(2);
+            let options = GroupOptions {
+                loopback: loopback.as_deref().map_or(Ok(None), loopback_named)?,
+                members: two_bytes(row.whole(3)).map_err(|_| Refused)?,
+                batch_bytes: two_bytes(row.whole(4)).map_err(|_| Refused)?,
+            };
             let row = GroupRow::judged(id.as_deref(), &endpoint, options).map_err(|_| Refused)?;
             if row.id.is_some() && rows.rows().iter().any(|held| held.id == row.id) {
                 return Err(Refused);
             }
-            rows.state(row).map_err(|_| Refused)?;
-            after_element(lex)?;
-        }
+            rows.state(row).map_err(|_| Refused)
+        })?;
         self.groups = rows;
         Ok(())
     }
@@ -1406,8 +1239,7 @@ impl DocumentRows {
                             lex,
                             Self::EXT_MEMBER_DEPTH,
                             wz_session_core::shared_key_ids::form_in_domain,
-                        )
-                        .map_err(|_| Refused)?;
+                        )?;
                     }
                     // A build without the capability refuses the member by name.
                     #[cfg(not(feature = "key-wire-forms"))]
@@ -1460,36 +1292,24 @@ impl DocumentRows {
     /// list nested deeper than the document's depth are refused too. A list of no row states none.
     #[cfg(feature = "entity-link-table")]
     fn read_entity_links(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        // The list, each row and each row's slots: three levels from the member down.
-        open_list(lex, Self::EXT_MEMBER_DEPTH)?;
+        const ROW: [RowMember; 2] = [
+            RowMember {
+                name: "key",
+                value: RowValue::Text,
+            },
+            RowMember {
+                name: "links",
+                value: RowValue::Set(wz_session_core::link_restriction::LINK_SLOTS),
+            },
+        ];
         let mut rows = alloc::vec::Vec::new();
-        while next_element(lex)? {
-            if Self::EXT_MEMBER_DEPTH < 2 {
-                return Err(Refused);
-            }
-            open_object(lex)?;
-            let (mut key, mut slots) = (None, None);
-            while let Some(field) = next_member(lex)? {
-                if field.eq_str("key") && key.is_none() {
-                    if !lex.at_string() {
-                        return Err(Refused);
-                    }
-                    let mut text = alloc::string::String::new();
-                    lex.string()?.decode_into(&mut text)?;
-                    key = Some(text);
-                } else if field.eq_str("links") && slots.is_none() {
-                    slots = Some(read_slots(lex, Self::EXT_MEMBER_DEPTH.saturating_sub(2))?);
-                } else {
-                    return Err(Refused);
-                }
-                after_member(lex)?;
-            }
-            let (Some(key), Some(slots)) = (key, slots) else {
+        read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |mut row| {
+            let (Some(key), Some(slots)) = (row.text(0), row.whole(1)) else {
                 return Err(Refused);
             };
             rows.push(crate::link_table::ReadRow::judged(key, slots).ok_or(Refused)?);
-            after_element(lex)?;
-        }
+            Ok(())
+        })?;
         self.entity_links = rows;
         Ok(())
     }
@@ -1504,12 +1324,7 @@ impl DocumentRows {
         let (mut node, mut catalog) = (None, None);
         while let Some(field) = next_member(lex)? {
             if field.eq_str("node") && node.is_none() {
-                if !lex.at_string() {
-                    return Err(Refused);
-                }
-                let mut text = alloc::string::String::new();
-                lex.string()?.decode_into(&mut text)?;
-                node = Some(text);
+                node = Some(wz_session_core::json5_rows::read_text(lex)?);
             } else if field.eq_str("catalog") && catalog.is_none() {
                 if lex.peek() != Some(b'{') {
                     return Err(Refused);
@@ -2819,7 +2634,7 @@ mod tests {
     /// no row states none, and each refused shape or row refuses the document with the config left
     /// as it was. A runtime's document states no row, which is a session's. Turned red by a door
     /// that drops the member (`read_entity_links`), takes a row the lent door refuses
-    /// (`ReadRow::judged`), takes a slot twice or past the last (`read_slots`), or keeps what a
+    /// (`ReadRow::judged`), takes a slot twice or past the last (`RowValue::Set`), or keeps what a
     /// refused document stated.
     #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
     #[test]
@@ -4700,6 +4515,58 @@ mod build_default_tests {
         if !ConcurrentReads::STATED {
             assert!(!opened.concurrent_reads(), "zenoh-pico has one reader");
         }
+    }
+
+    /// Whether a session opened through the C ABI, its config as `state` leaves it, has one reader.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    fn opened_has_one_reader(
+        state: impl FnOnce(*mut crate::abi::z_loaned_config_t),
+    ) -> Option<bool> {
+        use crate::session::{
+            listening_on_loopback_with, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        let mut session = listening_on_loopback_with(state);
+        // SAFETY: the session is open and live until its drop, once, below.
+        unsafe {
+            let one = session_handle(z_session_loan(&session))
+                .map(|handle| handle.drive.engine_ref().has_one_reader());
+            z_session_drop(z_session_move(&mut session));
+            one
+        }
+    }
+
+    /// A program that states nothing opens a session with one reader, zenoh-pico's read task, in a
+    /// build that carries the reads that lead and follow each other as in one that does not: what
+    /// the receive path of such a program is measured as. The session of one that states
+    /// `concurrent-reads` on reads as it asks, which is the CONTROL. Turned red by an open whose
+    /// session does not read as its policy says.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    #[test]
+    fn a_session_that_states_nothing_is_opened_with_one_reader() {
+        if !ConcurrentReads::STATED {
+            assert_eq!(opened_has_one_reader(|_| {}), Some(true));
+        }
+        #[cfg(all(
+            feature = "config-policy",
+            feature = "concurrent-reads",
+            feature = "face-send-places"
+        ))]
+        assert_eq!(
+            opened_has_one_reader(|config| {
+                // SAFETY: the config is live, and the texts are static.
+                let stated = unsafe {
+                    super::zext_config_set_policy(
+                        config,
+                        c"concurrent-reads".as_ptr(),
+                        c"on".as_ptr(),
+                    )
+                };
+                assert_eq!(stated, crate::result::Z_OK, "the build's domain holds it");
+            }),
+            Some(false),
+            "CONTROL: a session asked for more has more"
+        );
     }
 
     /// Without the doors a config holds nothing of its policies.

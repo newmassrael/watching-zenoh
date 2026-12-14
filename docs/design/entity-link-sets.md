@@ -140,7 +140,7 @@ for the tokio engine: nothing new is written there.
 | declare and retract (subscriber, queryable, token, liveliness subscriber) | `declare_row` → `announce_row` → `announce_on`, `tell_group`, `retract_at` | announce and retract on the allowed faces and groups only |
 | replay to a face or group that comes up later | `begin_replay`, `tell_turn`, `emit` | replay a row to the face only if its set allows the face's slot |
 | liveliness subscriber's interest, group re-ask | `ask_liveliness_subscriber`, `ask_group` | ask on the allowed faces and groups only |
-| get, liveliness get | `ask_legs` (`next_up_face`, `next_group_to_ask`) | ask the allowed faces and groups only; stop refusing `Links` |
+| get, liveliness get | `ask_legs` (`FaceWires::up_wires_on`, `groups_reached`) | ask the allowed faces and groups only; stop refusing `Links` |
 
 The engine implements the port's `declare_entity_on_link_set` and `get_on_link_set` and reads
 `PublishOptions.links` and `QueryOptions.links`, so the cooperative engine answers the same calls

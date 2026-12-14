@@ -23,6 +23,7 @@
 
 use core::ptr::NonNull;
 
+use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::byte_run::{ChainRun, RunRef};
 #[cfg(feature = "transport-shm")]
 use wz_session_core::cache_chunk::SAMPLE_SHARED as S_SHARED;
@@ -36,20 +37,18 @@ use wz_session_core::sample::{SourceInfo, TimestampHint};
 use super::{Overflow, SampleBody};
 use crate::sample_head::{read_head, write_head, HeadIn, SampleHead, HEAD_BYTES as OWN_HEAD_BYTES};
 
-/// The link that names no chunk: the end of a queue.
-const NONE: u32 = u32::MAX;
-
-// A queue, at these offsets of its chunk, which it holds whole: its chain's words, then how many
-// puts it admitted.
-const Q_FIRST: usize = 0;
-const Q_LAST: usize = 4;
-const Q_COUNT: usize = 8;
-const Q_ADMITTED: usize = 12;
-/// The bytes of a queue.
-const QUEUE_BYTES: usize = 16;
+/// A queue, at the start of the chunk its table lent it: its samples, oldest first, and how many
+/// puts it admitted that are not yet kept or withdrawn.
+#[derive(Default)]
+struct Queue {
+    chain: Chain,
+    admitted: u32,
+}
 
 // A queue lies in a chunk of its pool, which holds a sample's header ([`holds_samples`]).
-const _: () = assert!(QUEUE_BYTES <= SAMPLE_HEAD_BYTES);
+const _: () = assert!(
+    core::mem::size_of::<Queue>() <= SAMPLE_HEAD_BYTES && core::mem::align_of::<Queue>() <= ALIGN
+);
 
 /// What the bytes a program lends a cache of its own are laid on: a chunk's alignment.
 pub(crate) const SPAN_ALIGN: usize = ALIGN;
@@ -103,25 +102,9 @@ fn word(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// The link a queue keeps of `id`.
-fn link_of(id: Option<ChunkId>) -> u32 {
-    id.and_then(|id| u32::try_from(id.index()).ok())
-        .unwrap_or(NONE)
-}
-
-/// The chunk a queue's link names.
-fn linked(link: u32) -> Option<ChunkId> {
-    (link != NONE).then(|| ChunkId::from_index(link))
-}
-
 /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
 fn chunk(table: &CacheTable, id: ChunkId) -> &[u8] {
     table.bytes(id)
-}
-
-/// The bytes of chunk `id`, to write: nothing for an index of no chunk.
-fn chunk_mut(table: &mut CacheTable, id: ChunkId) -> &mut [u8] {
-    table.bytes_mut(id)
 }
 
 /// The chunk after `id` in its chain.
@@ -133,25 +116,19 @@ fn after(table: &CacheTable, id: ChunkId) -> Option<ChunkId> {
 /// link: a cache's samples, oldest first, and the samples one source of a subscriber holds back,
 /// in key order, as zenoh-pico's per-source sorted map heads its samples. One list for both: a
 /// cache keeps its chain in its queue's chunk, a source in its row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Chain {
-    /// The first record, [`NONE`] for none.
-    first: u32,
-    /// The last record, [`NONE`] for none.
-    last: u32,
+    /// The first record.
+    first: Option<ChunkId>,
+    /// The last record.
+    last: Option<ChunkId>,
     /// How many records the chain holds.
     len: u32,
 }
 
-impl Default for Chain {
-    fn default() -> Self {
-        Self {
-            first: NONE,
-            last: NONE,
-            len: 0,
-        }
-    }
-}
+// SAFETY: a chunk or none is a word whose zero is none (`ChunkId::of_word`), so zeroes are the
+// chain of no record.
+unsafe impl ZeroEmpty for Chain {}
 
 impl Chain {
     /// How many records the chain holds.
@@ -161,7 +138,7 @@ impl Chain {
 
     /// The first record.
     pub(crate) fn first(&self) -> Option<ChunkId> {
-        linked(self.first)
+        self.first
     }
 
     /// The record after `id` in its chain, read in `chunks`.
@@ -169,7 +146,7 @@ impl Chain {
     // body.
     #[inline(never)]
     pub(crate) fn next(chunks: ChunkSpan<'_>, id: ChunkId) -> Option<ChunkId> {
-        linked(get_u32(chunks.bytes(id), S_NEXT))
+        ChunkId::of_word(get_u32(chunks.bytes(id), S_NEXT))
     }
 
     /// Link the record `id` after `before`, a record of the chain, or first for `None`.
@@ -191,18 +168,18 @@ impl Chain {
             set_next(chunks, id, after);
             match before {
                 Some(before) => set_next(chunks, before, Some(id)),
-                None => self.first = link_of(Some(id)),
+                None => self.first = Some(id),
             }
         }
         if after.is_none() {
-            self.last = link_of(Some(id));
+            self.last = Some(id);
         }
         self.len = self.len.saturating_add(1);
     }
 
     /// Link the record `id` last.
     pub(crate) fn push(&mut self, table: &mut CacheTable, id: ChunkId) {
-        self.link_after(table, linked(self.last), id);
+        self.link_after(table, self.last, id);
     }
 
     /// Take the record `id` out of the chain: `false`, changing nothing, when it holds no such
@@ -222,10 +199,10 @@ impl Chain {
                 match before {
                     // SAFETY: as `Self::link_after`'s.
                     Some(before) => unsafe { set_next(chunks, before, after) },
-                    None => self.first = link_of(after),
+                    None => self.first = after,
                 }
                 if after.is_none() {
-                    self.last = link_of(before);
+                    self.last = before;
                 }
                 self.len -= 1;
                 return true;
@@ -248,7 +225,11 @@ impl Chain {
 /// Nothing else reaches the first chunk of `id` during the call.
 unsafe fn set_next(chunks: ChunkSpan<'_>, id: ChunkId, next: Option<ChunkId>) {
     // SAFETY: the caller's.
-    set_u32(unsafe { chunks.bytes_mut(id) }, S_NEXT, link_of(next));
+    set_u32(
+        unsafe { chunks.bytes_mut(id) },
+        S_NEXT,
+        ChunkId::word_of(next),
+    );
 }
 
 /// The bytes of a sample's stream, its header's included: what its chain holds after the links.
@@ -313,8 +294,9 @@ impl ChunkQueue {
             queue,
             max_samples: word(max_samples.max(1)),
         };
-        declared.set_chain(table, Chain::default());
-        set_u32(chunk_mut(table, queue), Q_ADMITTED, 0);
+        // SAFETY: the chunk was taken for the queue alone, holds one and is laid on its alignment
+        // (above); nothing lies in it yet.
+        unsafe { declared.at(table).write(Queue::default()) };
         Some(declared)
     }
 
@@ -326,28 +308,19 @@ impl ChunkQueue {
 
     /// How many samples the queue keeps.
     pub(crate) fn len(&self, table: &CacheTable) -> usize {
-        self.chain(table).len()
+        // SAFETY: `Self::at`'s; read whole, for this call alone.
+        unsafe { (*self.at(table)).chain }.len()
     }
 
-    /// The chain of the queue's samples, oldest first.
-    // Out of line: every read of a queue's length, keep, walk and eviction reads it through this
-    // one body.
-    #[inline(never)]
-    fn chain(&self, table: &CacheTable) -> Chain {
-        let queue = chunk(table, self.queue);
-        Chain {
-            first: get_u32(queue, Q_FIRST),
-            last: get_u32(queue, Q_LAST),
-            len: get_u32(queue, Q_COUNT),
+    /// Where the queue lies in its chunk, from its declaration to its retraction: read and written
+    /// there, by its table's one holder, for one step at a time. No other step reaches the chunk,
+    /// so a reference formed to a field of it lives beside the table's.
+    fn at(&self, table: &CacheTable) -> *mut Queue {
+        match table.place(self.queue) {
+            Some(at) => at.cast::<Queue>().as_ptr(),
+            // SAFETY: the chunk is one of the table's, which lent it at the declaration.
+            None => unsafe { core::hint::unreachable_unchecked() },
         }
-    }
-
-    /// Keep `chain` as the queue's.
-    fn set_chain(&self, table: &mut CacheTable, chain: Chain) {
-        let queue = chunk_mut(table, self.queue);
-        set_u32(queue, Q_FIRST, chain.first);
-        set_u32(queue, Q_LAST, chain.last);
-        set_u32(queue, Q_COUNT, chain.len);
     }
 
     /// Admit `body`, asked before its put takes a time or a number: the chain its sample needs,
@@ -391,8 +364,8 @@ impl ChunkQueue {
         let head = table
             .take_chain(stream)
             .ok_or(PublishError::ExceedsCacheRoom)?;
-        let admitted = self.admitted(table).saturating_add(1);
-        set_u32(chunk_mut(table, self.queue), Q_ADMITTED, word(admitted));
+        // SAFETY: `Self::at`'s.
+        unsafe { (*self.at(table)).admitted += 1 };
         Ok(Reserved { head })
     }
 
@@ -417,14 +390,15 @@ impl ChunkQueue {
         while self.len(table) >= self.max_samples as usize && self.evict_oldest(table) {}
         let head = reserved.head;
         write_sample(table, head, &body, source_info, timestamp);
-        let mut chain = self.chain(table);
-        chain.push(table, head);
-        self.set_chain(table, chain);
+        let queue = self.at(table);
+        // SAFETY: `Self::at`'s; the chain writes the samples' chunks and its own words alone.
+        unsafe { (*queue).chain.push(table, head) };
     }
 
     /// Call `each` with every sample the queue keeps, oldest first, read where it lies.
     pub(crate) fn each<'t>(&self, table: &'t CacheTable, each: &mut dyn FnMut(Kept<'t>)) {
-        let chain = self.chain(table);
+        // SAFETY: `Self::at`'s; read whole, for this line alone.
+        let chain = unsafe { (*self.at(table)).chain };
         let mut at = chain.first();
         for _ in 0..chain.len() {
             let Some(head) = at else {
@@ -437,13 +411,15 @@ impl ChunkQueue {
 
     /// How many puts were admitted and are not yet kept or withdrawn.
     fn admitted(&self, table: &CacheTable) -> usize {
-        get_u32(chunk(table, self.queue), Q_ADMITTED) as usize
+        // SAFETY: `Self::at`'s.
+        unsafe { (*self.at(table)).admitted as usize }
     }
 
     /// One admitted put is kept or withdrawn.
     fn settle(&self, table: &mut CacheTable) {
-        let admitted = self.admitted(table).saturating_sub(1);
-        set_u32(chunk_mut(table, self.queue), Q_ADMITTED, word(admitted));
+        // SAFETY: `Self::at`'s; the reference is formed and read for this call alone.
+        let admitted = unsafe { &mut (*self.at(table)).admitted };
+        *admitted = admitted.saturating_sub(1);
     }
 
     /// How many chunks the queue's samples hold: what letting all of them go frees.
@@ -461,11 +437,11 @@ impl ChunkQueue {
 
     /// Let the queue's oldest sample go and give its chain back; `false` when it keeps none.
     fn evict_oldest(&self, table: &mut CacheTable) -> bool {
-        let mut chain = self.chain(table);
-        let Some(oldest) = chain.pop(table) else {
+        let queue = self.at(table);
+        // SAFETY: `Self::at`'s; the chain writes the samples' chunks and its own words alone.
+        let Some(oldest) = (unsafe { (*queue).chain.pop(table) }) else {
             return false;
         };
-        self.set_chain(table, chain);
         drop_shared(table, oldest);
         // SAFETY: the chain was the queue's oldest, unlinked above and read no more.
         unsafe { table.give_chain(oldest) };
@@ -507,7 +483,6 @@ fn write_sample(
     timestamp: &TimestampHint,
 ) {
     let schema = body.encoding.and_then(|encoding| encoding.schema);
-    set_u32(chunk_mut(table, head), S_NEXT, NONE);
     #[cfg(feature = "transport-shm")]
     if let (Some(shared), Some(at)) = (body.shared.clone(), table.place(head)) {
         // SAFETY: the place lies in the first chunk, which holds the header whole and is laid on

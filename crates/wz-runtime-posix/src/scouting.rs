@@ -34,9 +34,10 @@ use wz_session_core::caps::MAX_SCOUT_INTERFACES;
 use wz_session_core::text_out::AddrText;
 
 use crate::group::{Arrival, CallFailure, CallText, MulticastSocket};
+use crate::interfaces::MulticastInterface;
+use crate::multicast::{bind_scout_asker, Destinations};
 #[cfg(feature = "scout-group-socket")]
 use crate::multicast::{bind_scout_group, ScoutGroupSocket};
-use crate::multicast::{AskAddress, Destinations};
 
 /// One socket of a window: where it reads, where the Scout goes from it, and whether it asks.
 pub struct ScoutMember<S> {
@@ -134,38 +135,36 @@ pub struct ScoutMembers<S: ReadableAmong> {
 }
 
 impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
-    /// Open one ask socket for each address of `locals`, up to the window's bound, and, when
+    /// Open one ask socket for each of `interfaces`, up to the window's bound, and, when
     /// `on_group` (the session's `scout-group-socket` policy, which only a build with the switch
     /// can turn on), the group socket on `group:port` after them (`listening_on_group`); off, as
-    /// zenoh-pico's scout, the window reads its ask sockets alone. An address past the bound opens nothing and is counted
-    /// ([`Self::left_out`]); a socket that cannot be opened is left out and the others stand. An
-    /// ask socket leaves by its address's interface ([`AskAddress`]): an IPv4 one is bound to the
-    /// address, an IPv6 one to the wildcard; the address is handed to the socket layer as it was
-    /// read, so a window writes and reads no address text.
+    /// zenoh-pico's scout, the window reads its ask sockets alone. An interface past the bound opens
+    /// nothing and is counted ([`Self::left_out`]); a socket that cannot be opened is left out and
+    /// the others stand. An ask socket leaves by its interface ([`bind_scout_asker`]).
     pub fn open(
         group: IpAddr,
         port: u16,
-        locals: impl IntoIterator<Item = impl AskAddress>,
+        interfaces: impl IntoIterator<Item = MulticastInterface>,
         on_group: bool,
     ) -> Self {
         let mut members = Self::empty();
-        for local in locals {
-            members.open_asker(group, port, local);
+        for interface in interfaces {
+            members.open_asker(group, port, interface);
         }
         members.opened(group, port, on_group)
     }
 
-    /// Open one more ask socket of the window, for `local`, as [`Self::open`] opens each.
+    /// Open one more ask socket of the window, by `interface`, as [`Self::open`] opens each.
     ///
-    /// Out of line: a window opens one at each address of a walk and at the wildcard.
+    /// Out of line: a window opens one by each interface of a walk and by the system's.
     #[inline(never)]
-    pub fn open_asker(&mut self, group: IpAddr, port: u16, local: impl AskAddress) {
+    pub fn open_asker(&mut self, group: IpAddr, port: u16, interface: MulticastInterface) {
         if !self.room_to_ask() {
             self.left_out = self.left_out.saturating_add(1);
             return;
         }
-        // A refusal is the address's alone: it is left out and the others stand.
-        if let Ok(bound) = local.bind_asker::<S>(group, port) {
+        // A refusal is the interface's alone: it is left out and the others stand.
+        if let Ok(bound) = bind_scout_asker::<S>(group, port, interface) {
             self.ask_by(ScoutMember::new(bound.socket, bound.peer));
         }
     }
@@ -409,12 +408,7 @@ pub(crate) fn group_socket_reads<S: MulticastSocket + ReadableAmong>(
     window_ms: u64,
 ) -> (bool, bool) {
     use std::time::{Duration, Instant};
-    let mut members = ScoutMembers::<S>::open(
-        group,
-        port,
-        core::iter::empty::<core::net::Ipv4Addr>(),
-        true,
-    );
+    let mut members = ScoutMembers::<S>::open(group, port, core::iter::empty(), true);
     assert_eq!(members.askers(), 1, "the group's socket, alone, which asks");
     let (any, host) = match group {
         IpAddr::V4(_) => (
@@ -505,12 +499,18 @@ mod tests {
     #[test]
     fn a_window_joins_the_group_only_when_asked_to() {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 75));
-        let off = ScoutMembers::<PosixUdpSocket>::open(group, 47_475, [Ipv4Addr::LOCALHOST], false);
+        let off = ScoutMembers::<PosixUdpSocket>::open(
+            group,
+            47_475,
+            [Ipv4Addr::LOCALHOST.into()],
+            false,
+        );
         assert_eq!(off.members.len(), 1, "the ask socket alone");
         assert_eq!(off.askers(), 1);
         // Whether this host lets a group socket be bound at all, on a port of its own.
         let binds = bind_scout_group::<PosixUdpSocket>(group, 47_474).is_ok();
-        let on = ScoutMembers::<PosixUdpSocket>::open(group, 47_475, [Ipv4Addr::LOCALHOST], true);
+        let on =
+            ScoutMembers::<PosixUdpSocket>::open(group, 47_475, [Ipv4Addr::LOCALHOST.into()], true);
         assert_eq!(
             on.members.len(),
             1 + usize::from(binds),
@@ -553,15 +553,16 @@ mod tests {
     #[test]
     fn a_window_without_the_group_socket_holds_its_ask_sockets_alone() {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 77));
-        assert!(ScoutMembers::<PosixUdpSocket>::open(
+        assert!(
+            ScoutMembers::<PosixUdpSocket>::open(group, 47_477, core::iter::empty(), false)
+                .is_empty()
+        );
+        let members = ScoutMembers::<PosixUdpSocket>::open(
             group,
             47_477,
-            core::iter::empty::<Ipv4Addr>(),
-            false
-        )
-        .is_empty());
-        let members =
-            ScoutMembers::<PosixUdpSocket>::open(group, 47_477, [Ipv4Addr::LOCALHOST], false);
+            [Ipv4Addr::LOCALHOST.into()],
+            false,
+        );
         assert_eq!(members.members.len(), 1);
         assert_eq!(members.askers(), 1);
     }
@@ -898,7 +899,7 @@ mod tests {
     #[test]
     fn an_address_past_the_bound_opens_no_socket() {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 76));
-        let locals = core::iter::repeat_n(Ipv4Addr::LOCALHOST, MAX_SCOUT_INTERFACES + 2);
+        let locals = core::iter::repeat_n(Ipv4Addr::LOCALHOST.into(), MAX_SCOUT_INTERFACES + 2);
         let members = ScoutMembers::<PosixUdpSocket>::open(group, 47_476, locals, false);
         assert_eq!(members.askers(), MAX_SCOUT_INTERFACES);
         assert_eq!(members.left_out(), 2);
@@ -911,8 +912,12 @@ mod tests {
     #[test]
     fn an_ask_socket_is_bound_to_the_address_it_is_handed() {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 79));
-        let members =
-            ScoutMembers::<PosixUdpSocket>::open(group, 47_479, [Ipv4Addr::LOCALHOST], false);
+        let members = ScoutMembers::<PosixUdpSocket>::open(
+            group,
+            47_479,
+            [Ipv4Addr::LOCALHOST.into()],
+            false,
+        );
         let askers: Vec<SocketAddr> = members
             .members
             .iter()
@@ -924,7 +929,7 @@ mod tests {
 
         let v6 = IpAddr::V6(Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0, 0x231));
         let members =
-            ScoutMembers::<PosixUdpSocket>::open(v6, 47_479, [Ipv4Addr::LOCALHOST], false);
+            ScoutMembers::<PosixUdpSocket>::open(v6, 47_479, [Ipv4Addr::LOCALHOST.into()], false);
         assert!(
             members
                 .members
@@ -936,7 +941,7 @@ mod tests {
 
     /// A window opened by addresses of either family asks an IPv6 group by its IPv6 address alone:
     /// the IPv4 one, which no IPv6 group can leave by, opens nothing. Needs the host's IPv6
-    /// loopback. Turned red by a window that asked an IPv6 group by no IPv6 address, or by an
+    /// stack. Turned red by a window that asked an IPv6 group by no IPv6 address, or by an
     /// IPv4 one.
     #[test]
     fn a_window_asks_an_ipv6_group_by_its_ipv6_addresses() {
@@ -945,8 +950,11 @@ mod tests {
             v6,
             47_480,
             [
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-                IpAddr::V6(Ipv6Addr::LOCALHOST),
+                Ipv4Addr::LOCALHOST.into(),
+                MulticastInterface {
+                    index: 0,
+                    address: IpAddr::V6(Ipv6Addr::LOCALHOST),
+                },
             ],
             false,
         );
@@ -966,9 +974,10 @@ mod tests {
     #[test]
     fn a_window_opened_on_the_host_asks_the_group() {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78));
-        let mut held = [crate::interfaces::MulticastInterface::EMPTY; MAX_SCOUT_INTERFACES];
-        let kept = crate::interfaces::multicast_interface_addresses(&mut held).unwrap_or_default();
-        let locals = held.iter().take(kept.len).map(|interface| interface.ipv4);
+        let mut held = [MulticastInterface::EMPTY; MAX_SCOUT_INTERFACES];
+        let kept =
+            crate::interfaces::multicast_interface_addresses(false, &mut held).unwrap_or_default();
+        let locals = held.iter().take(kept.len).copied();
         let members = ScoutMembers::<PosixUdpSocket>::open(
             group,
             47_478,

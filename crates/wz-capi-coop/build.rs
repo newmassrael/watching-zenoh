@@ -174,6 +174,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
+    println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_blocking_waits)");
@@ -436,9 +437,17 @@ fn main() {
     let filter_links = set("CARGO_FEATURE_FILTER_LINKS");
     // A send written face by face after the take that decided it, each leg telling what its link
     // made of it (`LegFate`) and naming the send its link keeps a cut chain for: every put, and a
-    // get's request where its legs are written after its take, under the send lock or the one
-    // lock.
-    let send_legs = pushes || (queries && (one_lock || send_lock));
+    // get's request where its legs are written after its take, by `wz_request_after_take` or the
+    // one lock.
+    let request_after_take = queries && (send_lock || (face_places && plans));
+    let send_legs = pushes || (queries && one_lock) || request_after_take;
+    // A get's request is written to each face once the take that decided the get is let go of, as
+    // a put's leg is, where another thread can stand behind the session's lock and each face's
+    // link is lent apart from it: under the send lock, or under the face's own place. It then
+    // needs no plan: nothing waits for its legs but the get itself.
+    if request_after_take {
+        println!("cargo:rustc-cfg=wz_request_after_take");
+    }
     if send_legs {
         println!("cargo:rustc-cfg=wz_send_legs");
     }
@@ -509,8 +518,8 @@ fn main() {
     }
     // The faces a reach takes, read before the legs are written apart from the take
     // (`Session::faces_reached`): every write where each face keeps its own place, and a put's
-    // under the send lock.
-    if face_places || (send_lock && pushes) {
+    // and a get's under the send lock.
+    if face_places || (send_lock && (pushes || queries)) {
         println!("cargo:rustc-cfg=wz_reached_faces");
     }
     // A fan-out of one write over the session's faces, whose outcome is a `FanoutError`: a send
@@ -580,11 +589,14 @@ fn main() {
         // The threads of a read team past its first own faces, each waiting on its own in a
         // readiness set of its stack's (`src/engine/owners.rs`): only a session that takes faces
         // has faces of its own to give them, and only a host's stack (POSIX or Windows) makes a
-        // set, whose monotonic clock the owners read a stuck turn on.
+        // set, whose monotonic clock the owners read a stuck turn on. An image whose threads are
+        // a kernel's may be built for such a family too (a simulated board's), so the build says
+        // the threads are the host's (`std` or `host-sys`).
         let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
-        let host = family
-            .split(',')
-            .any(|family| family == "unix" || family == "windows");
+        let host = (set("CARGO_FEATURE_STD") || set("CARGO_FEATURE_HOST_SYS"))
+            && family
+                .split(',')
+                .any(|family| family == "unix" || family == "windows");
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
         }

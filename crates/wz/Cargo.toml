@@ -683,6 +683,7 @@ runtime-coop-host = [
 runtime-coop-core = [
     "dep:wz-runtime-coop",
     "dep:wz-runtime-core",
+    "wz-runtime-coop/endpoint-metadata",
 ]
 # S9e — the same runtime and link pair WITHOUT the heap: what a build on the
 # per-session slot profile (`session-slot`) names, so that no crate in its graph

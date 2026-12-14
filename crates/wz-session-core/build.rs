@@ -13,7 +13,8 @@
 //! it keeps the Interest's row (`interest-future`), as `interest_future`, for an engine that
 //! compiles its own half of the answer beside this crate's. Whether it was built for a zenoh
 //! preset (`limits-zenoh`) is stated as `limits_zenoh`, which a C ABI crate's conformance
-//! statement reads.
+//! statement reads, and whether it serves the pico ABI alone as `limits_pico`, beside the cfg
+//! `wz_limits_pico` the generated limits read.
 
 #[path = "src/ext_chains_cfg.rs"]
 mod ext_chains_cfg;
@@ -93,6 +94,17 @@ fn main() {
         "cargo:limits_zenoh={}",
         u8::from(on("CARGO_FEATURE_LIMITS_ZENOH"))
     );
+    // The same for the limits zenoh-pico bounds itself: a core that serves the pico ABI and no
+    // other holds them at that bound, as its Kconfig defaults to it. In a graph that serves another
+    // original's ABI too, the one core keeps the declared defaults, which hold both.
+    println!("cargo:rustc-check-cfg=cfg(wz_limits_pico)");
+    let pico_alone = on("CARGO_FEATURE_ORIGINAL_ZENOH_PICO")
+        && !on("CARGO_FEATURE_ORIGINAL_ZENOH_C")
+        && !on("CARGO_FEATURE_ORIGINAL_ZENOH");
+    if pico_alone {
+        println!("cargo:rustc-cfg=wz_limits_pico");
+    }
+    println!("cargo:limits_pico={}", u8::from(pico_alone));
 
     // Whether this build admits what a frame walk reads (`drive::decide_admitted`): a build that
     // reads a Frame, on the heap or in a session slot. The condition of that admission and of every
