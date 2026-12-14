@@ -669,7 +669,7 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # same with it or without, and it is on for what a message costs. Section 9.1 names each behaviour
 # the release leaves out, and why.
 RELEASE_DOORS = (
-    "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
+    "advanced-lent-storage", "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
     "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
     "declarations-synced-event", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",

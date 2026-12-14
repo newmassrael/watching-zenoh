@@ -333,6 +333,7 @@
  * library carries as its own: each is 0 above, and the capability it names is
  * stated here. */
 #define ZEXT_FEATURE_MULTICAST_DECLARATIONS 0
+#define ZEXT_FEATURE_ADVANCED_LENT_STORAGE 0
 #define ZEXT_FEATURE_ADVANCED_SOURCE_RETENTION 0
 #define ZEXT_FEATURE_LINK_HISTORY_GATE 0
 #define ZEXT_FEATURE_ADVANCED_NODE_CLOCK 0

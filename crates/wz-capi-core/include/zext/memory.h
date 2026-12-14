@@ -754,7 +754,10 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * (ADVANCED_SUBSCRIBER_PENDING_BYTES); a program can lend one subscriber
  * bytes of its own for them instead, sized for that subscriber, with the same
  * choice of what full bytes do with a new sample. Part of the unstable
- * surface, in a library built with the advanced capability.
+ * surface, in a library built with the advanced capability; the doors that
+ * take lent bytes and the types they read are present only in a build with
+ * the advanced-lent-storage capability too, off by default as zenoh-pico has
+ * no such door.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
@@ -779,6 +782,8 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * sample it holds: a put or delete it could keep only by letting one go
  * (max_samples kept, or its bytes full) is refused before anything is sent
  * or numbered, with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
+#if defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
+    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
 typedef uint8_t zext_history_overflow_t;
 #define ZEXT_HISTORY_EVICT_OLDEST ((zext_history_overflow_t)0) /* a full cache
                                                          lets its oldest go */
@@ -836,6 +841,7 @@ typedef struct zext_advanced_subscriber_options_t {
                         @abi-revision(subscriber-link-history). */
   uint8_t reserved_link_history[7]; /* zero */
 } zext_advanced_subscriber_options_t;
+#endif /* ZEXT_FEATURE_ADVANCED_LENT_STORAGE */
 
 /* What an advanced subscriber lost that no miss listener could be told of,
  * as zext_advanced_subscriber_get_losses writes it. */
@@ -850,19 +856,23 @@ typedef struct zext_advanced_subscriber_losses_t {
 
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
     Z_FEATURE_ADVANCED_PUBLICATION == 1
+#if defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
+    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
 /* The bytes a history of samples samples (one at least) takes when each
  * sample's payload, encoding schema and attachment take at most sample_bytes
  * together (the key is not kept: every sample is on the publisher's key), in
  * out; the return value is the status alone. Z_OK; ZEXT_ERR_NULL for a NULL
  * out; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past the address space, out
- * then 0. Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
+ * then 0. Requires: the advanced-lent-storage capability and
+ * Z_FEATURE_ADVANCED_PUBLICATION. */
 ZEXT_API z_result_t ZEXT_CALL zext_history_storage_size(size_t samples,
                                                         size_t sample_bytes,
                                                         size_t *out);
 
 /* Fill options with the defaults: no lent bytes. Written no further than its
  * struct_size, which is kept; nothing for NULL or a struct_size short of the
- * struct. Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
+ * struct. Requires: the advanced-lent-storage capability and
+ * Z_FEATURE_ADVANCED_PUBLICATION. */
 ZEXT_API void ZEXT_CALL zext_advanced_publisher_options_default(
     zext_advanced_publisher_options_t *options);
 
@@ -882,13 +892,15 @@ ZEXT_API void ZEXT_CALL zext_advanced_publisher_options_default(
  * declares nothing. The links that stand at the declaration are not gated;
  * while the cache answers a gated link's query that link stays closed past
  * the wait.
- * Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
+ * Requires: the advanced-lent-storage capability and
+ * Z_FEATURE_ADVANCED_PUBLICATION. */
 ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_publisher(
     const z_loaned_session_t *session,
     ze_owned_advanced_publisher_t *publisher,
     const z_loaned_keyexpr_t *keyexpr,
     const ze_advanced_publisher_options_t *options,
     const zext_advanced_publisher_options_t *ext);
+#endif /* ZEXT_FEATURE_ADVANCED_LENT_STORAGE */
 
 /* Set the clock the advanced publishers of session stamp their samples'
  * times from, in place of the session's own clock: every put and delete of
@@ -912,18 +924,22 @@ zext_session_set_history_clock(const z_loaned_session_t *session,
 
 #if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
     Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
+#if defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
+    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
 /* The bytes an advanced subscriber's hold-back takes to hold samples samples
  * (one at least) whose key, payload, encoding schema and attachment take at
  * most sample_bytes together, with the queue of what it stages to hand on,
  * in out; the return value is the status alone. Z_OK; ZEXT_ERR_NULL for a
  * NULL out; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past the address space,
- * out then 0. Requires: Z_FEATURE_ADVANCED_SUBSCRIPTION. */
+ * out then 0. Requires: the advanced-lent-storage capability and
+ * Z_FEATURE_ADVANCED_SUBSCRIPTION. */
 ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_storage_size(
     size_t samples, size_t sample_bytes, size_t *out);
 
 /* Fill options with the defaults: no lent bytes, as
  * zext_advanced_publisher_options_default does.
- * Requires: Z_FEATURE_ADVANCED_SUBSCRIPTION. */
+ * Requires: the advanced-lent-storage capability and
+ * Z_FEATURE_ADVANCED_SUBSCRIPTION. */
 ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
     zext_advanced_subscriber_options_t *options);
 
@@ -957,13 +973,15 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * lacks, a reserved byte of the gate set, or link_history in a build without
  * link-history-gate. The callback is consumed on every path once subscriber
  * and callback are not NULL.
- * Requires: Z_FEATURE_ADVANCED_SUBSCRIPTION. */
+ * Requires: the advanced-lent-storage capability and
+ * Z_FEATURE_ADVANCED_SUBSCRIPTION. */
 ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
     const z_loaned_session_t *session,
     ze_owned_advanced_subscriber_t *subscriber,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
     ze_advanced_subscriber_options_t *options,
     const zext_advanced_subscriber_options_t *ext);
+#endif /* ZEXT_FEATURE_ADVANCED_LENT_STORAGE */
 
 /* The samples sub lost that no miss listener could be told of: a sample of
  * no source (a timestamped publisher's, or one with neither a sequence
@@ -1232,6 +1250,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_memory_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_memory_row_t)(
     const z_loaned_session_t *session, size_t index,
     zext_session_memory_row_t *out);
+#if defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
+    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
 typedef z_result_t (ZEXT_CALL *zext_pfn_history_storage_size_t)(
     size_t samples, size_t sample_bytes, size_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_advanced_subscriber_storage_size_t)(
@@ -1240,6 +1260,7 @@ typedef void (ZEXT_CALL *zext_pfn_advanced_publisher_options_default_t)(
     zext_advanced_publisher_options_t *options);
 typedef void (ZEXT_CALL *zext_pfn_advanced_subscriber_options_default_t)(
     zext_advanced_subscriber_options_t *options);
+#endif /* ZEXT_FEATURE_ADVANCED_LENT_STORAGE */
 typedef z_result_t (ZEXT_CALL *zext_pfn_advanced_subscriber_get_losses_t)(
     const ze_loaned_advanced_subscriber_t *sub,
     zext_advanced_subscriber_losses_t *out);
@@ -1262,9 +1283,12 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_scout_in_t)(
     const z_scout_options_t *options, void *storage, size_t len);
 #endif
 
-/* The functions that name zenoh-pico's advanced publication types. */
+/* The functions that name zenoh-pico's advanced publication types and the
+ * lent history's options. */
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
-    Z_FEATURE_ADVANCED_PUBLICATION == 1
+    Z_FEATURE_ADVANCED_PUBLICATION == 1 && \
+    defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
+    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
 typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_publisher_t)(
     const z_loaned_session_t *session,
     ze_owned_advanced_publisher_t *publisher,
@@ -1273,9 +1297,12 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_publisher_t)(
     const zext_advanced_publisher_options_t *ext);
 #endif
 
-/* The functions that name zenoh-pico's advanced subscription types. */
+/* The functions that name zenoh-pico's advanced subscription types and the
+ * lent history's options. */
 #if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
-    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
+    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1 && \
+    defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
+    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
 typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_subscriber_t)(
     const z_loaned_session_t *session,
     ze_owned_advanced_subscriber_t *subscriber,

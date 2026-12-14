@@ -1144,6 +1144,13 @@ advanced-source-retention = [
     "wz-ext-pubsub?/advanced-retention",
     "wz-session-core/carries-advanced-source-retention",
 ]
+# `advanced-lent-storage`: `zext_declare_advanced_publisher` and `zext_declare_advanced_subscriber`,
+# an advanced publisher's cache and an advanced subscriber's hold-back in bytes the program lends,
+# with `zext_history_storage_size`, `zext_advanced_subscriber_storage_size` and their options'
+# defaults. Off by default, as zenoh-pico keeps both in its own memory and has no such door: a build
+# without it keeps them where `ze_declare_advanced_*` does and links no lent arm. The doors are the
+# advanced plane's, so it selects `advanced`.
+advanced-lent-storage = ["advanced"]
 # `link-history-gate`: the `link_history` member of `zext_advanced_subscriber_options_t`, each link
 # that comes up after an advanced subscriber's declaration gated on the history of the node at its
 # far end, whose live samples are dropped until that get ends; and the `link_history_ms` member of
@@ -1157,6 +1164,7 @@ advanced-source-retention = [
 # the get, so no history comes and the publisher's gate stands closed for its whole wait.
 link-history-gate = [
     "advanced",
+    "advanced-lent-storage",
     "connectivity",
     "link-peer",
     "wz-ext-pubsub/link-history-gate",
@@ -1729,6 +1737,7 @@ transport-link-serial = ["wz-capi-coop?/serial-host"]
 # a list that misses one. It reaches both systems, so it is `refused` above.
 pinning-lock = [
     "serialize-quota",
+    "advanced-lent-storage",
     "link-history-gate",
     "os-zephyr",
     "os-host",

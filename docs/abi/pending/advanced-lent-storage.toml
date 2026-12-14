@@ -1,0 +1,15 @@
+summary = '''
+The doors that lend an advanced publisher's cache or an advanced subscriber's held samples bytes of
+the program's own are the capability `advanced-lent-storage`, off by default and implied by
+`link-history-gate`: `zext_declare_advanced_publisher`, `zext_declare_advanced_subscriber`,
+`zext_history_storage_size`, `zext_advanced_subscriber_storage_size`, their options' defaults, the
+lent storage's types and its overflow values. The doors, their types and what they answer are what
+they were. The release build carries it; a build of `advanced` alone keeps both histories in the
+session's memory, as `ze_declare_advanced_publisher` and `ze_declare_advanced_subscriber` do, and
+no longer declares or exports those doors. `zext_advanced_subscriber_get_losses` and
+`zext_session_set_history_clock` stay with `advanced`.
+'''
+change = "break"
+reason = "the twin arms take zenoh-pico's form, and the release arms every door: zenoh-pico has no door that lends a history bytes, so a twin of advanced alone has none"
+approved_by = "the owner's delegate, 2026-12-14"
+adds = ["advanced-lent-storage"]

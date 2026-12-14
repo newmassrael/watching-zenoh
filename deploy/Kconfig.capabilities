@@ -125,9 +125,17 @@ config WZ_CAP_ADVANCED
 	select WZ_CAP_TIMESTAMPING
 	select WZ_CAP_UNSTABLE_API
 	help
-	  The advanced publisher and subscriber (cache, history, miss detection), and the doors that lend a publisher's cache or a subscriber's held samples bytes of the program's own, sized for that entity, full bytes evicting the oldest or refusing the new.
+	  The advanced publisher and subscriber (cache, history, miss detection).
 	  zenoh-pico's switches for it, either of which asks for it: Z_FEATURE_ADVANCED_PUBLICATION, Z_FEATURE_ADVANCED_SUBSCRIPTION.
 	  Exported by: pico, c.
+
+config WZ_CAP_ADVANCED_LENT_STORAGE
+	bool "advanced-lent-storage"
+	default n
+	select WZ_CAP_ADVANCED
+	help
+	  The doors that lend an advanced publisher's cache or an advanced subscriber's held samples bytes of the program's own, sized for that entity, full bytes evicting the oldest or refusing the new (zext_declare_advanced_publisher, zext_declare_advanced_subscriber, zext_history_storage_size, zext_advanced_subscriber_storage_size, wz-own doors).
+	  Exported by: pico.
 
 config WZ_CAP_ADVANCED_SOURCE_RETENTION
 	bool "advanced-source-retention"
@@ -140,6 +148,7 @@ config WZ_CAP_LINK_HISTORY_GATE
 	bool "link-history-gate"
 	default n
 	select WZ_CAP_ADVANCED
+	select WZ_CAP_ADVANCED_LENT_STORAGE
 	select WZ_CAP_CONNECTIVITY
 	select WZ_CAP_LINK_PEER
 	help

@@ -34,6 +34,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("liveliness", &["core", "pico", "c"]),
     ("liveliness-get", &["core", "pico", "c"]),
     ("advanced", &["core", "pico", "c"]),
+    ("advanced-lent-storage", &["core", "pico"]),
     ("advanced-source-retention", &["core", "pico"]),
     ("link-history-gate", &["core", "pico"]),
     ("advanced-node-clock", &["core", "pico"]),

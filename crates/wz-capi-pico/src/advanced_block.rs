@@ -19,14 +19,15 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+#[cfg(feature = "advanced-lent-storage")]
 use crate::lent::GiveBack;
 use wz_capi_port::Tickers as _;
 use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
 #[cfg(feature = "advanced-time-grammar")]
 use wz_ext_pubsub::advanced_cache::ChosenTime;
-use wz_ext_pubsub::advanced_cache::{
-    CacheConfig, CacheIn, CacheMemory, CacheMemoryAt, Overflow, Retained,
-};
+use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheIn, Overflow, Retained};
+#[cfg(feature = "advanced-lent-storage")]
+use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
@@ -40,6 +41,7 @@ use wz_session_core::sample::{EncodingRef, SampleKind};
 use wz_session_core::session_init_params::OutboundKeyGate;
 
 use crate::advanced::AdvPubState;
+#[cfg(feature = "advanced-lent-storage")]
 use crate::history_storage::HistoryStorage;
 use crate::last_timestamp::SessionTime;
 use crate::pubsub::{
@@ -175,6 +177,7 @@ struct Cache {
     /// zenoh-pico's does, and one a sample took goes after the cache.
     key_cached: AtomicBool,
     /// What gives a program's bytes back once the cache lent them reads them no more.
+    #[cfg(feature = "advanced-lent-storage")]
     back: Option<GiveBack>,
 }
 
@@ -324,6 +327,7 @@ fn beacon_options() -> PublishOptions<'static> {
 /// gives the program's bytes back after it.
 pub(crate) struct MadeCache {
     store: CacheIn,
+    #[cfg(feature = "advanced-lent-storage")]
     back: Option<GiveBack>,
 }
 
@@ -338,6 +342,7 @@ pub(crate) struct AdvPubKept {
     /// The memory over the program's bytes, whose chunks are let go of as the publisher is
     /// retracted, before the bytes are given back; a query still on its way then finds the cache
     /// empty.
+    #[cfg(feature = "advanced-lent-storage")]
     pub(crate) lent: Option<CacheMemory>,
     /// The publisher's key as the cache's answer names its samples, written before the queryable
     /// stands and kept until the place goes back, since a query on its way reads it after the
@@ -373,6 +378,7 @@ impl crate::object_slot::KeptPast for AdvPubKept {
 pub(crate) unsafe fn end_kept(kept: *mut AdvPubKept) {
     // SAFETY: the caller's.
     unsafe {
+        #[cfg(feature = "advanced-lent-storage")]
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*kept).lent));
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*kept).key));
     }
@@ -382,13 +388,18 @@ pub(crate) unsafe fn end_kept(kept: *mut AdvPubKept) {
 /// program lends it, until the cache is made over them, then the cache made. Dropped with the
 /// bytes in it, it gives them back; a cache in it is let go of by [`Self::let_go`] alone.
 pub(crate) struct PendingCache {
+    #[cfg(feature = "advanced-lent-storage")]
     storage: Option<HistoryStorage>,
     made: Option<MadeCache>,
 }
 
 impl PendingCache {
-    pub(crate) fn of(storage: Option<HistoryStorage>) -> Self {
+    /// Nothing made yet, over the bytes `storage` lends if any.
+    pub(crate) fn of(
+        #[cfg(feature = "advanced-lent-storage")] storage: Option<HistoryStorage>,
+    ) -> Self {
         Self {
+            #[cfg(feature = "advanced-lent-storage")]
             storage,
             made: None,
         }
@@ -397,43 +408,63 @@ impl PendingCache {
     /// Let go of the cache the block has not taken, on the one way out of a refused declaration;
     /// nothing for one that made none, or whose block took it.
     pub(crate) fn let_go(&mut self) {
-        if let Some(MadeCache { store, back }) = self.made.take() {
-            let_go_of(store, back);
+        if let Some(made) = self.made.take() {
+            let_go_of(
+                made.store,
+                #[cfg(feature = "advanced-lent-storage")]
+                made.back,
+            );
         }
     }
 }
 
 /// A cache of `config` in the memory `engine`'s session keeps for its caches, declared there before
 /// anything else is (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or it has no chunk
-/// free for the cache's queue), or over the bytes `storage` lends (`Z_EINVAL` for bytes too few
-/// for a sample, which are given back). The memory over lent bytes is made in `lent_at`, where the
-/// place keeps it, so the cache reaches it there from the first.
+/// free for the cache's queue), or over the bytes `storage` lends ([`cache_over_lent`]).
+///
+/// # Safety
+/// As [`cache_over_lent`]'s, for lent bytes.
+unsafe fn cache_of(
+    engine: &EngineHold,
+    config: CacheConfig,
+    #[cfg(feature = "advanced-lent-storage")] storage: Option<HistoryStorage>,
+    #[cfg(feature = "advanced-lent-storage")] lent_at: &mut Option<CacheMemory>,
+) -> Result<MadeCache, ZResult> {
+    #[cfg(feature = "advanced-lent-storage")]
+    if let Some(storage) = storage {
+        // SAFETY: the caller's.
+        return unsafe { cache_over_lent(config, storage, lent_at) };
+    }
+    let memory = EngineHold::as_ref(engine)
+        .with_places((), crate::session_places::PicoPlaces::cache_memory)
+        .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    // zenoh-pico's cache lets its own oldest sample go for a new one.
+    let rows = memory.get().declare(config, Overflow::EvictOldest);
+    Ok(MadeCache {
+        store: CacheIn::new(rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?, memory),
+        #[cfg(feature = "advanced-lent-storage")]
+        back: None,
+    })
+}
+
+/// A cache of `config` over the bytes `storage` lends (`Z_EINVAL` for bytes too few for a sample,
+/// which are given back). The memory over them is made in `lent_at`, where the place keeps it, so
+/// the cache reaches it there from the first.
 ///
 /// # Safety
 /// `lent_at` lies in the place of the publisher the cache is of and holds none; the memory made
 /// there stands, unmoved, while the cache is reached.
-unsafe fn cache_of(
-    engine: &EngineHold,
+#[cfg(feature = "advanced-lent-storage")]
+unsafe fn cache_over_lent(
     config: CacheConfig,
-    storage: Option<HistoryStorage>,
+    storage: HistoryStorage,
     lent_at: &mut Option<CacheMemory>,
 ) -> Result<MadeCache, ZResult> {
-    let Some(HistoryStorage {
+    let HistoryStorage {
         lent,
         overflow,
         back,
-    }) = storage
-    else {
-        let memory = EngineHold::as_ref(engine)
-            .with_places((), crate::session_places::PicoPlaces::cache_memory)
-            .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-        // zenoh-pico's cache lets its own oldest sample go for a new one.
-        let rows = memory.get().declare(config, Overflow::EvictOldest);
-        return Ok(MadeCache {
-            store: CacheIn::new(rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?, memory),
-            back: None,
-        });
-    };
+    } = storage;
     // SAFETY: the door's contract: the bytes are the library's until `back` gives them back,
     // which goes after the memory let them go (`let_go_of`).
     let memory = lent_at.insert(unsafe { CacheMemory::lent(lent.span()) }.ok_or(Z_EINVAL)?);
@@ -452,8 +483,9 @@ unsafe fn cache_of(
 // Out of line: a refused declaration and the publisher's retraction let a cache go through this
 // one body.
 #[inline(never)]
-fn let_go_of(cache: CacheIn, back: Option<GiveBack>) {
+fn let_go_of(cache: CacheIn, #[cfg(feature = "advanced-lent-storage")] back: Option<GiveBack>) {
     cache.retract();
+    #[cfg(feature = "advanced-lent-storage")]
     if let Some(back) = back {
         cache.let_memory_go();
         drop(back);
@@ -647,7 +679,7 @@ impl Block {
         options: &BlockOptions<'_>,
         cache: &mut PendingCache,
         adv_keyexpr: &mut AdvKey,
-        lent_at: &mut Option<CacheMemory>,
+        #[cfg(feature = "advanced-lent-storage")] lent_at: &mut Option<CacheMemory>,
     ) -> Result<PlainPublisher, ZResult> {
         // `@adv/pub/<zid>/<eid|uhlc>/<meta|_>`, written in place: the entity id is the
         // publisher's, which does not exist before it is declared, and is digits that cannot change
@@ -672,11 +704,20 @@ impl Block {
         match options.cache {
             Some(config) => {
                 // SAFETY: the caller's.
-                let made =
-                    unsafe { cache_of(session.engine, config, cache.storage.take(), lent_at) }?;
+                let made = unsafe {
+                    cache_of(
+                        session.engine,
+                        config,
+                        #[cfg(feature = "advanced-lent-storage")]
+                        cache.storage.take(),
+                        #[cfg(feature = "advanced-lent-storage")]
+                        lent_at,
+                    )
+                }?;
                 cache.made = Some(made);
             }
             // Lent bytes and no cache to lend them to: the declaration's own refusal.
+            #[cfg(feature = "advanced-lent-storage")]
             None if cache.storage.is_some() => return Err(Z_EINVAL),
             None => {}
         }
@@ -750,8 +791,15 @@ impl Block {
                 store,
                 key: key.map(|key| Retained::new(Arc::new(key))),
                 key_cached: AtomicBool::new(false),
+                #[cfg(feature = "advanced-lent-storage")]
                 back: cache.made.take().and_then(|made| made.back),
             });
+            // The block holds the cache from here: a refusal past this point lets it go once, as
+            // the block is retracted.
+            #[cfg(not(feature = "advanced-lent-storage"))]
+            {
+                cache.made = None;
+            }
             #[cfg(feature = "link-history-gate")]
             if let Some((filter, cache, wait)) = gated {
                 wz_capi_port::SessionApi::gate_write_filter_links(
@@ -918,17 +966,14 @@ impl Block {
         if let Some(ticker) = self.ticker.take() {
             engine.stop_ticker(ticker);
         }
-        if let Some(Cache {
-            queryable,
-            store,
-            key,
-            back,
-            ..
-        }) = self.cache.take()
-        {
-            queryable.retract(engine);
-            let_go_of(store, back);
-            drop(key);
+        if let Some(cache) = self.cache.take() {
+            cache.queryable.retract(engine);
+            let_go_of(
+                cache.store,
+                #[cfg(feature = "advanced-lent-storage")]
+                cache.back,
+            );
+            drop(cache.key);
         }
     }
 
@@ -1316,6 +1361,7 @@ mod tests {
                         clock: handle.ext.clock.clone(),
                         time: handle.ext.time.clone(),
                     },
+                    #[cfg(feature = "advanced-lent-storage")]
                     None,
                 )
             }
