@@ -1919,6 +1919,10 @@ pub struct SessionPolicy {
     /// `declaration-sync-pacing`. Upstream: Replays every declaration it holds to a new
     /// peer in one call, as soon as the session is open again.
     declaration_sync_pacing: DeclarationSyncPacingBound,
+    /// `declaration-sync-final-in-burst`. Upstream: Sends no turns: ends what it tells a
+    /// new peer with the DeclareFinal of the initial interest right after the last
+    /// declaration, in the same call.
+    declaration_sync_final_in_burst: DeclarationSyncFinalInBurstBound,
     /// `datagram-fragment-pacing`. Upstream: Writes the fragments of a large message to a
     /// datagram socket back to back, as fast as the socket takes them, however small the
     /// receiver's buffer.
@@ -2301,6 +2305,7 @@ impl SessionPolicy {
             tx_no_progress_deadline: Bound::build_default(),
             tx_expiry_keeps_session: Bound::build_default(),
             declaration_sync_pacing: Bound::build_default(),
+            declaration_sync_final_in_burst: Bound::build_default(),
             datagram_fragment_pacing: Bound::build_default(),
             multicast_link_requires_iface: Bound::build_default(),
             reliable_gap_reconnect: Bound::build_default(),
@@ -2486,6 +2491,20 @@ impl SessionPolicy {
         value: DeclarationSyncPacing,
     ) -> Result<(), OutsideDomain<DeclarationSyncPacing>> {
         self.declaration_sync_pacing = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `declaration-sync-final-in-burst` as this snapshot holds it: `true` for `on`.
+    pub const fn declaration_sync_final_in_burst(&self) -> bool {
+        self.declaration_sync_final_in_burst.get().is_on()
+    }
+
+    /// Selects `declaration-sync-final-in-burst`, when the build's domain holds `value`.
+    pub fn select_declaration_sync_final_in_burst(
+        &mut self,
+        value: DeclarationSyncFinalInBurst,
+    ) -> Result<(), OutsideDomain<DeclarationSyncFinalInBurst>> {
+        self.declaration_sync_final_in_burst = Bound::select(value)?;
         Ok(())
     }
 
@@ -4024,6 +4043,118 @@ impl PolicyField for DeclarationSyncPacing {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.declaration_sync_pacing.get()
+    }
+}
+
+/// `declaration-sync-final-in-burst` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclarationSyncFinalInBurst {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl DeclarationSyncFinalInBurst {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for DeclarationSyncFinalInBurst {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<DeclarationSyncFinalInBurst> for bool {
+    fn from(value: DeclarationSyncFinalInBurst) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for DeclarationSyncFinalInBurst {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `declaration-sync-final-in-burst` is held: in no byte when its domain is one value.
+type DeclarationSyncFinalInBurstBound =
+    Bound<DeclarationSyncFinalInBurst, { DeclarationSyncFinalInBurst::HELD }>;
+
+impl PolicyValue for DeclarationSyncFinalInBurst {
+    const POLICY: &'static str = "declaration-sync-final-in-burst";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "declaration-sync-final-in-burst\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Live;
+    const MUTABILITY: Mutability = Mutability::Quiescent;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = Some("the start of the next replay of declarations");
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    DeclarationSyncFinalInBurst::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DeclarationSyncFinalInBurst>(
+        DeclarationSyncFinalInBurst::DEFAULT as usize,
+    ),
+    "the default of declaration-sync-final-in-burst is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for DeclarationSyncFinalInBurst {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DeclarationSyncFinalInBurst);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_declaration_sync_final_in_burst(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.declaration_sync_final_in_burst.get()
     }
 }
 
@@ -12572,6 +12703,7 @@ pub enum SnapshotField {
     TxNoProgressDeadline,
     TxExpiryKeepsSession,
     DeclarationSyncPacing,
+    DeclarationSyncFinalInBurst,
     DatagramFragmentPacing,
     MulticastLinkRequiresIface,
     ReliableGapReconnect,
@@ -12693,6 +12825,7 @@ impl SnapshotField {
             Self::TxNoProgressDeadline => TxNoProgressDeadline::NAMES,
             Self::TxExpiryKeepsSession => TxExpiryKeepsSession::NAMES,
             Self::DeclarationSyncPacing => DeclarationSyncPacing::NAMES,
+            Self::DeclarationSyncFinalInBurst => DeclarationSyncFinalInBurst::NAMES,
             Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
             Self::MulticastLinkRequiresIface => MulticastLinkRequiresIface::NAMES,
             Self::ReliableGapReconnect => ReliableGapReconnect::NAMES,
@@ -12815,6 +12948,9 @@ impl SnapshotField {
             Self::TxNoProgressDeadline => select_at::<TxNoProgressDeadline>(policy, index),
             Self::TxExpiryKeepsSession => select_at::<TxExpiryKeepsSession>(policy, index),
             Self::DeclarationSyncPacing => select_at::<DeclarationSyncPacing>(policy, index),
+            Self::DeclarationSyncFinalInBurst => {
+                select_at::<DeclarationSyncFinalInBurst>(policy, index)
+            }
             Self::DatagramFragmentPacing => select_at::<DatagramFragmentPacing>(policy, index),
             Self::MulticastLinkRequiresIface => {
                 select_at::<MulticastLinkRequiresIface>(policy, index)
@@ -12940,6 +13076,7 @@ impl SnapshotField {
             Self::TxNoProgressDeadline => held_at::<TxNoProgressDeadline>(policy),
             Self::TxExpiryKeepsSession => held_at::<TxExpiryKeepsSession>(policy),
             Self::DeclarationSyncPacing => held_at::<DeclarationSyncPacing>(policy),
+            Self::DeclarationSyncFinalInBurst => held_at::<DeclarationSyncFinalInBurst>(policy),
             Self::DatagramFragmentPacing => held_at::<DatagramFragmentPacing>(policy),
             Self::MulticastLinkRequiresIface => held_at::<MulticastLinkRequiresIface>(policy),
             Self::ReliableGapReconnect => held_at::<ReliableGapReconnect>(policy),
@@ -13057,7 +13194,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 53 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 54 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -13066,6 +13203,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<TxNoProgressDeadline>(),
     PolicyEntry::of::<TxExpiryKeepsSession>(),
     PolicyEntry::of::<DeclarationSyncPacing>(),
+    PolicyEntry::of::<DeclarationSyncFinalInBurst>(),
     PolicyEntry::of::<DatagramFragmentPacing>(),
     PolicyEntry::of::<MulticastLinkRequiresIface>(),
     PolicyEntry::of::<ReliableGapReconnect>(),
@@ -13190,6 +13328,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
         Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
@@ -13301,7 +13440,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 49 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 50 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -13317,6 +13456,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
         Statement::new("declaration-sync-pacing", "on"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
@@ -13428,7 +13568,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 49 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 50 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -13440,6 +13580,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
         Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
@@ -13551,7 +13692,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 49 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 50 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

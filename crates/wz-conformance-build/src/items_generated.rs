@@ -701,6 +701,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "declaration-sync-final-in-burst",
+        "WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "datagram-fragment-pacing",
         "WZ_POLICY_DATAGRAM_FRAGMENT_PACING",
         &["off", "on"],

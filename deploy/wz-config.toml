@@ -8984,20 +8984,53 @@ boundary = "the start of the next replay of declarations"
 wire = "timing"
 since = 2
 help = '''
-How a node tells a peer its declarations again after a reconnect. Off, all of
-them are sent at once. On, they are sent in turns of
+How a node tells the peer of a link that comes up the declarations it holds.
+The cooperative engine replays them over every link that comes up, its first
+included, a link it accepted as much as one it dialled; the tokio runtime and
+the fixed-memory slot client replay them over the link a reconnect brings up.
+Off, all of them are sent at once. On, they are sent in turns of
 DECLARATION_SYNC_BURST_MESSAGES with DECLARATION_SYNC_INTERVAL_MS between
 turns, and the session is served during the waits, so a node with many
 declarations does not hand its peer a burst or stop answering while it sends
 them. A declaration made while the replay runs is sent in its turn, after
 everything it depends on; the retraction of one the peer was never told of
-sends nothing.
+sends nothing. Where the replay ends with the DeclareFinal of the initial
+interest, the declaration-sync-final-in-burst policy says which turn sends it.
 '''
 
 [policy.original_default]
 # zenoh-pico tells a new peer everything it declared in one call
 # (`vendor/zenoh-pico/src/session/interest.c` @
 # `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`).
+zenoh-pico = "off"
+
+[[policy]]
+id = "declaration-sync-final-in-burst"
+kind = "bool"
+kconfig = "WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST"
+default = "off"
+upstream = "Sends no turns: ends what it tells a new peer with the DeclareFinal of the initial interest right after the last declaration, in the same call."
+scope = "link"
+binding = "live"
+mutability = "quiescent"
+boundary = "the start of the next replay of declarations"
+wire = "timing"
+since = 2
+help = '''
+Whether the DeclareFinal of the initial interest that ends a paced replay of
+declarations counts as one message of a turn, when the declaration-sync-pacing
+policy is on. Off, it goes in the turn that tells the last declaration, right
+after it, whatever that turn's burst. On, it is one of the turn's
+DECLARATION_SYNC_BURST_MESSAGES: a turn whose declarations fill its burst
+leaves it to the next turn, DECLARATION_SYNC_INTERVAL_MS later, which sends it
+alone. It is read only when declaration-sync-pacing is on, and only by the
+cooperative engine, the one host whose paced replay ends with that Final.
+'''
+
+[policy.original_default]
+# zenoh-pico ends its push to a new peer with the Final, in the same call as its declarations
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
 zenoh-pico = "off"
 
 [[policy]]
@@ -11468,6 +11501,7 @@ multicast-loopback = "os-default"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "off"
 declaration-sync-pacing = "off"
+declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
 multicast-link-requires-iface = "off"
 reliable-gap-reconnect = "off"
@@ -11564,6 +11598,7 @@ multicast-loopback = "os-default"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "off"
 declaration-sync-pacing = "on"
+declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
 multicast-link-requires-iface = "off"
 reliable-gap-reconnect = "off"
@@ -11657,6 +11692,7 @@ multicast-loopback = "os-default"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "off"
 declaration-sync-pacing = "off"
+declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
 multicast-link-requires-iface = "off"
 reliable-gap-reconnect = "off"

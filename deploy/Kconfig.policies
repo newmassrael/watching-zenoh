@@ -126,14 +126,18 @@ config WZ_POLICY_DECLARATION_SYNC_PACING
 	bool "declaration-sync-pacing"
 	default n
 	help
-	  How a node tells a peer its declarations again after a reconnect. Off, all of
-	  them are sent at once. On, they are sent in turns of
+	  How a node tells the peer of a link that comes up the declarations it holds.
+	  The cooperative engine replays them over every link that comes up, its first
+	  included, a link it accepted as much as one it dialled; the tokio runtime and
+	  the fixed-memory slot client replay them over the link a reconnect brings up.
+	  Off, all of them are sent at once. On, they are sent in turns of
 	  DECLARATION_SYNC_BURST_MESSAGES with DECLARATION_SYNC_INTERVAL_MS between
 	  turns, and the session is served during the waits, so a node with many
 	  declarations does not hand its peer a burst or stop answering while it sends
 	  them. A declaration made while the replay runs is sent in its turn, after
 	  everything it depends on; the retraction of one the peer was never told of
-	  sends nothing.
+	  sends nothing. Where the replay ends with the DeclareFinal of the initial
+	  interest, the declaration-sync-final-in-burst policy says which turn sends it.
 	  Upstream: Replays every declaration it holds to a new peer in one call, as
 	  soon as the session is open again.
 
@@ -147,6 +151,37 @@ config WZ_POLICY_DECLARATION_SYNC_PACING_ALLOWS_OFF
 
 config WZ_POLICY_DECLARATION_SYNC_PACING_ALLOWS_ON
 	bool "declaration-sync-pacing allows on" if !WZ_POLICY_DECLARATION_SYNC_PACING
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST
+	bool "declaration-sync-final-in-burst"
+	default n
+	help
+	  Whether the DeclareFinal of the initial interest that ends a paced replay of
+	  declarations counts as one message of a turn, when the declaration-sync-pacing
+	  policy is on. Off, it goes in the turn that tells the last declaration, right
+	  after it, whatever that turn's burst. On, it is one of the turn's
+	  DECLARATION_SYNC_BURST_MESSAGES: a turn whose declarations fill its burst
+	  leaves it to the next turn, DECLARATION_SYNC_INTERVAL_MS later, which sends it
+	  alone. It is read only when declaration-sync-pacing is on, and only by the
+	  cooperative engine, the one host whose paced replay ends with that Final.
+	  Upstream: Sends no turns: ends what it tells a new peer with the DeclareFinal
+	  of the initial interest right after the last declaration, in the same call.
+
+config WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST_ALLOWS_OFF
+	bool "declaration-sync-final-in-burst allows off" if WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST_ALLOWS_ON
+	bool "declaration-sync-final-in-burst allows on" if !WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST
 	default y
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.

@@ -41,14 +41,18 @@ config WZ_POLICY_DECLARATION_SYNC_PACING
 	default n
 	depends on WZ_ROLE_CLIENT && WZ_FIXED_MEMORY
 	help
-	  How a node tells a peer its declarations again after a reconnect. Off, all of
-	  them are sent at once. On, they are sent in turns of
+	  How a node tells the peer of a link that comes up the declarations it holds.
+	  The cooperative engine replays them over every link that comes up, its first
+	  included, a link it accepted as much as one it dialled; the tokio runtime and
+	  the fixed-memory slot client replay them over the link a reconnect brings up.
+	  Off, all of them are sent at once. On, they are sent in turns of
 	  DECLARATION_SYNC_BURST_MESSAGES with DECLARATION_SYNC_INTERVAL_MS between
 	  turns, and the session is served during the waits, so a node with many
 	  declarations does not hand its peer a burst or stop answering while it sends
 	  them. A declaration made while the replay runs is sent in its turn, after
 	  everything it depends on; the retraction of one the peer was never told of
-	  sends nothing.
+	  sends nothing. Where the replay ends with the DeclareFinal of the initial
+	  interest, the declaration-sync-final-in-burst policy says which turn sends it.
 	  Upstream: Replays every declaration it holds to a new peer in one call, as
 	  soon as the session is open again.
 
