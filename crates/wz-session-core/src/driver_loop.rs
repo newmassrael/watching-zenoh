@@ -3208,7 +3208,6 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized, K: crate::byte_cells::CellFla
     face: ChainFace<'_>,
     sink: &mut F,
 ) -> Option<crate::parse_error::InboundParseError> {
-    #[cfg(feature = "rx-shared-bytes")]
     use crate::reassembly_dispatch::ChainBytes;
     let ChainFace {
         rules,
@@ -3344,9 +3343,12 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized, K: crate::byte_cells::CellFla
         admit,
         &mut *sink,
     );
-    // The chain's buffer goes back to its stage, which the sink's lock keeps, as it is let go of.
+    // The chain's buffer goes back to its stage, which the sink's lock keeps, as it is let go of;
+    // a borrowed chain holds none.
     sink.hold();
-    drop(chain);
+    if let ChainBytes::Kept(kept) = chain {
+        drop(kept);
+    }
     walked.err().filter(|_| reports_decode_error)
 }
 
