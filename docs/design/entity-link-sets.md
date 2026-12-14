@@ -187,9 +187,12 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   no rule names, and any rule in a build without the capability are refused by name.
 - **Not here: a publisher held back on a link until that link has its history.** That is the
   publisher's end of the gate `link-history-gate` keeps (`wz_session_core::link_gate`), whose
-  subscriber's end the advanced subscriber holds: one gate per link, closed as the link comes up
-  and opened once the history the link owes the entity is in. Both ends are one rule, so the
-  publisher's end is built on that gate and that name, not as a gate of its own.
+  subscriber's end the advanced subscriber holds: closed as a link comes up and opened once the
+  history the link owes the entity is in. Both ends are one rule, so the publisher's end is built
+  on that gate and that name, not as a gate of its own. The publisher knows the link a put goes on
+  and keeps a gate per link; the subscriber knows the node a sample came from and keeps one per
+  node, closed only as the node is first reached. At either end a second link to a node stops
+  nothing of the first.
 
 ## 5. B: a write filter per link
 

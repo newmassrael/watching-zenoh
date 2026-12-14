@@ -108,14 +108,18 @@ liveliness = []
 # whole (`StatementNotHonoured::TargetNodes`, `NodesUnreached`). A build without it names
 # neither, and its session core holds no set.
 publish-targets = ["wz-session-core/publish-targets"]
+# The answer to a publish whose retry was spent with nothing taking it (`FanoutError::RetrySpent`):
+# turned on by what carries such a retry out (an engine) or answers for one (an ABI's door), so a
+# build that can state no retry decodes no such answer on its write path.
+admission-retry = []
 # A standing subscriber's or queryable's settings read and changed while it stands
 # (`SessionApi::entity_settings`, `SessionApi::change_entity`): the cooperative engine's
 # `entity-change` carries them out on its rows, and an engine without them answers that it changes
 # none. A build without it holds neither in the session's table of operations.
 entity-change = []
 # A publisher gated on each link by its history (`SessionApi::gate_write_filter_links`): a link
-# that comes up takes none of its puts until its history queryable has answered the node at the
-# link's far end, or a wait has passed. The cooperative engine's `link-history-gate` carries it
+# that comes up takes none of its puts until its history queryable has answered a query that came
+# over it, or a wait has passed. The cooperative engine's `link-history-gate` carries it
 # out, and an engine without it refuses one by name (`StatementNotHonoured::LinkHistory`). A
 # build without it holds neither in the session's table of operations.
 link-history-gate = []

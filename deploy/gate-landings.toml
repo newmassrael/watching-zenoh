@@ -80,4 +80,5 @@
 "tree_root.py" = "5004"
 "unwind_debug_frame.py" = "5555"
 "verdict_ledger.py" = "5464"
+"windows_crate_test.py" = "5844"
 "zephyr_patch_queue.py" = "5024"

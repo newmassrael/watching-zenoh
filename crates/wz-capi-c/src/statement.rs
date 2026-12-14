@@ -76,7 +76,7 @@ mod tests {
     use super::*;
 
     fn some_retry() -> AdmissionRetry {
-        AdmissionRetry::new(3, 20).expect("a retry with both numbers set")
+        AdmissionRetry::new(3, 20_000).expect("a further pass")
     }
 
     #[test]

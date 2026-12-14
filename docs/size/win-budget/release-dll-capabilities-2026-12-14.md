@@ -24,7 +24,9 @@ the symbols: the bytes of the bodies a step deletes or makes one of, less what t
 leaves holds. They were read in the form where the session's faces share one send lock; the
 release has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name.
 cap-E was aimed for sending without the promises, which that form does not allow (section 2). It
-took 812 bytes of the release DLL's image on the tree it landed on.
+took 812 bytes of the release DLL's image on the tree it landed on. cap-C and cap-F were measured
+together and not apart: 8,140 bytes of the image, 8,336 less of code and 196 more of constants,
+with the memory unmoved.
 
 ## 2. The steps
 
@@ -55,8 +57,9 @@ body.
 **cap-C.** A publisher's gates and a subscriber's are rows of one kind of table, 8 of them in the one
 and 10 in the other, and the length was the type's, so the image held the rules of the table twice.
 The rules are written on the rows as a slice and both tables are judged by one body. What a program
-sees is unchanged, a node with two links among it, which `tests::history_gate` holds: its gate is
-the node's, closed anew by a link that joins another.
+sees was unchanged by it. A second link to a node then closed the first as well, at both ends,
+and what the first carried meanwhile was lost: a publisher's gates have since been the links', and
+a subscriber's, which are the nodes', are left as they stand by a link that joins another.
 
 **cap-F.** The readers of the document's members that are lists of rows (`zext/key-ids`, the groups
 and the links of entities) read a row by a table of its members in one body
