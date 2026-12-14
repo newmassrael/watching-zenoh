@@ -118,8 +118,11 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
 /// at its last value, and every face's plans are forgotten before a plan is read under the count
 /// started again: a Push by the router's alias whose plan was read at the count's first value, a
 /// subscriber declared since, is handed to that subscriber after the turn. The CONTROL is the
-/// first Push, which reaches the one subscriber then declared. Turned red by a turn that leaves a
-/// plan kept (`Dispatch::lend_push` not forgetting every face's plans), or no turn at all.
+/// first Push, which reaches the one subscriber then declared, and, where a link's read hands a
+/// Push with nothing of the session held over what it kept of its peer's naming
+/// (`wz_pushes_apart`), the second Push read with the session held, the router's record before
+/// it having forgotten what was kept. Turned red by a turn that leaves a plan kept
+/// (`Dispatch::lend_push` not forgetting every face's plans), or no turn at all.
 #[cfg(feature = "rx-key-plans")]
 #[test]
 fn a_turn_of_the_count_of_moves_forgets_the_plans_of_the_peers_aliases() {
@@ -167,11 +170,34 @@ fn a_turn_of_the_count_of_moves_forgets_the_plans_of_the_peers_aliases() {
         sim.reads_until(&engine, "the router to see the second subscriber", || {
             router.seen(|s| s.declares >= 2)
         });
+        // A Push handed with nothing of the session held reads no plan, and so turns no count: a
+        // record of the link that is no Push has the next one read with the session held.
+        let aliased = engine.key_counts().used;
+        router.send(Command::DeclareKeyexpr(10, "demo/other"));
+        sim.reads_until(
+            &engine,
+            "the second alias in the session's key arena",
+            || engine.key_counts().used > aliased,
+        );
+        #[cfg(wz_pushes_apart)]
+        let apart = engine
+            .takes
+            .pushes_apart
+            .load(std::sync::atomic::Ordering::SeqCst);
         engine.plan_moves_at(u32::MAX);
         router.send(Command::PushAlias(9, b"b"));
         sim.reads_until(&engine, "the second sample to both", || {
             got.lock().unwrap().len() >= 3
         });
+        #[cfg(wz_pushes_apart)]
+        assert_eq!(
+            engine
+                .takes
+                .pushes_apart
+                .load(std::sync::atomic::Ordering::SeqCst),
+            apart,
+            "CONTROL: the Push after the turn was read with the session held"
+        );
         let mut after = got.lock().unwrap()[1..].to_vec();
         after.sort();
         assert_eq!(

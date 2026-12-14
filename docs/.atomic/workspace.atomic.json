@@ -11419,6 +11419,186 @@
       "carry_forward_bullets": [
         "R2c coalesces the program side's wake to one system write per wait."
       ]
+    },
+    "Round 5887": {
+      "decision_summary": "A merged write's sends are counted and noted in one place; a stated write goes through one body and a fallback write's groups are judged in one walk.",
+      "changes_bullets": [
+        "A merged write's sends are counted and noted in one place; a stated write goes through one body and a fallback write's groups are judged in one walk."
+      ],
+      "verification_bullets": [
+        "size-verdict --base bfa2e5beed: ship -2,920; nostd/pdef/api 0. The lane's per-crate check, named tests and clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5888": {
+      "decision_summary": "Door families of the size ledger read by the narrowed rule: a door row keeps only its own module's lines, and lines inlined from another module go to that module's family. The wz ceilings move between families with Size-Move trailers that sum to 0; zenoh-pico's targets move by exactly the bytes the same rule moves in zenoh-pico's own build, and zenoh-pico's open of a session counts in doors/session.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: api-case targets session 54991 to 52722, doors 40033 to 42302, doors/session 2250 to 4519, advanced 2400 to 1933, pubsub 4100 to 4252, payload 9850 to 9988, ownership 3700 to 3877; wz ceilings doors/advanced 3939 to 1626 and doors/declare 3296 to 2838 spread over the door families and session (sum 0); client-case doors/advanced 12 to 0 into payload and keyexpr. scripts/lib/size_ledger_gate.py selftest family sum 31798 to 34067. One design-note paragraph."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --selftest 250/250, red first with the old family sum (249/250). size_ledger_gate --check on this tip fails on exactly the 29 lines main fails on before it, with the same overages on every door row (doors/payload +95, doors/connectivity +18, doors/admin +34) and heap +36 against main's +51: the rule moved no byte into a failing row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "main's own 29 size-ledger FAIL lines (client-case sessions and driver ratchets, session, links, text and door overages, api codec and heap, and the WIN rows locked from another compiler) are not this round's; they belong to the size-ledger lane."
+      ]
+    },
+    "Round 5889": {
+      "decision_summary": "A frame's stated cell expectation is a capability of the receiver (e2e-cell-expect, default off, carried by the release with its value row), and a message's protection profile is read once for both of its ends: the session table hands the one read to the sender and the judge.",
+      "changes_bullets": [
+        "wz-app-frame message_catalog: protection_profile(message) reads a profile once; sender_under and receiver_under make each end from it over the same bodies as sender and receiver. wz-capi-pico config_e2e: one profile read per message, the refusal body out of line. deploy/ship_capabilities.toml: the value row of e2e-cell-expect."
+      ],
+      "verification_bullets": [
+        "Named test a_profile_read_once_makes_both_ends_of_a_message red first (ignoring the read made it fail), then 1 run 1 passed; config_e2e tests 8 run 8 passed; clippy -D warnings of wz-app-frame and of wz-capi-pico with config-e2e and with config-e2e,e2e-supervision rc 0. Size against bfa2e5beed: nostd, pdef and api +0; the release DLL at the base's capabilities -1004, and e2e-cell-expect +1432 under its value row. row_table --check passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5890": {
+      "decision_summary": "A header the package ships reads alike in any Windows code page: the headers wz writes are ASCII, and a vendored header with non-ASCII text is shipped with a UTF-8 byte order mark ahead of its unchanged bytes, so cl reads it as UTF-8 under any code page and the vendored text, authors' names included, is not rewritten.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py: the header staging marks each non-ASCII vendored .h with a BOM, zenoh-pico.h made from its template included; a check finds a staged header that is non-ASCII with no BOM, run by --check and by --build after config.h is written; the selftest asserts each release profile's config.h is ASCII. crates/wz-capi-pico/include/wz_capi_pico.h: three comment lines in ASCII."
+      ],
+      "verification_bullets": [
+        "Red first: with the check and its fixtures and no BOM, --check rc 1 naming 15 staged headers and --selftest rc 1 (2 fixture asserts). With the BOM: --check rc 0 (4 stagings), --selftest rc 0. 14 static gates rc 0. No image moves: a script and C comments only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "cl under code page 949 with /W4 /WX is judged by the Windows package verdict at this landing. Other wz C headers not in this package (wz_capi_c.h, wz_dissect.h, wz_replay.h) still hold non-ASCII text: a source rule over every header wz writes follows as its own item."
+      ]
+    },
+    "Round 5891": {
+      "decision_summary": "rest-puts names no public path of wz-session-core: its only condition is the build cfg wz_rest_puts, which gates crate-private items, statements inside push_in_one_step and a cfg! on a constant every build has. The feature gate table states it as such.",
+      "changes_bullets": [
+        "scripts/lib/feature_gate_diagnostic.py: rest-puts in wz-session-core's no-public-path rows, beside egress-qos-overwrite."
+      ],
+      "verification_bullets": [
+        "Red on main before this: feature_gate_diagnostic --check failed with rest-puts absent from the table. After: --check rc 0 (340 non-default features of 6 packages decided), --selftest rc 0, feature_public_surface_census --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5892": {
+      "decision_summary": "A put that finds room on its link asks the link for no wait and moves no clock; the single-threaded program's 70 ms per put is its own turn waiting twice for input, on Linux as on Windows.",
+      "changes_bullets": [
+        "wz-capi-coop tests/step.rs: a_put_whose_link_has_room_waits_for_nothing holds that 32 Drop and Block puts with room ask no wait and leave the world clock still, with a control whose blocked put moves it."
+      ],
+      "verification_bullets": [
+        "Test only; no image changes. Named test in the threads form and in the std,push single-threaded form: 1 run, 1 passed each; clippy -D warnings in both forms rc=0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "On Windows a 1 ms look on the room-wait and timer edge paths rounds to the 15.6 ms tick; a separate step if a path on the hot loop is found to use it."
+      ]
+    },
+    "Round 5893": {
+      "decision_summary": "A no-heap family the build lacks is not asked of a package, and each family's outcome is said with its reason: a family not built beside held ones reads as held, so a build without the log sink no longer turns the ratchet NOT-MEASURED.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py: families_the_build_lacks decides the heap families a package is asked; the job log says each family's outcome and reason."
+      ],
+      "verification_bullets": [
+        "Red: with families_the_build_lacks returning nothing, --selftest rc 1 with 3 FAILs (log family asked without log-sink; NOT-MEASURED with the log family not built; a failed family's reason). Green: --selftest rc 0, --check rc 0; python_floor_lint, gate_provenance_lint, soft_job_gate, reason_citation_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5894": {
+      "decision_summary": "A face dialled from a program's thread is asked at once: the dial rings the read's wake, so a short lease is not lost to an idle wait; a multilink cookie and a cookie's region name are written into buffers that hold them. Defect fixes; the wake costs pdef +32 B and api +16 B (dial_face), ship -912 B.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: the dial rings the read's wake; tests read short leases and keep-alives on the world's clock. crates/wz-session-core: the multilink cookie is minted into a buffer that holds it, and a cookie's region name is written at its length."
+      ],
+      "verification_bullets": [
+        "Size verdict 14ecd52900 against bfa2e5beed: nostd +0, pdef +32, api +16, ship -912; the growth is the dial_face closure's wake ring, the fix itself. Merge 64ae201fb6 resolves engine.rs keeping RequestLeg::excludes, which holds main's test-only refusal check, so no image code differs from the measured tip; wz-capi-coop check, 12 named tests and clippy pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5895": {
+      "decision_summary": "A profile without udp/ listen makes the DLL refuse a udp/ listen with -102, as pico does; the example's udp pair now runs only where the build listens on udp/, and a carried profile its build would refuse is refused where it is carried. WZ_PICO_PROFILE_FILE lets the Windows program run take one carried profile.",
+      "changes_bullets": [
+        "crates/wz-capi-pico examples transports.c gated on the udp listen capability; scripts/lib profile_input.abi_refusal, the one header and ABI check that carry, the Windows program run and the package resolve call; pico_upstream_windows_run takes WZ_PICO_PROFILE_FILE."
+      ],
+      "verification_bullets": [
+        "pc3-win, package-multi profile: before the gate (ae86e0f9ad) transports.c FAIL at line 158, udp listener rc -102; after it (abf43fefcd) 8 checks 0 failures, release and debug. profile_input selftest 0 failures, pico_upstream_windows_run selftest 93/93, pico_windows_package selftest and check OK. No Rust changed; no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5896": {
+      "decision_summary": "A Windows timed wait under a tick ends at its time: the completion port's wait is bounded by a high-resolution wait packet, imported at link time from ntdll, so a 1 ms look no longer rounds to the 15.6 ms system tick. The residue is the timer itself (its handles, arm and drop): ship +1200 B, the other images 0.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix windows completion port with a wait packet timer and raw-dylib ntdll imports; scripts/lib pico_windows_package names the three imports with their reason."
+      ],
+      "verification_bullets": [
+        "pc3-win: red 0acdbaf3c3 FAIL; green 7a1b74e73a five posix tests PASS, a 300 us wait medians about 0.53 ms, the pico test PASS. e6e246e2f3 Windows check and clippy clean, package selftest and check OK. Size against 0000017cd9: nostd 0, pdef 0, api 0, ship +1200."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5897": {
+      "decision_summary": "A start the close overtook is refused as closed: zext_session_start takes the hold, then reads whether the close began and, if it did, gives the hold back and answers Closed. The read after the take is what the fix needs; ship +32 B, the other images 0.",
+      "changes_bullets": [
+        "crates/wz-capi-pico session start_held_links reads the close after its hold is taken; test a_start_the_close_overtook_is_refused_as_closed."
+      ],
+      "verification_bullets": [
+        "Red 82d9f785c8: the test FAILED, Ok against Err(Closed). Green fa99385260: wz-capi-coop 2 ran, wz-capi-pico session_task_door 5 ran, clippy clean. Size against 570e7db7cb: nostd 0, pdef 0, api 0, ship +32 (the one read and branch the fix adds)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5898": {
+      "decision_summary": "The host ceiling's owed rows move to the doors the pair of PDBs show they belong to, and a group's next member is read one row a face, so the walk no longer copies the table. Images: nostd 0, pdef -352, api -352, ship -816.",
+      "changes_bullets": [
+        "docs/size/steps size-steps 7.5 names the run its door pair was read from; the WR rows move owed bytes to door_bytes; crates/wz-session-core face_table reads a group's next member one row a face; a test reads the members in the order they came."
+      ],
+      "verification_bullets": [
+        "Red: with >= changed to > the new test fails (ran=1). Green: wz-session-core face_table a_faces_ ran=5, wz-capi-coop every_reader_reads_the_members_in_the_order_they_came ran=1; clippy clean on both crates. Size 1d58d20b52 against 36516d8279: nostd 0, pdef -352, api -352, ship -816."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows code size of next_group_member is read from the release PDB of the hosted run after this lands; WR-3 moves down by what it shrank."
+      ]
     }
   },
   "inventory_entries": {
@@ -12437,6 +12617,11 @@
     "debt-peer-redial-behind-a-router-feature": {
       "status": "deprecated",
       "reason": "CLOSED (c7 integration round): re-dialling a configured connect list is base behaviour of routing-peer (loop_peers, PeerRetryDue, the peers machine), not of router-connect-reconcile, which keeps only the reconcile channel; the rendered cadence (connect_retry) is the one every peer loop runs. Witness: a_configured_endpoint_is_dialled_again_until_its_listener_comes_up without router-connect-reconcile."
+    },
+    "debt-perf-reserve-cell-drops-its-map": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-14): the reserve cell of the performance matrix drops the mapping lines its probe prints. Under PERF_RESERVE_MAP=1 scripts/host-bench/perf_probe.c prints the listener's and the first dialler's map at open, but Matrix.reserve in scripts/host-bench/perf_matrix.py keeps only reserve_figures and puts no reserve_map_* in the cell, and there is no link-time step for the listener. The message cells carry reserve_map_client/server since 3370709cce, which rewrote 728ec968ee for them and left the reserve cell out. Closed by a round that decides whether the reserve cell keeps the map (listener as server, first dialler as client) and, if it does, prints the map after the open figures are read so reading the map does not enter vsz_kib_open/commit_kib_open."
     },
     "debt-pf-5": {
       "status": "deprecated",

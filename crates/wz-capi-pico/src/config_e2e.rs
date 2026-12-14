@@ -121,6 +121,9 @@ fn not_taken(
 }
 
 /// A refusal of the table: the message, the member and the reason logged, and the code.
+// Out of line and cold: each refusal pays a call, and no copy of the log is made at each.
+#[cold]
+#[inline(never)]
 fn refused(code: ZResult, message: usize, member: &str, why: &dyn core::fmt::Display) -> ZResult {
     wz_session_core::diag_error!("zext/e2e/catalog/messages/{}{}: {}", message, member, why);
     code
@@ -256,19 +259,19 @@ impl SessionE2e {
         #[cfg(feature = "e2e-supervision")]
         let mut value_cell = 0usize;
         for (index, message) in catalog.messages().iter().enumerate() {
-            let Some(protection) = message.protection.as_ref() else {
+            if message.protection.is_none() {
                 continue;
-            };
+            }
             let publishes = message.publishers.contains(&node);
             let subscribes = message.subscribers.contains(&node);
             if !publishes && !subscribes {
                 continue;
             }
-            let max_bytes = catalog
-                .e2e_profile(protection.profile)
-                .map_err(|why| refused(Z_ERR_CONFIG_INVALID_VALUE, index, "/protection", &why))?
-                .frame()
-                .max_bytes;
+            // One reading of the profile, which the message's sender and judge share.
+            let profile = catalog
+                .protection_profile(index)
+                .map_err(|why| handle_refused(index, why))?;
+            let max_bytes = profile.frame().max_bytes;
             if let Some((member, why)) = not_taken(message, subscribes, max_bytes) {
                 return Err(refused(ZEXT_ERR_UNSUPPORTED, index, member, &why));
             }
@@ -281,7 +284,7 @@ impl SessionE2e {
                     ..SenderOptions::default()
                 };
                 let sender = catalog
-                    .sender(index, node, options)
+                    .sender_under(&profile, index, node, options)
                     .map_err(|why| handle_refused(index, why))?;
                 sends.push(SendRow {
                     key: message.key_expr.as_str().into(),
@@ -294,7 +297,7 @@ impl SessionE2e {
             }
             if subscribes {
                 let receiver = catalog
-                    .receiver(index, node, slot_limit())
+                    .receiver_under(&profile, index, node, slot_limit())
                     .map_err(|why| handle_refused(index, why))?;
                 #[cfg(feature = "e2e-supervision")]
                 {

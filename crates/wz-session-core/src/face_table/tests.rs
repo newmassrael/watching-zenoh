@@ -738,6 +738,63 @@ fn a_faces_peers_are_walked_in_the_order_they_came_and_go_with_it() {
     assert_eq!(ports(&table, 1), [3], "the other face's stay");
 }
 
+/// A face's first peer from an arrival is its first standing peer that came at or after it, read
+/// off that face's peers alone: the peer at the arrival itself, past a peer that went, none past
+/// the last and none at a place no face holds; and a walk past a peer resumes at the next. Turned
+/// red by a read that takes only peers after the arrival, one that reads another face's peers or a
+/// peer that went, or one that reads the face's last peer rather than its first.
+#[test]
+fn a_faces_first_peer_from_an_arrival_is_its_first_standing_peer_at_or_after_it() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    put_group(&mut table, 2, &dropped);
+    let a = table.add_peer(1, facts(1)).expect("a free row");
+    let b = table.add_peer(2, facts(2)).expect("a free row");
+    let c = table.add_peer(1, facts(3)).expect("a free row");
+    let d = table.add_peer(1, facts(4)).expect("a free row");
+    let first = |table: &FaceTable<Place, _, 3, (), PeerRows<4, 3>>, at, from| {
+        table.peer_from(at, from).map(|(id, _)| id)
+    };
+    assert_eq!(first(&table, 1, 0), Some(a), "the first of all");
+    assert_eq!(
+        first(&table, 1, a.arrival()),
+        Some(a),
+        "the peer at the arrival"
+    );
+    assert_eq!(
+        first(&table, 1, b.arrival()),
+        Some(c),
+        "past another face's peer"
+    );
+    assert_eq!(first(&table, 2, a.arrival()), Some(b), "that face's own");
+    assert_eq!(
+        first(&table, 2, c.arrival()),
+        None,
+        "none of that face after it"
+    );
+    assert_eq!(
+        first(&table, 1, d.arrival() + 1),
+        None,
+        "none past the last"
+    );
+    assert_eq!(first(&table, 0, 0), None, "no face holds the place");
+    assert!(table.drop_peer(1, c));
+    assert_eq!(
+        first(&table, 1, b.arrival()),
+        Some(d),
+        "past the peer that went"
+    );
+    assert_eq!(
+        table.next_peer_after(1, Some(a)).map(|(id, _)| id),
+        Some(d),
+        "a walk past a peer resumes at the next that stands"
+    );
+    assert_eq!(table.next_peer_after(1, Some(d)).map(|(id, _)| id), None);
+}
+
 /// A peer's arrival and departure are held untold in its row, stamped in the one order of the
 /// faces' changes, and taken out in that order; a peer that went is walked no more but keeps its
 /// row until its departure is told, which frees it. Turned red by a peer's change stamped apart

@@ -15,11 +15,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{PeerLists, SessionDrive, StepRefused, SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 
-use super::sim::{Sim, SimEngine};
+use super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
 #[cfg(feature = "threads")]
 use super::Command;
 use super::{CatchAll, ROUTER_ZID};
@@ -104,6 +106,72 @@ fn a_session_without_its_read_task_round_trips_by_its_steps_alone() {
         waits.iter().all(|&us| us == 0),
         "a step bounded at nothing waits for no input: {waits:?}"
     );
+}
+
+/// A put whose link has room asks the session's links for no wait and spends none of its time,
+/// whether it may be dropped or must wait for room: what a program that steps the session itself
+/// spends between two of its puts is its own steps' waits for input. The CONTROL is a blocking put
+/// once the link's room is withheld, which waits on the session's clock. Turned red by a put with
+/// room that waits for anything, asked of the links or spent on the clock.
+#[test]
+fn a_put_whose_link_has_room_waits_for_nothing() {
+    const PUTS: usize = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&client);
+        let _settling = sim.take_asked_waits();
+        let since = sim.clock().now_us();
+        let put = |congestion| {
+            client.publish_on_wire_all(
+                "demo/put",
+                &WireKey::literal(),
+                b"no-wait",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(congestion),
+            )
+        };
+        for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+            for _ in 0..PUTS {
+                put(congestion).expect("a put the link carries");
+            }
+        }
+        let asked = sim.take_asked_waits();
+        assert!(
+            asked.is_empty(),
+            "a put with room asks no wait: {asked:?} (seed {seed:#x})"
+        );
+        assert_eq!(
+            sim.clock().now_us(),
+            since,
+            "a put with room spends no time (seed {seed:#x})"
+        );
+        sim.rest(&client);
+        assert_eq!(
+            peer.seen(|s| s.samples.iter().filter(|(k, _)| k == "demo/put").count()),
+            2 * PUTS,
+            "every put reached the peer (seed {seed:#x})"
+        );
+
+        sim.withhold_room(STAND_IN_AT);
+        let mut waited = false;
+        for _ in 0..PUTS {
+            let _ = put(CongestionControl::Block);
+            if sim.clock().now_us() > since {
+                waited = true;
+                break;
+            }
+        }
+        assert!(
+            waited,
+            "CONTROL: a blocking put with no room waits on the clock (seed {seed:#x})"
+        );
+    });
 }
 
 /// A step bounded at nothing reads what reached the session's link after earlier steps bounded

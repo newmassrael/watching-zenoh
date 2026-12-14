@@ -341,6 +341,13 @@ ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
  * intact frames, or bound to a list of senders. A frame of a sender no slot
  * holds is judged in no stream and counted.
  *
+ * A profile whose counter states "judge": false has the counter read and not
+ * judged: the verdict reports it and its step, the stream keeps it as its last
+ * counter, and every intact frame is ZEXT_E2E_OK, the first one and the same
+ * counter again included. The parts of the message cell a frame must carry
+ * may be stated for one frame (zext_e2e_receiver_judge_cell), in place of the
+ * values the receiver was made with.
+ *
  * OWNERSHIP AND THREADS. As for the segment sender: owned from *_new until
  * *_drop, which leaves the null state; the functions take the loan; a refusal
  * string is the program's to drop. One handle may be called from several
@@ -375,7 +382,9 @@ typedef struct zext_e2e_sender_options_t {
  * place of the values the sender was made with: each value is taken when its
  * states_ flag is set. A node that answers several peers on one message states
  * each answer's peer, kind and result here, and every answer takes the
- * stream's one counter. Since revision @abi-revision(e2egaps-1207). */
+ * stream's one counter. A receiver is handed the same struct for the parts it
+ * expects of one frame (zext_e2e_receiver_judge_cell). Since revision
+ * @abi-revision(e2egaps-1207). */
 typedef struct zext_e2e_cell_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -560,9 +569,10 @@ typedef struct zext_e2e_receiver_counts_t {
  * that is not UTF-8, an unknown keying, or a NULL senders with a length;
  * ZEXT_ERR_UNSUPPORTED for sender keying in a build without
  * e2e-sender-demux; ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a profile, expected
- * text or option refused (no stream, a gap above the profile's ceiling, sender
- * keying under a cell with no sender, more slots than E2E_SENDER_SLOTS, a bound
- * list that does not fit), refusal saying why. */
+ * text or option refused (no stream, a gap above the profile's ceiling or for
+ * a profile whose counter is not judged, sender keying under a cell with no
+ * sender, more slots than E2E_SENDER_SLOTS, a bound list that does not fit),
+ * refusal saying why. */
 #if defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_new(zext_owned_e2e_receiver_t *this_,
@@ -578,6 +588,27 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
                         const uint8_t *frame, size_t len, uint64_t now_ms,
                         zext_e2e_verdict_t *out);
+
+/* zext_e2e_receiver_judge of a frame of which cell states the parts of the
+ * message cell expected, each in place of the receiver's expected value for
+ * this frame alone: a program whose check of each frame is told the kind, the
+ * result or the peer it waits for, on one stream for every answer. A stated
+ * part replaces its bits in the field of the profile's judge.expect that
+ * judges it; the identifier, the length and every other listed field or part
+ * are judged as the receiver was made. As zext_e2e_receiver_judge, and also
+ * ZEXT_ERR_NULL for a NULL cell; Z_EINVAL for a cell whose struct_size is
+ * short of the struct, or a part the receiver cannot expect (one the
+ * profile's cell does not name, one derived from the node's address, one no
+ * field of judge.expect judges, a value that does not fit its part), out
+ * zeroed and nothing moved; ZEXT_ERR_UNSUPPORTED for a reserved byte of cell
+ * set. With e2e-cell-expect. Since revision
+ * @abi-revision(e2e-expected-per-frame). */
+#if defined(ZEXT_FEATURE_E2E_CELL_EXPECT) && ZEXT_FEATURE_E2E_CELL_EXPECT == 1
+ZEXT_API z_result_t ZEXT_CALL zext_e2e_receiver_judge_cell(
+    const zext_loaned_e2e_receiver_t *this_, size_t stream,
+    const zext_e2e_cell_t *cell, const uint8_t *frame, size_t len,
+    uint64_t now_ms, zext_e2e_verdict_t *out);
+#endif
 
 /* The verdict on a cycle in which stream received no frame, at now_ms:
  * ZEXT_E2E_NO_NEW_DATA, with the stream's timeout and silence then; it moves
@@ -749,6 +780,11 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_new_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_t)(
     const zext_loaned_e2e_receiver_t *this_, size_t stream,
     const uint8_t *frame, size_t len, uint64_t now_ms, zext_e2e_verdict_t *out);
+/* Since revision @abi-revision(e2e-expected-per-frame). */
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_cell_t)(
+    const zext_loaned_e2e_receiver_t *this_, size_t stream,
+    const zext_e2e_cell_t *cell, const uint8_t *frame, size_t len,
+    uint64_t now_ms, zext_e2e_verdict_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_no_data_t)(
     const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t now_ms,
     zext_e2e_verdict_t *out);

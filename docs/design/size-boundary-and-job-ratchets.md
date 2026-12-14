@@ -249,12 +249,38 @@ only moves down, and ceilings per family of the doors job. They are one mechanis
 - **Taken.** "A ceiling moved up fails, moved down passes": `--check` compares each ceiling with
   the ledger at `WZ_SIZE_LEDGER_BASE` (`origin/main` when unset) and fails one raised, unfilled or
   dropped; a base git cannot read is printed and compares nothing.
+- **Taken, 2026-12-14.** Like work in like rows where the doors meet a plane. A line of another
+  door module inlined into an advanced body is that module's family on wz, where zenoh-pico's call
+  of the same function out of line counts it, so `doors/advanced` holds wz's lent history doors
+  alone (`history_storage`, `history_queryables`), which zenoh-pico has none of. zenoh-pico's open
+  of a session (`_z_open`, `_z_open_locators*`, `_z_session_init`), the work wz's door does in
+  `wz_capi_pico::session`, is `doors/session`; its dial (`_z_open_inner`,
+  `_z_open_connect_locator`, `_z_open_bind_listener`) stays `session`, as wz's dial is the
+  engine's.
+- **Taken, 2026-12-14.** A write filter's making is `session` on both sides: zenoh-pico's
+  `_z_write_filter_create` (`src/net/filtering.c`) is, and so are the lines of
+  `wz_capi_pico::write_filter::declare_filtered` the module owns (the Interest's rule by the
+  session's role, the loan and the facts written in the filter's row). The door's prologue
+  (`door_entity`) and the lines it inlines from other modules stay `doors`.
+- **Not taken, 2026-12-14: a write filter made after its declaration.** Declaring the entity
+  alone and filling its filter in a later step of the session's turn removes no body: on
+  `pico-api-coop-nostd` wz's filter work is already below zenoh-pico's (about 5,140 B of
+  filter, publisher and querier declaration bodies against about 5,630 B, the shared
+  `declare_row` aside), the Interest is already asked in the one `declare_row` body, and
+  what the declaration writes besides (the key's loan, the facts, the plain put's way, the
+  node) sets the publisher up and stays whenever the filter is filled. A deferred fill moves
+  those lines into a fill body and adds the pending mark and a drive hook, so every image grows.
 - **Taken, as targets.** The design's family ceilings (query and get 5,000, pubsub 4,100, payload
   values 9,850 with 9,250 its low end, key expressions 1,750, ownership 3,700, session 2,250,
   liveliness 1,000, connectivity lines 800, advanced lines 2,400, other 948; 31,798 together) are
   what the steps aim at, below today's bytes (query and get read about 13,400). As ceilings they
   would fail the tree they were read from, so they are the twin's `targets`, printed beside each
-  family and never graded. The families' ceilings are today's readings, which no explain report
+  family and never graded. A target is zenoh-pico's bytes, so a rule that moves zenoh-pico's
+  bytes moves the target with them: its open of a session, 2,269 B on the twin, took the session
+  family's target to 4,519 (34,067 together), the doors job's to 42,302 and the session job's to
+  52,722; the 467 B the advanced family no longer takes went to pubsub (152), payload values (138)
+  and ownership (177), which moved those targets to 4,252, 9,988 and 3,877 and advanced lines' to
+  1,933. The families' ceilings are today's readings, which no explain report
   holds per family: they start unfilled and are set from `--measure`, as the `heap` rows are.
 - **Not taken.** A lock's take and release at each call site (section 1.2's fourth row): zenoh-pico
   charges the call to every caller, wz's in-line take is `wz_host_sync`'s lines in `system`. No
