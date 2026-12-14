@@ -170,7 +170,6 @@ impl KeptWaits {
     /// The faces owned, for a pass the held set served to step, beside the one write its steps
     /// make (`Turned`): the faces are read and the flag written as two fields, so a step that
     /// turns its face whole marks it where it is, with no flag of the pass's own to carry out.
-    #[cfg(any(test, not(wz_leaders)))]
     pub(super) fn owns_turned(&mut self) -> (&[(WaitOn, usize)], Turned<'_>) {
         (&self.owns, Turned(&mut self.turned_whole))
     }
@@ -302,10 +301,8 @@ impl KeptWaits {
 
 /// What a step of a face owned writes of the reader's seat (`KeptWaits::owns_turned`): that
 /// it turned its face whole, and nothing else.
-#[cfg(any(test, not(wz_leaders)))]
 pub(super) struct Turned<'k>(&'k mut bool);
 
-#[cfg(any(test, not(wz_leaders)))]
 impl Turned<'_> {
     /// The face stepped was turned whole (`KeptWaits::whole`).
     pub(super) fn whole(&mut self) {

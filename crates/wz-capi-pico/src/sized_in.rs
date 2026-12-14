@@ -13,7 +13,6 @@
 //! not all zero with `ZEXT_ERR_UNSUPPORTED`: a program that sets a field expects it to act, and
 //! this library does not have it. It is the reading of the Linux kernel's `copy_struct_from_user`.
 
-use core::mem::size_of;
 use core::ptr;
 
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
@@ -37,6 +36,13 @@ pub(crate) unsafe trait SizedIn: Sized {
 /// # Safety
 /// `at` is null or points at a struct whose first field is `struct_size`, with that many bytes
 /// readable. No alignment is assumed.
+// The write doors read their options by the two halves below in one body, so a build of their
+// retry alone has no caller of this one but the rule's tests.
+#[cfg(any(
+    test,
+    wz_reads_sized,
+    all(not(wz_additional_apart), wz_additional_reads_sized)
+))]
 pub(crate) unsafe fn read_in<T: SizedIn>(at: *const T) -> Result<T, ZResult> {
     const { assert!(T::BASE >= size_of::<usize>() && T::BASE <= size_of::<T>()) };
     // SAFETY: `at` is the caller's.

@@ -8738,6 +8738,10 @@ mod tests {
         use wz_capi_port::FanoutError;
         let publication = stated_publication(SampleKind::Put);
         assert!(port_glue::publish_answer(Err(FanoutError::LinkLost), &publication).is_ok());
+        assert!(
+            port_glue::publish_answer(Err(FanoutError::RetrySpent), &publication).is_ok(),
+            "a retry no link had room for is a congestion drop, which upstream's put does not tell"
+        );
         assert!(port_glue::publish_answer(Ok(0), &publication).is_ok());
         assert!(
             port_glue::publish_answer(Err(FanoutError::ExceedsCapacity), &publication).is_err(),
@@ -9249,7 +9253,7 @@ mod tests {
 
     /// A retry the policy accepts.
     fn some_retry() -> wz_session_core::admission_retry::AdmissionRetry {
-        wz_session_core::admission_retry::AdmissionRetry::new(2, 5).expect("a retry")
+        wz_session_core::admission_retry::AdmissionRetry::new(2, 5_000).expect("a retry")
     }
 
     /// The answer to a call that stated what the policy `policy` governs: taken when the policy
@@ -9553,27 +9557,17 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_stated_is_admitted_only_when_the_policy_is_on_and_its_numbers_are_a_retry() {
+    fn a_retry_stated_is_admitted_only_when_the_policy_is_on() {
         assert_retry_decides(
             "admit_retry",
             admit_retry(Some(some_retry()), &build_policy()),
         );
-        // The fields are public, so a retry built by hand can state a zero that `new` refuses.
-        let spin = wz_session_core::admission_retry::AdmissionRetry {
-            attempts: 1,
-            delay_ms: 0,
-        };
-        let error = admit_retry(Some(spin), &build_policy())
-            .expect_err("a retry that waits no time is refused");
-        let text = error.to_string();
-        if retry_policy_on() {
-            assert!(text.contains("at least a millisecond"), "{text}");
-        } else {
-            assert!(
-                text.contains("policy publisher-admission-retry is off"),
-                "the policy is said first: {text}"
-            );
-        }
+        // One that waits no time gives the processor up between its passes: a retry like another.
+        let at_once = wz_session_core::admission_retry::AdmissionRetry::new(1, 0).ok();
+        assert_retry_decides(
+            "admit_retry of no delay",
+            admit_retry(at_once, &build_policy()),
+        );
     }
 
     #[test]

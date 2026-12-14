@@ -19,14 +19,13 @@ use alloc::vec::Vec;
 #[cfg(feature = "scout-survey")]
 use core::cell::Cell;
 use core::ffi::c_int;
-use core::net::{IpAddr, Ipv4Addr};
 
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
+use wz_runtime_posix::interfaces::MulticastInterface;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
-use wz_session_core::address_text::read_ip_addr;
 use wz_session_core::policy::MulticastLoopback;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::hello_list::HelloList;
@@ -142,16 +141,17 @@ pub fn scout_window<S, C: ClockSource>(
 }
 
 /// The sockets a scout of `ask` asks by, each set as `sockets` states, and one that will not
-/// take its options left out: one for each address the interfaces `sockets` names give, as
+/// take its options left out: one for each interface `sockets` names, as
 /// zenoh's `scouting/multicast/interface` names them and zenoh-pico's `#iface=` names one;
-/// else one for the first address of each interface that is up and can carry multicast, as
+/// else one for each interface that is up, can carry multicast and holds an address of the
+/// group's family, as
 /// zenoh's `auto` asks by (`commons/zenoh-util/src/net/mod.rs` @
 /// `pub fn get_multicast_interfaces() -> Vec<IpAddr> {`) and zenoh-pico's scout opens a link on
 /// each interface its iterator walks (`vendor/zenoh-pico/src/session/scout.c` @
 /// `ret = _z_scout_add_link(scout, locator, iface_name);`), and the family's wildcard where
-/// [`asks_by_the_wildcard`] rules. Only the addresses of the group's family: a group leaves by no
-/// interface of the other family, where zenoh's socket of the other family fails its send
-/// (`zenoh/src/net/runtime/orchestrator.rs` @
+/// [`asks_by_the_wildcard`] rules. An interface is asked by its address of the group's family
+/// alone: a group leaves by no address of the other, where zenoh's socket of the other family fails
+/// its send (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `if let Err(err) = socket.send_multicast(wbuf.as_slice(), *mcast_addr).await {`). The window,
 /// the survey and a session's lookup each open their sockets here, so the three ask by one rule.
 fn members_by<S: MulticastSocket + ReadableAmong>(
@@ -161,38 +161,41 @@ fn members_by<S: MulticastSocket + ReadableAmong>(
     members_walked(
         ask,
         sockets,
-        wz_runtime_posix::interfaces::walk_multicast_interface_addresses,
+        wz_runtime_posix::interfaces::walk_multicast_interfaces,
     )
 }
 
-/// [`members_by`] over the walk `walk` makes of the host's interfaces, which hands each of their
-/// addresses to the call it is given: whether the walk could be made.
+/// [`members_by`] over the walk `walk` makes of the host's interfaces, told whether the group is an
+/// IPv6 one, which hands each interface that holds an address of that family to the call it is
+/// given: whether the walk could be made.
 fn members_walked<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
-    walk: impl FnOnce(&mut dyn FnMut(Ipv4Addr)) -> bool,
+    walk: impl FnOnce(bool, &mut dyn FnMut(MulticastInterface)) -> bool,
 ) -> ScoutMembers<S> {
     let group = ask.group;
     let mut members = ScoutMembers::<S>::empty();
     let mut found = false;
-    let mut ask_by = |address: IpAddr| {
-        if address.is_ipv4() == group.is_ipv4() {
-            found = true;
-            members.open_asker(group, ask.port, address);
-        }
+    let mut ask_by = |interface| {
+        found = true;
+        members.open_asker(group, ask.port, interface);
     };
     let asks_anyhow = match sockets.interface {
         Some(text) => {
-            each_named_address(text, &mut ask_by);
+            each_named_interface(text, group.is_ipv6(), &mut ask_by);
             false
         }
         None => {
-            let walked = walk(&mut |local| ask_by(IpAddr::V4(local)));
+            let walked = walk(group.is_ipv6(), &mut ask_by);
             asks_by_the_wildcard(walked.then_some(found), ask.wildcard)
         }
     };
     if asks_anyhow {
-        members.open_asker(group, ask.port, unspecified_like(group));
+        let systems = MulticastInterface {
+            index: 0,
+            address: unspecified_like(group),
+        };
+        members.open_asker(group, ask.port, systems);
     }
     let mut members = members.opened(group, ask.port, ask.on_group);
     members.keep_askers(|socket| takes_options(socket, sockets));
@@ -260,33 +263,28 @@ pub fn survey_until<S: MulticastSocket + ReadableAmong, C: ClockSource>(
 #[cfg(feature = "scout-survey")]
 pub const STOP_LOOK_MS: u32 = 100;
 
-/// The addresses `text` (`scouting/multicast/interface`) names, each comma-separated item an
-/// address of either family or an interface's name, as zenoh reads the key
-/// (`zenoh/src/net/runtime/orchestrator.rs` @ `.filter_map(|name| match name.trim().parse::<IpAddr>() {`):
-/// a name stands for its interface's first IPv4 address
-/// ([`wz_runtime_posix::interfaces::interface_ipv4_of_name`]), and one the host does not know
-/// names none, with a warning, as zenoh's names none. Collected for a node's answer, which keeps
-/// the interfaces it answers on.
+/// The interfaces `text` (`scouting/multicast/interface`) names for a group of the family `v6`
+/// names ([`each_named_interface`]), collected for a node's answer, which keeps the interfaces it
+/// answers on.
 #[cfg(any(feature = "scout-answer", all(test, feature = "scout-survey", unix)))]
-pub(crate) fn named(text: &str) -> Vec<IpAddr> {
+pub(crate) fn named(text: &str, v6: bool) -> Vec<MulticastInterface> {
     let mut named = Vec::new();
-    each_named_address(text, &mut |address| named.push(address));
+    each_named_interface(text, v6, &mut |interface| named.push(interface));
     named
 }
 
-/// Hand `each` the addresses `text` names, as [`AskSockets::interface`] reads it: each
-/// comma-separated item an address of either family or an interface's name, which stands for its interface's first IPv4
-/// address; one the host does not know names none, with a warning. Read one item at a time, with
-/// nothing collected, by the image's one address reader
-/// ([`wz_session_core::address_text::read_ip_addr`]): `core::net`'s reader and `str::trim`'s
-/// Unicode tables would link a second grammar for a key that is ASCII text.
-fn each_named_address(text: &str, each: &mut dyn FnMut(IpAddr)) {
+/// Hand `each` the interfaces `text` names for a group of the family `v6` names, as
+/// [`AskSockets::interface`] reads it: each comma-separated item an interface's name, which stands
+/// for its first address of the family, or with `wz-runtime-posix`'s `interface-by-address` an
+/// address of the family, as zenoh reads the key (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `.filter_map(|name| match name.trim().parse::<IpAddr>() {`). One that names no interface of the
+/// host names none, with a warning, as zenoh's names none. Read one item at a time, with nothing
+/// collected: `str::trim`'s Unicode tables would be linked for a key that is ASCII text.
+fn each_named_interface(text: &str, v6: bool, each: &mut dyn FnMut(MulticastInterface)) {
     for name in wz_session_core::locator_grammar::split_byte(text, b',') {
         let name = name.trim_ascii();
-        let address = read_ip_addr(name.as_bytes())
-            .or_else(|| wz_runtime_posix::interfaces::interface_ipv4_of_name(name).map(IpAddr::V4));
-        match address {
-            Some(address) => each(address),
+        match wz_runtime_posix::multicast::named_interface(name, v6) {
+            Some(interface) => each(interface),
             None => wz_session_core::diag_warn!("scout: no interface {name} to ask by"),
         }
     }

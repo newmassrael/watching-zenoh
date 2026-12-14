@@ -7,18 +7,20 @@
 //!
 //! The retry is a value of two members, [`zext_retry_t`], whose zero is no retry, which makes
 //! the write its upstream twin's. The engine offers the frame to its links without waiting for
-//! room, and when some link had none waits `delay_ms` and offers it again to those that had none
+//! room, and when some link had none waits `delay_us` and offers it again to those that had none
 //! and to no other, up to `attempts` further passes, each link on its own
-//! (`wz_session_core::admission_retry`); a link that found no room on the last pass is not sent
-//! the frame, and the door answers `Z_OK`, as a congestion drop does.
+//! (`wz_session_core::admission_retry`), a write of the droppable class among them; a link that
+//! found no room on the last pass is not sent the frame. A write some link took is answered
+//! `Z_OK`, and one no link had room for on any pass `ZEXT_ERR_BUSY`, the session kept: a write
+//! that states no retry is told nothing of a congestion drop, as pico's is not.
 //!
-//! The order of the refusals is the link-set doors' (`crate::link_sets`): the value first,
-//! whatever the session (`attempts` or `delay_ms` zero or past its range, the other set, is
-//! `Z_EINVAL`); then a session that is not there is `Z_ERR_NULL`; then the retry is
-//! admitted by the session's own policy, as its open resolved it, and with the policy off the
-//! door answers `ZEXT_ERR_POLICY_OFF`. An engine that cannot carry a retry out answers
-//! `ZEXT_ERR_UNSUPPORTED`. Each refusal sends nothing, and what the call moved in (a payload,
-//! the options' moved values) is consumed on every path, as the upstream call consumes it.
+//! The count and the delay are each taken whole: no attempts state no retry, whatever the delay,
+//! and no delay gives the processor up once between two passes. A session that is not there is
+//! `Z_ERR_NULL`; then the retry is admitted by the session's own policy, as its open resolved it,
+//! and with the policy off the door answers `ZEXT_ERR_POLICY_OFF`. An engine that cannot carry a
+//! retry out answers `ZEXT_ERR_UNSUPPORTED`. Each refusal sends nothing, and what the call moved in
+//! (a payload, the options' moved values) is consumed on every path, as the upstream call consumes
+//! it.
 //!
 //! A publisher's doors keep the same order, the publisher in the session's place: its handle
 //! reaches the engine and not the session, so the publisher keeps, from its declaration, whether
@@ -30,32 +32,16 @@
 //! refuses it there by name and the door answers `ZEXT_ERR_UNSUPPORTED`, the links offered the put
 //! before it in the same pass keeping what they took.
 
-use wz_session_core::admission_retry::{self, AdmissionRetry, AdmissionRetryError};
+use wz_session_core::admission_retry::{self, AdmissionRetry};
 
 use crate::door_links::DoorRetry;
 use crate::publication::zext_retry_t;
-use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL};
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_ERR_NULL};
 use crate::session::z_loaned_session_t;
 
-/// The retry `retry` states: none for its zero; `Z_EINVAL` for a member zero or past its range
-/// beside one that is set.
-pub(crate) fn retry_of(retry: zext_retry_t) -> Result<Option<AdmissionRetry>, ZResult> {
-    if retry == zext_retry_t::default() {
-        return Ok(None);
-    }
-    let attempts = u8::try_from(retry.attempts).map_err(|_| Z_EINVAL)?;
-    let delay_ms = u16::try_from(retry.delay_ms).map_err(|_| Z_EINVAL)?;
-    AdmissionRetry::new(attempts, delay_ms)
-        .map(Some)
-        .map_err(refusal)
-}
-
-/// The code a refused retry answers.
-fn refusal(refused: AdmissionRetryError) -> ZResult {
-    match refused {
-        AdmissionRetryError::PolicyOff => ZEXT_ERR_POLICY_OFF,
-        AdmissionRetryError::ZeroAttempts | AdmissionRetryError::ZeroDelay => Z_EINVAL,
-    }
+/// The retry `retry` states: none for one of no attempts.
+pub(crate) fn retry_of(retry: zext_retry_t) -> Option<AdmissionRetry> {
+    AdmissionRetry::new(retry.attempts, retry.delay_us).ok()
 }
 
 /// What `retry` states, admitted on the session `zs` names (see the module doc for the order),
@@ -65,18 +51,17 @@ fn refusal(refused: AdmissionRetryError) -> ZResult {
 /// # Safety
 /// `zs` must be null or a live loaned session.
 pub(crate) unsafe fn admitted_on(zs: *const z_loaned_session_t, retry: zext_retry_t) -> DoorRetry {
-    DoorRetry::of(retry_of(retry).and_then(|stated| {
-        let Some(retry) = stated else {
-            return Ok(None);
-        };
-        // SAFETY: the caller's.
-        match unsafe { crate::session::session_handle(zs) } {
-            Some(handle) => admission_retry::admit_by(Some(retry), &handle.ext.policy)
-                .map(|()| Some(retry))
-                .map_err(refusal),
-            None => Err(Z_ERR_NULL),
-        }
-    }))
+    let Some(retry) = retry_of(retry) else {
+        return DoorRetry::NONE;
+    };
+    // SAFETY: the caller's.
+    DoorRetry::of(match unsafe { crate::session::session_handle(zs) } {
+        // A policy that is off is the one thing a retry of some attempts is refused for.
+        Some(handle) => admission_retry::admit_by(Some(retry), &handle.ext.policy)
+            .map(|()| Some(retry))
+            .map_err(|_| ZEXT_ERR_POLICY_OFF),
+        None => Err(Z_ERR_NULL),
+    })
 }
 
 #[cfg(test)]
@@ -84,10 +69,11 @@ mod tests {
     use super::*;
     use crate::publication::{zext_publisher_delete, zext_publisher_delete_options_t};
     use crate::pubsub::{z_loaned_publisher_t, z_publisher_delete_options_t};
+    use crate::result::ZResult;
 
-    /// A retry of `attempts` further passes `delay_ms` apart.
-    fn retry(attempts: u32, delay_ms: u32) -> zext_retry_t {
-        zext_retry_t { attempts, delay_ms }
+    /// A retry of `attempts` further passes `delay_us` apart.
+    fn retry(attempts: u32, delay_us: u32) -> zext_retry_t {
+        zext_retry_t { attempts, delay_us }
     }
 
     /// `zext_publisher_delete` with the retry at `retry` alone, NULL options for a null one.
@@ -104,72 +90,51 @@ mod tests {
         zext_publisher_delete(publisher, options, ext)
     }
 
-    /// The members are judged before anything else: each zero beside one set, and each past its
-    /// range, is `Z_EINVAL`; the ends of each range are taken; both zero states no retry. Turned
-    /// red by a member narrowed without a check (a 256 read as 0), or a zero taken as a retry.
+    /// Each member is taken whole, a delay of none beside some attempts among them; no attempts are
+    /// no retry, whatever the delay. Turned red by a member narrowed (256 attempts read as none),
+    /// or a delay beside no attempts read as a retry.
     #[test]
-    fn each_member_is_held_to_its_range() {
-        assert_eq!(retry_of(retry(0, 0)), Ok(None), "no retry");
-        for (attempts, delay_ms) in [(0, 5), (3, 0), (256, 5), (3, 65_536), (u32::MAX, 5)] {
-            assert_eq!(
-                retry_of(retry(attempts, delay_ms)),
-                Err(Z_EINVAL),
-                "attempts {attempts}, delay {delay_ms}"
-            );
+    fn each_member_is_taken_whole_and_no_attempts_are_no_retry() {
+        for delay_us in [0, 5, u32::MAX] {
+            assert_eq!(retry_of(retry(0, delay_us)), None, "delay {delay_us}");
         }
-        for (attempts, delay_ms) in [(1, 1), (255, 65_535)] {
-            assert_eq!(
-                retry_of(retry(attempts, delay_ms)),
-                Ok(Some(
-                    AdmissionRetry::new(attempts as u8, delay_ms as u16).expect("a retry in range")
-                )),
-                "attempts {attempts}, delay {delay_ms}"
-            );
+        for (attempts, delay_us) in [(1, 0), (3, 999), (256, 65_536), (u32::MAX, u32::MAX)] {
+            let taken = retry_of(retry(attempts, delay_us)).expect("a retry");
+            assert_eq!((taken.attempts.get(), taken.delay_us), (attempts, delay_us));
         }
     }
 
-    /// A value the door refuses is refused before the session is read, a missing session after it,
-    /// and no retry is handed on whatever the session, which the upstream body judges. Turned red
-    /// by an admission that reads the session first, or one that refuses no retry.
+    /// A retry stated to a session that is not there is refused as one, and no retry is handed on
+    /// whatever the session, which the upstream body judges. Turned red by an admission that reads
+    /// the session for no retry, or hands one on unadmitted.
     #[test]
-    fn a_retry_is_judged_before_the_session_and_a_missing_session_after() {
+    fn a_retry_is_refused_on_a_missing_session_and_no_retry_is_not() {
         // SAFETY: no session is read but for null.
         unsafe {
-            assert_eq!(
-                admitted_on(core::ptr::null(), retry(0, 5)).admitted(),
-                Err(Z_EINVAL)
-            );
             assert_eq!(
                 admitted_on(core::ptr::null(), retry(3, 5)).admitted(),
                 Err(Z_ERR_NULL)
             );
-            assert_eq!(
-                admitted_on(core::ptr::null(), retry(0, 0)).admitted(),
-                Ok(None)
-            );
+            for none in [retry(0, 0), retry(0, 5)] {
+                assert_eq!(admitted_on(core::ptr::null(), none).admitted(), Ok(None));
+            }
         }
-        assert_eq!(refusal(AdmissionRetryError::PolicyOff), ZEXT_ERR_POLICY_OFF);
-        assert_eq!(refusal(AdmissionRetryError::ZeroDelay), Z_EINVAL);
     }
 
-    /// A publisher's door judges the value before the publisher, as a session's door judges it
-    /// before the session: a value out of range is `Z_EINVAL` on a null publisher, and a
-    /// valid one or none is the null publisher's `Z_ERR_NULL`, which `z_publisher_delete`
-    /// answers too (CONTROL). Turned red by a door that looks at the publisher first
-    /// (`write_family`'s refusal of it), or one that refuses no retry.
+    /// A publisher's door answers a null publisher as `z_publisher_delete` does (CONTROL), with a
+    /// retry or without. Turned red by a door that judges a retry of a publisher that is not
+    /// there.
     #[test]
-    fn a_publishers_retry_is_judged_before_the_publisher() {
+    fn a_publishers_door_answers_a_null_publisher_whatever_the_retry() {
         // SAFETY: every pointer is null or to a live value of this frame.
         unsafe {
             let null = core::ptr::null();
-            assert_eq!(
-                publisher_delete_retried(null, core::ptr::null(), &retry(0, 5)),
-                Z_EINVAL
-            );
-            assert_eq!(
-                publisher_delete_retried(null, core::ptr::null(), &retry(3, 5)),
-                Z_ERR_NULL
-            );
+            for stated in [retry(3, 0), retry(3, 5), retry(0, 5)] {
+                assert_eq!(
+                    publisher_delete_retried(null, core::ptr::null(), &stated),
+                    Z_ERR_NULL
+                );
+            }
             assert_eq!(
                 publisher_delete_retried(null, core::ptr::null(), core::ptr::null()),
                 crate::pubsub::z_publisher_delete(null, core::ptr::null()),
@@ -305,8 +270,8 @@ mod tests {
         }
 
         /// On a session whose `publisher-admission-retry` is off both doors refuse a retry by
-        /// name (`ZEXT_ERR_POLICY_OFF`), and a value out of range is `Z_EINVAL` before the
-        /// policy is read. The CONTROL is the put door handed no retry, which answers as `z_put`
+        /// name (`ZEXT_ERR_POLICY_OFF`), one that waits no time between its passes among them. The
+        /// CONTROL is the put door handed no retry, which answers as `z_put`
         /// answers on the same session. Turned red by a door that reads no admission
         /// (`admitted_on`), or one that refuses no retry.
         #[test]
@@ -340,10 +305,10 @@ mod tests {
                         &key,
                         z_bytes_move(&mut moved),
                         core::ptr::null(),
-                        &retry(0, 5)
+                        &retry(3, 0)
                     ),
-                    Z_EINVAL,
-                    "a value out of range, whatever the policy"
+                    ZEXT_ERR_POLICY_OFF,
+                    "a retry at once is a retry"
                 );
                 let mut upstream = payload();
                 let answered = z_put(zs, &key, z_bytes_move(&mut upstream), core::ptr::null());
@@ -388,8 +353,7 @@ mod tests {
 
         /// On a session whose `publisher-admission-retry` is off, a publisher's doors refuse a
         /// retry by name (`ZEXT_ERR_POLICY_OFF`), which the publisher kept from its session as it
-        /// was declared, and a value out of range is `Z_EINVAL` before the policy is read.
-        /// The CONTROL is each door handed no retry, which answers as its upstream twin answers
+        /// was declared, whatever its count and its delay. The CONTROL is each door handed no retry, which answers as its upstream twin answers
         /// on the same publisher. Turned red by a publisher that keeps no policy
         /// (`PlainPublisher::admitting_retry` at its declaration), or a door that reads none.
         #[test]
@@ -421,10 +385,10 @@ mod tests {
                         loaned,
                         z_bytes_move(&mut moved),
                         core::ptr::null(),
-                        &retry(3, 65_536)
+                        &retry(u32::MAX, u32::MAX)
                     ),
-                    Z_EINVAL,
-                    "a value out of range, whatever the policy"
+                    ZEXT_ERR_POLICY_OFF,
+                    "the most a retry states is a retry"
                 );
                 let mut upstream = payload();
                 let answered =
@@ -528,7 +492,7 @@ mod tests {
                     zext_publisher_set_settings(loaned, &stating(ZEXT_QOS_RETRY, retry(3, 5)));
                 if wz_capi_coop::CARRIES_ADMISSION_RETRY {
                     assert_eq!(taken, Z_OK);
-                    let kept = AdmissionRetry::new(3, 5).ok();
+                    let kept = retry_of(retry(3, 5));
                     assert_eq!(handle.puts_with_retry(), kept);
                     assert_eq!(
                         zext_publisher_set_settings(
@@ -558,6 +522,109 @@ mod tests {
                 }
                 assert_eq!(handle.puts_with_retry(), None);
                 assert_eq!(read().retry, retry(0, 0), "taken away");
+                assert_eq!(
+                    z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                    Z_OK
+                );
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                world.end([dialler, listener]);
+            }
+        }
+
+        /// A publisher given a retry by its settings is told when no link had room for a put on any
+        /// pass (`ZEXT_ERR_BUSY`), the session kept; every put before it, which the link took, is
+        /// `Z_OK`, and so is one made once the link takes bytes again, the CONTROL. The program
+        /// takes a byte a pass and no pass is made, so the link's queue fills. Turned red by a
+        /// spent retry answered as sent (`publish_code`), by one that waits for room, or by a put
+        /// the link took answered as busy.
+        #[cfg(feature = "publisher-settings")]
+        #[test]
+        fn a_put_no_link_had_room_for_is_told_to_a_publisher_with_a_retry() {
+            use crate::publisher_settings::{
+                zext_publisher_set_settings, zext_publisher_settings_t, ZEXT_QOS_RETRY,
+            };
+            use crate::result::ZEXT_ERR_BUSY;
+            /// What each put carries: less than a frame.
+            static PAYLOAD: [u8; 4_000] = [0x5a; 4_000];
+            /// The puts at most made before one finds the link's queue full.
+            const FILL_AT_MOST: usize =
+                2 + 2 * wz_session_core::caps::APP_LINK_QUEUE_BYTES / PAYLOAD.len();
+            if !wz_capi_coop::CARRIES_ADMISSION_RETRY {
+                return;
+            }
+            let world = World::new();
+            // SAFETY: every pointer is to a live value of this frame; each owned block starts
+            // null and is dropped once below.
+            unsafe {
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+                let heard = AtomicUsize::new(0);
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(
+                        &mut closure,
+                        Some(count_sample),
+                        None,
+                        core::ptr::from_ref(&heard).cast_mut().cast()
+                    ),
+                    Z_OK
+                );
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                let text = "demo/retry/publisher/busy";
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&*listener),
+                        &mut subscriber,
+                        &key(text),
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let mut publisher = publisher_on(&dialler, text);
+                let loaned = z_publisher_loan(&publisher);
+                let stating = |stated: zext_retry_t| zext_publisher_settings_t {
+                    struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                    stated: ZEXT_QOS_RETRY,
+                    retry: stated,
+                    ..zext_publisher_settings_t::default()
+                };
+                let put = || {
+                    let mut moved: z_owned_bytes_t = core::mem::zeroed();
+                    assert_eq!(
+                        crate::platform::z_bytes_from_static_buf(
+                            &mut moved,
+                            PAYLOAD.as_ptr(),
+                            PAYLOAD.len()
+                        ),
+                        Z_OK
+                    );
+                    z_publisher_put(loaned, z_bytes_move(&mut moved), core::ptr::null())
+                };
+                assert_eq!(
+                    zext_publisher_set_settings(loaned, &stating(retry(2, 0))),
+                    Z_OK
+                );
+                world.turns_until("a put to be heard", || {
+                    let _ = put();
+                    heard.load(Ordering::SeqCst) > 0
+                });
+                world.turns_to_rest();
+
+                world.cap_sends(1);
+                let answered = (0..FILL_AT_MOST)
+                    .map(|_| put())
+                    .find(|&answered| answered != Z_OK);
+                assert_eq!(answered, Some(ZEXT_ERR_BUSY), "no room on any pass");
+                assert_eq!(put(), ZEXT_ERR_BUSY, "nor for the next");
+
+                world.cap_sends(usize::MAX);
+                world.turns_to_rest();
+                let before = heard.load(Ordering::SeqCst);
+                assert_eq!(put(), Z_OK, "the link takes bytes again");
+                world.turns_until("the put after the refusals to be heard", || {
+                    heard.load(Ordering::SeqCst) > before
+                });
                 assert_eq!(
                     z_undeclare_publisher(z_publisher_move(&mut publisher)),
                     Z_OK

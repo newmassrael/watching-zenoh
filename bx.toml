@@ -577,14 +577,14 @@ paths = ["profile-input/*.conf"]
 # `WZ_PICO_PROGRAMS` (scenarios: `--only tests/c11/z_sub`). Its verdict is the programs' verdicts, and
 # it refuses `--measure`: a time is read by `pico-upstream-windows-measure` alone, which goes to a
 # measurement machine and nowhere else, as every measurement here does (`only_on`), and is refused
-# while the fleet has no Windows measurement machine. Each holds its machine alone because the router
-# listens on zenoh's fixed port and scouts on its multicast group, which another run on the machine
-# would share. The package, the router's and the programs' reports come back.
+# while the fleet has no Windows measurement machine. Runs of it share a machine, each play at ports and
+# a multicast group it holds (`PlayAddresses`), so a caller splits the scenarios across runs
+# (`--part K/N`, `--until`); the measurement holds its machine alone, since a time read beside another
+# run is none. The package, the router's and the programs' reports come back.
 [commands.pico-upstream-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run build/pico-upstream-windows"
 artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows/report"]
-alone = true
 network = "allow"
 keep = false
 # It builds the package `pico-size-windows` reads the sizes of, the same optimised build one rustc for
@@ -609,8 +609,9 @@ network = "allow"
 keep = false
 
 # The rest of a width's rows: the like-for-like library and each door and behaviour over it, about a
-# hundred libraries, each one rustc of about 1 GB, so the memory asked is what decides how many are
-# built at once. Below the floor it would build fewer than seven at a time.
+# hundred libraries, each build counted at the most memory one was read to hold
+# (pico_windows_package.py, LIBRARY_BUILD_MB), so the memory asked is what decides how many are built at
+# once: four with what it wants, one at the floor.
 [commands.pico-size-features-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size-features build/pico-size-features-windows"

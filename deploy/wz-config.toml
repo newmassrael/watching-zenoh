@@ -3165,14 +3165,16 @@ kconfig = "WZ_CAP_MULTICAST_LOCATOR_KEYS"
 default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's multicast link reads
 # iface and join and no other key of a group's endpoint, so it sets no hop limit, binds its send
-# socket to no address it is given and marks no traffic class. A behaviour of a group's sockets
-# (wz-session-core's feature of the same name, read where a group's endpoint is read), not a door;
-# the tokio engine reads the keys whatever is named.
+# socket to no address it is given and marks no traffic class; and it compares iface with the
+# interfaces' names alone, so an address names none. A behaviour of a group's sockets and a
+# scout's (wz-session-core's feature of the same name, read where a group's endpoint is read, and
+# wz-runtime-posix's interface-by-address), not a door; the tokio engine reads the keys whatever is
+# named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends (wz-own). Off, each is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone."
+help = "A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends; and an #iface= that is an address the interface holds, for a group and for a scout (wz-own). Off, each of the three is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone, and iface is an interface's name."
 
 [[capability]]
 id = "query-replies-with-final"

@@ -345,7 +345,7 @@ pub fn laid_in_chunks<'s>(span: &'s mut [u8], room: usize, bytes: &[u8]) -> Opti
     }
     Some(ChainRun::of(
         ChunkSpan::over_bytes(span, size),
-        ChunkId::from_index(0),
+        ChunkId::FIRST,
         0,
         bytes.len(),
     ))
@@ -417,7 +417,7 @@ mod tests {
         let mut span = [0u8; 21];
         laid_in_chunks(&mut span, 3, b"abcdefgh").expect("three chunks");
         let chunks = ChunkSpan::over_bytes(&mut span, 3 + LINK_BYTES);
-        let head = ChunkId::from_index(0);
+        let head = ChunkId::FIRST;
         let at = |start, len| ChainRun::of(chunks, head, start, len);
         let across = at(2, 4);
         assert_eq!(slices_of(across.run()), [&b"c"[..], b"def"]);

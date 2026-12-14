@@ -18,7 +18,7 @@
 //!
 //! The first pass offers the frame to every link it may use without waiting for room. When at
 //! least one link had no room, the sender waits
-//! [`crate::admission_retry::AdmissionRetry::delay_ms`] and offers the frame again to the links
+//! [`crate::admission_retry::AdmissionRetry::delay_us`] and offers the frame again to the links
 //! that had no room and to no other, up to [`crate::admission_retry::AdmissionRetry::attempts`]
 //! further passes. Each link is judged on its own, as upstream's router sends each face its own
 //! push and judges congestion on that face's queue alone
@@ -26,24 +26,27 @@
 //! `if dst_face.primitives.send_push(msg, reliability) {`): a link that took the frame is not
 //! offered it again, so none gets it twice, and it does not end the retry of a link that had no
 //! room. A link that still found no room on the last pass has not been sent the frame, and the
-//! session stays open; the wait is bounded by
-//! [`crate::admission_retry::AdmissionRetry::max_wait_ms`]. This module holds only the value's
-//! rules; the engine that holds the links applies them.
+//! session stays open. The count is the whole bound: no deadline of the call is made of the count
+//! and the delay, so the time the passes themselves take cuts none of them. A publish no link took
+//! on any pass ends as [`crate::admission_retry::AfterPass::NoneTook`], which an engine answers
+//! as a publish that was not sent. This module holds only the rules; the engine that holds the
+//! links applies them.
 //!
 //! # The default is no retry
 //!
 //! `None` is a publish that waits for room as upstream's does, and it is the only one a session
 //! without the policy has. A call that states a retry on such a session is refused by
-//! [`crate::admission_retry::admit_by`] with a reason, not ignored. A retry with no
-//! attempts is no retry and one with no delay is a spin, so neither can be built.
+//! [`crate::admission_retry::admit_by`] with a reason, not ignored. A retry of no attempts is no
+//! retry, so none is built. One of no delay gives the processor up once before each further pass
+//! and sleeps before none.
+
+use core::num::NonZeroU32;
 
 /// Why a retry could not be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionRetryError {
     /// The retry allows no further pass, which is no retry.
     ZeroAttempts,
-    /// The retry waits no time between passes, which is a spin.
-    ZeroDelay,
     /// The build's `publisher-admission-retry` policy is off, so no publish may state a retry.
     PolicyOff,
 }
@@ -52,9 +55,6 @@ impl core::fmt::Display for AdmissionRetryError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::ZeroAttempts => f.write_str("an admission retry must allow at least one pass"),
-            Self::ZeroDelay => {
-                f.write_str("an admission retry must wait at least a millisecond between passes")
-            }
             Self::PolicyOff => f.write_str(
                 "this build does not let a publish state a retry for a link with no room \
                  (policy publisher-admission-retry is off)",
@@ -68,57 +68,34 @@ impl core::error::Error for AdmissionRetryError {}
 /// A bounded retry a publish states for the case where no link had room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AdmissionRetry {
-    /// How many further passes follow the first one: at least 1.
-    pub attempts: u8,
-    /// How long to wait before each further pass, in milliseconds: at least 1.
-    pub delay_ms: u16,
+    /// How many further passes follow the first one.
+    pub attempts: NonZeroU32,
+    /// How long to wait before each further pass, in microseconds; zero gives the processor up
+    /// once and sleeps not at all.
+    pub delay_us: u32,
 }
 
 impl AdmissionRetry {
-    /// A retry of `attempts` further passes with `delay_ms` between them. Refused when either is
-    /// zero.
-    pub const fn new(attempts: u8, delay_ms: u16) -> Result<Self, AdmissionRetryError> {
-        if attempts == 0 {
-            return Err(AdmissionRetryError::ZeroAttempts);
-        }
-        if delay_ms == 0 {
-            return Err(AdmissionRetryError::ZeroDelay);
-        }
-        Ok(Self { attempts, delay_ms })
-    }
-
-    /// The longest the delays of this retry add up to, in milliseconds: the time a publish that
-    /// finds no room spends waiting, besides the passes themselves.
-    pub const fn max_wait_ms(self) -> u32 {
-        (self.attempts as u32).saturating_mul(self.delay_ms as u32)
-    }
-
-    /// Whether this value is one [`Self::new`] would build. The fields are public, so a value
-    /// built by hand can state a zero that `new` refuses.
-    const fn check(self) -> Result<(), AdmissionRetryError> {
-        match Self::new(self.attempts, self.delay_ms) {
-            Ok(_) => Ok(()),
-            Err(e) => Err(e),
+    /// A retry of `attempts` further passes with `delay_us` between them. Refused for no
+    /// attempts, which is no retry.
+    pub const fn new(attempts: u32, delay_us: u32) -> Result<Self, AdmissionRetryError> {
+        match NonZeroU32::new(attempts) {
+            Some(attempts) => Ok(Self { attempts, delay_us }),
+            None => Err(AdmissionRetryError::ZeroAttempts),
         }
     }
 }
 
 /// `retry` admitted by a policy that is `enabled`, or the reason it is not: no retry is always
-/// admitted, and a retry is admitted only when the policy is on and its numbers are ones
-/// [`AdmissionRetry::new`] accepts. The policy is checked first, so a build without it says so
-/// whatever the numbers are.
+/// admitted, and a retry only when the policy is on.
 pub const fn admit(
     retry: Option<AdmissionRetry>,
     enabled: bool,
 ) -> Result<(), AdmissionRetryError> {
-    match retry {
-        None => Ok(()),
-        Some(retry) => {
-            if !enabled {
-                return Err(AdmissionRetryError::PolicyOff);
-            }
-            retry.check()
-        }
+    if retry.is_none() || enabled {
+        Ok(())
+    } else {
+        Err(AdmissionRetryError::PolicyOff)
     }
 }
 
@@ -132,24 +109,39 @@ pub enum Offered {
     NoRoom,
 }
 
+/// What follows a pass of a retried publish ([`RetryPasses::after_pass`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterPass {
+    /// Wait so many microseconds, for zero giving the processor up once, and offer the frame again
+    /// to the links that had no room.
+    Again(u32),
+    /// The publish ended: a link took the frame, or none lacked room for it.
+    Ended,
+    /// The publish ended with a link still out of room and no link having taken the frame on any
+    /// pass: it was sent on none.
+    NoneTook,
+}
+
 /// The passes of one retried publish, the rule every engine makes them by: the engine offers the
 /// frame to the links of a pass, notes what each made of it ([`Self::note`]), and asks after the
 /// pass whether to wait and offer it again ([`Self::after_pass`]). The next pass offers the
 /// frame to the links that had no room in this one and to no other, which the engine keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPasses {
-    delay_ms: u16,
-    left: u8,
+    delay_us: u32,
+    left: u32,
     no_room: bool,
+    took: bool,
 }
 
 impl RetryPasses {
     /// The passes `retry` allows, before the first.
     pub const fn of(retry: AdmissionRetry) -> Self {
         Self {
-            delay_ms: retry.delay_ms,
-            left: retry.attempts,
+            delay_us: retry.delay_us,
+            left: retry.attempts.get(),
             no_room: false,
+            took: false,
         }
     }
 
@@ -158,25 +150,29 @@ impl RetryPasses {
         match offered {
             // A link that took the frame is out of the next pass, which the engine keeps, and
             // asks nothing of the others'.
-            Offered::Took => {}
+            Offered::Took => self.took = true,
             Offered::NoRoom => self.no_room = true,
         }
     }
 
-    /// After a pass: the delay to wait before the next pass, or `None` when the publish ends
-    /// here. It ends when no link had no room, whatever the others did, and when no further pass
-    /// is left; once it has ended it stays ended. What the pass noted is cleared for the next.
-    pub fn after_pass(&mut self) -> Option<u16> {
+    /// After a pass: what follows it. The publish ends when no link had no room, whatever the
+    /// others did, and when no further pass is left; once it has ended it stays ended. That a
+    /// link had no room is cleared for the next pass, and that one took the frame is kept.
+    pub fn after_pass(&mut self) -> AfterPass {
         let wants_again = self.no_room;
         self.no_room = false;
         match self.left.checked_sub(1) {
             Some(left) if wants_again => {
                 self.left = left;
-                Some(self.delay_ms)
+                AfterPass::Again(self.delay_us)
             }
             _ => {
                 self.left = 0;
-                None
+                if wants_again && !self.took {
+                    AfterPass::NoneTook
+                } else {
+                    AfterPass::Ended
+                }
             }
         }
     }
@@ -195,39 +191,24 @@ pub const fn admit_by(
 mod tests {
     use super::*;
 
-    fn retry(attempts: u8, delay_ms: u16) -> AdmissionRetry {
-        AdmissionRetry::new(attempts, delay_ms).expect("a retry with both numbers set")
+    fn retry(attempts: u32, delay_us: u32) -> AdmissionRetry {
+        AdmissionRetry::new(attempts, delay_us).expect("a retry of at least one further pass")
     }
 
+    /// A retry holds every count but none and every delay, a delay of none included. Turned red by
+    /// a member narrowed, or by a zero delay refused.
     #[test]
-    fn a_retry_needs_attempts_and_a_delay() {
-        assert_eq!(
-            AdmissionRetry::new(0, 10),
-            Err(AdmissionRetryError::ZeroAttempts)
-        );
-        assert_eq!(
-            AdmissionRetry::new(3, 0),
-            Err(AdmissionRetryError::ZeroDelay)
-        );
-        // Both zero: the attempts are asked first.
-        assert_eq!(
-            AdmissionRetry::new(0, 0),
-            Err(AdmissionRetryError::ZeroAttempts)
-        );
-        let built = AdmissionRetry::new(3, 10).expect("both set");
-        assert_eq!(built.attempts, 3);
-        assert_eq!(built.delay_ms, 10);
-        assert!(AdmissionRetry::new(u8::MAX, u16::MAX).is_ok());
-    }
-
-    #[test]
-    fn the_longest_wait_is_the_delays_added_up_and_does_not_overflow() {
-        assert_eq!(retry(3, 10).max_wait_ms(), 30);
-        assert_eq!(retry(1, 1).max_wait_ms(), 1);
-        assert_eq!(
-            retry(u8::MAX, u16::MAX).max_wait_ms(),
-            u32::from(u8::MAX) * u32::from(u16::MAX)
-        );
+    fn a_retry_needs_attempts_and_takes_every_delay() {
+        for delay_us in [0, 10, u32::MAX] {
+            assert_eq!(
+                AdmissionRetry::new(0, delay_us),
+                Err(AdmissionRetryError::ZeroAttempts)
+            );
+        }
+        for (attempts, delay_us) in [(1, 0), (3, 999), (256, 65_536), (u32::MAX, u32::MAX)] {
+            let built = retry(attempts, delay_us);
+            assert_eq!((built.attempts.get(), built.delay_us), (attempts, delay_us));
+        }
     }
 
     #[test]
@@ -273,31 +254,6 @@ mod tests {
         assert_eq!(admit_by(stated, &off), Err(AdmissionRetryError::PolicyOff));
     }
 
-    #[test]
-    fn a_retry_built_by_hand_with_a_zero_is_refused_when_the_policy_is_on() {
-        let no_attempts = AdmissionRetry {
-            attempts: 0,
-            delay_ms: 5,
-        };
-        let no_delay = AdmissionRetry {
-            attempts: 2,
-            delay_ms: 0,
-        };
-        assert_eq!(
-            admit(Some(no_attempts), true),
-            Err(AdmissionRetryError::ZeroAttempts)
-        );
-        assert_eq!(
-            admit(Some(no_delay), true),
-            Err(AdmissionRetryError::ZeroDelay)
-        );
-        // With the policy off the policy is what is said, not the numbers.
-        assert_eq!(
-            admit(Some(no_attempts), false),
-            Err(AdmissionRetryError::PolicyOff)
-        );
-    }
-
     /// A link that took the frame does not end the retry of one that had no room in the same
     /// pass: each link is judged on its own. Turned red by a rule that ends the publish once any
     /// link took the frame (`RetryPasses::after_pass`).
@@ -306,45 +262,57 @@ mod tests {
         let mut passes = RetryPasses::of(retry(1, 7));
         passes.note(Offered::NoRoom);
         passes.note(Offered::Took);
-        assert_eq!(passes.after_pass(), Some(7));
+        assert_eq!(passes.after_pass(), AfterPass::Again(7));
         passes.note(Offered::NoRoom);
-        assert_eq!(passes.after_pass(), None, "no further pass is left");
+        assert_eq!(
+            passes.after_pass(),
+            AfterPass::Ended,
+            "no further pass is left, and a link took it on the first"
+        );
         passes.note(Offered::NoRoom);
-        assert_eq!(passes.after_pass(), None, "an ended publish stays ended");
+        assert_eq!(
+            passes.after_pass(),
+            AfterPass::Ended,
+            "an ended publish stays ended"
+        );
     }
 
     /// Passes in which no link had room wait the delay before each further pass, as many times
-    /// as the retry allows, and then end. Turned red by an off-by-one in the passes left, or by a
-    /// rule that forgets a pass's notes.
+    /// as the retry allows, a count past a byte among them, and end sent on none. Turned red by an
+    /// off-by-one in the passes left, a count cut to fewer bits, a rule that forgets a pass's
+    /// notes, or an end that reads as sent.
     #[test]
-    fn passes_with_no_room_anywhere_wait_the_delay_attempts_times() {
-        let mut passes = RetryPasses::of(retry(3, 7));
-        let mut waits = 0;
-        loop {
-            passes.note(Offered::NoRoom);
-            match passes.after_pass() {
-                Some(delay) => {
-                    assert_eq!(delay, 7);
-                    waits += 1;
+    fn passes_with_no_room_anywhere_wait_the_delay_attempts_times_and_end_sent_on_none() {
+        for attempts in [3, 300] {
+            let mut passes = RetryPasses::of(retry(attempts, 7));
+            let mut waits = 0;
+            let end = loop {
+                passes.note(Offered::NoRoom);
+                match passes.after_pass() {
+                    AfterPass::Again(delay) => {
+                        assert_eq!(delay, 7);
+                        waits += 1;
+                    }
+                    end => break end,
                 }
-                None => break,
-            }
+            };
+            assert_eq!((waits, end), (attempts, AfterPass::NoneTook));
         }
-        assert_eq!(waits, 3);
         // A pass that finds room after some waits ends the publish.
-        let mut found = RetryPasses::of(retry(3, 7));
+        let mut found = RetryPasses::of(retry(3, 0));
         found.note(Offered::NoRoom);
-        assert_eq!(found.after_pass(), Some(7));
+        assert_eq!(found.after_pass(), AfterPass::Again(0));
         found.note(Offered::Took);
-        assert_eq!(found.after_pass(), None);
+        assert_eq!(found.after_pass(), AfterPass::Ended);
     }
 
     /// A pass in which no link had no room (none took part, or each failed otherwise) has nothing
-    /// to offer again. Turned red by a rule that waits for a pass with no link to ask.
+    /// to offer again. Turned red by a rule that waits for a pass with no link to ask, or that
+    /// reads a publish with no link as one no link had room for.
     #[test]
     fn a_pass_with_no_link_out_of_room_ends_the_publish() {
         let mut passes = RetryPasses::of(retry(3, 7));
-        assert_eq!(passes.after_pass(), None);
+        assert_eq!(passes.after_pass(), AfterPass::Ended);
     }
 
     #[test]
@@ -360,7 +328,6 @@ mod tests {
         }
         for error in [
             AdmissionRetryError::ZeroAttempts,
-            AdmissionRetryError::ZeroDelay,
             AdmissionRetryError::PolicyOff,
         ] {
             let mut sink = Sink(0);

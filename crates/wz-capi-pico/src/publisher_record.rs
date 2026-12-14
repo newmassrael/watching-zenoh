@@ -25,7 +25,6 @@ use core::mem::{align_of, size_of};
 use core::ptr::NonNull;
 
 use wz_platform::sync::Lock;
-use wz_session_core::admission_retry::AdmissionRetry;
 #[cfg(feature = "publisher-metadata")]
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "publisher-metadata")]
@@ -33,6 +32,7 @@ use wz_session_core::sample::EncodingRef;
 
 #[cfg(feature = "publisher-metadata")]
 use crate::encoding::{z_loaned_encoding_t, EncodingState};
+use crate::publication::zext_retry_t;
 #[cfg(feature = "publisher-metadata")]
 use crate::pubsub::z_source_info_t;
 #[cfg(feature = "publisher-metadata")]
@@ -109,9 +109,8 @@ impl Holds {
 /// source, which are read while the copy is lent or stands and written while neither is so.
 #[repr(C)]
 pub(crate) struct Fields {
-    /// The retry of each write, its attempts above its delay's sixteen bits; 0 for none, as a
-    /// retry of no attempts is none.
-    retry: Cell<u32>,
+    /// The retry of each write, as the program stated it.
+    retry: Cell<zext_retry_t>,
     #[cfg(feature = "publisher-metadata")]
     schema_room: Cell<u32>,
     #[cfg(feature = "publisher-metadata")]
@@ -129,17 +128,14 @@ pub(crate) struct Fields {
 }
 
 impl Fields {
-    /// The retry of each write; `None` for none.
-    pub(crate) fn retry(&self) -> Option<AdmissionRetry> {
-        let [_, attempts, delay @ ..] = self.retry.get().to_be_bytes();
-        AdmissionRetry::new(attempts, u16::from_be_bytes(delay)).ok()
+    /// The retry of each write.
+    pub(crate) fn retry(&self) -> zext_retry_t {
+        self.retry.get()
     }
 
-    /// Give each write `retry`, or none.
-    pub(crate) fn keep_retry(&self, retry: Option<AdmissionRetry>) {
-        self.retry.set(retry.map_or(0, |retry| {
-            u32::from(retry.attempts) << 16 | u32::from(retry.delay_ms)
-        }));
+    /// Give each write `retry`.
+    pub(crate) fn keep_retry(&self, retry: zext_retry_t) {
+        self.retry.set(retry);
     }
 
     /// Whether the record says something of what each write is sent with.
@@ -148,7 +144,7 @@ impl Fields {
         let holds = self.copy(self.second_stands.get()).holds.get() != 0;
         #[cfg(not(feature = "publisher-metadata"))]
         let holds = false;
-        self.retry.get() != 0 || holds
+        self.retry.get() != zext_retry_t::default() || holds
     }
 
     /// The second copy, or the first.
@@ -639,16 +635,17 @@ mod tests {
                     .expect("room for one");
             assert!(core::ptr::from_ref(record.fields).is_aligned());
             record.with(|fields| {
-                assert_eq!(fields.retry(), None, "zero says nothing");
+                let none = zext_retry_t::default();
+                assert_eq!(fields.retry(), none, "zero says nothing");
                 assert!(!fields.says());
-                for (attempts, delay_ms) in [(1, 1), (255, 65_535), (3, 256)] {
-                    let retry = AdmissionRetry::new(attempts, delay_ms).expect("in range");
-                    fields.keep_retry(Some(retry));
-                    assert_eq!(fields.retry(), Some(retry));
+                for (attempts, delay_us) in [(1, 0), (u32::MAX, u32::MAX), (3, 256), (0, 5)] {
+                    let retry = zext_retry_t { attempts, delay_us };
+                    fields.keep_retry(retry);
+                    assert_eq!(fields.retry(), retry);
                     assert!(fields.says());
                 }
-                fields.keep_retry(None);
-                assert_eq!(fields.retry(), None, "cleared");
+                fields.keep_retry(none);
+                assert_eq!(fields.retry(), none, "cleared");
                 assert!(!fields.says());
             });
         }

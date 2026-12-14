@@ -378,3 +378,89 @@ Measured on the twin against `1851639c68`: -1,180 B.
 
 The policy of what a get held at its deadline stays pinned end to end by
 `wz-capi-pico`'s `a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says`.
+
+## 9. The row begun once, and the groups counted where they are written
+
+Row A4 of `docs/design/api-one-body-per-job.md` as it stood after G3: `hold_leg` began the row
+with the first leg and held each leg after it, the plan hold counted every group's members, and the
+group's write counted them again. Section 8 kept the first count, as a Final of another leg could
+end the get before its groups were asked.
+
+**The structure.** Each row is the deletion of a walk or of a hold:
+
+| what | before | now |
+|---|---|---|
+| the row | `hold_leg` per leg, its answer one of `LegHeld`'s kinds, the row begun by whichever leg came first | `Session::begin_issue`, once, in the first hold; a leg is `SessionTables::owe_leg` alone |
+| the groups | walked and counted in the first hold, counted again in the write's | counted once, in the hold that writes to them |
+| what holds the get until then | the groups' Finals | one leg of the issue's own, `registry::ISSUE_PLACE`: the last place of the get's column |
+| the end of the issue | a take-back hold, a hold for each group, and the end read in each | one loop: each round takes back the legs no link took, asks one group, and the last reads the end (`Session::settle_issue`) |
+| the request | a build of face places took a plan's slot for it, copied its entry, gave each face a ticket and told every face what it was owed under the take; a build of the send lock held that lock and walked the faces for what they were owed around the decision | decided under the session's lock alone (`Session::decided`) and written after it to each face, which is told what it is owed ahead of it, as a put's leg is (`Session::own_after_take`) |
+| the links | `next_face_on` for each face and once more past the last, each wire found again | one walk, `FaceWires::up_wires_on`, the body that reads a put's faces; `next_face_on`, `FaceWires::up_wire`, `TransportState::next_up_face` and `next_group_to_ask` go |
+
+**What the mark costs.** One place of the column: `LEG_FACES` counts it, so the column takes one
+bit more and no row a word more while the places fit the word they filled. It is owed where the
+session joined a group the get may reach, and let go of in the last round. A get of links alone
+owes it never and takes no hold for it.
+
+**What stays.** A member that joined between the first hold and the write is owed its Final, and one
+that left is not, as both are read in the hold that writes. A link's leg is one Final whatever the
+link, so it was never counted twice; it is still owed before the request leaves, as its answer can
+come before the writer takes the session again.
+
+| test | red if |
+|---|---|
+| `a_get_of_the_group_handed_out_between_its_issues_holds_is_answered_by_the_member` | the issue's own leg is not owed: the row owes nothing and is retired before its group is asked |
+| `a_get_of_the_group_a_member_joins_before_its_write_is_owed_the_joined_members_final` | the members are counted in the first hold |
+| `a_get_of_the_group_a_member_leaves_before_its_write_ends_with_the_members_left` | the members are counted in the first hold |
+| `a_get_of_two_faces_finds_both_in_one_walk` | the faces are walked again for each face after the first |
+| `a_get_takes_no_slot_of_the_plans` | the request is decided through a plan |
+| `a_get_sent_while_no_face_is_owed_walks_no_face` | the decision walks the faces for what they are owed |
+| `a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place` | the write waits for a held face's place before it goes to a free one |
+| `a_get_cancelled_between_its_links_and_its_groups_asks_no_group` | a round asks a group for a get that no longer stands |
+
+**The targets.** Bytes, absolute: `get_on` 5,600, the DLL image (`pdef`) 472,400 and the API image
+(`api`) 579,400. Instructions, of one get at 8 B (both threads), in the two builds a get is
+read in:
+
+| build | W before this section | W at `88889e5ef4` | target (P) | to close |
+|---|---:|---:|---:|---:|
+| the default build | 15,134 | 14,077 | 11,841 | 2,236 |
+| the release profile of the package | 17,810 | 16,866 | 11,837 | 5,029 |
+
+Bytes at `88889e5ef4`, against `71ca538fb1`: `pdef` 468,323 (-3,612), `api` 575,186 (-3,356),
+the shipped profile -1,740 and the image without a heap 0, with no RAM moved in any: both image
+targets are met. `get_on` reads 8,180 in `pdef` and 7,991 in `api`, where it now holds what
+`hold_leg`, the groups' round and the settling were bodies for: 2,580 over its target, which is
+this row's next step.
+
+**What the package's build alone pays.** Of the 2,789 instructions between the two builds' gets,
+by the functions the two profiles name; the rest is in functions under the profiles' first lines:
+
+| order | where | package | default | only there because of | to read |
+|---|---|---:|---:|---|---|
+| 1 | the read's turn: `lead_read`, `step_lent` and the seat, against `pump` | 1,062 | 477 | `concurrent-reads`: a pass claims the face, stands up, turns it and gives its row back | what a pass of one face with no read waiting need not write |
+| 2 | a frame's head: `dispatch_datagram`, `admit_head_in_place`, `frame_in_place` | 586 | 286 | `reassembly-router`: the rejoining stage is chosen at each frame | the stage chosen by a fragment alone |
+| 3 | the frame's records: `walk_lent` and its record closure | 512 | 260 | `push-runs`: the walk that knows Pushes by their bytes | a frame that opens with no Push walked by the plain body |
+| 4 | a row found: `SpanCols::place` and `find`, against `find_row` | 386 | 135 | tables in the region its caller lends | the get's row found once a message |
+| 5 | a reply held: `RunRef::copy_into` and the hand, against `lend_whole` | 329 | 90 | `advanced-source-retention`: a reply's bytes may lie along a chain | a part in one slice copied by the plain copy, an empty one not asked |
+| 6 | the socket's batch: `StreamFlow::receive` | 649 | 441 | `app-transport` (`OneOf`) and `handshake-sieve` | the sieve asked by a link still opening |
+
+Each layer's target is what zenoh-pico pays there (`docs/design/op-cost-declare-get-open.md` 15.1).
+The W column is that section's reading by layer, 14,584 in all; the two builds above are not read by
+layer. The last column is what a step is estimated to take off, so the layers' targets, and not the
+estimates, are what the operation is held to:
+
+| layer | W, last by layer | target (P) | what closes it | estimate |
+|---|---:|---:|---|---:|
+| the door | 745 | 172 | the request written once where the engine reads it (step 12) | -300 |
+| the issue around the send | 2,058 | 1,339 | this section | to be read at its tip |
+| the request's send | 2,619 | 2,148 | the send path (steps 8 and 9) | -450 a frame, -300 |
+| the read's socket, frame walk and turn | 2,858 | 2,467 | the link's due a kept word (step 14) | -150 |
+| the decode of the reply and the Final | 1,849 | 1,599 | the response's own chain hook (step 15) | -150 |
+| the reply and the Final handed | 3,728 | 3,400 | the Final ends and hands in one hold (step 13) | -250 |
+| K2, in the two layers above and the read | | 0 | the clock of a record and of a frame's head handed down from the read's own | -148 |
+| **an operation** | **14,584** | **11,836** | | |
+
+The layers sum to W 13,857 and P 11,125; the rest of each operation (W 727, P 711) is in none of
+them. K2 is the receive side's own step and is not part of
+this section.

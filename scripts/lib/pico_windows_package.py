@@ -236,9 +236,10 @@ it adds are (`explain_lines`): a red row is read function by function from the r
 the release DLL's is from its symbols, and no build is made again to find its bytes.
 The libraries are built side by side, as many at once as the run's cores and memory hold
 (`build_width`), each in a target directory no other build is in (`build_places`), and their lines
-are printed in one order whatever order they end in. Each library built is kept in the user cache by
-what it was built from (`library_key`), so a run of the same sources takes it from there and builds
-the ones it lacks.
+are printed in one order whatever order they end in. The most memory a build held is printed as it
+ends, so a run ended at its reservation says what the builds before it took. Each library built is
+kept in the user cache by what it was built from (`library_key`), so a run of the same sources takes
+it from there and builds the ones it lacks.
 
 `--pinned-toolchain` holds a Windows host to the MSVC toolset and the CMake every build this lane
 grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): a Visual Studio installation whose default
@@ -389,6 +390,7 @@ from __future__ import annotations
 import ast
 import concurrent.futures
 import contextlib
+import ctypes
 import dataclasses
 import hashlib
 import json
@@ -743,9 +745,15 @@ REFERENCE_HEADER = "config.h"
 # row could be found only by building its libraries again. The twin's are kept whatever its rows
 # read (`kept_after`): its DLL and PDB are the like-for-like library's by area, which no Linux run reads.
 SIZE_LIBRARIES = "libraries"
-# The memory one library's build is counted at (`build_width`): fat LTO is one rustc, which holds the
-# whole library at once, near 1 GB of it.
-LIBRARY_BUILD_MB = 1024
+# The memory one library's build is counted at (`build_width`), of what Windows commits, the measure a
+# reservation there is held to. The most one took, beside every other program of its run, is 4,242 MB,
+# over two runs of the whole table one library at a time with 16 and 18 cargo jobs (4,343,796 and
+# 4,308,100 KB, 2026-12-13): the crates beneath it, compiled together into an empty target directory.
+# The link alone, with them in place, took 2,286 MB. A run prints what each build took (`tree_memory`),
+# from which this is read again.
+LIBRARY_BUILD_READ_MB = 4242
+# What is above the most is room for a library that grows.
+LIBRARY_BUILD_MB = LIBRARY_BUILD_READ_MB * 13 // 12
 # The most target directories `build_places` names beside the first, each with a number of two digits.
 MOST_PLACES = 100
 # Where a machine keeps the libraries `--size-features` built, under its user cache, each named by what
@@ -3227,6 +3235,17 @@ def build_width(libraries: int, env: Mapping[str, str], given: wz_jobs.Limits) -
     return width, max(1, -(-wz_jobs.cores(env, given) // width))
 
 
+def memory_lines(memory: Mapping[tuple[str, ...], int | None]) -> list[str]:
+    """The most one of a run's builds held (`memory`, by library) against what one is counted at
+    (`LIBRARY_BUILD_MB`)."""
+    read = [(held, library_name(library)) for library, held in memory.items() if held is not None]
+    if not read:
+        return [f"what its {len(memory)} builds held was not read"] if memory else []
+    most, by = max(read)
+    return [f"a build is counted at {LIBRARY_BUILD_MB} MB and the most one of {len(read)} held is {most} MB ({by})"
+            + (", which is more: a run of several may pass its reservation" if most > LIBRARY_BUILD_MB else "")]
+
+
 def build_places(first: pathlib.Path, width: int) -> list[pathlib.Path]:
     """The target directories `width` builds run in at once: `first`, and others beside it. Two cargos
     never share one, since the second would wait for the first. Each name is as long as `first`'s: the
@@ -3510,21 +3529,77 @@ def trace(cmd: list[str]) -> None:
     print("+ " + " ".join(cmd), file=sys.stderr, flush=True)
 
 
-def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None, held: bool = False) -> str:
+class JobLimits(ctypes.Structure):
+    """Windows' JOBOBJECT_EXTENDED_LIMIT_INFORMATION, each member by its size: the first eight are its
+    JOBOBJECT_BASIC_LIMIT_INFORMATION, `io` its IO_COUNTERS."""
+
+    _fields_ = (("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", ctypes.c_uint32),
+                ("least_set", ctypes.c_size_t), ("most_set", ctypes.c_size_t), ("processes", ctypes.c_uint32),
+                ("affinity", ctypes.c_size_t), ("priority", ctypes.c_uint32), ("scheduling", ctypes.c_uint32),
+                ("io", ctypes.c_uint64 * 6), ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+                ("process_peak", ctypes.c_size_t), ("job_peak", ctypes.c_size_t))
+
+
+# JobObjectExtendedLimitInformation, and JOB_OBJECT_LIMIT_JOB_MEMORY of its flags.
+JOB_LIMITS = 9
+JOB_MEMORY_FLAG = 0x200
+
+
+@contextlib.contextmanager
+def tree_memory(process: subprocess.Popen) -> Iterator[Callable[[], int | None]]:
+    """The most memory, in MB, `process` and every program it starts have committed at once, asked until it
+    is left: None where the system does not say, which is every system but Windows. They run in a job of
+    their own, inside whatever job this process is in, whose limit, past any machine's memory, is what has
+    Windows count it. It is a reading of a build, so nothing here fails one."""
+    if sys.platform != "win32" or ctypes.sizeof(ctypes.c_size_t) < 8:
+        yield lambda: None
+        return
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    job = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+    limits = JobLimits(flags=JOB_MEMORY_FLAG, job_memory=1 << 40)
+    counted = bool(job.value) and bool(kernel.SetInformationJobObject(
+        job, JOB_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits))) and bool(
+        kernel.AssignProcessToJobObject(job, ctypes.c_void_p(int(process._handle))))
+
+    def most() -> int | None:
+        read = JobLimits()
+        if not counted or not kernel.QueryInformationJobObject(job, JOB_LIMITS, ctypes.byref(read),
+                                                               ctypes.sizeof(read), None):
+            return None
+        return read.job_peak >> 20
+
+    try:
+        yield most
+    finally:
+        if job.value:
+            kernel.CloseHandle(job)
+
+
+def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None, held: bool = False,
+        took: Callable[[int | None], None] | None = None) -> str:
     """What `cmd` printed on standard output; a failure is refused. `held`: what it says on standard
-    error is printed in one piece once it ends, so commands run side by side are read apart."""
+    error is printed in one piece once it ends, so commands run side by side are read apart. `took` is
+    told the most memory it held, failed or not (`tree_memory`)."""
     trace(cmd)
     # The tools read here (cargo, git) write UTF-8; without `encoding` Python decodes a pipe with the
     # host's code page (cp1252 on a hosted Windows runner) and a single byte of another script ends
     # the build (2026-11-21: `cargo metadata`, byte 0x81).
     # A compiler a build script runs may say its own words in that code page, which are only shown.
-    proc = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE if held else None,
-                          encoding="utf-8", errors="replace" if held else "strict")
-    if proc.stderr:
-        print(proc.stderr, end="", file=sys.stderr, flush=True)
+    with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE if held else None,
+                          encoding="utf-8", errors="replace" if held else "strict") as proc, tree_memory(proc) as most:
+        try:
+            said, complained = proc.communicate()
+        except BaseException:
+            proc.kill()
+            raise
+        if took is not None:
+            took(most())
+    if complained:
+        print(complained, end="", file=sys.stderr, flush=True)
     if proc.returncode != 0:
         raise Refusal(f"`{' '.join(cmd[:3])}` failed with exit status {proc.returncode}")
-    return proc.stdout
+    return said
 
 
 def members_metadata_command(manifest: pathlib.Path) -> list[str]:
@@ -5267,6 +5342,14 @@ def size_features(reading_dir: pathlib.Path) -> int:
              for library in libraries}
     differs = {library: reference_mismatch(plan, facts[library]) for library in libraries}
 
+    # The most memory each build made here held, None where the system did not say.
+    memory: dict[tuple[str, ...], int | None] = {}
+
+    def took(library: tuple[str, ...], held_mb: int | None) -> None:
+        memory[library] = held_mb
+        if held_mb is not None:
+            print(f"{where}: {library_name(library)}: its build held at most {held_mb} MB", flush=True)
+
     def made(library: tuple[str, ...], place: pathlib.Path) -> bool:
         """Put `library`'s DLL and PDB in its kept directory, built in the target directory `place`
         unless a run before this one kept them: whether one did."""
@@ -5282,7 +5365,8 @@ def size_features(reading_dir: pathlib.Path) -> int:
         budget = path_budget_refusal([place], target, release_dirs, cmake_builders(ids, metadata))
         if budget:
             raise Refusal(budget)
-        report = run([*command, "--target-dir", str(place), "--", *LINK_ARGS], CRATES, env, held=True)
+        report = run([*command, "--target-dir", str(place), "--", *LINK_ARGS], CRATES, env, held=True,
+                     took=lambda held_mb: took(library, held_mb))
         linked = reported_link(report, LIBRARY, library_name(library))
         for path, suffix in ((linked.dll, ".dll"), (linked.pdb, ".pdb")):
             copy(path, directory / f"{LIBRARY}{suffix}")
@@ -5320,6 +5404,8 @@ def size_features(reading_dir: pathlib.Path) -> int:
                 continue
             texts[library] = wz_text
     print(f"{where}: {reused} of {len(libraries)} libraries are of an earlier run of the same sources", flush=True)
+    for line in memory_lines(memory):
+        print(f"{where}: {line}", flush=True)
     # Each case graded once every library it reads is built: the twin on its own text, a feature on
     # the most it adds over any of its bases, the text of the library it adds that much in.
     for case, (width, feature) in FEATURE_CASES.items():
@@ -8805,12 +8891,26 @@ def selftest() -> int:
     def given(cpus: int, memory_mb: int | None) -> wz_jobs.Limits:
         return wz_jobs.Limits(cpus, None, memory_mb, "a grant")
 
-    expect("as many libraries are built at once as the cores and the memory given hold, a GB a build, no more "
-           "than there are, the cores shared among them",
-           [build_width(112, {}, given(18, 20000)), build_width(112, {}, given(18, 5120)),
-            build_width(3, {}, given(18, 20000)), build_width(112, {wz_jobs.GRANT_ENV: "4"}, given(18, 20000)),
+    per = LIBRARY_BUILD_MB
+    expect("as many libraries are built at once as the cores and the memory given hold, no more than there are, the "
+           "cores shared among them",
+           [build_width(112, {}, given(18, 18 * per)), build_width(112, {}, given(18, 6 * per - 1)),
+            build_width(3, {}, given(18, 18 * per)), build_width(112, {wz_jobs.GRANT_ENV: "4"}, given(18, 18 * per)),
             build_width(112, {}, given(4, None)), build_width(112, {}, given(18, 100))]
            == [(18, 1), (5, 4), (3, 6), (4, 1), (4, 1), (1, 18)])
+    expect("the most one build of a run held is said, and one past what a build is counted at is named",
+           memory_lines({(): per, ("a",): per + 1, ("b",): None})
+           == [f"a build is counted at {per} MB and the most one of 2 held is {per + 1} MB ({LIKE_PROFILE} with a), "
+               "which is more: a run of several may pass its reservation"]
+           and memory_lines({(): None}) == ["what its 1 builds held was not read"] and memory_lines({}) == [])
+    wide = ctypes.sizeof(ctypes.c_size_t) == 8
+    expect("a job's limits are laid out as Windows reads them",
+           not wide or (ctypes.sizeof(JobLimits), JobLimits.flags.offset, JobLimits.io.offset,
+                        JobLimits.job_memory.offset, JobLimits.job_peak.offset) == (144, 16, 64, 120, 136))
+    told: list[int | None] = []
+    expect("a command's memory is told, or that the system does not say it, and its output is read all the same",
+           run([sys.executable, "-c", "print('said')"], ROOT, held=True, took=told.append) == "said\n"
+           and len(told) == 1 and (told[0] is None) == (sys.platform != "win32"))
     places = build_places(pathlib.Path("/t/target") / NOSTD_DIR, MOST_PLACES)
     expect("the builds that run at once each have a target directory of their own, the package's first, every "
            "name as long as its",

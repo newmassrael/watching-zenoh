@@ -653,13 +653,15 @@ pub(super) fn engine_stack_of(
 
 /// What the engine's answer to `publication` comes to for its caller: sent, or the error the engine
 /// refused it with (`publish_error`). A group whose link was lost is not told: upstream's put hands
-/// the message to its transports and is told nothing of a link that failed under one.
+/// the message to its transports and is told nothing of a link that failed under one. Nor is a
+/// retry spent with no link taking the message, which is the congestion drop upstream's put ends
+/// with and does not tell.
 pub(super) fn publish_answer(
     answer: Result<usize, FanoutError>,
     publication: &Publication<'_>,
 ) -> ZResult<()> {
     match answer {
-        Ok(_) | Err(FanoutError::LinkLost) => Ok(()),
+        Ok(_) | Err(FanoutError::LinkLost | FanoutError::RetrySpent) => Ok(()),
         Err(refusal) => Err(publish_error(refusal, publication)),
     }
 }
@@ -692,6 +694,12 @@ pub(super) fn publish_error(
         FanoutError::Expired => zerror!(
             "the publication on {} was dropped: its link took nothing of it within the \
              deadline, and the session's tx-expiry-keeps-session policy kept the session",
+            publication.key
+        )
+        .into(),
+        FanoutError::RetrySpent => zerror!(
+            "the publication on {} was not sent: no link had room for it on any pass of the \
+             retry it states",
             publication.key
         )
         .into(),

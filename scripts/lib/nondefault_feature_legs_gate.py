@@ -186,19 +186,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
-    ("wz-runtime-coop", "query"): Exemption(
-        "lane",
-        "the faces a get asks, read off a session's transport state, which the "
-        "cooperative engine forwards its `query` to; the engine's legs with it run "
-        "the get tests",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/query"'),
-            (
-                "scripts/lib/nondefault_test_legs.toml",
-                '"wz-capi-coop:tests::group:::5925a59e query" = ""',
-            ),
-        ),
-    ),
     ("wz-runtime-coop", "queryable"): Exemption(
         "lane",
         "where an answer to a query goes, read off a session's transport state, which "
