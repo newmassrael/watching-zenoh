@@ -2016,9 +2016,8 @@ mod tests {
                 core::mem::size_of::<z_owned_liveliness_token_t>()
             );
         }
-        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
         {
-            use crate::scout::z_owned_hello_t;
+            use crate::hello::z_owned_hello_t;
             assert_eq!(
                 bytes_of(z_owned_hello_t::facts()),
                 core::mem::size_of::<z_owned_hello_t>()

@@ -555,6 +555,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/handlers.rs` | S7 | |
 | `crates/wz-capi-pico/src/header_internals.rs` | S7 | |
 | `crates/wz-capi-pico/src/heap_refusal_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/hello.rs` | S7 | |
 | `crates/wz-capi-pico/src/history_queryables.rs` | S7 | |
 | `crates/wz-capi-pico/src/history_storage.rs` | S7 | |
 | `crates/wz-capi-pico/src/instance_key.rs` | S12 | |

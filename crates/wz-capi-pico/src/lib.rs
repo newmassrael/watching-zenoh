@@ -622,6 +622,9 @@ pub mod handlers;
 // that includes them (`_z_pending_query_cancellation_data_clear`).
 #[cfg(feature = "unstable-api")]
 pub mod header_internals;
+// The hello and the hello closure a program owns, in every build: zenoh-pico defines both families
+// whatever `Z_FEATURE_SCOUTING` is.
+pub mod hello;
 // The instance of a message a sample is, read from fields of its payload: wz doors (`zext.h`)
 // of the unstable surface.
 #[cfg(feature = "instance-key")]

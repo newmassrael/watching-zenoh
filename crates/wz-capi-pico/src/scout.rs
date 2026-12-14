@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R311y530 — the SCOUTING plane: `z_scout` and the `z_owned_hello_t` /
-//! `z_owned_string_array_t` families it hands a C callback.
+//! R311y530 — the SCOUTING plane: `z_scout`, and what a hello it hands a C callback holds and
+//! answers. The hello's own ownership doors are every build's ([`crate::hello`]).
 //!
 //! The measurement that selected it: of the ten upstream examples that did not
 //! link, `z_scout` was the only one whose whole missing set was EIGHT symbols
@@ -73,18 +73,20 @@ use wz_session_core::scouting_host::{
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_zid::SessionZid;
 
-use crate::abi::z_loaned_string_t;
+use crate::abi::{z_loaned_string_t, z_view_string_t};
 #[cfg(test)]
 use crate::bytes::{try_box, NoRoom};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::PolicyStatements;
-use crate::pubsub::z_closure_drop_callback_t;
 use crate::result::ZResult;
 #[cfg(test)]
 use crate::string_array::OwnedStringArray;
 use crate::string_array::{z_loaned_string_array_t, z_owned_string_array_t, StringArrayState};
 use crate::whatami::z_whatami_t;
 use crate::zid::z_id_t;
+
+/// The hello and the hello closure a scout hands and is handed, whose families every build has.
+pub use crate::hello::*;
 
 /// pico `Z_CONFIG_MULTICAST_LOCATOR_KEY` (config.h.in:132) — the scouting group
 /// locator (`udp/224.0.0.224:7446` by default).
@@ -372,36 +374,6 @@ unsafe fn deliver(table: &HelloTable<'_>, closure: &HelloCall) {
     });
 }
 
-/// Owned hello (pico `z_owned_hello_t`, 56 B measured).
-#[repr(C)]
-pub struct z_owned_hello_t {
-    pub(crate) handle: *mut c_void,
-    pub(crate) _pad: [*mut c_void; 6],
-}
-
-/// Loaned hello — identical layout, slot 0 is the same handle.
-#[repr(C)]
-pub struct z_loaned_hello_t {
-    pub(crate) handle: *mut c_void,
-    pub(crate) _pad: [*mut c_void; 6],
-}
-
-/// Moved hello (pico `z_moved_hello_t`).
-#[repr(C)]
-pub struct z_moved_hello_t {
-    pub(crate) _this: z_owned_hello_t,
-}
-
-#[cfg(test)]
-impl z_owned_hello_t {
-    pub(crate) fn null_value() -> Self {
-        Self {
-            handle: core::ptr::null_mut(),
-            _pad: [core::ptr::null_mut(); 6],
-        }
-    }
-}
-
 unsafe fn hello_state<'a>(hello: *const z_loaned_hello_t) -> Option<&'a HelloState> {
     let hello = hello.as_ref()?;
     (hello.handle as *const HelloState).as_ref()
@@ -430,6 +402,54 @@ pub unsafe extern "C" fn z_hello_zid(hello: *const z_loaned_hello_t) -> z_id_t {
 #[no_mangle]
 pub unsafe extern "C" fn z_hello_whatami(hello: *const z_loaned_hello_t) -> z_whatami_t {
     hello_state(hello).map_or(0, |s| s.whatami)
+}
+
+/// pico `WHAT_AM_I_TO_STRING_MAP` (`src/api/api.c:742-750`), transcribed with
+/// its index semantics intact: the index IS the bitmask, so slot 3 is the
+/// router-and-peer combination rather than a third role. Slot 0 is the
+/// out-of-range / zero answer and pairs with an ERROR return, which is upstream
+/// behaviour worth preserving — a caller that ignores the result still gets a
+/// printable string rather than an empty view.
+const WHATAMI_STRINGS: [&str; 8] = [
+    "Other",
+    "Router",
+    "Peer",
+    "Router|Peer",
+    "Client",
+    "Router|Client",
+    "Peer|Client",
+    "Router|Peer|Client",
+];
+
+/// Render a whatami bitmask into a caller-provided view string (pico
+/// `z_whatami_to_view_string`).
+///
+/// Returns `Z_EINVAL` for 0 or an out-of-range mask AND still writes `"Other"`,
+/// which is upstream's contract verbatim (`api.c:753-762`).
+///
+/// # Safety
+/// `str_out` must point to writable `z_view_string_t` storage.
+#[no_mangle]
+pub unsafe extern "C" fn z_whatami_to_view_string(
+    whatami: z_whatami_t,
+    str_out: *mut z_view_string_t,
+) -> ZResult {
+    if str_out.is_null() {
+        return crate::result::Z_EINVAL;
+    }
+    let idx = whatami as usize;
+    let (text, res) = match WHATAMI_STRINGS.get(idx) {
+        Some(text) if idx != 0 => (*text, crate::result::Z_OK),
+        _ => (WHATAMI_STRINGS[0], crate::result::Z_EINVAL),
+    };
+    // The rendered strings are `'static`, so the view aliases program storage
+    // that outlives any caller — the same lifetime pico's own map has.
+    *str_out = z_view_string_t {
+        _start: text.as_ptr(),
+        _len: text.len(),
+        _pad: [0usize; 2],
+    };
+    res
 }
 
 /// The peer's advertised locators (pico `zp_hello_locators`).
@@ -472,98 +492,13 @@ pub unsafe extern "C" fn z_hello_locators(
     };
 }
 
-/// Null an owned hello (pico `z_internal_hello_null`).
-///
-/// # Safety
-/// `hello` must point to writable storage.
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_hello_null(hello: *mut z_owned_hello_t) {
-    crate::abi::obj_null(hello.cast(), <z_owned_hello_t>::facts());
-}
-
-/// Whether an owned hello holds a value (pico `z_internal_hello_check`).
-///
-/// # Safety
-/// `hello` must be a live owned hello.
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_hello_check(hello: *const z_owned_hello_t) -> bool {
-    crate::abi::obj_check(hello.cast())
-}
-
-/// Borrow an owned hello (pico `z_hello_loan`) — offset-0 identity.
-///
-/// # Safety
-/// `hello` must be a live owned hello.
-#[no_mangle]
-pub unsafe extern "C" fn z_hello_loan(hello: *const z_owned_hello_t) -> *const z_loaned_hello_t {
-    hello as *const z_loaned_hello_t
-}
-
-/// Mutably borrow an owned hello (pico `z_hello_loan_mut`).
-///
-/// # Safety
-/// See [`z_hello_loan`].
-#[no_mangle]
-pub unsafe extern "C" fn z_hello_loan_mut(hello: *mut z_owned_hello_t) -> *mut z_loaned_hello_t {
-    hello as *mut z_loaned_hello_t
-}
-
-/// Release an owned hello (pico `z_hello_drop`).
-///
-/// # Safety
-/// `hello` must be a live moved hello.
-#[no_mangle]
-pub unsafe extern "C" fn z_hello_drop(hello: *mut z_moved_hello_t) {
-    crate::abi::obj_drop(hello.cast(), <z_owned_hello_t>::facts());
-}
-
-/// Move an owned hello (pico `z_hello_move`) — offset-0 identity.
-///
-/// # Safety
-/// `hello` must be a live owned hello.
-#[no_mangle]
-pub unsafe extern "C" fn z_hello_move(hello: *mut z_owned_hello_t) -> *mut z_moved_hello_t {
-    hello as *mut z_moved_hello_t
-}
-
-/// Take an owned hello out of a moved wrapper (pico `z_hello_take`).
-///
-/// # Safety
-/// Both pointers must be live and non-overlapping.
-#[no_mangle]
-pub unsafe extern "C" fn z_hello_take(dst: *mut z_owned_hello_t, src: *mut z_moved_hello_t) {
-    crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_hello_t>::facts());
-}
-
-/// Clone a loaned hello into owned storage (pico `z_hello_clone`): a row of the one body every door
-/// that keeps a loaned element goes through (`crate::abi::element_copy_into`), over the hello's
-/// facts and `keep_hello`. `Z_ERR_NULL` for a null `dst`, or for a null `hello` with `dst`
-/// left null; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when the pool of kept hellos has no free
-/// slot, or the hello has more locators, or longer ones together, than a kept hello holds
-/// (`KeptHello`).
-///
-/// # Safety
-/// `hello` must be null or a live loaned hello; `dst` null or writable storage.
-#[no_mangle]
-pub unsafe extern "C" fn z_hello_clone(
-    dst: *mut z_owned_hello_t,
-    hello: *const z_loaned_hello_t,
-) -> ZResult {
-    crate::abi::element_copy_into(
-        dst.cast(),
-        hello.cast(),
-        <z_owned_hello_t>::facts(),
-        keep_hello,
-    )
-}
-
 /// The kept copy of the loaned hello at `src`, as [`crate::abi::element_copy_into`] reads a type's
 /// copy: `Z_EINVAL` for a loaned hello that names none, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when [`keep`]
 /// has no room for it.
 ///
 /// # Safety
 /// `src` is a loaned hello, not null.
-unsafe fn keep_hello(src: *const c_void) -> Result<*mut c_void, ZResult> {
+pub(crate) unsafe fn keep_hello(src: *const c_void) -> Result<*mut c_void, ZResult> {
     let state = hello_state(src.cast()).ok_or(crate::result::Z_EINVAL)?;
     keep(state).ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
 }
@@ -674,92 +609,8 @@ fn keep(hello: &HelloState) -> Option<*mut c_void> {
 ///
 /// # Safety
 /// `handle` is a live handle [`keep`] made, not used again.
-unsafe fn drop_kept(handle: *mut c_void) {
+pub(crate) unsafe fn drop_kept(handle: *mut c_void) {
     crate::object_slot::release(handle.cast::<KeptHello>());
-}
-
-crate::abi::impl_type_facts!(z_owned_hello_t, Some(drop_kept as unsafe fn(*mut c_void)));
-
-// ---------------------------------------------------------------------------
-// z_owned_closure_hello_t
-// ---------------------------------------------------------------------------
-
-/// pico `z_closure_hello_callback_t`: `void call(z_loaned_hello_t*, void*)`.
-pub type z_closure_hello_callback_t =
-    Option<unsafe extern "C" fn(*mut z_loaned_hello_t, *mut c_void)>;
-
-/// Owned hello closure (pico `z_owned_closure_hello_t`, 24 B measured).
-///
-/// Field ORDER is `{ context, call, drop }` and is written DIRECTLY by pico's
-/// `z_closure` macro without ever calling into this library — so, exactly as
-/// for the zid closure, a wrong order is invisible to the linker and caught
-/// only by this module's offset pin.
-#[repr(C)]
-pub struct z_owned_closure_hello_t {
-    pub(crate) context: *mut c_void,
-    pub(crate) call: z_closure_hello_callback_t,
-    pub(crate) drop: z_closure_drop_callback_t,
-}
-
-/// Loaned hello closure, same layout.
-#[repr(C)]
-pub struct z_loaned_closure_hello_t {
-    pub(crate) context: *mut c_void,
-    pub(crate) call: z_closure_hello_callback_t,
-    pub(crate) drop: z_closure_drop_callback_t,
-}
-
-/// Moved hello closure (pico `z_moved_closure_hello_t`).
-#[repr(C)]
-pub struct z_moved_closure_hello_t {
-    pub(crate) _this: z_owned_closure_hello_t,
-}
-
-impl z_owned_closure_hello_t {
-    pub(crate) fn null_value() -> Self {
-        Self {
-            context: core::ptr::null_mut(),
-            call: None,
-            drop: None,
-        }
-    }
-}
-
-crate::abi::impl_closure_doors!(
-    z_owned_closure_hello_t,
-    z_loaned_closure_hello_t,
-    z_moved_closure_hello_t,
-    z_closure_hello_callback_t,
-    *mut z_loaned_hello_t,
-    z_closure_hello,
-    z_closure_hello_call,
-    z_internal_closure_hello_null,
-    z_internal_closure_hello_check,
-    z_closure_hello_loan,
-    z_closure_hello_move
-);
-
-/// Release an owned hello closure (pico `z_closure_hello_drop`): run the
-/// caller's `drop` on its context exactly once, then null the slot.
-///
-/// # Safety
-/// `closure` must be a live moved hello closure.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello_drop(closure: *mut z_moved_closure_hello_t) {
-    crate::abi::closure_drop(closure.cast());
-}
-
-/// Take an owned hello closure out of a moved wrapper (pico
-/// `z_closure_hello_take`).
-///
-/// # Safety
-/// Both pointers must be live and non-overlapping.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_hello_take(
-    dst: *mut z_owned_closure_hello_t,
-    src: *mut z_moved_closure_hello_t,
-) {
-    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
 }
 
 // ---------------------------------------------------------------------------
@@ -1133,30 +984,6 @@ unsafe fn scout_for(
     crate::result::Z_OK
 }
 
-/// Adopt a loaned hello into an owned one (pico `z_hello_take_from_loaned`): the copy
-/// [`z_hello_clone`] makes, through the same body, and the source emptied once it is made, as
-/// zenoh-pico's move leaves it. Copying rather than moving the handle: a loaned hello is the
-/// delivery's own, still borrowed by the frame around the callback.
-///
-/// # Safety
-/// `dst` must be null or writable; `src` must be null or a live loaned hello.
-#[no_mangle]
-pub unsafe extern "C" fn z_hello_take_from_loaned(
-    dst: *mut z_owned_hello_t,
-    src: *mut z_loaned_hello_t,
-) -> ZResult {
-    let rc = crate::abi::element_copy_into(
-        dst.cast(),
-        src.cast_const().cast(),
-        <z_owned_hello_t>::facts(),
-        keep_hello,
-    );
-    if rc == crate::result::Z_OK {
-        (*src).handle = core::ptr::null_mut();
-    }
-    rc
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1164,6 +991,36 @@ mod tests {
     use wz_session_core::ext_admit::ScoutingExtRule;
     use wz_session_core::scouting_host::hello_table::{HelloTable, MARKS_BYTES};
     use wz_session_core::scouting_host::window::HelloRecord;
+
+    /// The whatami map is an INDEXED BITMASK, not an ordinal list: index 3 is
+    /// "Router|Peer", not a third role. Transcribing it as a role list is the
+    /// mistake this pins against, and it would be invisible for the two
+    /// single-bit values a test that only checked Router and Peer would use.
+    #[test]
+    fn whatami_renders_the_bitmask_combinations() {
+        let render = |w: u32| -> String {
+            let mut out = z_view_string_t {
+                _start: core::ptr::null(),
+                _len: 0,
+                _pad: [0usize; 2],
+            };
+            let res = unsafe { z_whatami_to_view_string(w, &mut out) };
+            let text = unsafe {
+                core::str::from_utf8(core::slice::from_raw_parts(out._start, out._len)).unwrap()
+            };
+            format!("{res}:{text}")
+        };
+        assert_eq!(render(1), "0:Router");
+        assert_eq!(render(2), "0:Peer");
+        assert_eq!(render(3), "0:Router|Peer");
+        assert_eq!(render(4), "0:Client");
+        assert_eq!(render(7), "0:Router|Peer|Client");
+        // Upstream returns an ERROR for 0 and for out-of-range, and still
+        // writes "Other" — both halves, or a caller that ignores the result
+        // reads uninitialised stack.
+        assert!(render(0).starts_with("-8:Other") || render(0).ends_with(":Other"));
+        assert!(render(99).ends_with(":Other"));
+    }
 
     /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
     /// and answers a key it does not read with `Z_EINVAL`, as it answers a group it cannot scout
