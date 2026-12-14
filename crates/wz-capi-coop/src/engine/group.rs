@@ -2784,13 +2784,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
-    /// its holder the caller: what the driver is handed after it is lost with the link. A link let
-    /// go of already stays so.
+    /// its holder the caller: what the driver is handed after it is lost with the link. One the
+    /// group's session never opened goes as well: its transport holds the stack's link from the
+    /// join on, opened or not. A link let go of already stays so.
     // Out of line: each loss and leave of a group inlined the let go of its link.
     #[inline(never)]
     pub(super) fn close_link(&self) {
         if let Some(mut link) = self.link {
-            link.let_go();
+            link.close();
         }
     }
 
@@ -4088,7 +4089,8 @@ impl<
     /// send part, so what the transport holds of the stack's goes back before the group is joined
     /// again, and the place stays for that join. Nothing where the slot holds no join unopened.
     pub(super) fn give_up(&mut self) {
-        if self.pending.take().is_some() {
+        if let Some(pending) = self.pending.take() {
+            pending.send.close_link();
             self.place_mut().leave();
         }
     }
