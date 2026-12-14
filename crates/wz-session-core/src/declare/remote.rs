@@ -862,11 +862,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     ))]
     fn told_as(&self, keys: &P::Keys, kind: DeclKind, key: &str, complete: bool) -> Option<u64> {
         let held = self.held_as(keys, kind, key, complete)?;
-        Some(
-            Self::aliases_ref(&self.aliases, keys, kind)
-                .and_then(|aliases| aliases.told_as(held))
-                .unwrap_or(held),
-        )
+        Some(self.alias_told(keys, kind, held).unwrap_or(held))
     }
 
     /// The id of a row of `kind` that names the entity on `key` of completeness `complete`. A
