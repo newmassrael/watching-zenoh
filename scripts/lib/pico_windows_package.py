@@ -6193,10 +6193,11 @@ def outside_headers(include: pathlib.Path) -> set[str]:
     """The headers the headers under `include` include that no file under it is: the system's, and
     those of the platforms other than Windows zenoh-pico's headers name. A name in quotes is looked
     for beside the file that names it first, as a preprocessor looks for it; one in angle brackets
-    is not."""
+    is not. A header is read past the UTF-8 byte order mark a package may ship it with, which would
+    hide an include on its first line."""
     names: set[str] = set()
     for path in sorted(include.rglob("*.h")):
-        for quote, name in INCLUDE_RE.findall(path.read_text(encoding="utf-8", errors="replace")):
+        for quote, name in INCLUDE_RE.findall(path.read_text(encoding="utf-8-sig", errors="replace")):
             if not (include / name).is_file() and not (quote == '"' and (path.parent / name).is_file()):
                 names.add(name)
     return names
@@ -8914,6 +8915,7 @@ def selftest() -> int:
         (include / "zenoh-pico.h").write_text('#include "zenoh-pico/api.h"\n#include <stdint.h>\n'
                                               '#include "zenoh_generic_platform.h"\n', encoding="utf-8")
         (include / "zenoh-pico" / "api.h").write_text('#include "zenoh-pico/system/windows.h"\n#include "local.h"\n'
+                                                      '#include "marked.h"\n'
                                                       '#include "zenoh-pico/config.h"\n#if Z_FEATURE_SCOUTING == 1\n'
                                                       'void z_scout(void);\n#endif\n#if defined(_WIN64)\n'
                                                       'int z_wide(void);\n#endif\nint z_open(void);\n',
@@ -8921,6 +8923,10 @@ def selftest() -> int:
         (include / "zenoh-pico" / "local.h").write_text("static inline int z_local(void) { return 0; }\n",
                                                         encoding="utf-8")
         (include / "zenoh-pico" / "config.h").write_text("#define Z_FEATURE_SCOUTING 0\n", encoding="utf-8")
+        # A header of zenoh-pico's outside ASCII is shipped with the UTF-8 byte order mark before its
+        # first line, which may be an include.
+        (include / "zenoh-pico" / "marked.h").write_text("\ufeff#include <marked_system.h>\n/* \u0142 */\n"
+                                                         "int z_marked(void);\n", encoding="utf-8")
         (include / "zenoh-pico" / "system" / "windows.h").write_text("#include <windows.h>\nint printf(void);\n",
                                                                      encoding="utf-8")
         for name in (*PROGRAM_HEADERS, "checked_ext.h", SPI_HEADER.name):
@@ -8928,7 +8934,7 @@ def selftest() -> int:
             (include / name).write_text("", encoding="utf-8")
         expect("the headers a package's headers include from outside it are the system's and the other "
                "platforms', a name in quotes found beside the file that names it and one in angle brackets not",
-               outside_headers(include) == {"stdint.h", "zenoh_generic_platform.h", "windows.h"})
+               outside_headers(include) == {"stdint.h", "zenoh_generic_platform.h", "windows.h", "marked_system.h"})
         try:
             read = {arch: host_header_doors(include, "checked_ext.h", arch, pathlib.Path(tmp) / arch)
                     for arch in HOST_CPP_DEFINES}
@@ -8937,8 +8943,8 @@ def selftest() -> int:
             expect(f"a package's headers are read on this host: {err}", False)
         expect(f"the host reads what the headers declare under their switches and each width's macros, an "
                f"empty system header and a static function of a header apart ({read})",
-               read == {"x64": ({"z_open", "z_wide", "printf"}, {"z_local"}),
-                        "x86": ({"z_open", "printf"}, {"z_local"})})
+               read == {"x64": ({"z_open", "z_wide", "printf", "z_marked"}, {"z_local"}),
+                        "x86": ({"z_open", "printf", "z_marked"}, {"z_local"})})
     expect("a width a package is made for is a width the host reads its headers for",
            set(HOST_CPP_DEFINES) == set(ARCHES))
     compared = [str(path) for path in sorted([*(PICO_TREE / "include").rglob("*.h"), *EXT_HEADER.parent.rglob("*.h")])
