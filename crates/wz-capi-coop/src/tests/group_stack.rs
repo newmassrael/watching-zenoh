@@ -339,7 +339,13 @@ impl Turns {
             feature = "app-transport",
             feature = "multicast-beside-unicast"
         ),
-        feature = "publish-fallback"
+        all(
+            unix,
+            feature = "publish-fallback",
+            feature = "listen",
+            feature = "multicast-beside-unicast",
+            feature = "threads"
+        )
     ))]
     pub(super) fn open_links_begun(
         &self,

@@ -167,7 +167,15 @@ pub(crate) fn admit() -> Permit<'static> {
 
 /// The permit of a test that holds `sessions` sessions open at once, more than one program holds:
 /// that of as many programs as hold them, so the programs beside it leave it their share. Refused
-/// past `MOST_SESSIONS`, which the share was not reserved for.
+/// past `MOST_SESSIONS`, which the share was not reserved for. Built where the test that asks for it
+/// is (`files/coop_accept_backlog.rs`), whose sessions dial from threads of their own.
+#[cfg(all(
+    feature = "link-tcp",
+    feature = "os-host",
+    feature = "peer",
+    feature = "multi-thread",
+    feature = "liveliness"
+))]
 pub(crate) fn admit_sessions(sessions: usize) -> Permit<'static> {
     assert!(
         sessions <= MOST_SESSIONS,
