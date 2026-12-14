@@ -11137,6 +11137,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5869": {
+      "decision_summary": "Land the backed-up batch design (docs/design/backed-up-batch.md): a stream link that owes bytes holds the next batch open, the send low-water derived from the negotiated batch frame, with no new setting.",
+      "changes_bullets": [
+        "docs/design/backed-up-batch.md: the design, its measured base, and the coordinator's four decisions"
+      ],
+      "verification_bullets": [
+        "Documentation only; static gates ran by the lane worker. The design's measurement (two trees on one host) runs again in the reverse order before code."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Code waits for the put-rest item to land; the two-tree reverse pair is being measured."
+      ]
     }
   },
   "inventory_entries": {
