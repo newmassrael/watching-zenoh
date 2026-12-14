@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land the doors pairing rule and its conserved ceilings (doors-job-w, 88ba5fecf1): the same work counts in the same family on both sides (an admin family on both, serialization in payload on both), and the ceilings move only by the bytes moved, their sum unchanged.
+'''
+changes = '''
+- deploy/size_ledger.json: admin and payload name rows on both sides ahead of advanced; the wz advanced name no longer matches ze_ inside other words
+- deploy/size_ledger.json: ceilings moved by the bytes moved (Size-Move advanced to payload 1,691 and to keyexpr 20 in two cases), sum 57,265 unchanged
+'''
+verification = '''
+Explain of both cases at 9d0e32dd2b against bfa2e5beed: per family before and after in the second commit's body. Still over after the move (real debt): api payload by 309, connectivity by 18. Static gates by the lane worker.
+'''
+carry = '''
+api payload 309 over: the lane builds edge-parity D-P2 (one store body for made values).
+'''
