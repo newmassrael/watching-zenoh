@@ -13,6 +13,7 @@
 //! | `message_catalog_table` | a deployment's message catalog as static tables, for an image that links it | always |
 //! | `crc_table` | the parameters of a CRC, checked, and the table derived from them once | always |
 //! | `e2e_profile` | the profile of an end-to-end protection header: its data model and its reader | `alloc` |
+//! | `e2e_values` | the values a protected frame is built from, judged against its profile | `alloc` |
 //! | `layout_table` | where the numbers of one kind of message stand in its bytes, as plain data, and a message read and written by it | always |
 //! | `message_layout` | the reader of such a layout | `alloc` |
 //! | `key_table` | the keys an application's messages are put on, by number: its reader | `alloc` |
@@ -55,6 +56,8 @@ pub mod catalog_plan;
 pub mod crc_table;
 #[cfg(feature = "alloc")]
 pub mod e2e_profile;
+#[cfg(feature = "alloc")]
+pub mod e2e_values;
 #[cfg(feature = "alloc")]
 pub mod json_doc;
 pub mod judge_config;
