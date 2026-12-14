@@ -4374,7 +4374,9 @@ mod tests {
                 let clock = Arc::clone(&until) as SharedClock;
                 let ended = AtomicBool::new(false);
                 scope(|threads| {
-                    let opening = threads.spawn(move || {
+                    // The clock is taken by the open's waits; the flag and the transport are read
+                    // after the spawn as well, so they are lent, not moved.
+                    let opening = threads.spawn(|| {
                         let mut refused = false;
                         let mut waits = AppWaits::new(Arc::clone(&transport));
                         waits.wake.count_on(clock);
@@ -4801,7 +4803,8 @@ mod tests {
         #[test]
         fn one_wait_over_both_stacks_ends_for_either_stack() {
             check(|| {
-                use crate::either_links::BothWaits;
+                use crate::either_links::JoinedWaits;
+                use crate::session_drive::SessionWake;
                 let (_script, transport) = transport();
                 let waits = AppWaits::new(Arc::clone(&transport));
                 let socket =
@@ -4810,7 +4813,7 @@ mod tests {
                     woken: wz_host_sync::Mutex::new(false),
                     changed: wz_host_sync::Condvar::new(),
                 }));
-                let both = BothWaits::new(system, waits.clone());
+                let both = JoinedWaits::joined(system, waits.clone(), false);
                 let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
                 let mut set = [LinkWait::input(WaitOn::Socket(7)), program];
                 assert_eq!(
@@ -4841,9 +4844,9 @@ mod tests {
                 assert_eq!(set[0], program, "found first");
                 let mut buf = [0u8; 8];
                 assert!(matches!(socket.try_recv(&mut buf), Ok(Some(_))));
-                let waker = both.wake().expect("the system's wake").waker;
+                let wake = both.wake().expect("the system's wake");
                 scope(|threads| {
-                    threads.spawn(move || waker.wake());
+                    threads.spawn(move || wake.wake());
                     assert_eq!(
                         spent_ms(|| both.wait(&set, 10_000_000)),
                         0,

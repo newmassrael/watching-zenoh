@@ -161,6 +161,7 @@ capabilities! {
     156 "reader-never-waits"
     157 "link-times"
     158 "publication-reached-targets"
+    159 "rest-puts"
 }
 
 retired_capabilities! {

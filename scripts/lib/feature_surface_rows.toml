@@ -180,8 +180,8 @@
 "axis_reachable wz-runtime-coop link-loss-count" = ""
 "axis_reachable wz-runtime-coop link-pipeline" = ""
 
-# `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
-# `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
+# `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks` and its
+# `impl`s) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
 # `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
 # sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
 "axis_reachable wz-runtime-coop link-settings" = ""
@@ -1091,7 +1091,7 @@
 # held sessions of `pub mod owned_session` (`held_actions`, `owned_actions`, `OwnedPump`,
 # `HeldKey`): a crate-root module and items of a module, the shapes the sites above have.
 # Two join, each selected by `wz-capi-coop`'s feature of the same name. `link-settings`
-# gates the session over both stacks at once (`either_links::BothStacks`, `BothWaits`,
+# gates the session over both stacks at once (`either_links::BothStacks` and its `impl`s,
 # module-level sites of `pub mod either_links`) and the dial, the listener and the
 # settings of one link by its endpoint (`LinkSupervisor::begin_dial_on`, `listen_on`,
 # `TransportState::link_settings_of`), methods of an `impl`. `link-loss-count` gates,

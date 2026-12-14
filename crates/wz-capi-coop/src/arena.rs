@@ -795,11 +795,17 @@ pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
 #[derive(Debug)]
 pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
     /// The regions the build laid out when it was compiled, one for each shape of session it
-    /// opens, their places with them: the open takes whole the first region whose shape admits
-    /// its config and lays out no row. An open of a config that dials more endpoints than the
-    /// regions hold rows for, or whose other numbers or limits are not a region's, is refused
-    /// under the limit that differs ([`RegionSet::region_of`]).
-    Regions(&'static S),
+    /// opens, their places with them, and the place among them of the region of the open's kind of
+    /// session, which the build names ([`Self::at`]): the open takes that region whole if its
+    /// shape admits the config and lays out no row. An open of a config that dials more endpoints
+    /// than the region holds rows for, or whose other numbers or limits are not the region's, is
+    /// refused under the limit that differs ([`RegionSet::region_at`]).
+    Regions {
+        /// The build's regions.
+        regions: &'static S,
+        /// The place of the open's region among them.
+        at: usize,
+    },
     /// The config the open is handed, its rows laid out at the open ([`ArenaPlan::count`]) and
     /// after them the engine's places and the ABI's: a build with `runtime-plan`, whose image
     /// carries the walk of the rows. Every place is the engine's types', the ABI's
@@ -817,6 +823,20 @@ impl<S: ?Sized + 'static> Clone for PlanFrom<S> {
 }
 
 impl<S: ?Sized + 'static> Copy for PlanFrom<S> {}
+
+impl<S: ?Sized + 'static> PlanFrom<S> {
+    /// This plan for an open whose region lies at `at` among the build's: the build knows the
+    /// shape of each kind of session it opens and lays their regions out in an order it states, so
+    /// an open names its region and no region is searched for. A plan of the config's rows is
+    /// this one.
+    pub fn at(self, at: usize) -> Self {
+        match self {
+            Self::Regions { regions, at: _ } => Self::Regions { regions, at },
+            #[cfg(any(feature = "runtime-plan", test))]
+            Self::Config => Self::Config,
+        }
+    }
+}
 
 #[cfg(any(feature = "runtime-plan", test))]
 impl PlanFrom<NoRegions> {
@@ -1130,7 +1150,7 @@ impl OpenRegion {
     /// [`ArenaRegion::admit`] asks them and an open by the region asks them
     /// ([`RegionSet::admitted`]).
     pub fn admit<E: EndpointList>(&self, config: &CoopConfig<E>) -> Result<(), ArenaRefused> {
-        self.admitted(config).map(|_| ())
+        self.admitted(0, config).map(|_| ())
     }
 
     /// The region of its shape, as an open that admitted its config takes it.
@@ -1151,8 +1171,9 @@ impl OpenRegion {
 /// the limits once, so a build of several shapes holds one copy of them. A shape whose region its
 /// limits or the engine's places refuse keeps that refusal in its place, which an open of a config
 /// of that shape is refused under. Made by the engine that opens by them
-/// ([`Session::open_regions`](crate::Session::open_regions)); an open by them takes the first
-/// region that admits its config ([`RegionSet::admitted`]).
+/// ([`Session::open_regions`](crate::Session::open_regions)); an open by them takes the region at
+/// the place the build names for its kind of session, if it admits its config
+/// ([`RegionSet::admitted`]).
 #[derive(Debug)]
 pub struct OpenRegions<R: ?Sized = [Result<ShapeRegion, ArenaRefused>]> {
     limits: SessionLimits,
@@ -1197,90 +1218,82 @@ impl OpenRegions {
 
 /// The regions an open by them takes its region from ([`PlanFrom::Regions`]): a set of them laid
 /// out under one set of limits ([`OpenRegions`]), or one region alone ([`OpenRegion`]). The open
-/// asks it once, the numbers of its config read once.
+/// names the region of its kind of session by its place and asks that one alone, once, the
+/// numbers of its config read once.
 pub trait RegionSet {
-    /// The region a session of `shape` under `limits` opens in: the first whose shape admits it
-    /// (`admit_shape`), `limits` then held to those the region was laid out under
-    /// (`admit_limits`). A session no region admits is refused under what the first region
-    /// refused it for, that region's own refusal where the build could not lay it out; a set of
-    /// no region refuses every session as of another shape.
-    fn region_of(
+    /// The region at `at`, if a session of `shape` under `limits` opens in it: its shape admits
+    /// the session (`admit_shape`), and `limits` are those the region was laid out under
+    /// (`admit_limits`). A session the region does not admit is refused under what it refused it
+    /// for, and one whose region the build could not lay out under that region's own refusal; a
+    /// place past the set, and any place of a set of no region, refuses the session as of another
+    /// shape.
+    fn region_at(
         &self,
+        at: usize,
         shape: PlanShape,
         limits: &SessionLimits,
     ) -> Result<&ShapeRegion, ArenaRefused>;
 
-    /// [`Self::region_of`] a session of `config`, its numbers read once ([`PlanShape::of`]).
+    /// [`Self::region_at`] a session of `config`, its numbers read once ([`PlanShape::of`]).
     fn admitted<E: EndpointList>(
         &self,
+        at: usize,
         config: &CoopConfig<E>,
     ) -> Result<&ShapeRegion, ArenaRefused> {
-        self.region_of(PlanShape::of(config), &config.limits)
+        self.region_at(at, PlanShape::of(config), &config.limits)
     }
 }
 
-/// Asked over as many regions as `R` holds: a build of one shape admits a session by one
-/// comparison of shapes and one of limits and walks no list; a set of several is walked by one
-/// body for every set (`first_admitting`).
+/// The refusal of a session at a place that holds no region: one of a shape the build laid out
+/// none for.
+const NO_REGION_AT: ArenaRefused = ArenaRefused::Limit {
+    limit: ArenaLimit::ShapeDiffersFromBuild,
+    why: UnlentRows::NoCeiling,
+};
+
+/// Asked over as many regions as `R` holds, an array or a slice: the region at the place, by
+/// the one admission every set asks (`admit_region`).
 impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenRegions<R> {
     #[inline]
-    fn region_of(
+    fn region_at(
         &self,
+        at: usize,
         shape: PlanShape,
         limits: &SessionLimits,
     ) -> Result<&ShapeRegion, ArenaRefused> {
-        match self.regions.as_ref() {
-            [Ok(region)] => {
-                admit_shape(&region.shape, shape)?;
-                admit_limits(&self.limits, limits)?;
-                Ok(region)
-            }
-            regions => first_admitting(regions, &self.limits, shape, limits),
+        match self.regions.as_ref().get(at) {
+            Some(Ok(region)) => admit_region(region, &self.limits, shape, limits),
+            Some(Err(refused)) => Err(*refused),
+            None => Err(NO_REGION_AT),
         }
     }
 }
 
-/// The first of `regions`, each laid out under `laid`, whose shape admits a session of `shape`,
-/// `limits` then held to `laid` ([`RegionSet::region_of`]). Out of line and over a slice: a
-/// build's regions are constants, and a walk made for their number is unrolled into a copy of the
-/// comparisons for each, folded against that region's shape.
-#[inline(never)]
-fn first_admitting<'r>(
-    regions: &'r [Result<ShapeRegion, ArenaRefused>],
+/// `region`, laid out under `laid`, if its shape admits a session of `shape` and `limits` are
+/// `laid` ([`RegionSet::region_at`]).
+fn admit_region<'r>(
+    region: &'r ShapeRegion,
     laid: &SessionLimits,
     shape: PlanShape,
     limits: &SessionLimits,
 ) -> Result<&'r ShapeRegion, ArenaRefused> {
-    let mut first = None;
-    for held in regions {
-        let tried = match held {
-            Ok(region) => admit_shape(&region.shape, shape).map(|()| region),
-            Err(refused) => Err(*refused),
-        };
-        match tried {
-            Ok(region) => return admit_limits(laid, limits).map(|()| region),
-            Err(refused) => {
-                if first.is_none() {
-                    first = Some(refused);
-                }
-            }
-        }
-    }
-    Err(first.unwrap_or(ArenaRefused::Limit {
-        limit: ArenaLimit::ShapeDiffersFromBuild,
-        why: UnlentRows::NoCeiling,
-    }))
+    admit_shape(&region.shape, shape)?;
+    admit_limits(laid, limits)?;
+    Ok(region)
 }
 
+/// A set of its one region, at the first place.
 impl RegionSet for OpenRegion {
-    fn region_of(
+    fn region_at(
         &self,
+        at: usize,
         shape: PlanShape,
         limits: &SessionLimits,
     ) -> Result<&ShapeRegion, ArenaRefused> {
-        admit_shape(&self.region.shape, shape)?;
-        admit_limits(&self.limits, limits)?;
-        Ok(&self.region)
+        if at != 0 {
+            return Err(NO_REGION_AT);
+        }
+        admit_region(&self.region, &self.limits, shape, limits)
     }
 }
 
@@ -1291,8 +1304,9 @@ impl RegionSet for OpenRegion {
 pub enum NoRegions {}
 
 impl RegionSet for NoRegions {
-    fn region_of(
+    fn region_at(
         &self,
+        _at: usize,
         _shape: PlanShape,
         _limits: &SessionLimits,
     ) -> Result<&ShapeRegion, ArenaRefused> {
@@ -1302,6 +1316,7 @@ impl RegionSet for NoRegions {
     // Its own, so the numbers of the config are not read on the way to a region there is none of.
     fn admitted<E: EndpointList>(
         &self,
+        _at: usize,
         _config: &CoopConfig<E>,
     ) -> Result<&ShapeRegion, ArenaRefused> {
         match *self {}
@@ -4412,8 +4427,37 @@ pub const HELD_PUBLISH_DROP_LAYOUTS: usize =
         1
     };
 
-/// `shapes`, made under a policy whose `held-publish-drop` is `laid_under`, and after them the same
-/// shapes under each other value of it the build allows, in the policy's order: the shapes of the
+/// The layout a session whose policy selects `value` of `held-publish-drop` opens in, among those
+/// a build lays its shapes out in under each value ([`under_each_held_publish_drop`]), the shapes
+/// made under `laid_under`: the first for `laid_under`, then one for each other value the build
+/// allows, in the policy's order. Every value opens in the first where no shape reads the policy
+/// ([`HELD_PUBLISH_DROP_LAYOUTS`] of one). `None` for a value the build does not allow.
+pub const fn held_publish_drop_layout(
+    value: HeldPublishDrop,
+    laid_under: HeldPublishDrop,
+) -> Option<usize> {
+    if value as usize == laid_under as usize || HELD_PUBLISH_DROP_LAYOUTS == 1 {
+        return Some(0);
+    }
+    let mut layout = 1;
+    let mut next = 0;
+    while let Some((_, [other, ..])) = <HeldPublishDrop as PolicyValue>::ALL.split_at_checked(next)
+    {
+        if <HeldPublishDrop as PolicyValue>::DOMAIN.contains_index(next)
+            && *other as usize != laid_under as usize
+        {
+            if *other as usize == value as usize {
+                return Some(layout);
+            }
+            layout = layout.saturating_add(1);
+        }
+        next = next.saturating_add(1);
+    }
+    None
+}
+
+/// `shapes`, made under a policy whose `held-publish-drop` is `laid_under`, each under each value
+/// of it the build allows at that value's layout ([`held_publish_drop_layout`]): the shapes of the
 /// regions of a build whose config may select the policy and whose opens walk no plan, so a session
 /// of any value it may select opens by a region. A shape refused is handed on refused. `M` is the
 /// shapes times [`HELD_PUBLISH_DROP_LAYOUTS`]; a place past the values left is refused as past the
@@ -4423,32 +4467,26 @@ pub const fn under_each_held_publish_drop<const N: usize, const M: usize>(
     laid_under: HeldPublishDrop,
 ) -> [Result<PlanShape, ArenaRefused>; M] {
     let mut laid = [const { Err(ArenaRefused::TooLarge) }; M];
-    let mut at = 0;
-    let mut under = Some(laid_under);
     let mut next = 0;
-    while let Some(value) = under {
+    while let Some((_, [value, ..])) = <HeldPublishDrop as PolicyValue>::ALL.split_at_checked(next)
+    {
+        next = next.saturating_add(1);
+        let first = match held_publish_drop_layout(*value, laid_under) {
+            // The first layout is the shapes as made, which a value that shares it does not move.
+            Some(0) if *value as usize != laid_under as usize => continue,
+            Some(layout) => layout.saturating_mul(N),
+            None => continue,
+        };
         let mut shape_at = 0;
         while let (Some((_, [stated, ..])), Some((_, [place, ..]))) = (
             shapes.split_at_checked(shape_at),
-            laid.split_at_mut_checked(at),
+            laid.split_at_mut_checked(first.saturating_add(shape_at)),
         ) {
             *place = match *stated {
-                Ok(shape) => Ok(shape.under_held_publish_drop(value)),
+                Ok(shape) => Ok(shape.under_held_publish_drop(*value)),
                 Err(refused) => Err(refused),
             };
             shape_at = shape_at.saturating_add(1);
-            at = at.saturating_add(1);
-        }
-        under = None;
-        while let Some((_, [value, ..])) =
-            <HeldPublishDrop as PolicyValue>::ALL.split_at_checked(next)
-        {
-            let allowed = <HeldPublishDrop as PolicyValue>::DOMAIN.contains_index(next);
-            next = next.saturating_add(1);
-            if allowed && *value as usize != laid_under as usize {
-                under = Some(*value);
-                break;
-            }
         }
     }
     laid
@@ -5059,6 +5097,45 @@ mod tests {
         #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
         for value in <HeldPublishDrop as PolicyValue>::ALL {
             assert_eq!(made.under_held_publish_drop(*value), made);
+        }
+    }
+
+    /// The layout a session of each value of `held-publish-drop` opens in is the one the build's
+    /// shapes were laid out under that value in: the first for the value they were made under, and
+    /// for every value where no shape reads the policy; a value the domain refuses has none where
+    /// the shapes are laid out under each. Turned red by a layout read in another order than the
+    /// shapes are laid out in, or by a refused value given a layout.
+    #[test]
+    fn a_held_publish_drop_opens_in_the_layout_its_shapes_were_laid_out_under() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let made = PlanShape::dial_only(1, 2048, &policy);
+        let laid_under = policy.held_publish_drop();
+        let laid: [_; HELD_PUBLISH_DROP_LAYOUTS] =
+            under_each_held_publish_drop([Ok(made)], laid_under);
+        assert_eq!(
+            held_publish_drop_layout(laid_under, laid_under),
+            Some(0),
+            "CONTROL: the value the shapes were made under"
+        );
+        let domain = <HeldPublishDrop as PolicyValue>::DOMAIN;
+        for value in <HeldPublishDrop as PolicyValue>::ALL {
+            match held_publish_drop_layout(*value, laid_under) {
+                Some(layout) => {
+                    assert!(
+                        layout < HELD_PUBLISH_DROP_LAYOUTS,
+                        "{value:?} past the layouts"
+                    );
+                    assert_eq!(
+                        laid[layout],
+                        Ok(made.under_held_publish_drop(*value)),
+                        "{value:?}"
+                    );
+                }
+                None => assert!(
+                    HELD_PUBLISH_DROP_LAYOUTS > 1 && !domain.contains(*value),
+                    "{value:?} has no layout"
+                ),
+            }
         }
     }
 

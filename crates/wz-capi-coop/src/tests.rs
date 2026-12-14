@@ -7060,6 +7060,8 @@ mod link_facts_host;
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+#[cfg(feature = "link-report")]
+pub(crate) use get::Reported;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(all(feature = "push", feature = "gossip"))]
 mod gossip;
@@ -7533,6 +7535,18 @@ fn window_joins_are_made_in_exactly_the_prepared_builds_that_name_them() {
     assert_eq!(
         cfg!(wz_prepared_puts),
         cfg!(any(wz_face_places, wz_send_lock))
+    );
+}
+
+/// A put sent after its take on a link at rest is sent in one step (`wz_rest_puts`) in exactly the
+/// builds that name `rest-puts` among those that give each face a send place of its own. Turned red
+/// by a script that keeps the step in a build that does not name the switch, or asks for it under
+/// the session's send lock.
+#[test]
+fn puts_at_rest_are_sent_in_one_step_in_exactly_the_face_place_builds_that_name_them() {
+    assert_eq!(
+        cfg!(wz_rest_puts),
+        cfg!(all(feature = "push", feature = "rest-puts", wz_face_places))
     );
 }
 

@@ -647,11 +647,13 @@ impl<O: AsRef<[u8]> + AsMut<[u8]>> GroupRx<O> {
         widest: usize,
         own: impl FnOnce(usize) -> Option<O>,
     ) -> Option<Self> {
-        match given {
-            GroupBuffer::Lent(buf) => Some(Self::Lent(buf)),
-            GroupBuffer::Sized(bytes) => own(bytes).map(Self::Own),
-            GroupBuffer::Unsized => own(widest).map(Self::Own),
-        }
+        // One call of `own` for both lengths: `own` is inlined where it is called.
+        let bytes = match given {
+            GroupBuffer::Lent(buf) => return Some(Self::Lent(buf)),
+            GroupBuffer::Sized(bytes) => bytes,
+            GroupBuffer::Unsized => widest,
+        };
+        own(bytes).map(Self::Own)
     }
 }
 
@@ -1286,18 +1288,21 @@ impl<const N: usize> JoinedPorts<N> {
     ) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
         let endpoint = group.endpoint().as_bytes();
         let named = group.group().port();
-        let mut shared = false;
         let mut free = false;
-        let places: &core::cell::Cell<[JoinedPort]> = &self.0;
-        for place in places.as_slice_of_cells() {
-            let joined = place.get();
+        let mut shared = false;
+        let mut kept = None;
+        self.each(&mut |joined| {
             if joined.len == 0 {
                 free = true;
             } else if joined.endpoint() == endpoint {
-                return Ok(Some(joined.port));
+                kept = Some(joined.port);
             } else {
                 shared |= joined.port == named;
             }
+            kept.is_some()
+        });
+        if kept.is_some() {
+            return Ok(kept);
         }
         if shared && named != 0 && !apart {
             return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
@@ -1318,9 +1323,7 @@ impl<const N: usize> JoinedPorts<N> {
         if group.group().port() == 0 {
             return false;
         }
-        let places: &core::cell::Cell<[JoinedPort]> = &self.0;
-        places.as_slice_of_cells().iter().any(|place| {
-            let joined = place.get();
+        self.each(&mut |joined| {
             core::str::from_utf8(joined.endpoint())
                 .ok()
                 .and_then(|text| wz_session_core::group_locator::parse_group_locator(text).ok())
@@ -1337,10 +1340,42 @@ impl<const N: usize> JoinedPorts<N> {
     pub fn keep(&self, group: &wz_session_core::group_locator::UdpGroup, port: u16) {
         keep_in(&self.0, group, port);
     }
+
+    /// Whether `found` answers true of a place, asked of each in turn until it does.
+    // The one place of a session that joins one group is read in the body that asks; a longer
+    // table is walked by one body, which the count would otherwise unroll with the question in it.
+    #[inline(always)]
+    fn each(&self, found: &mut dyn FnMut(&JoinedPort) -> bool) -> bool {
+        if N == 1 {
+            each_in(&self.0, found)
+        } else {
+            each_of_many(&self.0, found)
+        }
+    }
 }
 
-// The keep reads the table as places of no stated count: one body for every table, which no count
-// unrolls. The lookup stays in the opener of a group that asks it, which knows what it asks.
+/// [`JoinedPorts::each`] over `places`.
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+#[inline(always)]
+fn each_in(
+    places: &core::cell::Cell<[JoinedPort]>,
+    found: &mut dyn FnMut(&JoinedPort) -> bool,
+) -> bool {
+    places
+        .as_slice_of_cells()
+        .iter()
+        .any(|place| found(&place.get()))
+}
+
+/// [`each_in`] out of line.
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+#[inline(never)]
+fn each_of_many(
+    places: &core::cell::Cell<[JoinedPort]>,
+    found: &mut dyn FnMut(&JoinedPort) -> bool,
+) -> bool {
+    each_in(places, found)
+}
 
 /// [`JoinedPorts::keep`] over `places`.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]

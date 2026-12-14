@@ -90,8 +90,8 @@ fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
 /// A region laid out for a session that looks its node up takes no byte more than one laid out for
 /// a session that dials the endpoints its config lists, each look taking a transmit slot; where
 /// the slots are too short for a look, the first alone holds a place for it. A set of both admits
-/// each config by its own region, the listed one asked first, and the listed region alone refuses
-/// the session that looks up. Turned red by a place laid out beside slots that hold a look
+/// each config by its own region at its place, and the listed region refuses the session that looks
+/// up, whether alone or in the set. Turned red by a place laid out beside slots that hold a look
 /// (`ArenaPlan::lay_lookup`), by none laid out beside slots too short for one, by a place laid out
 /// for every region that holds the ABI's (`HeldPlaces::lookup_of`), or by a listed region that
 /// admits a session that looks up (`admit_shape`).
@@ -148,12 +148,19 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
     );
     #[cfg(wz_on_use)]
     assert_eq!(reserved(second_apart), reserved(first));
-    let shape_of = |config: &CoopConfig| set.admitted(config).map(|region| *region.shape());
-    assert_eq!(shape_of(&listed), Ok(listed_shape));
-    assert_eq!(shape_of(&looked), Ok(looked_shape));
+    let shape_of = |at, config: &CoopConfig| set.admitted(at, config).map(|region| *region.shape());
+    assert_eq!(shape_of(0, &listed), Ok(listed_shape));
+    assert_eq!(shape_of(1, &looked), Ok(looked_shape));
+    assert!(matches!(
+        shape_of(0, &looked),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            ..
+        })
+    ));
     let alone = SimEngine::open_regions(looked.limits, [Ok(listed_shape)], held);
     assert!(matches!(
-        alone.admitted(&looked),
+        alone.admitted(0, &looked),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::ShapeDiffersFromBuild,
             ..
