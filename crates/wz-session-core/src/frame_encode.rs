@@ -403,8 +403,8 @@ pub(crate) mod frame_head {
         }
 
         // Every width's encoding is the 64-bit one (`TxSink::write_vle_inner`), encoded where it
-        // lies: by the loop's one body out of line, but in a build that names `rest-puts`, which
-        // takes a copy of it here for what a put costs.
+        // lies: by the loop's one body out of line, but in a build whose puts are sent at rest in
+        // one step (`wz_rest_puts`), which takes a copy of it here for what a put costs.
         #[inline(always)]
         fn write_vle_inner(&mut self, value: u64, _max_bits: u32) -> Result<(), CodecError> {
             let out = self

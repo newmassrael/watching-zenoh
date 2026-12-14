@@ -477,7 +477,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
     /// Settled in the put's report as the send it stands for, where the put states one.
     #[cfg(wz_window_joins)]
     fn joins_window(&self, at: usize, actions: &LinkActions<C, D>) -> bool {
-        let joined = self.in_one_step(actions, true);
+        let joined = self.in_one_step(actions);
         #[cfg(wz_write_reports)]
         if joined {
             self.settle_fate(at, LegFate::Took, &Ok(0));
@@ -599,12 +599,12 @@ impl LinkLeg<'_> {
         (key, parts)
     }
 
-    /// Send the put to the link of `actions` in one step (`SessionLinkActions::push_in_one_step`):
-    /// whether it was. Where `windowed` it is appended to the frame the link holds open in the
-    /// program's batch window, with nothing asked of the link and nothing written to it; elsewhere
-    /// a link at rest takes it as a frame of its own, written from its publisher's head and handed
-    /// over in the same call. `false`, with nothing sent, for every put that is more than that, a
-    /// put of shared memory among them, which is the send's after this.
+    /// Send the put to the link of `actions` by its step alone (`SessionLinkActions::send_put`
+    /// asked for `PushAsk::Step`): whether it was. It is appended to the frame the link holds open
+    /// in the program's batch window, with nothing asked of the link, or outside a window a link at
+    /// rest takes it as a frame of its own, written from its publisher's head and handed over in the
+    /// same call. `false`, with nothing sent, for every put that is more than that, a put of shared
+    /// memory among them, which is the send's after this.
     // Out of line where a put tries it at several points (`Session::send_prepared`,
     // `Session::legs_unheld`).
     #[cfg(any(wz_window_joins, wz_rest_puts))]
@@ -612,14 +612,16 @@ impl LinkLeg<'_> {
     pub(in crate::engine) fn in_one_step<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
-        windowed: bool,
     ) -> bool {
         #[cfg(feature = "transport-shm")]
         if self.put.shm.is_some() {
             return false;
         }
         let (key, parts) = self.push_on(actions);
-        actions.push_in_one_step(key, parts, self.put.send, windowed)
+        matches!(
+            actions.send_put(key, parts, self.put.send, PushAsk::Step),
+            Some(Ok(Probed::Sent))
+        )
     }
 
     /// Offer the put to the link of `actions` without waiting for room of any kind
@@ -1138,7 +1140,7 @@ impl LinkLeg<'_> {
             // A send whose wait for room was spent with the session let go waits for none again.
             FaceSend::Spent => PushAsk::Spent,
         };
-        let (outcome, fate) = match actions.push_as(key, parts, send, push) {
+        let (outcome, fate) = match actions.send_put(key, parts, send, push) {
             Some(Ok(Probed::NoRoom)) => (Ok(0), LegFate::NoRoom),
             Some(sent) => {
                 let sent = sent.map(|_| ());
@@ -2288,26 +2290,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<usize, FanoutError> {
         // The one step of a put to one face is tried before the put's wait and passes are made.
         #[cfg(wz_rest_puts)]
+        if wz_session_core::session_actions::PUSHES_AT_REST
+            && self.on_one_face(reached, |wire| leg.in_one_step(&wire.actions))
         {
-            #[cfg(wz_window_joins)]
-            let windowed = self.batching.load(Ordering::Relaxed);
-            #[cfg(not(wz_window_joins))]
-            let windowed = false;
-            if self.on_one_face(reached, |wire| leg.in_one_step(&wire.actions, windowed)) {
-                #[cfg(test)]
-                {
-                    self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-                    self.takes.planned.fetch_add(1, Ordering::Relaxed);
-                    self.takes.unpassed.fetch_add(1, Ordering::Relaxed);
-                    #[cfg(wz_window_joins)]
-                    if windowed {
-                        self.takes.joined.fetch_add(1, Ordering::Relaxed);
-                        return Ok(0);
-                    }
-                    self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            {
+                self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+                self.takes.planned.fetch_add(1, Ordering::Relaxed);
+                self.takes.unpassed.fetch_add(1, Ordering::Relaxed);
+                #[cfg(wz_window_joins)]
+                if self.batching.load(Ordering::Relaxed) {
+                    self.takes.joined.fetch_add(1, Ordering::Relaxed);
+                    return Ok(0);
                 }
-                return Ok(0);
+                self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
             }
+            return Ok(0);
         }
         let drops = self.drops_for_room()
             && face_send::droppable(
@@ -3213,11 +3211,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A frame the face's link holds open in the program's batch window takes the
                     // leg with nothing asked of the link, so with none of what a pass asks it.
                     #[cfg(wz_window_joins)]
-                    if self.joined_window(
-                        windowed,
-                        || leg.in_one_step(&alone.actions, true),
-                        Some(wait),
-                    ) {
+                    if self.joined_window(windowed, || leg.in_one_step(&alone.actions), Some(wait))
+                    {
                         #[cfg(wz_write_reports)]
                         leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::Took, &Ok(0));
                         return Ok(0);
@@ -3229,7 +3224,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A link at rest takes the leg whole, so with no chain for a sender to come
                     // back to: only a first pass asks, as a later one may hold room promised it.
                     #[cfg(wz_rest_puts)]
-                    if again.is_none() && leg.in_one_step(&alone.actions, false) {
+                    if wz_session_core::session_actions::PUSHES_AT_REST
+                        && again.is_none()
+                        && leg.in_one_step(&alone.actions)
+                    {
                         #[cfg(test)]
                         {
                             self.takes.planned.fetch_add(1, Ordering::Relaxed);
