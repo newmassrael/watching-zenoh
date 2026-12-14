@@ -338,6 +338,97 @@ fn a_session_under_no_redial_dials_a_lost_stream_no_more_and_is_not_due_at_once(
     }
 }
 
+/// Count a sample the subscriber of the test below heard.
+unsafe extern "C" fn count_sample(
+    _sample: *const crate::pubsub::z_loaned_sample_t,
+    context: *mut core::ffi::c_void,
+) {
+    // SAFETY: the context is the test's counter, which outlives the subscriber.
+    unsafe { &*context.cast::<core::sync::atomic::AtomicUsize>() }
+        .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+}
+
+/// How long, on the world's clock, a put of the dialling session may go unheard by the listener's
+/// subscriber after the dialler lost its stream: past the listener's lease, by which it lets go of
+/// a link that carries nothing more, and two reopen periods after it.
+const HEARD_AGAIN_WITHIN_MS: u64 = 14_000;
+
+/// A session, a peer or a client, that dialled the listening session and put to its subscriber
+/// loses its stream to each fault of its own program's stack, the connection under the listener
+/// standing with nothing told to it, as a program whose own layer fails a link and leaves the
+/// socket under it open; the program goes on putting every 100 ms of the world's time, and a put
+/// is heard by the listener's subscriber again within `HEARD_AGAIN_WITHIN_MS`. The CONTROL is a
+/// put heard before the fault. Turned red by a dialler whose link, dialled again beside the one the
+/// listener still holds, never carries its puts to the subscriber.
+#[test]
+fn a_dialler_whose_stream_is_lost_unheard_by_the_listener_is_heard_again() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    for fault in FAULTS {
+        for peer in [true, false] {
+            let heard = AtomicUsize::new(0);
+            let world = World::new();
+            let listening = world.listening();
+            // SAFETY: every pointer is to a live value of this frame or the listener's session;
+            // the session, which holds the subscriber, ends below, before the counter.
+            unsafe {
+                let mut key: z_view_keyexpr_t = core::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+                let mut closure = crate::pubsub::z_moved_closure_sample_t {
+                    _this: crate::pubsub::z_owned_closure_sample_t {
+                        context: core::ptr::from_ref(&heard).cast_mut().cast(),
+                        call: Some(count_sample),
+                        drop: None,
+                    },
+                };
+                assert_eq!(
+                    crate::z_declare_background_subscriber(
+                        z_session_loan(listening.place()),
+                        z_view_keyexpr_loan(&key),
+                        &mut closure,
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+            }
+            if peer {
+                world.peer_next_open();
+            }
+            let dialling = world.dialling();
+            world.turns_until("the link to come up", || {
+                faces_up(&dialling) == 1 && faces_up(&listening) == 1
+            });
+            world.turns_until("a put heard before the fault", || {
+                let _ = put(&dialling);
+                heard.load(Ordering::SeqCst) > 0
+            });
+            world.fault_unheard(&dialling, fault);
+            puts(&world, &dialling);
+            world.turns_until("the loss", || faces_up(&dialling) == 0);
+            let lost_at = world.now_ms();
+            let before = heard.load(Ordering::SeqCst);
+            let mut heard_after = None;
+            while world.now_ms() - lost_at <= HEARD_AGAIN_WITHIN_MS {
+                world.advance_ms(100);
+                let _ = put(&dialling);
+                world.turn();
+                if heard.load(Ordering::SeqCst) > before {
+                    heard_after = Some(world.now_ms() - lost_at);
+                    break;
+                }
+            }
+            assert!(
+                heard_after.is_some(),
+                "{fault:?}, peer {peer}: no put heard {HEARD_AGAIN_WITHIN_MS} ms after the loss \
+                 ({} dials, dialler {} faces up, listener {} faces up)",
+                world.dials(),
+                faces_up(&dialling),
+                faces_up(&listening)
+            );
+            world.end([dialling, listening]);
+        }
+    }
+}
+
 /// The payloads, each of one byte, the subscriber of the test below heard, in order.
 #[cfg(feature = "link-history-gate")]
 unsafe extern "C" fn keep_byte(

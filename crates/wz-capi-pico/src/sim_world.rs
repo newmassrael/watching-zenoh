@@ -151,6 +151,13 @@ struct State {
     send_fails: Vec<usize>,
     /// The ends whose send would block and whose failure the next pass reports.
     failing: Vec<End>,
+    /// The transports whose next fault the other end of the stream does not hear
+    /// (`World::fault_unheard`).
+    unheard: Vec<usize>,
+    /// The ends whose stream went with nothing told to them: what they send is taken and goes
+    /// nowhere, and nothing reaches them, as a socket whose far end's program let it go while
+    /// the connection stands.
+    orphans: Vec<End>,
     /// The transports whose next send the program answers as one that would block after it
     /// reported the link failed inside the send (`Fault::SendFailsWithin`).
     send_fails_within: Vec<usize>,
@@ -728,6 +735,15 @@ impl World {
         }
     }
 
+    /// [`Self::fault`], with the other end of the stream told nothing: the program under the
+    /// faulted session lost the stream, and the connection under the other session stands and
+    /// carries nothing more, as a program whose own layer failed its link without closing the
+    /// socket under it.
+    pub(crate) fn fault_unheard(&self, node: &Node, fault: Fault) {
+        self.state().unheard.push(node.0.transport);
+        self.fault(node, fault);
+    }
+
     /// The stream `end` is an end of goes: `end` hears it as `fault` says, the other end as
     /// closed, the stream taken out of the world first, so a close either session makes of its
     /// link meanwhile finds nothing to tell.
@@ -738,7 +754,14 @@ impl World {
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
             state.blocked.retain(|blocked| *blocked != end);
-            peer
+            match state.unheard.iter().position(|&t| t == end.transport) {
+                Some(at) => {
+                    state.unheard.swap_remove(at);
+                    state.orphans.extend(peer);
+                    None
+                }
+                None => peer,
+            }
         };
         // SAFETY: loans of the world's transports, made with the world's lock let go, as a report
         // may run the session's own code; a whole cause of this frame. A link a transport holds
@@ -1001,6 +1024,9 @@ impl World {
             if state.blocked.contains(&from) || state.failing.contains(&from) {
                 return Some((ZEXT_LINK_WOULD_BLOCK, 0));
             }
+            if state.orphans.contains(&from) {
+                return Some((ZEXT_LINK_OK, bytes.len()));
+            }
             if let Some(at) = state.send_fails.iter().position(|&t| t == from.transport) {
                 state.send_fails.swap_remove(at);
                 state.failing.push(from);
@@ -1082,6 +1108,7 @@ impl World {
             if state.late_dial == Some(end) {
                 state.late_dial = None;
             }
+            state.orphans.retain(|orphan| *orphan != end);
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
             peer
