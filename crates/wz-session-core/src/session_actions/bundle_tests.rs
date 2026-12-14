@@ -15109,8 +15109,7 @@ mod ring_lend {
     feature = "declare-undeclare",
     feature = "declare-subscriber",
     feature = "declare-queryable",
-    feature = "declare-token",
-    not(feature = "tx-lend-only")
+    feature = "declare-token"
 ))]
 mod retraction_naming {
     use super::{bundle_with_retraction_naming, CountingLink};
