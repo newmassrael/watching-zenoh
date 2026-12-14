@@ -10,9 +10,8 @@
 //! `z_string_len`).
 //!
 //! bytes holds its payload in the owned value's own words (owned == loaned layout, `loan`
-//! is a cast); slice uses the handle model, its handle the slice's state. string uses the
-//! borrowed-view model: an owned string holds a `StringState` and hands out a cached
-//! `{ start, len }` self-view on `loan`, so `z_loaned_string_t` is the same
+//! is a cast); a slice and a string are one kept run (`HeldRun`) behind a handle, which hands
+//! out a cached `{ start, len }` self-view on `loan`, so `z_loaned_string_t` is the same
 //! borrowed shape a view string (from `z_keyexpr_as_view_string`) produces.
 //!
 //! The bytes a payload, a string or a slice holds lie in a block (`Block`): in a library with
@@ -1066,61 +1065,42 @@ unsafe fn payload_over(
     ByteBuf::copy_of(crate::abi::view_bytes(start, len).unwrap_or(&[]))
 }
 
-/// Put in `bytes` the payload [`payload_over`] makes of a moved slice's or string's state: one
-/// body, out of line, for `z_bytes_from_slice` and `z_bytes_from_string`, which differ only in
-/// the type of the state they read and the drop they owe it.
-///
-/// # Safety
-/// `bytes` is valid and writable, and the rest is as [`payload_over`] asks.
-#[inline(never)]
-unsafe fn store_payload_over(
-    bytes: *mut z_owned_bytes_t,
-    block: Option<&Block>,
-    filled: usize,
-    start: *const u8,
-    len: usize,
-) -> ZResult {
-    store_bytes(bytes, payload_over(block, filled, start, len))
-}
-
 /// The terminator an empty owned string's view points at, so its data is a C string with no block.
 static EMPTY_C_STRING: u8 = 0;
 
-/// Behind a `z_owned_string_t` handle. An OWNED string's `backing` is
-/// NUL-terminated so a C caller treating `z_string_data` as a C string is safe;
-/// an ALIASED one (`z_string_from_str`) is the caller's own C string, whose
-/// terminator is the caller's. `self_view` is the cached borrowed
-/// `{ start, len }` that `z_string_loan` returns, with `len` the logical length
-/// (excluding the terminator) — stable, because it points at `backing`'s bytes,
-/// which do not move when the box does.
-pub(crate) struct StringState {
+/// Behind a `z_owned_slice_t` or a `z_owned_string_t` handle: a run of bytes in a block and the
+/// cached borrowed `{ start, len }` that `z_slice_loan` and `z_string_loan` return, stable because
+/// it points at `backing`'s bytes, which do not move when the box does. A string and a slice are
+/// one fact, a run kept for the program, so they are one type: a string's run is followed by the
+/// NUL a C caller treating `z_string_data` as a C string relies on, unless it is ALIASED
+/// (`z_string_from_str`) and its terminator is the caller's; a slice's is binary, as pico's
+/// `z_slice_data` is no C-string contract.
+pub(crate) struct HeldRun {
     /// The block `self_view` borrows, shared with any payload it was moved
-    /// into; released when the last of them goes. None for an empty string.
+    /// into; released when the last of them goes. None for an empty run.
     backing: Option<Block>,
-    /// The bytes of `backing` written: the string's and its terminator, or the caller's.
+    /// The bytes of `backing` written: the run's, its terminator, or the caller's.
     filled: usize,
-    self_view: z_loaned_string_t,
-}
-
-/// Behind a `z_owned_slice_t` handle. Mirrors [`StringState`]: `backing` holds
-/// the bytes and `self_view` is the cached borrowed `{ start, len }` that
-/// `z_slice_loan` returns (stable — it points at `backing`'s bytes, which do not
-/// move when the box does).
-///
-/// No NUL terminator, unlike the string: a slice is binary and pico's
-/// `z_slice_data` is not a C-string contract.
-pub(crate) struct SliceState {
-    /// The block `self_view` borrows, shared with any payload it was moved
-    /// into; released when the last of them goes. None for an empty slice.
-    backing: Option<Block>,
-    /// The bytes of `backing` written.
-    filled: usize,
+    /// A string's loan reads it as a `z_loaned_string_t`, the same two words.
     self_view: z_loaned_slice_t,
 }
 
-impl SliceState {
-    /// A slice over `buf`'s block, which it keeps.
-    fn boxed(buf: ByteBuf) -> Result<Box<SliceState>, NoRoom> {
+// The two owned handles and the two loaned views a run stands behind are one layout, so one store,
+// one release and one loan serve both.
+const _: () = assert!(
+    core::mem::size_of::<z_owned_slice_t>() == core::mem::size_of::<z_owned_string_t>()
+        && core::mem::offset_of!(z_owned_slice_t, handle)
+            == core::mem::offset_of!(z_owned_string_t, handle)
+        && core::mem::size_of::<z_loaned_slice_t>() == core::mem::size_of::<z_loaned_string_t>()
+        && core::mem::offset_of!(z_loaned_slice_t, _start)
+            == core::mem::offset_of!(z_loaned_string_t, _start)
+        && core::mem::offset_of!(z_loaned_slice_t, _len)
+            == core::mem::offset_of!(z_loaned_string_t, _len)
+);
+
+impl HeldRun {
+    /// A run over `buf`'s block, which it keeps.
+    fn of_buf(buf: ByteBuf) -> Result<Box<HeldRun>, NoRoom> {
         let len = buf.size();
         let backing = buf.into_block()?;
         // An empty slice's data is a pointer all the same, as a slice of no bytes has.
@@ -1128,7 +1108,7 @@ impl SliceState {
             Some(start) if !start.is_null() => start,
             _ => NonNull::<u8>::dangling().as_ptr().cast_const(),
         };
-        try_box(SliceState {
+        try_box(HeldRun {
             backing,
             filled: len,
             self_view: z_loaned_slice_t {
@@ -1138,50 +1118,38 @@ impl SliceState {
         })
     }
 
-    /// Put in `bytes` this slice as a payload that SHARES its block.
-    ///
-    /// # Safety
-    /// `bytes` is valid and writable.
-    unsafe fn store_shared(&self, bytes: *mut z_owned_bytes_t) -> ZResult {
-        // `self_view` is this state's own view.
-        store_payload_over(
-            bytes,
-            self.backing.as_ref(),
-            self.filled,
-            self.self_view._start,
-            self.self_view._len,
-        )
-    }
-}
-
-impl StringState {
-    /// [`Self::joined`] of one part. Never inlined: every door that makes a string of bytes it
-    /// has (a copy, a clone, a payload read as text) names this one body.
+    /// A string of `bytes`: [`Self::joined`] of one part, terminated. Never inlined: every door
+    /// that makes a string of bytes it has (a copy, a payload read as text) names this one body.
     #[inline(never)]
-    fn boxed(bytes: &[u8]) -> Result<Box<StringState>, NoRoom> {
-        Self::joined(&[bytes])
+    fn text(bytes: &[u8]) -> Result<Box<HeldRun>, NoRoom> {
+        Self::joined(&[bytes], true)
     }
 
-    /// A string in a block of its own: the bytes of `parts` in order, then the NUL a C caller
-    /// treating `z_string_data` as a C string relies on. An empty one points at a terminator of
-    /// the library's and holds no block. Never inlined, as [`Self::boxed`] is not.
+    /// A run in a block of its own: the bytes of `parts` in order, then, when `terminated`, the
+    /// NUL of a string. An empty one holds no block: a string's points at a terminator of the
+    /// library's, a slice's dangles. Never inlined, as [`Self::text`] is not.
     #[inline(never)]
-    fn joined(parts: &[&[u8]]) -> Result<Box<StringState>, NoRoom> {
+    fn joined(parts: &[&[u8]], terminated: bool) -> Result<Box<HeldRun>, NoRoom> {
         let len = parts
             .iter()
             .try_fold(0usize, |len, part| len.checked_add(part.len()))
             .ok_or(NoRoom)?;
         if len == 0 {
-            return try_box(StringState {
+            let start = if terminated {
+                &EMPTY_C_STRING as *const u8
+            } else {
+                NonNull::<u8>::dangling().as_ptr().cast_const()
+            };
+            return try_box(HeldRun {
                 backing: None,
                 filled: 0,
-                self_view: z_loaned_string_t {
-                    _start: &EMPTY_C_STRING,
+                self_view: z_loaned_slice_t {
+                    _start: start,
                     _len: 0,
                 },
             });
         }
-        let filled = len.checked_add(1).ok_or(NoRoom)?;
+        let filled = len.checked_add(usize::from(terminated)).ok_or(NoRoom)?;
         let mut block = Block::with_room(filled).ok_or(NoRoom)?;
         // SAFETY: a new block, of one holder, with room for the bytes and their terminator.
         unsafe {
@@ -1191,13 +1159,15 @@ impl StringState {
                 // No further than `len`, the sum that was checked.
                 at = at.wrapping_add(part.len());
             }
-            block.write(len, &[0]);
+            if terminated {
+                block.write(len, &[0]);
+            }
         }
         let start = block.span().0;
-        try_box(StringState {
+        try_box(HeldRun {
             backing: Some(block),
             filled,
-            self_view: z_loaned_string_t {
+            self_view: z_loaned_slice_t {
                 _start: start,
                 _len: len,
             },
@@ -1213,34 +1183,39 @@ impl StringState {
         start: *const u8,
         len: usize,
         release: Release,
-    ) -> Result<Box<StringState>, NoRoom> {
+    ) -> Result<Box<HeldRun>, NoRoom> {
         let block = Block::alias(start, len, release).map_err(|release| {
             drop(release);
             NoRoom
         })?;
         let view_start = block.span().0;
-        try_box(StringState {
+        try_box(HeldRun {
             backing: Some(block),
             filled: len,
-            self_view: z_loaned_string_t {
+            self_view: z_loaned_slice_t {
                 _start: view_start,
                 _len: len,
             },
         })
     }
 
-    /// Put in `bytes` this string as a payload that SHARES its block, minus the terminator.
+    /// Put in `bytes` this run as a payload that SHARES its block, a string's minus its
+    /// terminator ([`payload_over`]). One body, out of line, for `z_bytes_from_slice` and
+    /// `z_bytes_from_string`.
     ///
     /// # Safety
     /// `bytes` is valid and writable.
+    #[inline(never)]
     unsafe fn store_shared(&self, bytes: *mut z_owned_bytes_t) -> ZResult {
-        // `self_view` is this state's own view.
-        store_payload_over(
+        // `self_view` is this run's own view over `backing`.
+        store_bytes(
             bytes,
-            self.backing.as_ref(),
-            self.filled,
-            self.self_view._start,
-            self.self_view._len,
+            payload_over(
+                self.backing.as_ref(),
+                self.filled,
+                self.self_view._start,
+                self.self_view._len,
+            ),
         )
     }
 }
@@ -1265,23 +1240,16 @@ pub(crate) unsafe fn take_payload(obj: *mut z_owned_bytes_t) -> ByteBuf {
     buf
 }
 
+/// The release of a slice's and a string's handle.
+///
 /// # Safety
-/// `h` must be a live `Box::into_raw::<SliceState>` pointer.
-unsafe fn free_slice(h: *mut c_void) {
-    drop(Box::from_raw(h as *mut SliceState));
+/// `h` must be a live `Box::into_raw::<HeldRun>` pointer.
+unsafe fn free_run(h: *mut c_void) {
+    drop(Box::from_raw(h as *mut HeldRun));
 }
 
-/// # Safety
-/// `h` must be a live `Box::into_raw::<StringState>` pointer.
-unsafe fn free_string(h: *mut c_void) {
-    drop(Box::from_raw(h as *mut StringState));
-}
-
-crate::abi::impl_type_facts!(z_owned_slice_t, Some(free_slice as unsafe fn(*mut c_void)));
-crate::abi::impl_type_facts!(
-    z_owned_string_t,
-    Some(free_string as unsafe fn(*mut c_void))
-);
+crate::abi::impl_type_facts!(z_owned_slice_t, Some(free_run as unsafe fn(*mut c_void)));
+crate::abi::impl_type_facts!(z_owned_string_t, Some(free_run as unsafe fn(*mut c_void)));
 
 impl_handle_ownership6!(
     z_owned_bytes_t,
@@ -1350,20 +1318,13 @@ pub unsafe extern "C" fn z_internal_slice_check(obj: *const z_owned_slice_t) -> 
 /// cached `{ start, len }` self-view.
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_loan(obj: *const z_owned_slice_t) -> *const z_loaned_slice_t {
-    guard_val(|| match handle_ref::<z_owned_slice_t, SliceState>(obj) {
-        Some(state) => &state.self_view as *const z_loaned_slice_t,
-        None => core::ptr::null(),
-    })
+    run_loan(obj)
 }
 
 /// Borrow an owned slice mutably (pico `z_slice_loan_mut`).
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_loan_mut(obj: *mut z_owned_slice_t) -> *mut z_loaned_slice_t {
-    if obj.is_null() || (*obj).handle.is_null() {
-        return core::ptr::null_mut();
-    }
-    let state = &mut *((*obj).handle as *mut SliceState);
-    &mut state.self_view as *mut z_loaned_slice_t
+    run_loan(obj).cast_mut()
 }
 
 /// Move-cast an owned slice (pico `z_slice_move`).
@@ -1393,26 +1354,7 @@ pub unsafe extern "C" fn z_slice_take_from_loaned(
     dst: *mut z_owned_slice_t,
     src: *mut z_loaned_slice_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() || src.is_null() {
-            return Z_ERR_NULL;
-        }
-        let start = (*src)._start;
-        let len = (*src)._len;
-        if start.is_null() {
-            return Z_ERR_NULL;
-        }
-        let rc = store_slice(
-            dst,
-            ByteBuf::copy_of(core::slice::from_raw_parts(start, len)),
-        );
-        if rc != Z_OK {
-            return rc;
-        }
-        (*src)._start = core::ptr::null();
-        (*src)._len = 0;
-        Z_OK
-    })
+    copy_run(dst, src, false, true)
 }
 
 // --- helpers to box a payload into an owned value -------------------------
@@ -1451,11 +1393,20 @@ pub(crate) unsafe fn bytes_copy_from_parts(dst: *mut z_owned_bytes_t, parts: &[&
 
 /// Put a slice over the payload `made` in `dst`. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst`
 /// null, when there was no room for its bytes.
+#[inline(never)]
 unsafe fn store_slice(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
-    match made.and_then(SliceState::boxed) {
-        Ok(state) => {
+    store_run(dst, made.and_then(HeldRun::of_buf))
+}
+
+/// Put the run `made` behind the handle of the owned slice or string at `dst` (one layout). `Z_OK`;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there was no room for it. Out of line: every
+/// door that hands a slice or a string back stores it this way.
+#[inline(never)]
+unsafe fn store_run(dst: *mut z_owned_slice_t, made: Result<Box<HeldRun>, NoRoom>) -> ZResult {
+    match made {
+        Ok(run) => {
             *dst = z_owned_slice_t {
-                handle: Box::into_raw(state) as *mut c_void,
+                handle: Box::into_raw(run) as *mut c_void,
                 _pad: [core::ptr::null_mut(); 3],
             };
             Z_OK
@@ -1465,6 +1416,46 @@ unsafe fn store_slice(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) 
             no_room.code()
         }
     }
+}
+
+/// The cached view of the run behind the handle of the owned slice or string at `obj`; null for
+/// a null pointer or a null value. Read through the raw place, so a mutable loan may write it.
+///
+/// # Safety
+/// `obj` is null or a valid owned slice or string.
+unsafe fn run_loan(obj: *const z_owned_slice_t) -> *const z_loaned_slice_t {
+    if obj.is_null() || (*obj).handle.is_null() {
+        return core::ptr::null();
+    }
+    let run = (*obj).handle.cast::<HeldRun>();
+    core::ptr::addr_of!((*run).self_view)
+}
+
+/// Copy the run a loaned slice or string at `src` shows into a run of its own at `dst`, a string's
+/// `terminated`, and empty `src` once it holds the copy when `take`: the one body of
+/// `z_slice_clone`, `z_string_clone` and both `take_from_loaned`, as a borrow carries no
+/// handle to move. `Z_ERR_NULL` for a null `dst`, `src` or view; a refusal of room leaves `src`.
+///
+/// # Safety
+/// `dst` is null or valid and writable; `src` is null or a live loaned view, writable when
+/// `take`.
+#[inline(never)]
+unsafe fn copy_run(
+    dst: *mut z_owned_slice_t,
+    src: *mut z_loaned_slice_t,
+    terminated: bool,
+    take: bool,
+) -> ZResult {
+    if dst.is_null() || src.is_null() || (*src)._start.is_null() {
+        return Z_ERR_NULL;
+    }
+    let bytes = core::slice::from_raw_parts((*src)._start, (*src)._len);
+    let rc = store_run(dst, HeldRun::joined(&[bytes], terminated));
+    if rc == Z_OK && take {
+        (*src)._start = core::ptr::null();
+        (*src)._len = 0;
+    }
+    rc
 }
 /// Build an empty payload (pico `z_bytes_empty`).
 #[no_mangle]
@@ -1528,35 +1519,19 @@ pub(crate) unsafe fn store_owned_slice(
 /// rendering in registers only to copy it into the block byte by byte.
 #[inline(never)]
 pub(crate) unsafe fn store_owned_string(dst: *mut z_owned_string_t, bytes: &[u8]) -> ZResult {
-    store_string(dst, StringState::boxed(bytes))
+    store_string(dst, HeldRun::text(bytes))
 }
 
 /// [`store_owned_string`] of the bytes of `parts` in order.
 pub(crate) unsafe fn store_joined_string(dst: *mut z_owned_string_t, parts: &[&[u8]]) -> ZResult {
-    store_string(dst, StringState::joined(parts))
+    store_string(dst, HeldRun::joined(parts, true))
 }
 
-/// Put the string `made` in `dst`. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when
-/// there was no room for its bytes. Out of line for the reason `store_bytes` is: every door
-/// that hands a string back stores it this way.
-#[inline(never)]
-unsafe fn store_string(
-    dst: *mut z_owned_string_t,
-    made: Result<Box<StringState>, NoRoom>,
-) -> ZResult {
-    match made {
-        Ok(state) => {
-            *dst = z_owned_string_t {
-                handle: Box::into_raw(state) as *mut c_void,
-                _pad: [core::ptr::null_mut(); 3],
-            };
-            Z_OK
-        }
-        Err(no_room) => {
-            *dst = z_owned_string_t::null_value();
-            no_room.code()
-        }
-    }
+/// Put the string `made` in `dst` ([`store_run`], whose handle an owned string lays out as an owned
+/// slice does).
+#[inline(always)]
+unsafe fn store_string(dst: *mut z_owned_string_t, made: Result<Box<HeldRun>, NoRoom>) -> ZResult {
+    store_run(dst.cast(), made)
 }
 
 /// What [`slice_from`] makes: a payload, a slice or a string that holds its bytes, or a view of a
@@ -1710,10 +1685,10 @@ unsafe fn slice_from(
             (Makes::Bytes, false) => store_aliased_payload(out.cast(), data, len, release),
             (Makes::Slice, true) => store_slice(out.cast(), ByteBuf::copy_of(bytes)),
             (Makes::Slice, false) => store_slice(out.cast(), ByteBuf::aliased(data, len, release)),
-            (Makes::String, true) => store_string(out.cast(), StringState::boxed(bytes)),
+            (Makes::String, true) => store_string(out.cast(), HeldRun::text(bytes)),
             (Makes::String, false) => store_string(
                 out.cast(),
-                StringState::aliased(
+                HeldRun::aliased(
                     data,
                     len,
                     Release::new(deleter, data as *mut c_void, context),
@@ -1908,7 +1883,7 @@ pub unsafe extern "C" fn z_bytes_to_string(
             return Z_ERR_NULL;
         }
         match bytes_ref(bytes) {
-            Some(buf) => store_string(dst, StringState::boxed(buf)),
+            Some(buf) => store_string(dst, HeldRun::text(buf)),
             None => Z_ERR_NULL,
         }
     })
@@ -1957,20 +1932,13 @@ pub unsafe extern "C" fn z_internal_string_check(obj: *const z_owned_string_t) -
 /// state's cached `{ start, len }` self-view.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_loan(obj: *const z_owned_string_t) -> *const z_loaned_string_t {
-    guard_val(|| match handle_ref::<z_owned_string_t, StringState>(obj) {
-        Some(state) => &state.self_view as *const z_loaned_string_t,
-        None => core::ptr::null(),
-    })
+    run_loan(obj.cast()).cast()
 }
 
 /// Borrow an owned string mutably (pico `z_string_loan_mut`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_loan_mut(obj: *mut z_owned_string_t) -> *mut z_loaned_string_t {
-    if obj.is_null() || (*obj).handle.is_null() {
-        return core::ptr::null_mut();
-    }
-    let state = &mut *((*obj).handle as *mut StringState);
-    &mut state.self_view as *mut z_loaned_string_t
+    run_loan(obj.cast()).cast_mut().cast()
 }
 
 /// Move-cast an owned string (pico `z_string_move`).
@@ -2013,13 +1981,12 @@ pub unsafe extern "C" fn z_string_len(string: *const z_loaned_string_t) -> usize
 /// Adopt a loaned string into an owned one, emptying the source view (pico
 /// `z_string_take_from_loaned`). The string loaned form is a borrowed
 /// `{ start, len }`, so "take" copies the borrowed bytes into a fresh owned
-/// `StringState` (there is no transferable handle in a borrow) and clears the
-/// source view.
+/// run (there is no transferable handle in a borrow) and clears the source view.
 ///
 /// Caveat: if `src` was obtained via `z_string_loan[_mut]` on an owned string,
 /// it points at that owned string's cached self-view; clearing it here leaves
 /// that owned string's subsequent `z_string_loan` returning an empty
-/// `{ null, 0 }` view (the owned `StringState` box is untouched and still
+/// `{ null, 0 }` view (the owned run's box is untouched and still
 /// freed on drop — no leak, no double-free). Idiomatic pico "take from loaned"
 /// is applied to a fresh loaned handle, not an owned string's self-view.
 #[no_mangle]
@@ -2027,24 +1994,7 @@ pub unsafe extern "C" fn z_string_take_from_loaned(
     dst: *mut z_owned_string_t,
     src: *mut z_loaned_string_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() || src.is_null() {
-            return Z_ERR_NULL;
-        }
-        let start = (*src)._start;
-        let len = (*src)._len;
-        if start.is_null() {
-            return Z_ERR_NULL;
-        }
-        let bytes = core::slice::from_raw_parts(start, len);
-        let rc = store_string(dst, StringState::boxed(bytes));
-        if rc != Z_OK {
-            return rc;
-        }
-        (*src)._start = core::ptr::null();
-        (*src)._len = 0;
-        Z_OK
-    })
+    copy_run(dst.cast(), src.cast(), true, true)
 }
 
 // --- clone ------------------------------------------------------------------
@@ -2195,18 +2145,7 @@ pub unsafe extern "C" fn z_slice_clone(
     dst: *mut z_owned_slice_t,
     src: *const z_loaned_slice_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        if src.is_null() || (*src)._start.is_null() {
-            return Z_ERR_NULL;
-        }
-        store_slice(
-            dst,
-            ByteBuf::copy_of(core::slice::from_raw_parts((*src)._start, (*src)._len)),
-        )
-    })
+    copy_run(dst, src.cast_mut(), false, false)
 }
 
 /// Deep-copy a string (pico `z_string_clone`).
@@ -2215,18 +2154,7 @@ pub unsafe extern "C" fn z_string_clone(
     dst: *mut z_owned_string_t,
     src: *const z_loaned_string_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() || src.is_null() {
-            return Z_ERR_NULL;
-        }
-        let start = (*src)._start;
-        let len = (*src)._len;
-        if start.is_null() {
-            return Z_ERR_NULL;
-        }
-        let bytes = core::slice::from_raw_parts(start, len);
-        store_string(dst, StringState::boxed(bytes))
-    })
+    copy_run(dst.cast(), src.cast_mut().cast(), true, false)
 }
 
 // --- R311y559: the rest of the container surface ----------------------------
@@ -2310,7 +2238,7 @@ pub unsafe extern "C" fn z_bytes_from_slice(
         let rc = if slice.is_null() {
             Z_ERR_NULL
         } else {
-            match handle_ref::<z_owned_slice_t, SliceState>(&(*slice)._this) {
+            match handle_ref::<z_owned_slice_t, HeldRun>(&(*slice)._this) {
                 // The payload takes over the slice's storage rather than
                 // copying it (pico moves the allocation), so its address is
                 // the slice's and an aliased slice's deleter waits for it.
@@ -2365,7 +2293,7 @@ pub unsafe extern "C" fn z_bytes_from_string(
         let rc = if s.is_null() {
             Z_ERR_NULL
         } else {
-            match handle_ref::<z_owned_string_t, StringState>(&(*s)._this) {
+            match handle_ref::<z_owned_string_t, HeldRun>(&(*s)._this) {
                 // As `z_bytes_from_slice`: the string's own storage, minus
                 // its terminator.
                 Some(state) => state.store_shared(bytes),
@@ -2531,7 +2459,7 @@ pub unsafe extern "C" fn z_string_empty(str_out: *mut z_owned_string_t) {
         if str_out.is_null() {
             return Z_ERR_NULL;
         }
-        store_string(str_out, StringState::boxed(&[]))
+        store_string(str_out, HeldRun::text(&[]))
     });
 }
 
@@ -2735,7 +2663,7 @@ mod block_tests {
         // SAFETY: as above.
         let kept = unsafe { ByteBuf::part_of(Some(&block), starts[1], &like) }.expect("a share");
         drop(block);
-        let slice = SliceState::boxed(kept).expect("room");
+        let slice = HeldRun::of_buf(kept).expect("room");
         // SAFETY: the slice's own view of its block.
         let read =
             unsafe { core::slice::from_raw_parts(slice.self_view._start, slice.self_view._len) };
@@ -3306,7 +3234,7 @@ mod block_tests {
         writer
             .append_segments(&ByteBuf::copy_of(b"ab").expect("room"))
             .expect("room");
-        let slice = SliceState::boxed(writer).expect("room");
+        let slice = HeldRun::of_buf(writer).expect("room");
         // SAFETY: the view is the slice's own, over its block's written bytes.
         let payload = unsafe {
             payload_over(
@@ -3439,7 +3367,7 @@ mod block_tests {
     /// a C string with no block.
     #[test]
     fn a_string_shares_its_block_with_a_payload_without_its_terminator() {
-        let state = StringState::boxed(b"text").expect("room");
+        let state = HeldRun::text(b"text").expect("room");
         // SAFETY: the view is the state's own, over its block's written bytes.
         let terminated = unsafe { lent_bytes(state.self_view._start, 5) };
         assert_eq!(terminated, b"text\0");
@@ -3455,14 +3383,94 @@ mod block_tests {
         .expect("a share takes no room");
         assert_eq!(start_of(&payload), state.self_view._start);
         assert_eq!(payload.as_slice(), b"text");
-        let joined = StringState::joined(&[b"te", b"", b"xt"]).expect("room");
+        let joined = HeldRun::joined(&[b"te", b"", b"xt"], true).expect("room");
         // SAFETY: the view is the state's own, over its block's written bytes.
         assert_eq!(unsafe { lent_bytes(joined.self_view._start, 5) }, b"text\0");
         assert_eq!(joined.self_view._len, 4);
-        let empty = StringState::joined(&[b"", b""]).expect("no room is asked for");
+        let empty = HeldRun::joined(&[b"", b""], true).expect("no room is asked for");
         assert!(empty.backing.is_none());
         // SAFETY: an empty string's view points at a terminator.
         assert_eq!(unsafe { *empty.self_view._start }, 0);
+    }
+
+    /// A slice and a string are one run behind either handle: a copy of a loaned view is a run of
+    /// its own, a slice's unterminated and a string's terminated; a take empties the view it
+    /// copied and a clone leaves it; an empty slice dangles where an empty string points at a
+    /// terminator; a mutable loan is the shared loan's place. CONTROL: a null view is refused and
+    /// leaves both the view and the destination as they were. Turned red by `copy_run` clearing
+    /// on a clone or not on a take, by `HeldRun::joined` terminating a slice or not a string, or
+    /// by `run_loan` reading another place than the run's view.
+    #[test]
+    fn a_slice_and_a_string_are_one_run_behind_either_handle() {
+        let text = b"run";
+        // SAFETY: each view points at `text` or at a run's own bytes, which outlive the reads, and
+        // each owned value is dropped once.
+        unsafe {
+            let src = z_loaned_slice_t {
+                _start: text.as_ptr(),
+                _len: 3,
+            };
+            let mut slice = z_owned_slice_t::null_value();
+            assert_eq!(z_slice_clone(&mut slice, &src), Z_OK);
+            assert_eq!(src._len, 3, "a clone leaves its source");
+            let view = z_slice_loan(&slice);
+            assert_eq!(view, z_slice_loan_mut(&mut slice).cast_const());
+            assert_ne!((*view)._start, text.as_ptr(), "a clone copies");
+            assert_eq!(lent_bytes((*view)._start, (*view)._len), b"run");
+            let run = handle_ref::<z_owned_slice_t, HeldRun>(&slice).expect("a run");
+            assert_eq!(run.filled, 3, "a slice keeps no terminator");
+
+            let mut lent = z_loaned_string_t {
+                _start: text.as_ptr(),
+                _len: 3,
+            };
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(z_string_take_from_loaned(&mut string, &mut lent), Z_OK);
+            assert!(
+                lent._start.is_null() && lent._len == 0,
+                "a take empties its source"
+            );
+            let string_view = z_string_loan(&string);
+            assert_eq!(string_view, z_string_loan_mut(&mut string).cast_const());
+            assert_eq!(lent_bytes((*string_view)._start, 4), b"run\0");
+            assert_eq!((*string_view)._len, 3);
+
+            let mut empty_src = z_loaned_slice_t {
+                _start: text.as_ptr(),
+                _len: 0,
+            };
+            let mut empty_slice = z_owned_slice_t::null_value();
+            assert_eq!(
+                z_slice_take_from_loaned(&mut empty_slice, &mut empty_src),
+                Z_OK
+            );
+            let empty_view = z_slice_loan(&empty_slice);
+            assert_eq!(
+                ((*empty_view)._start, (*empty_view)._len),
+                (NonNull::<u8>::dangling().as_ptr().cast_const(), 0)
+            );
+            let mut empty_string = z_owned_string_t::null_value();
+            z_string_empty(&mut empty_string);
+            assert_eq!(*(*z_string_loan(&empty_string))._start, 0);
+
+            let mut null_view = z_loaned_string_t {
+                _start: core::ptr::null(),
+                _len: 2,
+            };
+            let mut untouched = z_owned_string_t::null_value();
+            assert_eq!(
+                z_string_take_from_loaned(&mut untouched, &mut null_view),
+                Z_ERR_NULL
+            );
+            assert_eq!(null_view._len, 2, "a refused take leaves its source");
+            assert!(untouched.handle.is_null());
+            assert!(z_slice_loan(core::ptr::null()).is_null());
+
+            z_slice_drop(z_slice_move(&mut slice));
+            z_slice_drop(z_slice_move(&mut empty_slice));
+            z_string_drop(z_string_move(&mut string));
+            z_string_drop(z_string_move(&mut empty_string));
+        }
     }
 
     /// With the process pools, a payload's bytes lie in their pools of payload blocks, not on the
