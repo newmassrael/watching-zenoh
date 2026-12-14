@@ -4971,7 +4971,10 @@ impl RoomTable {
     #[cfg(wz_behind_waiters)]
     fn stand(&mut self, line: &mut Line, set: &DroppedOn) -> (bool, bool) {
         let mark = *line.mark.get_or_insert(self.mark);
-        let looked = line.looked;
+        // The most sends a generation may count for the send's stand to serve it: any once its pass
+        // looked at the links since its last stand, else itself alone, which looks next with no
+        // sleeper beside it.
+        let serves_up_to = if line.looked { LINE_SENDS } else { 1 };
         loop {
             let mut behind = 0_usize;
             let mut lined = false;
@@ -5000,7 +5003,7 @@ impl RoomTable {
                     } else if let Some(second) = own {
                         // It looked and found no room, or looks next with no sleeper beside
                         // it: its generation is the one served.
-                        if looked || *place.line.count(second) == 1 {
+                        if *place.line.count(second) <= serves_up_to {
                             place.line.joins = !second;
                         }
                     }
@@ -5108,8 +5111,8 @@ pub(crate) const LINE_SENDS: LineCount = LineCount::MAX;
 #[cfg(wz_behind_waiters)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FaceLine {
-    first: LineCount,
-    second: LineCount,
+    /// The count of each generation's sends, the second's at 1.
+    sends: [LineCount; 2],
     /// The generation a send joins (`true`: the second); the other is the one served.
     joins: bool,
 }
@@ -5118,20 +5121,12 @@ pub(crate) struct FaceLine {
 impl FaceLine {
     /// The count of the generation `second` names.
     fn count(&mut self, second: bool) -> &mut LineCount {
-        if second {
-            &mut self.second
-        } else {
-            &mut self.first
-        }
+        &mut self.sends[usize::from(second)]
     }
 
     /// Whether a send that comes now is held back in the line: the served generation counts one.
-    const fn waited(&self) -> bool {
-        if self.joins {
-            self.first != 0
-        } else {
-            self.second != 0
-        }
+    fn waited(&self) -> bool {
+        self.sends[usize::from(!self.joins)] != 0
     }
 
     /// Whether the line holds back a send that counts in the generation `own` (`true`: the second),
@@ -5142,8 +5137,8 @@ impl FaceLine {
     }
 
     /// Whether the line counts a send in either generation.
-    const fn counts(&self) -> bool {
-        self.first != 0 || self.second != 0
+    fn counts(&self) -> bool {
+        self.sends != [0; 2]
     }
 
     /// Count a send in, in the generation not served. The one it joined (`true`: the second), or
@@ -5743,7 +5738,7 @@ impl<W: LinkWaits> LinkRooms<W> {
             .place(at)
             .flatten()
             .map_or((0, 0, false), |place| {
-                (place.line.first, place.line.second, !place.line.joins)
+                (place.line.sends[0], place.line.sends[1], !place.line.joins)
             })
     }
 
