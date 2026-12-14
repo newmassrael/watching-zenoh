@@ -11584,6 +11584,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5898": {
+      "decision_summary": "The host ceiling's owed rows move to the doors the pair of PDBs show they belong to, and a group's next member is read one row a face, so the walk no longer copies the table. Images: nostd 0, pdef -352, api -352, ship -816.",
+      "changes_bullets": [
+        "docs/size/steps size-steps 7.5 names the run its door pair was read from; the WR rows move owed bytes to door_bytes; crates/wz-session-core face_table reads a group's next member one row a face; a test reads the members in the order they came."
+      ],
+      "verification_bullets": [
+        "Red: with >= changed to > the new test fails (ran=1). Green: wz-session-core face_table a_faces_ ran=5, wz-capi-coop every_reader_reads_the_members_in_the_order_they_came ran=1; clippy clean on both crates. Size 1d58d20b52 against 36516d8279: nostd 0, pdef -352, api -352, ship -816."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows code size of next_group_member is read from the release PDB of the hosted run after this lands; WR-3 moves down by what it shrank."
+      ]
     }
   },
   "inventory_entries": {
