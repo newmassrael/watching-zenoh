@@ -858,7 +858,9 @@ fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
     settings.reliability = a.u8() % 3;
     settings.is_express = a.u8() % 3;
     settings.allowed_destination = a.u8() % 4;
-    let cut = a.u8() % 2 == 1;
+    let last = a.u8();
+    let cut = last % 2 == 1;
+    settings.is_matching = last >> 1 & 1;
     if cut {
         // A byte short of the whole is a program built before `retry`, which is taken: the first
         // version ends where `is_timestamped` begins.
@@ -915,6 +917,12 @@ fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
             before.reliability,
             settings.reliability,
             after.reliability,
+        ),
+        (
+            ZEXT_QOS_MATCHING,
+            before.is_matching,
+            settings.is_matching,
+            after.is_matching,
         ),
     ];
     for (bit, was, set, now) in pairs {

@@ -278,11 +278,10 @@ impl Sends {
             }
             #[cfg(feature = "admission-retry")]
             Self::RetriedPut => {
-                let retried =
-                    remote.with_admission_retry(wz_session_core::admission_retry::AdmissionRetry {
-                        attempts: 3,
-                        delay_ms: 1,
-                    });
+                let retried = remote.with_admission_retry(
+                    wz_session_core::admission_retry::AdmissionRetry::new(3, 1_000)
+                        .expect("a further pass"),
+                );
                 client
                     .publish_shm_on_wire_all("shm/rig", &WireKey::literal(), buffer, &retried)
                     .expect("the client puts the buffer by passes");
