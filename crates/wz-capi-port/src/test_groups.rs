@@ -18,7 +18,7 @@ use wz_platform::os::{Mutex, MutexGuard};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, LockedCall, TableLock};
+use wz_session_core::app_transport::{AppPort, AppTransport, LockedCall, TableCall, TableLock};
 
 /// One group link a member's stack opened.
 struct Joined {
@@ -135,7 +135,7 @@ impl AppPort for Stack {
 struct Table(Mutex<AppLinkTable>);
 
 impl TableLock for Table {
-    fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-        f(&mut self.0.lock())
+    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
+        call.run(&mut self.0.lock())
     }
 }

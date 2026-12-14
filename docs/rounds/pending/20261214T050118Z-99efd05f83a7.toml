@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land the app-transport one-body table walk (app-transport-w, 99efd05f83): a transport's link table is walked in one body, and what a link owes the program is held as its state.
+'''
+changes = '''
+- wz-session-core app_link_table, app_transport: one walk of a transport's table
+- wz-runtime-coop app_link: AppWaits::ready asks the one wait_link
+- app_link_table.rs: test that only an open link holding bytes owes the program
+'''
+verification = '''
+size-verdict against bfa2e5beed: ship flash -26,532 (text -25,408, rodata -1,124), ram 0; nostd, pdef, api 0. Lane worker: named tests of wz-session-core 108, wz-runtime-coop 47, wz-runtime-tokio 15, wz-capi-coop 30, clippy of the four crates.
+'''
+carry = '''
+AT1 (one host-stack link kind), AT3 and CD1 continue on the same lane against the Windows door budgets.
+'''

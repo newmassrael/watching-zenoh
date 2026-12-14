@@ -470,8 +470,7 @@ fn socket_of(locator: &str) -> SocketAddr {
     let address = address
         .split_once('/')
         .map_or(address, |(_, address)| address);
-    address
-        .parse()
+    wz_session_core::address_text::read_socket_addr(address.as_bytes())
         .unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
 }
 
@@ -604,6 +603,26 @@ impl Port {
         Self {
             held,
             under_way: false,
+        }
+    }
+
+    /// The next link the program accepted on the port, held with the port's own wake, and the
+    /// address of the locator the program named for its remote end.
+    #[inline(never)]
+    fn accept(&self) -> Result<Option<(Held, SocketAddr)>, LinkOpenError> {
+        let held = &self.held;
+        let next = held.transport.with(|table| {
+            table.next_accepted(held.handle, None, |handle, remote| {
+                (handle, socket_of(remote))
+            })
+        });
+        match next {
+            AcceptRead::Accepted((handle, peer)) => {
+                let held = Held::accepted(&held.transport, &held.waits, handle);
+                Ok(Some((held, peer)))
+            }
+            AcceptRead::Empty => Ok(None),
+            AcceptRead::End => Err(LinkOpenError::Unsupported),
         }
     }
 
@@ -944,18 +963,8 @@ impl AppWaits {
             input: wait.input,
             room: wait.room,
         };
-        self.transport.with(|table| {
-            let held = table.state(handle) == Some(wz_session_core::app_link::AppLinkState::Open)
-                && table.holds_remainder(handle);
-            held || match waker {
-                Some(waker) => table.wait_link(handle, interest, waker),
-                None => {
-                    table.state(handle).is_none()
-                        || (interest.input && table.poll_readable(handle, None))
-                        || (interest.room && table.poll_writable(handle, None))
-                }
-            }
-        })
+        self.transport
+            .with(|table| table.owes_program(handle) || table.wait_link(handle, interest, waker))
     }
 }
 
@@ -1314,21 +1323,11 @@ impl StreamListen for AppStreamListener {
     }
 
     fn accept(&self) -> Result<Option<AppStreamSocket>, LinkOpenError> {
-        let held = &self.port.held;
-        let next = held.transport.with(|table| {
-            table.next_accepted(held.handle, None, |handle, remote| {
-                (handle, socket_of(remote))
-            })
-        });
-        match next {
-            AcceptRead::Accepted((handle, peer)) => Ok(Some(AppStreamSocket {
-                held: Held::accepted(&held.transport, &held.waits, handle),
-                local: self.at,
-                peer,
-            })),
-            AcceptRead::Empty => Ok(None),
-            AcceptRead::End => Err(LinkOpenError::Unsupported),
-        }
+        Ok(self.port.accept()?.map(|(held, peer)| AppStreamSocket {
+            held,
+            local: self.at,
+            peer,
+        }))
     }
 
     // Ready when the program has accepted a stream on the listener, which wakes it.
@@ -1383,16 +1382,11 @@ impl AppDatagramSocket {
         })
     }
 
-    /// The datagram link of the source the program accepted on a datagram listener as `handle`,
-    /// at `peer`, the address of the locator the program named for it.
-    fn accepted(
-        transport: &Arc<AppTransport>,
-        waits: &wait::Waits,
-        handle: LinkHandle,
-        peer: SocketAddr,
-    ) -> Self {
+    /// The datagram link of the source the program accepted on a datagram listener as the link
+    /// `held`, at `peer`, the address of the locator the program named for it.
+    fn accepted(held: Held, peer: SocketAddr) -> Self {
         Self {
-            held: Held::accepted(transport, waits, handle),
+            held,
             peer,
             reads_sources: false,
         }
@@ -2385,22 +2379,12 @@ where
     }
 
     fn accept(&self) -> Result<Option<OpenedLink<AppPump<N>, N>>, LinkOpenError> {
-        let held = &self.port.held;
-        let next = held.transport.with(|table| {
-            table.next_accepted(held.handle, None, |handle, remote| {
-                (handle, socket_of(remote))
-            })
-        });
-        let socket = match next {
-            AcceptRead::Accepted((handle, peer)) => {
-                AppDatagramSocket::accepted(&held.transport, &held.waits, handle, peer)
-            }
-            AcceptRead::Empty => return Ok(None),
-            AcceptRead::End => return Err(LinkOpenError::Unsupported),
-        };
         // The program told this source apart from the others, so the link's remote end is known
         // from the start, as a dialled link's is; the session over it still runs as the acceptor.
-        let peer = socket.peer;
+        let Some((held, peer)) = self.port.accept()? else {
+            return Ok(None);
+        };
+        let socket = AppDatagramSocket::accepted(held, peer);
         // Claimed once the source is taken, as an IP listener claims: one the session's tables
         // have no buffers left for is let go of, not left waiting.
         let (rx, tx) = self.lent.buffers(self.datagram_rx, 0, 0)?;
@@ -2601,7 +2585,7 @@ mod tests {
     use alloc::vec;
     use std::sync::Mutex;
     use wz_session_core::app_link_table::{AppLinkTable, ProgramEvent, ProgramOpen, ProgramSend};
-    use wz_session_core::app_transport::{AppPort, LockedCall, TableLock};
+    use wz_session_core::app_transport::{AppPort, LockedCall, TableCall, TableLock};
 
     /// The table's lock, the host's: what the program's thread and a waiting one take it in turn
     /// by, which a test of the two under the model checker is searched over.
@@ -2614,8 +2598,8 @@ mod tests {
     }
 
     impl TableLock for HostLock {
-        fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-            f(&mut self.0.lock())
+        fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
+            call.run(&mut self.0.lock())
         }
     }
 
@@ -3777,7 +3761,8 @@ mod tests {
         }) else {
             panic!("the accepted source waits on the listener");
         };
-        let socket = AppDatagramSocket::accepted(&transport, &wait::Waits::new(), handle, peer);
+        let held = Held::accepted(&transport, &wait::Waits::new(), handle);
+        let socket = AppDatagramSocket::accepted(held, peer);
         // The program names another source, and then none: both are the accepted source's.
         transport
             .received(handle, b"one", Some("udp/203.0.113.7:9"))
