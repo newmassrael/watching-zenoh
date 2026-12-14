@@ -1089,10 +1089,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
         link_settings
             .state(
                 ONE[0],
-                LinkSettings {
-                    initial_sn: Some(origin),
-                    ..LinkSettings::default()
-                },
+                LinkSettings::default().with_initial_sn(Some(origin)),
             )
             .expect("an origin of no width of its own is judged at the open");
         let dials = Arc::new(AtomicUsize::new(0));

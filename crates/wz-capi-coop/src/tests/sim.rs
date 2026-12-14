@@ -2846,7 +2846,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] of `config` whose links read the statements `statements`.
-    #[cfg(all(feature = "link-times", feature = "push"))]
+    #[cfg(all(feature = "link-times", any(feature = "push", feature = "listen")))]
     pub(super) fn open_ip_stating(
         &self,
         config: CoopConfig,
@@ -4958,13 +4958,13 @@ fn opened_stating(
 fn an_open_waits_for_its_first_link_as_long_as_its_endpoint_states() {
     use wz_session_core::link_settings::{LinkRetry, LinkSettings};
 
-    let stated = |first_open_ms| LinkSettings {
-        first_open_ms,
-        retry: Some(LinkRetry {
-            first_ms: 20,
-            most_ms: 20,
-        }),
-        ..LinkSettings::default()
+    let stated = |first_open_ms| {
+        LinkSettings::default()
+            .with_first_open_ms(first_open_ms)
+            .with_retry(Some(LinkRetry {
+                first_ms: 20,
+                most_ms: 20,
+            }))
     };
     let sim = Sim::new(0x5eed_d1a5);
     let (opened, took_ms, dials) = opened_stating(&sim, DialPlan::HeldThenRefused(0), stated(None));
@@ -5018,13 +5018,11 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
         } else {
             router.freeze();
         }
-        let stated = LinkSettings {
-            init_phase_ms,
-            open_phase_ms,
+        let stated = LinkSettings::default()
+            .with_init_phase_ms(init_phase_ms)
+            .with_open_phase_ms(open_phase_ms)
             // The open returns with its dial begun, so the steps after it meet the bound.
-            first_open_ms: Some(0),
-            ..LinkSettings::default()
-        };
+            .with_first_open_ms(Some(0));
         let (opened, _, dials) = opened_stating(&sim, DialPlan::Made, stated);
         let engine = opened.expect("an open that waits for no link");
         let began = sim.clock.now_us();
@@ -5073,13 +5071,10 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
         };
         let mut statements = LinkStatements::new();
         if stated {
-            let retry = LinkSettings {
-                retry: Some(LinkRetry {
-                    first_ms: 40,
-                    most_ms: 80,
-                }),
-                ..LinkSettings::default()
-            };
+            let retry = LinkSettings::default().with_retry(Some(LinkRetry {
+                first_ms: 40,
+                most_ms: 80,
+            }));
             statements
                 .state(&config.endpoints[0], retry)
                 .expect("waits of at least a millisecond");
