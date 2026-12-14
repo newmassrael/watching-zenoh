@@ -5111,8 +5111,8 @@ pub(crate) const LINE_SENDS: LineCount = LineCount::MAX;
 #[cfg(wz_behind_waiters)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FaceLine {
-    /// The count of each generation's sends, the second's at 1.
-    sends: [LineCount; 2],
+    first: LineCount,
+    second: LineCount,
     /// The generation a send joins (`true`: the second); the other is the one served.
     joins: bool,
 }
@@ -5121,12 +5121,20 @@ pub(crate) struct FaceLine {
 impl FaceLine {
     /// The count of the generation `second` names.
     fn count(&mut self, second: bool) -> &mut LineCount {
-        &mut self.sends[usize::from(second)]
+        if second {
+            &mut self.second
+        } else {
+            &mut self.first
+        }
     }
 
     /// Whether a send that comes now is held back in the line: the served generation counts one.
-    fn waited(&self) -> bool {
-        self.sends[usize::from(!self.joins)] != 0
+    const fn waited(&self) -> bool {
+        if self.joins {
+            self.first != 0
+        } else {
+            self.second != 0
+        }
     }
 
     /// Whether the line holds back a send that counts in the generation `own` (`true`: the second),
@@ -5137,8 +5145,8 @@ impl FaceLine {
     }
 
     /// Whether the line counts a send in either generation.
-    fn counts(&self) -> bool {
-        self.sends != [0; 2]
+    const fn counts(&self) -> bool {
+        self.first != 0 || self.second != 0
     }
 
     /// Count a send in, in the generation not served. The one it joined (`true`: the second), or
@@ -5738,7 +5746,7 @@ impl<W: LinkWaits> LinkRooms<W> {
             .place(at)
             .flatten()
             .map_or((0, 0, false), |place| {
-                (place.line.sends[0], place.line.sends[1], !place.line.joins)
+                (place.line.first, place.line.second, !place.line.joins)
             })
     }
 
