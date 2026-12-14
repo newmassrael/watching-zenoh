@@ -133,7 +133,7 @@ mod kept;
 
 /// What a put sends on one face under the hold of its send place, lent to a walk that is one body
 /// for whichever put it is.
-#[cfg(all(wz_promises, wz_face_places))]
+#[cfg(all(wz_face_places, feature = "push"))]
 type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
 
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -14188,13 +14188,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// after it is waited for, as it was judged before (`Self::held_past_first`).
     #[cfg(wz_face_places)]
     #[inline(always)]
-    pub(super) fn walk_face_legs(
+    fn walk_face_legs(
         &self,
         droppable: bool,
         whole: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<usize, FanoutError> {
         let mut tries = droppable;
         let mut outcome = Ok(0);
@@ -14241,19 +14241,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
-    /// [`Self::on_face_legs`] for the legs of a put sent under its faces' promises, the asking's
-    /// and the sending's: one body out of line that calls the leg, where a plain put's legs are in
-    /// line in its own, which a put of every kind passes.
-    #[cfg(all(wz_promises, wz_face_places))]
-    #[inline(never)]
-    pub(super) fn on_promised_legs(
+    /// [`Self::walk_face_legs`] for the legs of every put that waits for room with nothing held: a
+    /// plain one's, and those of one sent under its faces' promises, the asking's and the
+    /// sending's. One body that calls the leg, out of line where the build sends puts of both kinds.
+    #[cfg(all(wz_face_places, feature = "push"))]
+    #[cfg_attr(wz_promises, inline(never))]
+    pub(super) fn walk_lent_legs(
         &self,
         droppable: bool,
+        whole: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
         leg: &mut LentLeg<'_, C, L>,
     ) -> Result<usize, FanoutError> {
-        self.on_face_legs(droppable, reached, again, leg)
+        self.walk_face_legs(droppable, whole, reached, again, leg)
     }
 
     /// The first pass of a droppable publish under `held-publish-drop = every-face`
@@ -14392,7 +14393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
-        leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<Option<Result<usize, FanoutError>>, bool> {
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: `leg`
         // reaches the send part only as `LinkTx`, a shared borrow of the hold that ends before it.

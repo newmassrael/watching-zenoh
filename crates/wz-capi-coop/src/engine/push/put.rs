@@ -3039,7 +3039,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(not(wz_drops_whole))]
                 let whole = false;
-                let pass = self.walk_face_legs(
+                let pass = self.walk_lent_legs(
                     first_droppable,
                     whole,
                     reached,
@@ -3309,7 +3309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Ok(0)
         };
-        let pass = self.on_promised_legs(dropping, reached, None, &mut reserve);
+        let pass = self.walk_lent_legs(dropping, false, reached, None, &mut reserve);
         (pass, refused.map_or(Ok(asked), Err))
     }
 
@@ -3346,7 +3346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             leg.send_under_promise_at(actions, at, promises, pass, rest)
         };
-        self.on_promised_legs(false, reached, Some(on), &mut send)
+        self.walk_lent_legs(false, false, reached, Some(on), &mut send)
     }
 
     /// The rest of an all-or-none put (`Self::atomic_on_faces`), `begun` being what its sends came
