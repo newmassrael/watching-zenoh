@@ -1451,6 +1451,42 @@ mod tests {
             assert!(!portless.makes_ready_sets());
             assert!(portless.ready_set().is_none());
         }
+
+        /// A quiet wait shorter than a tick of the system's timer ends at its time, not at the
+        /// tick: the middle of nine waits of 300 us and of 2 ms each ends within 3 ms past what
+        /// was asked, and none before it. CONTROL: a wait of 50 ms sleeps its time. Turned red by
+        /// a dequeue bounded by the system's wait alone (`CompletionPort::dequeue_until` arming
+        /// no timer), whose waits end at a tick, 15.625 ms on a host whose processes ask for no
+        /// finer one.
+        #[test]
+        fn a_quiet_wait_under_a_tick_ends_at_its_time() {
+            let waits = WindowsWaits::holding(8);
+            let (listener, port, _port_on) = held_port(&waits);
+            let (_face, _far, face_on) = quiet_face(&waits, &listener, port);
+            let started = Instant::now();
+            assert_eq!(waits.wait_ready(&mut [face_on], 50_000), 0);
+            assert!(started.elapsed() >= Duration::from_millis(49), "CONTROL");
+            for asked_us in [300u64, 2_000] {
+                let mut waited = [Duration::ZERO; 9];
+                for one in &mut waited {
+                    let started = Instant::now();
+                    assert_eq!(waits.wait_ready(&mut [face_on], asked_us), 0, "nothing came");
+                    *one = started.elapsed();
+                }
+                waited.sort_unstable();
+                let asked = Duration::from_micros(asked_us);
+                let middle = waited.get(waited.len() / 2).copied().unwrap_or_default();
+                std::println!("a wait of {asked_us} us: {waited:?}");
+                assert!(
+                    waited.first().is_some_and(|&shortest| shortest >= asked),
+                    "{asked_us} us ended before its time: {waited:?}"
+                );
+                assert!(
+                    middle < asked + Duration::from_millis(3),
+                    "{asked_us} us ended at a tick: {waited:?}"
+                );
+            }
+        }
     }
 
     #[test]
