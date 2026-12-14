@@ -527,6 +527,11 @@ pub trait WireParts: FaceParts {
         None
     }
 
+    /// Whether a read of the parts' link that found the place held asks its holder to wake it
+    /// ([`FaceSite::tell_reader_or_next`]). Parts whose reader asks none leave the let go of a
+    /// place carrying no tell, so a build that never answers past a held place holds none of it.
+    const TELLS_READER: bool = false;
+
     /// What the record of the parts' link keeps of what the link counts
     /// ([`PlacedLink::counted_by`]).
     #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
@@ -833,9 +838,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// when it is free now, else by its holder as it lets go. The read waits on nothing for it
     /// meanwhile, and comes back to what it left once woken. Asked only of a place another
     /// thread's send may hold (`FacePlace::WAITS`): a read of one thread is never behind a send
-    /// it would wait for, and a kind of one thread carries no tell.
+    /// it would wait for, and a kind of one thread carries no tell. Asked only of parts that say
+    /// their reader asks it (`WireParts::TELLS_READER`), whose holders carry it out.
     pub fn tell_reader_or_next(&self) {
-        const { assert!(FacePlace::<K, FaceHeld<P>>::WAITS) };
+        const { assert!(FacePlace::<K, FaceHeld<P>>::WAITS && P::TELLS_READER) };
         self.leave(NEXT_TELL);
     }
 
@@ -943,7 +949,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             close_held(held, &self.facts);
         }
         // Only a kind another thread's send holds is told (`Self::tell_reader_or_next`).
-        if FacePlace::<K, FaceHeld<P>>::WAITS && next & NEXT_TELL != 0 {
+        if FacePlace::<K, FaceHeld<P>>::WAITS && P::TELLS_READER && next & NEXT_TELL != 0 {
             held.lend(|parts| wake_reader(parts));
         }
         if next & NEXT_EMPTY != 0 {
@@ -8993,6 +8999,8 @@ mod tests {
         fn reader(&self) -> Option<&core::task::Waker> {
             Some(&self.1)
         }
+
+        const TELLS_READER: bool = true;
     }
 
     impl SendParts for ReadParts {

@@ -4565,6 +4565,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Wir
     fn reader(&self) -> Option<&core::task::Waker> {
         self.link.as_ref()?.reader.as_ref()
     }
+
+    // A read that answers a peer's Interest past a held place asks to be woken; a build that
+    // answers none carries no tell.
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    const TELLS_READER: bool = true;
 }
 
 /// What the session's record of the one link keeps of what the link's session counts: a handle on
