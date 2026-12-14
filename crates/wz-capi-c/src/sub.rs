@@ -278,21 +278,15 @@ pub unsafe extern "C" fn z_closure_sample(
 /// `closure_` must be null or a valid moved closure.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_sample_drop(closure_: *mut z_moved_closure_sample_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_sample_t,
+        z_moved_closure_sample_t,
+        crate::handlers::z_internal_closure_sample_null,
+        z_closure_sample_drop,
+    );
     let _ = guarded(|| {
-        if closure_.is_null() {
-            return Z_OK;
-        }
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*closure_)._this };
-        if let Some(dropfn) = owned.drop {
-            let ctx = owned.context;
-            // SAFETY: upstream's contract — drop runs once, and an unwind across
-            // the C boundary is UB, so it is caught.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                dropfn(ctx);
-            }));
-        }
-        *owned = z_owned_closure_sample_t::null_value();
+        unsafe { crate::abi::retire(closure_, |v| crate::abi::release_closure(v.context, v.drop)) };
         Z_OK
     });
 }
@@ -583,17 +577,12 @@ pub unsafe extern "C" fn z_subscriber_keyexpr(
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_subscriber(this_: *mut z_moved_subscriber_t) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<SubscriberState>` this crate leaked; its `Drop`
-            // retracts the subscription.
-            drop(unsafe { Box::from_raw(handle as *mut SubscriberState) });
-            unsafe { (*this_)._this = z_owned_subscriber_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<SubscriberState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut SubscriberState))
+            })
+        };
         Z_OK
     })
 }
@@ -606,6 +595,12 @@ pub unsafe extern "C" fn z_undeclare_subscriber(this_: *mut z_moved_subscriber_t
 /// `this_` must be null or a valid moved subscriber.
 #[no_mangle]
 pub unsafe extern "C" fn z_subscriber_drop(this_: *mut z_moved_subscriber_t) {
+    crate::abi::owned_row!(
+        drop z_owned_subscriber_t,
+        z_moved_subscriber_t,
+        z_internal_subscriber_null,
+        z_subscriber_drop,
+    );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a
     // double drop is a no-op.
     let _ = unsafe { z_undeclare_subscriber(this_) };

@@ -826,22 +826,25 @@ pub unsafe extern "C" fn zext_stream_supervisor_move(
 /// `this_` is null or a moved supervisor.
 #[no_mangle]
 pub unsafe extern "C" fn zext_stream_supervisor_drop(this_: *mut zext_moved_stream_supervisor_t) {
-    let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        let handle = (*this_)._this.handle;
-        (*this_)._this = zext_owned_stream_supervisor_t::null_value();
-        if handle.is_null() {
-            return Z_OK;
-        }
-        let handle = Box::from_raw(handle.cast::<Handle>());
-        #[cfg(feature = "multi-thread")]
-        let _ = stop_task(&handle);
-        drop(handle);
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_stream_supervisor_t, zext_stream_supervisor_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_stream_supervisor_t>::facts());
 }
+
+/// Let go of the supervisor a live handle holds, its task stopped first.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_supervisor(handle: *mut c_void) {
+    let handle = Box::from_raw(handle.cast::<Handle>());
+    #[cfg(feature = "multi-thread")]
+    let _ = stop_task(&handle);
+    drop(handle);
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_stream_supervisor_t,
+    Some(free_supervisor as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

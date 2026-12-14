@@ -1050,24 +1050,29 @@ pub unsafe extern "C" fn zext_replay_publisher_move(
 /// `this_` is null or a moved cache.
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_publisher_drop(this_: *mut zext_moved_replay_publisher_t) {
-    let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        let raw = core::mem::replace(&mut (*this_)._this.handle, core::ptr::null_mut());
-        if raw.is_null() {
-            return Z_OK;
-        }
-        let handle = Box::from_raw(raw.cast::<Handle>());
-        if let Some(mut queryable) = locked(&handle.queryable).take() {
-            z_undeclare_queryable(z_queryable_move(&mut queryable));
-        }
-        // An answer still in progress holds its own share of the state: it finds no cache from
-        // here, and the program's storage is no longer referenced.
-        *locked(&handle.shared.cache) = None;
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_replay_publisher_t, zext_replay_publisher_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_replay_publisher_t>::facts());
 }
+
+/// Let go of the cache a live handle holds: its queryable is undeclared, and an answer still in
+/// progress finds no cache.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_replay_publisher(handle: *mut c_void) {
+    let handle = Box::from_raw(handle.cast::<Handle>());
+    if let Some(mut queryable) = locked(&handle.queryable).take() {
+        z_undeclare_queryable(z_queryable_move(&mut queryable));
+    }
+    // An answer still in progress holds its own share of the state: it finds no cache from
+    // here, and the program's storage is no longer referenced.
+    *locked(&handle.shared.cache) = None;
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_replay_publisher_t,
+    Some(free_replay_publisher as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

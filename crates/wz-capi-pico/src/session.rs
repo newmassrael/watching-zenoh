@@ -6566,6 +6566,7 @@ pub unsafe extern "C" fn z_session_move(obj: *mut z_owned_session_t) -> *mut z_m
 /// Take a session out of `src` into `dst` (pico `z_session_take`).
 #[no_mangle]
 pub unsafe extern "C" fn z_session_take(dst: *mut z_owned_session_t, src: *mut z_moved_session_t) {
+    crate::abi::owned_row!(take z_owned_session_t, z_session_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_session_t>::facts());
 }
 
@@ -6573,6 +6574,7 @@ pub unsafe extern "C" fn z_session_take(dst: *mut z_owned_session_t, src: *mut z
 /// frees the `SessionState`.
 #[no_mangle]
 pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
+    crate::abi::owned_row!(drop z_owned_session_t, z_session_drop);
     crate::abi::obj_drop(obj.cast(), <z_owned_session_t>::facts());
 }
 

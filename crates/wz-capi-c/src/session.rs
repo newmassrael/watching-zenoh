@@ -438,21 +438,21 @@ pub unsafe extern "C" fn z_session_loan_mut(
 /// `this_` must be null or a valid moved session whose handle is live.
 #[no_mangle]
 pub unsafe extern "C" fn z_session_drop(this_: *mut z_moved_session_t) {
+    crate::abi::owned_row!(
+        drop z_owned_session_t,
+        z_moved_session_t,
+        z_internal_session_null,
+        z_session_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // A registry's drop runs close() (idempotent); a node does not stop on a drop, so the
-            // session is closed first, which is idempotent as well.
-            // SAFETY: a live `Box<SessionHandle>` this crate leaked.
-            let handle = unsafe { Box::from_raw(handle as *mut SessionHandle) };
-            handle.close();
-            drop(handle);
-            unsafe { (*this_)._this = z_owned_session_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<SessionHandle>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                let handle = Box::from_raw(v.handle as *mut SessionHandle);
+                handle.close();
+                drop(handle);
+            })
+        };
         Z_OK
     });
 }
@@ -556,6 +556,14 @@ pub struct zc_moved_concurrent_close_handle_t {
     pub(crate) _this: zc_owned_concurrent_close_handle_t,
 }
 
+// wz closes synchronously, so a handle never holds a close to wait for.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+crate::abi::owned_type!(
+    zc_owned_concurrent_close_handle_t,
+    zc_moved_concurrent_close_handle_t,
+    |_v| false
+);
+
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 const _: () = {
     assert!(std::mem::size_of::<zc_owned_concurrent_close_handle_t>() == 16);
@@ -604,11 +612,14 @@ pub unsafe extern "C" fn zc_concurrent_close_handle_wait(
 pub unsafe extern "C" fn zc_concurrent_close_handle_drop(
     this_: *mut zc_moved_concurrent_close_handle_t,
 ) {
-    if !this_.is_null() {
-        // SAFETY: the caller's contract. Gravestoned on every path, so a
-        // defensive second drop is a no-op.
-        unsafe { (*this_)._this = zc_owned_concurrent_close_handle_t::null_value() };
-    }
+    crate::abi::owned_row!(
+        drop zc_owned_concurrent_close_handle_t,
+        zc_moved_concurrent_close_handle_t,
+        zc_internal_concurrent_close_handle_null,
+        zc_concurrent_close_handle_drop,
+    );
+    // SAFETY: the caller's contract; the gravestone is written and nothing is let go.
+    unsafe { crate::abi::retire(this_, |_| ()) };
 }
 
 /// `true` iff the handle refers to a live concurrent close (zenoh-c

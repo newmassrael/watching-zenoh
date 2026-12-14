@@ -544,20 +544,15 @@ pub unsafe extern "C" fn z_closure_reply(
 /// `closure_` must be null or a valid moved closure.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_reply_drop(closure_: *mut z_moved_closure_reply_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_reply_t,
+        z_moved_closure_reply_t,
+        crate::handlers::z_internal_closure_reply_null,
+        z_closure_reply_drop,
+    );
     let _ = guarded(|| {
-        if closure_.is_null() {
-            return Z_OK;
-        }
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*closure_)._this };
-        if let Some(dropfn) = owned.drop {
-            let ctx = owned.context;
-            // SAFETY: upstream's contract — drop runs once; unwinds are caught.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                dropfn(ctx);
-            }));
-        }
-        *owned = z_owned_closure_reply_t::null_value();
+        unsafe { crate::abi::retire(closure_, |v| crate::abi::release_closure(v.context, v.drop)) };
         Z_OK
     });
 }
@@ -827,19 +822,19 @@ pub unsafe extern "C" fn z_internal_reply_err_null(this_: *mut z_owned_reply_err
 /// `this_` must be null or a valid moved reply error.
 #[no_mangle]
 pub unsafe extern "C" fn z_reply_err_drop(this_: *mut z_moved_reply_err_t) {
+    crate::abi::owned_row!(
+        drop z_owned_reply_err_t,
+        z_moved_reply_err_t,
+        z_internal_reply_err_null,
+        z_reply_err_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<ReplyMarshal>` this crate leaked in
-            // `z_reply_err_clone`.
-            drop(unsafe { Box::from_raw(handle as *mut ReplyMarshal) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = z_owned_reply_err_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ReplyMarshal>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut ReplyMarshal))
+            })
+        };
         Z_OK
     });
 }
@@ -1030,17 +1025,19 @@ pub unsafe extern "C" fn z_internal_reply_null(this_: *mut z_owned_reply_t) {
 /// `this_` must be null or a valid moved reply.
 #[no_mangle]
 pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
+    crate::abi::owned_row!(
+        drop z_owned_reply_t,
+        z_moved_reply_t,
+        z_internal_reply_null,
+        z_reply_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<ReplyMarshal>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut ReplyMarshal) });
-            unsafe { (*this_)._this = z_owned_reply_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ReplyMarshal>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut ReplyMarshal))
+            })
+        };
         Z_OK
     });
 }

@@ -27,7 +27,7 @@ use wz_session_core::sentence;
 use crate::abi::{z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
+    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
 };
 use crate::e2e_sender::{take_sender, zext_moved_e2e_sender_t};
 use crate::ffi::{guard_val, guarded};
@@ -580,13 +580,22 @@ pub unsafe extern "C" fn zext_transfer_sender_move(
 /// `this_` is null or a moved sender.
 #[no_mangle]
 pub unsafe extern "C" fn zext_transfer_sender_drop(this_: *mut zext_moved_transfer_sender_t) {
-    let _ = guarded(|| {
-        if !this_.is_null() {
-            release::<State>(core::ptr::addr_of_mut!((*this_)._this.handle));
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_transfer_sender_t, zext_transfer_sender_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_transfer_sender_t>::facts());
 }
+
+/// Let go of the sender a live handle holds.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_sender(handle: *mut c_void) {
+    free_held::<State>(handle);
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_transfer_sender_t,
+    Some(free_sender as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

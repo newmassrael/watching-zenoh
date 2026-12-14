@@ -5441,13 +5441,19 @@ pub unsafe extern "C" fn z_closure_sample_take(
     dst: *mut z_owned_closure_sample_t,
     src: *mut z_moved_closure_sample_t,
 ) {
-    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
+    crate::abi::owned_row!(
+        take z_owned_closure_sample_t, z_closure_sample_take, facts || crate::abi::CLOSURE
+    );
+    crate::abi::obj_move(dst.cast(), src.cast(), crate::abi::CLOSURE);
 }
 
 /// Drop an owned closure without ever having declared it (pico
 /// `z_closure_sample_drop`): run the C `drop(context)` and null the struct.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_sample_drop(closure: *mut z_moved_closure_sample_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_sample_t, z_closure_sample_drop, facts || crate::abi::CLOSURE
+    );
     crate::abi::closure_drop(closure.cast());
 }
 
@@ -6324,7 +6330,7 @@ mod tests {
     /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration of either, a
     /// gravestone, `Z_ERR_ENTITY_UNKNOWN`. Turned red by an entity's release that answers `Z_OK`
     /// for one the close had ended (`Retraction::Closed` in `retraction_code`), or by a gravestone
-    /// answered `Z_OK` (`return vacant;` in `obj_retire`).
+    /// answered `Z_OK` (`return vacant;` in `crate::abi::retire_with`).
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     #[cfg(feature = "link-tcp")]

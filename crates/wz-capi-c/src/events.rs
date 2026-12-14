@@ -160,6 +160,9 @@ pub struct z_moved_transport_t {
     pub(crate) _this: z_owned_transport_t,
 }
 
+// A transport is a copy of a face's facts, which holds nothing to let go of.
+crate::abi::owned_type!(z_owned_transport_t, z_moved_transport_t, |_v| false);
+
 /// Owned transport event (zenoh-c `z_owned_transport_event_t`,
 /// `zenoh_opaque.h`: `ALIGN(1) uint8_t _0[20]`) — a transport plus which way it
 /// moved.
@@ -181,6 +184,22 @@ pub struct z_loaned_transport_event_t {
 pub struct z_moved_transport_event_t {
     pub(crate) _this: z_owned_transport_event_t,
 }
+
+impl z_owned_transport_event_t {
+    /// The gravestone: the transport's, and no kind.
+    #[inline]
+    pub(crate) fn null_value() -> Self {
+        Self {
+            transport: z_owned_transport_t::null_value(),
+            kind: 0,
+        }
+    }
+}
+
+// An event is a copy of a transport's facts and a kind, which hold nothing to let go of.
+crate::abi::owned_type!(z_owned_transport_event_t, z_moved_transport_event_t, |_v| {
+    false
+});
 
 /// The transport footprint this arm's header declares — 19 without SHM, 20 with
 /// it. Named once so the four assertions below cannot drift apart.
@@ -477,6 +496,8 @@ macro_rules! define_event_closure {
             pub(crate) _this: $Owned,
         }
 
+        $crate::abi::owned_type!(closure $Owned, $Moved);
+
         impl $Owned {
             /// The gravestone: no context, no callbacks.
             #[inline]
@@ -766,18 +787,10 @@ pub unsafe extern "C" fn z_link_clone(this_: *mut z_owned_link_t, link: *const z
 /// `this_` must be null or a valid moved link whose handle is live.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_drop(this_: *mut z_moved_link_t) {
+    crate::abi::owned_row!(drop z_owned_link_t, z_moved_link_t, z_internal_link_null, z_link_drop);
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let handle =
-            unsafe { std::mem::replace(&mut (*this_)._this, z_owned_link_t::null_value()) };
-        if !handle.handle.is_null() {
-            // SAFETY: a `Box<LinkState>` this module leaked, dropped once
-            // because the source was gravestoned above.
-            drop(unsafe { Box::from_raw(handle.handle as *mut LinkState) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<LinkState>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut LinkState))) };
     });
 }
 
@@ -1112,18 +1125,19 @@ pub unsafe extern "C" fn z_link_event_loan_mut(
 /// `this_` must be null or a valid moved link event whose handle is live.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_event_drop(this_: *mut z_moved_link_event_t) {
+    crate::abi::owned_row!(
+        drop z_owned_link_event_t,
+        z_moved_link_event_t,
+        z_internal_link_event_null,
+        z_link_event_drop,
+    );
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let taken =
-            unsafe { std::mem::replace(&mut (*this_)._this, z_owned_link_event_t::null_value()) };
-        if !taken.handle.is_null() {
-            // SAFETY: a `Box<LinkEventState>` this module leaked; its own `Drop`
-            // frees the link inside it.
-            drop(unsafe { Box::from_raw(taken.handle as *mut LinkEventState) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<LinkEventState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut LinkEventState))
+            })
+        };
     });
 }
 
@@ -1299,12 +1313,14 @@ pub unsafe extern "C" fn z_transport_clone(
 /// `this_` must be null or a valid moved transport.
 #[no_mangle]
 pub unsafe extern "C" fn z_transport_drop(this_: *mut z_moved_transport_t) {
-    guard_val((), || {
-        if !this_.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = z_owned_transport_t::null_value() };
-        }
-    });
+    crate::abi::owned_row!(
+        drop z_owned_transport_t,
+        z_moved_transport_t,
+        z_internal_transport_null,
+        z_transport_drop,
+    );
+    // SAFETY: the caller's contract; the gravestone is written and nothing is let go.
+    unsafe { crate::abi::retire(this_, |_| ()) };
 }
 
 /// Take a loaned transport into an owned one (zenoh-c
@@ -1556,17 +1572,14 @@ pub unsafe extern "C" fn z_transport_event_loan_mut(
 /// `this_` must be null or a valid moved transport event.
 #[no_mangle]
 pub unsafe extern "C" fn z_transport_event_drop(this_: *mut z_moved_transport_event_t) {
-    guard_val((), || {
-        if !this_.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe {
-                (*this_)._this = z_owned_transport_event_t {
-                    transport: z_owned_transport_t::null_value(),
-                    kind: 0,
-                }
-            };
-        }
-    });
+    crate::abi::owned_row!(
+        drop z_owned_transport_event_t,
+        z_moved_transport_event_t,
+        z_internal_transport_event_null,
+        z_transport_event_drop,
+    );
+    // SAFETY: the caller's contract; the gravestone is written and nothing is let go.
+    unsafe { crate::abi::retire(this_, |_| ()) };
 }
 
 /// Take a loaned transport event into an owned one (zenoh-c
@@ -1690,12 +1703,7 @@ pub unsafe extern "C" fn z_internal_transport_event_null(this_: *mut z_owned_tra
     guard_val((), || {
         if !this_.is_null() {
             // SAFETY: the caller's contract.
-            unsafe {
-                *this_ = z_owned_transport_event_t {
-                    transport: z_owned_transport_t::null_value(),
-                    kind: 0,
-                }
-            };
+            unsafe { *this_ = z_owned_transport_event_t::null_value() };
         }
     });
 }
@@ -1749,13 +1757,14 @@ macro_rules! closure_verbs {
         /// `closure_` must be null or a valid moved closure.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(closure_: *mut $Moved) {
+            $crate::abi::owned_row!(drop $Owned, $Moved, $null, $drop);
             guard_val((), || {
-                if closure_.is_null() {
-                    return;
-                }
-                // SAFETY: the caller's contract. `run_drop` gravestones before
-                // it calls, so a second drop is a no-op.
-                unsafe { (*closure_)._this.run_drop() };
+                // SAFETY: the caller's contract.
+                unsafe {
+                    $crate::abi::retire(closure_, |v| {
+                        $crate::abi::release_closure(v.context, v.drop)
+                    })
+                };
             });
         }
 
@@ -2408,19 +2417,15 @@ unsafe fn drop_listener(handle: Handle) {
 /// `this_` must be null or a valid moved listener.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_events_listener_drop(this_: *mut z_moved_link_events_listener_t) {
+    crate::abi::owned_row!(
+        drop z_owned_link_events_listener_t,
+        z_moved_link_events_listener_t,
+        z_internal_link_events_listener_null,
+        z_link_events_listener_drop,
+    );
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let taken = unsafe {
-            std::mem::replace(
-                &mut (*this_)._this,
-                z_owned_link_events_listener_t::null_value(),
-            )
-        };
-        // SAFETY: as above.
-        unsafe { drop_listener(taken.handle) };
+        // SAFETY: the caller's contract; a live handle is a leaked listener.
+        unsafe { crate::abi::retire(this_, |v| drop_listener(v.handle)) };
     });
 }
 
@@ -2433,19 +2438,15 @@ pub unsafe extern "C" fn z_link_events_listener_drop(this_: *mut z_moved_link_ev
 pub unsafe extern "C" fn z_transport_events_listener_drop(
     this_: *mut z_moved_transport_events_listener_t,
 ) {
+    crate::abi::owned_row!(
+        drop z_owned_transport_events_listener_t,
+        z_moved_transport_events_listener_t,
+        z_internal_transport_events_listener_null,
+        z_transport_events_listener_drop,
+    );
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let taken = unsafe {
-            std::mem::replace(
-                &mut (*this_)._this,
-                z_owned_transport_events_listener_t::null_value(),
-            )
-        };
-        // SAFETY: as above.
-        unsafe { drop_listener(taken.handle) };
+        // SAFETY: the caller's contract; a live handle is a leaked listener.
+        unsafe { crate::abi::retire(this_, |v| drop_listener(v.handle)) };
     });
 }
 

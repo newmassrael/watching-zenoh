@@ -294,23 +294,26 @@ pub extern "C" fn zext_link_event_with_cause_move(
 pub unsafe extern "C" fn zext_link_event_with_cause_drop(
     this_: *mut zext_moved_link_event_with_cause_t,
 ) {
-    let _ = crate::ffi::guarded(|| {
-        // SAFETY: the caller's.
-        let Some(moved) = (unsafe { this_.as_mut() }) else {
-            return Z_OK;
-        };
-        let held = core::mem::replace(&mut moved._this._handle, core::ptr::null_mut());
-        if held.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: a non-null handle is a clone `zext_link_event_with_cause_clone` allocated with
-        // the global allocator's layout of the value, written whole, and released once, here.
-        let mut value = unsafe { alloc::boxed::Box::from_raw(held.cast::<LinkEventWithCause>()) };
-        // SAFETY: the clone's pico event is its own.
-        unsafe { z_link_event_drop(z_link_event_move(&mut value.event)) };
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_link_event_with_cause_t, zext_link_event_with_cause_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_link_event_with_cause_t>::facts());
 }
+
+/// Let go of the clone a live handle holds, its pico event with it.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_with_cause(handle: *mut c_void) {
+    // SAFETY: a live handle is a clone `zext_link_event_with_cause_clone` allocated with the
+    // global allocator's layout of the value, written whole.
+    let mut value = unsafe { alloc::boxed::Box::from_raw(handle.cast::<LinkEventWithCause>()) };
+    // SAFETY: the clone's pico event is its own.
+    unsafe { z_link_event_drop(z_link_event_move(&mut value.event)) };
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_link_event_with_cause_t,
+    Some(free_with_cause as unsafe fn(*mut c_void))
+);
 
 /// Leave an owned event null, releasing nothing.
 ///

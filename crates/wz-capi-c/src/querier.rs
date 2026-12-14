@@ -793,19 +793,14 @@ fn undeclare(held: &QuerierState) {
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_querier(this_: *mut z_moved_querier_t) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<QuerierState>` this crate leaked; dropping it
-            // drops the `MatchingHold`, which undeclares the listener.
-            let held = unsafe { Box::from_raw(handle as *mut QuerierState) };
-            undeclare(&held);
-            drop(held);
-            unsafe { (*this_)._this = z_owned_querier_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<QuerierState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                let held = Box::from_raw(v.handle as *mut QuerierState);
+                undeclare(&held);
+                drop(held);
+            })
+        };
         Z_OK
     })
 }
@@ -816,6 +811,12 @@ pub unsafe extern "C" fn z_undeclare_querier(this_: *mut z_moved_querier_t) -> Z
 /// `this_` must be null or a valid moved querier.
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_drop(this_: *mut z_moved_querier_t) {
+    crate::abi::owned_row!(
+        drop z_owned_querier_t,
+        z_moved_querier_t,
+        z_internal_querier_null,
+        z_querier_drop,
+    );
     // SAFETY: delegated — the slot is nulled, so a double drop is a no-op.
     let _ = unsafe { z_undeclare_querier(this_) };
 }

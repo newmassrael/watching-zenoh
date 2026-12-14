@@ -268,6 +268,7 @@ pub unsafe extern "C" fn z_liveliness_token_take(
     dst: *mut z_owned_liveliness_token_t,
     src: *mut z_moved_liveliness_token_t,
 ) {
+    crate::abi::owned_row!(take z_owned_liveliness_token_t, z_liveliness_token_take);
     crate::abi::obj_move(
         dst.cast(),
         src.cast(),

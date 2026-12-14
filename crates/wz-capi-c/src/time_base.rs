@@ -62,6 +62,8 @@ pub struct wz_capi_c_moved_time_base_t {
     pub(crate) _this: wz_capi_c_owned_time_base_t,
 }
 
+crate::abi::owned_type!(handle wz_capi_c_owned_time_base_t, wz_capi_c_moved_time_base_t);
+
 impl wz_capi_c_owned_time_base_t {
     fn null_value() -> Self {
         Self {
@@ -204,18 +206,19 @@ pub unsafe extern "C" fn wz_capi_c_time_base_move(
 /// `this_` null or a valid moved time base.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_time_base_drop(this_: *mut wz_capi_c_moved_time_base_t) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_time_base_t,
+        wz_capi_c_moved_time_base_t,
+        wz_capi_c_internal_time_base_null,
+        wz_capi_c_time_base_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        // SAFETY: as above.
-        unsafe { (*this_)._this = wz_capi_c_owned_time_base_t::null_value() };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<TimeBaseHold>` this crate leaked in `wz_capi_c_time_base_new`.
-            drop(unsafe { Box::from_raw(handle as *mut TimeBaseHold) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<TimeBaseHold>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut TimeBaseHold))
+            })
+        };
         Z_OK
     });
 }

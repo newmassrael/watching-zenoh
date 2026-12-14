@@ -154,23 +154,33 @@ static void check_sync_and_tasks(void) {
     const z_loaned_mutex_t *ml = z_mutex_loan(&m);
     CHECK((const void *)ml == (const void *)&m, "z_mutex_loan is the object's address");
 
-    /* take is the struct copy, with nothing written back to the source. */
+    /* take moves the mutex and leaves the source null, which a drop passes over: the mutex is
+     * destroyed once, by the drop of the target. */
+    static const unsigned char null_bytes[sizeof(z_owned_condvar_t) > sizeof(z_owned_mutex_t)
+                                              ? sizeof(z_owned_condvar_t)
+                                              : sizeof(z_owned_mutex_t)];
+    z_owned_mutex_t before = m;
     z_owned_mutex_t moved;
     memset(&moved, 0xA5, sizeof moved);
     z_mutex_take(&moved, z_mutex_move(&m));
-    CHECK(memcmp(&moved, &m, sizeof m) == 0, "z_mutex_take did not copy the mutex");
-    CHECK(z_mutex_drop(z_mutex_move(&m)) == Z_OK, "z_mutex_drop");
+    CHECK(memcmp(&moved, &before, sizeof m) == 0, "z_mutex_take did not carry the mutex");
+    CHECK(memcmp(&m, null_bytes, sizeof m) == 0, "z_mutex_take left its source live");
+    CHECK(z_mutex_drop(z_mutex_move(&m)) == Z_OK, "z_mutex_drop of the moved-from mutex");
+    CHECK(z_mutex_drop(z_mutex_move(&moved)) == Z_OK, "z_mutex_drop");
 
     z_owned_condvar_t cv;
     CHECK(z_condvar_init(&cv) == Z_OK, "z_condvar_init");
     CHECK(z_condvar_signal(z_condvar_loan_mut(&cv)) == Z_OK, "z_condvar_signal with no waiter");
     const z_loaned_condvar_t *cl = z_condvar_loan(&cv);
     CHECK((const void *)cl == (const void *)&cv, "z_condvar_loan is the object's address");
+    z_owned_condvar_t cbefore = cv;
     z_owned_condvar_t cmoved;
     memset(&cmoved, 0xA5, sizeof cmoved);
     z_condvar_take(&cmoved, z_condvar_move(&cv));
-    CHECK(memcmp(&cmoved, &cv, sizeof cv) == 0, "z_condvar_take did not copy the condition variable");
-    CHECK(z_condvar_drop(z_condvar_move(&cv)) == Z_OK, "z_condvar_drop");
+    CHECK(memcmp(&cmoved, &cbefore, sizeof cv) == 0, "z_condvar_take did not carry the condition variable");
+    CHECK(memcmp(&cv, null_bytes, sizeof cv) == 0, "z_condvar_take left its source live");
+    CHECK(z_condvar_drop(z_condvar_move(&cv)) == Z_OK, "z_condvar_drop of the moved-from condition variable");
+    CHECK(z_condvar_drop(z_condvar_move(&cmoved)) == Z_OK, "z_condvar_drop");
 
     /* A detached task runs to its end; a dropped one is detached. */
     volatile int detached_ran = 0;

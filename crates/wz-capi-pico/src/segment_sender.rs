@@ -623,18 +623,22 @@ pub unsafe extern "C" fn zext_segment_sender_move(
 /// `this_` is null or a moved sender.
 #[no_mangle]
 pub unsafe extern "C" fn zext_segment_sender_drop(this_: *mut zext_moved_segment_sender_t) {
-    let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        let handle = (*this_)._this.handle;
-        (*this_)._this = zext_owned_segment_sender_t::null_value();
-        if !handle.is_null() {
-            drop(Box::from_raw(handle.cast::<Mutex<SegmentSender>>()));
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_segment_sender_t, zext_segment_sender_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_segment_sender_t>::facts());
 }
+
+/// Let go of the sender a live handle holds.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_segment_sender(handle: *mut c_void) {
+    drop(Box::from_raw(handle.cast::<Mutex<SegmentSender>>()));
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_segment_sender_t,
+    Some(free_segment_sender as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

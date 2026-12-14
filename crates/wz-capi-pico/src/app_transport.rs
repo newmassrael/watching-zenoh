@@ -569,18 +569,22 @@ pub unsafe extern "C" fn zext_transport_move(
 /// `this_` is null or a moved transport.
 #[no_mangle]
 pub unsafe extern "C" fn zext_transport_drop(this_: *mut zext_moved_transport_t) {
-    let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        let handle = (*this_)._this.handle;
-        (*this_)._this = zext_owned_transport_t::null_value();
-        if !handle.is_null() {
-            drop(Arc::from_raw(handle as *const AppTransport));
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_transport_t, zext_transport_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_transport_t>::facts());
 }
+
+/// Let go of the transport a live handle holds, its share of it.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_transport(handle: *mut c_void) {
+    drop(Arc::from_raw(handle as *const AppTransport));
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_transport_t,
+    Some(free_transport as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

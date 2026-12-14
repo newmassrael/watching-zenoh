@@ -262,6 +262,7 @@ crate::abi::impl_type_facts!(
 /// `token` must be null or a valid moved token this crate produced.
 #[no_mangle]
 pub unsafe extern "C" fn z_cancellation_token_drop(token: *mut z_moved_cancellation_token_t) {
+    crate::abi::owned_row!(drop z_owned_cancellation_token_t, z_cancellation_token_drop);
     crate::abi::obj_drop(token.cast(), <z_owned_cancellation_token_t>::facts());
 }
 
@@ -307,6 +308,7 @@ pub unsafe extern "C" fn z_cancellation_token_take(
     dst: *mut z_owned_cancellation_token_t,
     src: *mut z_moved_cancellation_token_t,
 ) {
+    crate::abi::owned_row!(take z_owned_cancellation_token_t, z_cancellation_token_take);
     crate::abi::obj_move(
         dst.cast(),
         src.cast(),

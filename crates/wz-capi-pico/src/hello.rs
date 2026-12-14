@@ -139,6 +139,7 @@ pub unsafe extern "C" fn z_hello_loan_mut(hello: *mut z_owned_hello_t) -> *mut z
 /// `hello` must be a live moved hello.
 #[no_mangle]
 pub unsafe extern "C" fn z_hello_drop(hello: *mut z_moved_hello_t) {
+    crate::abi::owned_row!(drop z_owned_hello_t, z_hello_drop);
     crate::abi::obj_drop(hello.cast(), <z_owned_hello_t>::facts());
 }
 
@@ -157,6 +158,7 @@ pub unsafe extern "C" fn z_hello_move(hello: *mut z_owned_hello_t) -> *mut z_mov
 /// Both pointers must be live and non-overlapping.
 #[no_mangle]
 pub unsafe extern "C" fn z_hello_take(dst: *mut z_owned_hello_t, src: *mut z_moved_hello_t) {
+    crate::abi::owned_row!(take z_owned_hello_t, z_hello_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_hello_t>::facts());
 }
 
@@ -263,6 +265,9 @@ crate::abi::impl_closure_doors!(
 /// `closure` must be a live moved hello closure.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_hello_drop(closure: *mut z_moved_closure_hello_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_hello_t, z_closure_hello_drop, facts || crate::abi::CLOSURE
+    );
     crate::abi::closure_drop(closure.cast());
 }
 
@@ -276,7 +281,10 @@ pub unsafe extern "C" fn z_closure_hello_take(
     dst: *mut z_owned_closure_hello_t,
     src: *mut z_moved_closure_hello_t,
 ) {
-    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
+    crate::abi::owned_row!(
+        take z_owned_closure_hello_t, z_closure_hello_take, facts || crate::abi::CLOSURE
+    );
+    crate::abi::obj_move(dst.cast(), src.cast(), crate::abi::CLOSURE);
 }
 
 #[cfg(test)]

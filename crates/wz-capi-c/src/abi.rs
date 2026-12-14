@@ -147,6 +147,166 @@ const TIMESTAMP_STACK_SIZE: usize = 32;
 /// which is zenoh-c's own word for a moved-from or failed-to-construct value.
 pub(crate) type Handle = *mut c_void;
 
+/// A value an owned C slot holds (zenoh-c `z_owned_*_t`): the gravestone a move and a drop leave
+/// in its place, and whether a value holds anything its drop lets go of.
+///
+/// The one rule every owned type follows: zenoh-c's header moves a value by copying it and
+/// writing the source's gravestone (`z_internal_*_null`), and [`retire`] is the body of every
+/// drop, so a gravestone drops as a no-op and a value is let go of once.
+pub(crate) trait Owned: Sized {
+    /// The gravestone: what `z_internal_*_null` writes, and what a drop leaves.
+    fn gravestone() -> Self;
+    /// Whether the value holds something its drop lets go of; a gravestone holds nothing.
+    fn holds(&self) -> bool;
+}
+
+/// A moved slot (zenoh-c `z_moved_*_t`), whose one field is the owned value.
+///
+/// # Safety
+/// `Self` is `#[repr(C)]` with a [`Self::Owned`](Moved::Owned) as its only field, so a pointer
+/// to it points at that value.
+pub(crate) unsafe trait Moved {
+    /// The value the slot holds.
+    type Owned: Owned;
+}
+
+/// The one body of every owned drop, and of every door that takes the value of a moved slot:
+/// `release` is handed the value `this_` held, once, and its answer is the door's; a null slot
+/// and a gravestone answer `None` and let nothing go.
+///
+/// The slot reads as its gravestone BEFORE `release` runs, so a release that unwinds (the export's
+/// guard catches it) or that reaches the same slot again finds nothing left to let go of.
+///
+/// # Safety
+/// `this_` null or a valid, writable moved slot whose value `release` may take.
+pub(crate) unsafe fn retire<M: Moved, R>(
+    this_: *mut M,
+    release: impl FnOnce(M::Owned) -> R,
+) -> Option<R> {
+    if this_.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's contract; `Moved` puts the owned value at the slot's address.
+    let taken =
+        unsafe { std::ptr::replace(this_.cast::<M::Owned>(), <M::Owned as Owned>::gravestone()) };
+    if !taken.holds() {
+        return None;
+    }
+    // A value the gravestone test made up: no release could take it.
+    #[cfg(test)]
+    if crate::owned_rows::counted_instead() {
+        return None;
+    }
+    Some(release(taken))
+}
+
+/// The [`Owned`] and [`Moved`] of a family the opaque macros below do not declare, whose
+/// gravestone is its `null_value()`: `$holds` reads whether the value `$v` holds anything,
+/// `handle` a family whose handle is the value, `closure` a closure, which holds its `drop`.
+macro_rules! owned_type {
+    ($Owned:ty, $Moved:ty, |$v:ident| $holds:expr) => {
+        impl $crate::abi::Owned for $Owned {
+            fn gravestone() -> Self {
+                <$Owned>::null_value()
+            }
+            fn holds(&self) -> bool {
+                let $v = self;
+                $holds
+            }
+        }
+        // SAFETY: the moved slot is `#[repr(C)]` with the owned value its one field, which the
+        // assertion holds to the same size.
+        unsafe impl $crate::abi::Moved for $Moved {
+            type Owned = $Owned;
+        }
+        const _: () =
+            assert!(::core::mem::size_of::<$Moved>() == ::core::mem::size_of::<$Owned>());
+        $crate::abi::owned_row!(type $Owned);
+    };
+    (handle $Owned:ty, $Moved:ty) => {
+        $crate::abi::owned_type!($Owned, $Moved, |v| !v.handle.is_null());
+    };
+    (closure $Owned:ty, $Moved:ty) => {
+        $crate::abi::owned_type!($Owned, $Moved, |v| v.drop.is_some());
+    };
+}
+
+pub(crate) use owned_type;
+
+/// The release of every closure's drop door: the closure's C `drop(context)`, where it has one.
+/// An unwind out of it is caught, as one across `extern "C"` is undefined.
+pub(crate) fn release_closure(context: *mut c_void, drop: z_closure_drop_callback_t) {
+    if let Some(drop) = drop {
+        // SAFETY: the C side installed `drop` for this `context`; it runs once.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { drop(context) }));
+    }
+}
+
+/// The gravestone test's row of an owned type (`type`), or of its null and drop doors (`drop`),
+/// entered before `main` into `crate::owned_rows`. A test build's alone.
+macro_rules! owned_row {
+    (@enter $row:expr) => {
+        #[cfg(test)]
+        const _: () = {
+            static ROW: $crate::owned_rows::Row = $row;
+            extern "C" fn enter() {
+                $crate::owned_rows::enter(&ROW);
+            }
+            // Run by the loader before `main`, as the platform's C runtime runs its constructors.
+            #[used]
+            #[cfg_attr(
+                any(target_os = "linux", target_os = "android", target_os = "freebsd"),
+                link_section = ".init_array"
+            )]
+            #[cfg_attr(windows, link_section = ".CRT$XCU")]
+            #[cfg_attr(
+                any(target_os = "macos", target_os = "ios"),
+                link_section = "__DATA,__mod_init_func"
+            )]
+            static ENTER: extern "C" fn() = enter;
+        };
+    };
+    (type $Owned:ty) => {
+        $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
+            ::core::stringify!($Owned),
+            $crate::owned_rows::Door::Type,
+        ));
+    };
+    (drop $Owned:ty, $Moved:ty, $null:path, $drop:path $(,)?) => {
+        $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
+            ::core::stringify!($Owned),
+            $crate::owned_rows::Door::Drop($crate::owned_rows::Doors {
+                size: ::core::mem::size_of::<$Owned>(),
+                gravestone: |at: *mut u8| {
+                    // SAFETY: the test hands a block of the type.
+                    unsafe {
+                        at.cast::<$Owned>()
+                            .write(<$Owned as $crate::abi::Owned>::gravestone())
+                    }
+                },
+                holds: |at: *const u8| {
+                    // SAFETY: the test hands a block of the type.
+                    <$Owned as $crate::abi::Owned>::holds(unsafe { &*at.cast::<$Owned>() })
+                },
+                null: (::core::stringify!($null), |at: *mut u8| {
+                    // Both name one type, or the null door is not one fn pointer of each.
+                    let door: unsafe extern "C" fn(*mut $Owned) = $null;
+                    let _: unsafe extern "C" fn(*mut <$Moved as $crate::abi::Moved>::Owned) = $null;
+                    // SAFETY: the test hands a block of the type.
+                    unsafe { door(at.cast()) }
+                }),
+                drop: (::core::stringify!($drop), |at: *mut u8| {
+                    let door: unsafe extern "C" fn(*mut $Moved) = $drop;
+                    // SAFETY: the test hands a block of the type, which its moved slot is.
+                    unsafe { door(at.cast()) }
+                }),
+            }),
+        ));
+    };
+}
+
+pub(crate) use owned_row;
+
 /// Declare one zenoh-c owned/loaned/moved family whose C footprint is `$size`
 /// bytes at align 8.
 ///
@@ -178,6 +338,25 @@ macro_rules! define_opaque {
         pub struct $Moved {
             pub(crate) _this: $Owned,
         }
+
+        impl $crate::abi::Owned for $Owned {
+            fn gravestone() -> Self {
+                Self {
+                    handle: std::ptr::null_mut(),
+                    _pad: [0u8; $size - std::mem::size_of::<Handle>()],
+                }
+            }
+            fn holds(&self) -> bool {
+                !self.handle.is_null()
+            }
+        }
+
+        // SAFETY: `#[repr(C)]` with the owned value its one field.
+        unsafe impl $crate::abi::Moved for $Moved {
+            type Owned = $Owned;
+        }
+
+        $crate::abi::owned_row!(type $Owned);
 
         // The two constructors are generated for the LOANED type as well as the
         // owned one. Not symmetry for its own sake: a borrowed view minted by a
@@ -284,6 +463,25 @@ macro_rules! define_opaque_owned {
         pub struct $Moved {
             pub(crate) _this: $Owned,
         }
+
+        impl $crate::abi::Owned for $Owned {
+            fn gravestone() -> Self {
+                Self {
+                    handle: std::ptr::null_mut(),
+                    _pad: [0u8; $size - std::mem::size_of::<Handle>()],
+                }
+            }
+            fn holds(&self) -> bool {
+                !self.handle.is_null()
+            }
+        }
+
+        // SAFETY: `#[repr(C)]` with the owned value its one field.
+        unsafe impl $crate::abi::Moved for $Moved {
+            type Owned = $Owned;
+        }
+
+        $crate::abi::owned_row!(type $Owned);
 
         $(#[$doors])?
         impl $Owned {
@@ -527,6 +725,8 @@ pub struct z_moved_condvar_t {
     pub(crate) _this: z_owned_condvar_t,
 }
 
+owned_type!(z_owned_condvar_t, z_moved_condvar_t, |v| v.key != 0);
+
 impl z_owned_condvar_t {
     /// The gravestone: key 0, which the registry never issues.
     #[inline]
@@ -583,6 +783,8 @@ pub type z_view_slice_t = SliceRepr;
 pub struct z_moved_slice_t {
     pub(crate) _this: z_owned_slice_t,
 }
+
+owned_type!(z_owned_slice_t, z_moved_slice_t, |v| !v.owned.is_null());
 
 const _: () = {
     assert!(std::mem::size_of::<SliceRepr>() == 32);
@@ -642,6 +844,9 @@ pub struct z_moved_closure_query_t {
 }
 
 #[cfg(feature = "queryable")]
+owned_type!(closure z_owned_closure_query_t, z_moved_closure_query_t);
+
+#[cfg(feature = "queryable")]
 impl z_owned_closure_query_t {
     /// Build one from its parts, with the channel drop already wired.
     ///
@@ -690,6 +895,9 @@ pub struct z_moved_closure_reply_t {
 }
 
 #[cfg(feature = "query")]
+owned_type!(closure z_owned_closure_reply_t, z_moved_closure_reply_t);
+
+#[cfg(feature = "query")]
 impl z_owned_closure_reply_t {
     /// Build one from its parts, with the channel drop already wired.
     ///
@@ -736,6 +944,9 @@ pub struct z_owned_closure_hello_t {
 pub struct z_moved_closure_hello_t {
     pub(crate) _this: z_owned_closure_hello_t,
 }
+
+#[cfg(feature = "scout")]
+owned_type!(closure z_owned_closure_hello_t, z_moved_closure_hello_t);
 
 #[cfg(feature = "scout")]
 impl z_owned_closure_hello_t {
@@ -836,6 +1047,8 @@ pub struct z_moved_string_t {
     pub(crate) _this: z_owned_string_t,
 }
 
+owned_type!(z_owned_string_t, z_moved_string_t, |v| !v.owned.is_null());
+
 const _: () = {
     assert!(std::mem::size_of::<StringRepr>() == 32);
     assert!(std::mem::align_of::<StringRepr>() == 8);
@@ -870,6 +1083,8 @@ pub struct z_owned_closure_sample_t {
 pub struct z_moved_closure_sample_t {
     pub(crate) _this: z_owned_closure_sample_t,
 }
+
+owned_type!(closure z_owned_closure_sample_t, z_moved_closure_sample_t);
 
 // The sample closure's constructors, for the channels and the doors that hand a sample to one.
 impl z_owned_closure_sample_t {
@@ -1096,6 +1311,8 @@ pub struct z_owned_keyexpr_t {
 pub struct z_moved_keyexpr_t {
     pub(crate) _this: z_owned_keyexpr_t,
 }
+
+owned_type!(handle z_owned_keyexpr_t, z_moved_keyexpr_t);
 
 impl z_owned_keyexpr_t {
     /// The gravestone value: a null handle and zeroed padding.

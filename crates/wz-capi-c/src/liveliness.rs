@@ -251,18 +251,8 @@ pub unsafe extern "C" fn z_liveliness_undeclare_token(
     this_: *mut z_moved_liveliness_token_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<TokenState>` this crate leaked; its `Drop` is
-            // the retraction, so this is the same path `z_liveliness_token_drop`
-            // takes — deliberately, so the two cannot drift.
-            drop(unsafe { Box::from_raw(handle as *mut TokenState) });
-            unsafe { (*this_)._this = z_owned_liveliness_token_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<TokenState>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut TokenState))) };
         Z_OK
     })
 }
@@ -274,6 +264,12 @@ pub unsafe extern "C" fn z_liveliness_undeclare_token(
 /// `this_` must be null or a valid moved token.
 #[no_mangle]
 pub unsafe extern "C" fn z_liveliness_token_drop(this_: *mut z_moved_liveliness_token_t) {
+    crate::abi::owned_row!(
+        drop z_owned_liveliness_token_t,
+        z_moved_liveliness_token_t,
+        z_internal_liveliness_token_null,
+        z_liveliness_token_drop,
+    );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a
     // double drop is a no-op.
     let _ = unsafe { z_liveliness_undeclare_token(this_) };

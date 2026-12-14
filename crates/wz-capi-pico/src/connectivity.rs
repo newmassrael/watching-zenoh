@@ -2005,13 +2005,15 @@ macro_rules! closure_family {
         /// Release a closure: run its `drop(context)` once and null it.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(closure: *mut $moved) {
+            $crate::abi::owned_row!(drop $owned, $drop, facts || $crate::abi::CLOSURE);
             let _ = $crate::abi::closure_drop(closure.cast());
         }
 
         /// Take a moved closure, nulling the source so its `drop` runs once.
         #[no_mangle]
         pub unsafe extern "C" fn $take(closure: *mut $owned, src: *mut $moved) {
-            $crate::abi::obj_move(closure.cast(), src.cast(), &$crate::abi::CLOSURE);
+            $crate::abi::owned_row!(take $owned, $take, facts || $crate::abi::CLOSURE);
+            $crate::abi::obj_move(closure.cast(), src.cast(), $crate::abi::CLOSURE);
         }
     };
 }
@@ -2123,6 +2125,12 @@ impl ValueFacts {
             zid_at: zid_at as u16,
             texts_at,
         }
+    }
+
+    /// The facts the gravestone test reads of the value: its bytes, live while any is set.
+    #[cfg(test)]
+    fn owned(&self) -> crate::abi::TypeFacts {
+        crate::abi::TypeFacts::of_bytes(usize::from(self.size), None)
     }
 }
 
@@ -2265,24 +2273,30 @@ unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResu
     Z_OK
 }
 
-/// Release what the value at `obj` owns, a link's texts, and leave it null (pico `z_*_drop`);
-/// a null pointer is left alone.
+/// Release what the value at `obj` owns, a link's texts, and leave it null (pico `z_*_drop`): the
+/// rule's one body, which passes over a null pointer and the null value a move leaves, here once
+/// for every value type, the texts' release read from the facts.
 ///
 /// # Safety
 /// `obj` is null or points at a value of the type `facts` describes, of which no bitwise copy
 /// is still in use.
 #[inline(never)]
 unsafe fn value_drop(obj: *mut u8, facts: &ValueFacts) {
-    if obj.is_null() {
-        return;
-    }
-    if let Some(at) = facts.texts_at {
-        let texts = obj.add(usize::from(at)).cast::<ConnText>();
-        for k in 0..LINK_TEXTS {
-            (*texts.add(k)).release();
-        }
-    }
-    core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+    let _ = crate::abi::retire_with(
+        obj,
+        Z_OK,
+        usize::from(facts.size),
+        crate::abi::Live::Bytes,
+        |obj| {
+            if let Some(at) = facts.texts_at {
+                let texts = obj.add(usize::from(at)).cast::<ConnText>();
+                for k in 0..LINK_TEXTS {
+                    (*texts.add(k)).release();
+                }
+            }
+            Z_OK
+        },
+    );
 }
 
 /// Generates the nine exports pico's `_Z_OWNED_FUNCTIONS_VALUE_IMPL` makes for a
@@ -2333,6 +2347,7 @@ macro_rules! value_family {
         /// Take a moved value, nulling the source.
         #[no_mangle]
         pub unsafe extern "C" fn $take(obj: *mut $owned, src: *mut $moved) {
+            crate::abi::owned_row!(take $owned, $take, facts || $facts.owned());
             let _ = value_take(obj.cast(), src.cast(), &$facts);
         }
 
@@ -2351,6 +2366,7 @@ macro_rules! value_family {
         /// Release a moved value.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(obj: *mut $moved) {
+            crate::abi::owned_row!(drop $owned, $drop, facts || $facts.owned());
             value_drop(obj.cast(), &$facts);
         }
     };
@@ -2991,6 +3007,7 @@ macro_rules! listener_family {
         /// Take a moved listener, nulling the source.
         #[no_mangle]
         pub unsafe extern "C" fn $take(listener: *mut $owned, src: *mut $moved) {
+            crate::abi::owned_row!(take $owned, $take);
             crate::abi::obj_move(listener.cast(), src.cast(), <$owned>::facts());
         }
     };

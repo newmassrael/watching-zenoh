@@ -1299,24 +1299,29 @@ pub unsafe extern "C" fn zext_replay_subscriber_move(
 /// `this_` is null or a moved subscriber.
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_subscriber_drop(this_: *mut zext_moved_replay_subscriber_t) {
-    let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        let raw = core::mem::replace(&mut (*this_)._this.handle, core::ptr::null_mut());
-        if raw.is_null() {
-            return Z_OK;
-        }
-        let mut handle = Box::from_raw(raw.cast::<Handle>());
-        let callback = close(&mut locked(&handle.shared.state));
-        zext_undeclare_declaration_listener(
-            core::ptr::addr_of_mut!(handle.watch).cast::<zext_moved_declaration_listener_t>(),
-        );
-        z_undeclare_subscriber(z_subscriber_move(&mut handle.subscriber));
-        drop(callback);
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_replay_subscriber_t, zext_replay_subscriber_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_replay_subscriber_t>::facts());
 }
+
+/// Let go of the subscriber a live handle holds: its watch and its subscription are undeclared,
+/// and its callback goes after them.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_replay_subscriber(handle: *mut c_void) {
+    let mut handle = Box::from_raw(handle.cast::<Handle>());
+    let callback = close(&mut locked(&handle.shared.state));
+    zext_undeclare_declaration_listener(
+        core::ptr::addr_of_mut!(handle.watch).cast::<zext_moved_declaration_listener_t>(),
+    );
+    z_undeclare_subscriber(z_subscriber_move(&mut handle.subscriber));
+    drop(callback);
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_replay_subscriber_t,
+    Some(free_replay_subscriber as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

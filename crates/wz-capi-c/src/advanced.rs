@@ -156,6 +156,8 @@ pub struct ze_moved_closure_miss_t {
     pub(crate) _this: ze_owned_closure_miss_t,
 }
 
+crate::abi::owned_type!(closure ze_owned_closure_miss_t, ze_moved_closure_miss_t);
+
 impl ze_owned_closure_miss_t {
     /// The gravestone: no context, no callbacks.
     #[inline]
@@ -278,21 +280,15 @@ pub unsafe extern "C" fn ze_closure_miss_call(
 /// `closure_` must be null or a valid moved miss closure.
 #[no_mangle]
 pub unsafe extern "C" fn ze_closure_miss_drop(closure_: *mut ze_moved_closure_miss_t) {
+    crate::abi::owned_row!(
+        drop ze_owned_closure_miss_t,
+        ze_moved_closure_miss_t,
+        ze_internal_closure_miss_null,
+        ze_closure_miss_drop,
+    );
     let _ = guarded(|| {
-        if closure_.is_null() {
-            return Z_OK;
-        }
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*closure_)._this };
-        if let Some(dropfn) = owned.drop {
-            let ctx = owned.context;
-            // SAFETY: upstream's contract — drop runs once, and an unwind across
-            // the C boundary is UB, so it is caught.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                dropfn(ctx);
-            }));
-        }
-        *owned = ze_owned_closure_miss_t::null_value();
+        unsafe { crate::abi::retire(closure_, |v| crate::abi::release_closure(v.context, v.drop)) };
         Z_OK
     });
 }
@@ -506,6 +502,8 @@ pub struct ze_loaned_advanced_publisher_t {
 pub struct ze_moved_advanced_publisher_t {
     pub(crate) _this: ze_owned_advanced_publisher_t,
 }
+
+crate::abi::owned_type!(handle ze_owned_advanced_publisher_t, ze_moved_advanced_publisher_t);
 
 impl ze_owned_advanced_publisher_t {
     /// The gravestone value: a null handle and zeroed padding.
@@ -1130,18 +1128,8 @@ pub unsafe extern "C" fn ze_undeclare_advanced_publisher(
     this_: *mut ze_moved_advanced_publisher_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<AdvPubState>` this crate leaked; its `Drop`
-            // retracts the declaration on every face.
-            drop(unsafe { Box::from_raw(handle as *mut AdvPubState) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = ze_owned_advanced_publisher_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<AdvPubState>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut AdvPubState))) };
         Z_OK
     })
 }
@@ -1153,6 +1141,12 @@ pub unsafe extern "C" fn ze_undeclare_advanced_publisher(
 /// `this_` must be null or a valid moved advanced publisher.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_drop(this_: *mut ze_moved_advanced_publisher_t) {
+    crate::abi::owned_row!(
+        drop ze_owned_advanced_publisher_t,
+        ze_moved_advanced_publisher_t,
+        ze_internal_advanced_publisher_null,
+        ze_advanced_publisher_drop,
+    );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a
     // double drop is a no-op.
     let _ = unsafe { ze_undeclare_advanced_publisher(this_) };
@@ -1331,6 +1325,8 @@ pub struct ze_loaned_advanced_subscriber_t {
 pub struct ze_moved_advanced_subscriber_t {
     pub(crate) _this: ze_owned_advanced_subscriber_t,
 }
+
+crate::abi::owned_type!(handle ze_owned_advanced_subscriber_t, ze_moved_advanced_subscriber_t);
 
 impl ze_owned_advanced_subscriber_t {
     /// The gravestone value: a null handle and zeroed padding.
@@ -1772,18 +1768,8 @@ pub unsafe extern "C" fn ze_undeclare_advanced_subscriber(
     this_: *mut ze_moved_advanced_subscriber_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<AdvSubState>` this crate leaked; its `Drop`
-            // retracts the declaration and releases the last closure reference.
-            drop(unsafe { Box::from_raw(handle as *mut AdvSubState) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = ze_owned_advanced_subscriber_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<AdvSubState>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut AdvSubState))) };
         Z_OK
     })
 }
@@ -1794,6 +1780,12 @@ pub unsafe extern "C" fn ze_undeclare_advanced_subscriber(
 /// `this_` must be null or a valid moved advanced subscriber.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_subscriber_drop(this_: *mut ze_moved_advanced_subscriber_t) {
+    crate::abi::owned_row!(
+        drop ze_owned_advanced_subscriber_t,
+        ze_moved_advanced_subscriber_t,
+        ze_internal_advanced_subscriber_null,
+        ze_advanced_subscriber_drop,
+    );
     // SAFETY: the caller's contract, delegated — the slot is nulled there.
     let _ = unsafe { ze_undeclare_advanced_subscriber(this_) };
 }
@@ -1821,6 +1813,8 @@ pub struct ze_loaned_sample_miss_listener_t {
 pub struct ze_moved_sample_miss_listener_t {
     pub(crate) _this: ze_owned_sample_miss_listener_t,
 }
+
+crate::abi::owned_type!(handle ze_owned_sample_miss_listener_t, ze_moved_sample_miss_listener_t);
 
 impl ze_owned_sample_miss_listener_t {
     /// The gravestone value.
@@ -1987,18 +1981,12 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
     this_: *mut ze_moved_sample_miss_listener_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<MissListenerState>` this crate leaked; its
-            // `Drop` removes this listener's entry and releases the C closure.
-            drop(unsafe { Box::from_raw(handle as *mut MissListenerState) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = ze_owned_sample_miss_listener_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<MissListenerState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut MissListenerState))
+            })
+        };
         Z_OK
     })
 }
@@ -2009,6 +1997,12 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
 /// `this_` must be null or a valid moved listener.
 #[no_mangle]
 pub unsafe extern "C" fn ze_sample_miss_listener_drop(this_: *mut ze_moved_sample_miss_listener_t) {
+    crate::abi::owned_row!(
+        drop ze_owned_sample_miss_listener_t,
+        ze_moved_sample_miss_listener_t,
+        ze_internal_sample_miss_listener_null,
+        ze_sample_miss_listener_drop,
+    );
     // SAFETY: the caller's contract, delegated — the slot is nulled there.
     let _ = unsafe { ze_undeclare_sample_miss_listener(this_) };
 }

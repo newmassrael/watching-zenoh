@@ -77,6 +77,8 @@ pub struct z_moved_cancellation_token_t {
     pub(crate) _this: z_owned_cancellation_token_t,
 }
 
+crate::abi::owned_type!(handle z_owned_cancellation_token_t, z_moved_cancellation_token_t);
+
 const _: () = {
     assert!(std::mem::size_of::<z_owned_cancellation_token_t>() == 24);
     assert!(std::mem::align_of::<z_owned_cancellation_token_t>() == 8);
@@ -274,17 +276,14 @@ pub unsafe extern "C" fn z_cancellation_token_loan_mut(
 /// `this_` must be a valid moved token.
 #[no_mangle]
 pub unsafe extern "C" fn z_cancellation_token_drop(this_: *mut z_moved_cancellation_token_t) {
-    if this_.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract.
-    let owned = unsafe { &mut (*this_)._this };
-    if !owned.handle.is_null() {
-        // SAFETY: a live handle is a count `Strong::into_raw` gave up in `new` or `clone`, let
-        // go of once here, before the handle is a gravestone.
-        drop(unsafe { Strong::<TokenState>::from_raw(owned.handle) });
-    }
-    *owned = z_owned_cancellation_token_t::null_value();
+    crate::abi::owned_row!(
+        drop z_owned_cancellation_token_t,
+        z_moved_cancellation_token_t,
+        z_internal_cancellation_token_null,
+        z_cancellation_token_drop,
+    );
+    // SAFETY: the caller's contract; a live handle is a leaked `Strong<TokenState>`.
+    unsafe { crate::abi::retire(this_, |v| drop(Strong::<TokenState>::from_raw(v.handle))) };
 }
 
 /// zenoh-c `z_internal_cancellation_token_check`.
