@@ -608,16 +608,17 @@ network = "allow"
 keep = false
 
 # The rest of a width's rows: the like-for-like library and each door and behaviour over it, about a
-# hundred libraries, each build counted at the most memory one was read to hold
-# (pico_windows_package.py, LIBRARY_BUILD_MB), so the memory asked is what decides how many are built at
-# once: four with what it wants, one at the floor.
+# hundred libraries, each build counted at the memory it was read to hold (pico_windows_package.py,
+# LIBRARY_BUILD_MB and LIBRARY_BESIDE_MB), so the memory asked is what decides how many are built at once:
+# four, which held 10,417 MB in 40 minutes on 22 cores. The floor is the same: what fewer builds with
+# more cores each hold was not read.
 [commands.pico-size-features-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size-features build/pico-size-features-windows"
 artifacts = ["build/pico-size-features-windows/report"]
 network = "allow"
 keep = false
-memory = { floor_mb = 8192, want_mb = 20480 }
+memory = { floor_mb = 12288, want_mb = 12288 }
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"
