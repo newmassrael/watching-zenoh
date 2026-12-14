@@ -17,6 +17,7 @@ use crate::declare_form::RetractionKey;
 use crate::key_gate::{EntityKind, CLOSED_BUILT};
 use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
+use crate::policy::EntityKeyDeclaration;
 use crate::registry_error::RegisterError;
 use crate::wire_id::EntityId;
 
@@ -117,6 +118,9 @@ pub enum OwnPrefix {
     /// The key up to its first wild chunk (zenoh-pico's
     /// `_z_declared_keyexpr_declare_non_wild_prefix`).
     NonWild,
+    /// None of it: the entity declares no key of its own, as upstream's liveliness token
+    /// (`zenoh/src/api/session.rs` @ `wire_expr: key_expr.to_wire(self).to_owned(),`).
+    Nothing,
 }
 
 impl OwnPrefix {
@@ -124,6 +128,7 @@ impl OwnPrefix {
     pub fn split(self, key: &str) -> (&str, &str) {
         match self {
             Self::Whole => (key, ""),
+            Self::Nothing => ("", key),
             // A cut that is no boundary of the text covers nothing, as `non_wild_prefix` does.
             Self::NonWild => key.split_at_checked(non_wild_len(key)).unwrap_or(("", key)),
         }
@@ -138,6 +143,51 @@ impl OwnPrefix {
 /// to the formatter of a failed slice.
 pub fn non_wild_prefix(key: &str) -> &str {
     key.get(..non_wild_len(key)).unwrap_or_default()
+}
+
+/// A kind of entity whose key its declaration names: what [`EntityKeyDeclaration::rule`] is read
+/// for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyedKind {
+    /// A subscriber.
+    Subscriber,
+    /// A queryable.
+    Queryable,
+    /// A liveliness token.
+    Token,
+    /// A liveliness subscriber, whose Interest names the key.
+    LivelinessSubscriber,
+}
+
+/// What an entity declares of its key and which key it is announced on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnKeyRule {
+    /// How much of the key the entity's own declaration covers.
+    pub own: OwnPrefix,
+    /// Whether it is announced on the key the program handed; otherwise on its own declaration.
+    pub on_callers_key: bool,
+}
+
+impl EntityKeyDeclaration {
+    /// The rule an entity of `kind` declares its key by under this value (`entity-key-declaration`):
+    /// the one reading of the policy.
+    pub const fn rule(self, kind: KeyedKind) -> OwnKeyRule {
+        let (own, on_callers_key) = match (self, kind) {
+            (_, KeyedKind::Queryable) => (OwnPrefix::NonWild, false),
+            (Self::Zenoh, KeyedKind::Subscriber) => (OwnPrefix::NonWild, false),
+            (Self::ZenohPico, KeyedKind::Subscriber) => (OwnPrefix::NonWild, true),
+            (Self::Zenoh, KeyedKind::Token | KeyedKind::LivelinessSubscriber) => {
+                (OwnPrefix::Nothing, true)
+            }
+            (Self::ZenohPico, KeyedKind::Token | KeyedKind::LivelinessSubscriber) => {
+                (OwnPrefix::Whole, false)
+            }
+        };
+        OwnKeyRule {
+            own,
+            on_callers_key,
+        }
+    }
 }
 
 /// How many bytes of `key` its non-wild prefix ([`non_wild_prefix`]) covers.

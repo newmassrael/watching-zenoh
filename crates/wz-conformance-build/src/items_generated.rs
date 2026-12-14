@@ -1146,6 +1146,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "none",
     ),
     (
+        "entity-key-declaration",
+        "WZ_POLICY_ENTITY_KEY_DECLARATION",
+        &["zenoh", "zenoh-pico"],
+        "zenoh",
+    ),
+    (
         "link-refusal",
         "WZ_POLICY_LINK_REFUSAL",
         &["close-with-reason", "fin"],
@@ -1270,6 +1276,11 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
     ("WZ_POLICY_RETRACTION_NAMING", "zenoh-pico", "declared"),
+    (
+        "WZ_POLICY_ENTITY_KEY_DECLARATION",
+        "zenoh-pico",
+        "zenoh-pico",
+    ),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
     ("WZ_POLICY_ESTABLISHMENT_FAILURE", "zenoh-pico", "fin"),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh-pico", "once-a-lease"),
