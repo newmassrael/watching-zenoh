@@ -1143,6 +1143,7 @@ mod name_tests {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+    use std::vec::Vec;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, GetThreadDescription, GetThreadPriority,
