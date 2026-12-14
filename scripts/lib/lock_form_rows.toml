@@ -112,6 +112,7 @@
 "class peer-cert-names" = "none"
 "class prepared-group-puts" = "wire"
 "class publish-fallback" = "none"
+"class publish-reached-targets" = "none"
 "class publish-target" = "none"
 "class publish-targets" = "none"
 "class pubsub-ts-stack" = "none"

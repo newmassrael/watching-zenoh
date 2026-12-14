@@ -2206,6 +2206,76 @@ mod lent_tests {
         unsafe { aliases.release(&keys, slot) };
     }
 
+    /// A peer whose rows lie in the session's pools has an entity it declares under three ids told
+    /// once, with the key its row keeps, and told gone once, under the id it was told by, as the
+    /// last of the three goes, whichever of them goes first; one declared and retracted with no
+    /// other beside it is told both, and an undeclaration of an id never declared neither. Turned
+    /// red by an undeclaration that does not read the rows left, by one that reads the row that
+    /// goes as one left, or by a table of no row read as one that names the entity.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "peer-row-pools"
+    ))]
+    #[test]
+    fn a_lent_peers_repeats_are_told_once_and_told_gone_once() {
+        use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink, DeclView};
+        use crate::declare::remote::{DeclKind, RemoteDeclPeer, RemoteDeclTable};
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use std::sync::{Arc, Mutex};
+        use wz_session_core_test_support::{decl_subscriber, undecl_subscriber};
+
+        let space = keys(1024);
+        pools(4, space);
+        let keys = LentKeys::from(space);
+        let told: Arc<Mutex<std::vec::Vec<(char, u64)>>> = Arc::default();
+        let (declared, gone) = (Arc::clone(&told), Arc::clone(&told));
+        let mut table = RemoteDeclTable::<BoxedDeclSink, BoxedUndeclSink>::default();
+        let mut peer = RemoteDeclPeer::<Lent>::default();
+        let sub = DeclKind::Subscriber;
+        let mut said = |table: &mut RemoteDeclTable<BoxedDeclSink, BoxedUndeclSink>, declare| {
+            let none = hashbrown::HashMap::new();
+            table.dispatch_declare_with_local(sub, &mut peer, &keys, &declare, &none, &|_| false);
+            peer.declared_count(&keys, sub)
+        };
+        let declare = |id| {
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, 0, Some("demo/a")))
+        };
+        let undeclare = |id| DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(id));
+        assert_eq!(said(&mut table, declare(9)), 1, "with no observer, held");
+        assert_eq!(said(&mut table, undeclare(9)), 0);
+        table
+            .on_declared_sink(BoxedDeclSink::new(move |decl: &dyn DeclView| {
+                assert!(
+                    decl.keyexpr_held()
+                        .is_some_and(|held| held.as_str() == "demo/a"),
+                    "the key as the row keeps it"
+                );
+                declared.lock().unwrap().push(('+', decl.id()));
+            }))
+            .expect("room for one observer");
+        table
+            .on_undeclared_sink(BoxedUndeclSink::new(move |id| {
+                gone.lock().unwrap().push(('-', id));
+            }))
+            .expect("room for one observer");
+        for (id, held) in [(1, 1), (2, 2), (3, 3)] {
+            assert_eq!(said(&mut table, declare(id)), held, "each id has its row");
+        }
+        assert_eq!(*told.lock().unwrap(), [('+', 1)], "one entity");
+        for (id, held) in [(1, 2), (5, 2), (3, 1)] {
+            assert_eq!(said(&mut table, undeclare(id)), held);
+        }
+        assert_eq!(*told.lock().unwrap(), [('+', 1)], "id 2 still names it");
+        assert_eq!(said(&mut table, undeclare(2)), 0);
+        assert_eq!(*told.lock().unwrap(), [('+', 1), ('-', 1)]);
+        assert_eq!(said(&mut table, declare(4)), 1);
+        assert_eq!(said(&mut table, undeclare(4)), 0);
+        assert_eq!(told.lock().unwrap()[2..], [('+', 4), ('-', 4)]);
+        assert_eq!(space.counts().used, 0, "every key given back");
+    }
+
     fn lent(rows: PeerRows) -> PeerTables<Lent> {
         let keys = keys(1024);
         pools(16, keys);

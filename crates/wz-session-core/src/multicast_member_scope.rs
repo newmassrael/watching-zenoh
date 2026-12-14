@@ -16,7 +16,7 @@
 //!
 //! Here the observer's rows are keyed by both too: every record a member sent reaches the observer
 //! under the member's tag, the subscriber, queryable and token ids of it with the tag in the high
-//! half (`scoped`), and the keyexpr ids read and bound under it
+//! half (`scope`), and the keyexpr ids read and bound under it
 //! ([`crate::wire_id::sender_peer_key`]). Upstream numbers an entity in 32 bits, so the low half
 //! is the id whole. The rows are the one record of what a member declared: when it leaves, the
 //! observer walks them by the member's tag ([`MemberRows`]) and is handed the undeclaration of
@@ -35,31 +35,25 @@ const TAG_SHIFT: u32 = 32;
 /// one, and the tokens declared by their keyexpr are held under ids from here on.
 const MEMBER_IDS_END: u64 = 1 << 62;
 
-/// `declare`, read where its frame lies, as the member tagged `sender` declared it: a copy with
-/// the subscriber, queryable or token id it names under the tag, or `None` for one that names no
-/// id to scope (a keyexpr's, which its readers scope; a retraction by key, whose id is 0).
-pub(crate) fn scoped<'f>(
-    sender: u64,
-    declare: &wz_codecs::declare::DeclareView<'f>,
-) -> Option<wz_codecs::declare::DeclareView<'f>> {
+/// Read `declare` as the member tagged `sender` declared it: the subscriber, queryable or token id
+/// it names put under the tag where the walk that read it holds it, and one that names no id to
+/// scope (a keyexpr's, which its readers scope; a retraction by key, whose id is 0) left as it is.
+pub(crate) fn scope(sender: u64, declare: &mut wz_codecs::declare::DeclareView<'_>) {
     use wz_codecs::declare::DeclareViewVariant as V;
-    let mut scoped = declare.clone();
-    let id = match &mut scoped.body {
+    let id = match &mut declare.body {
         V::CodecZenohDeclSubscriber(d) => &mut d.id,
         V::CodecZenohUndeclSubscriber(u) => &mut u.id,
         V::CodecZenohDeclQueryable(d) => &mut d.id,
         V::CodecZenohUndeclQueryable(u) => &mut u.id,
         V::CodecZenohDeclToken(d) => &mut d.id,
         V::CodecZenohUndeclToken(u) => &mut u.id,
-        _ => return None,
+        _ => return,
     };
     // Narrowed as upstream narrows it, so no id a member sends reaches another's rows.
     let raw = *id & u64::from(u32::MAX);
-    if raw == 0 {
-        return None;
+    if raw != 0 {
+        *id = (sender << TAG_SHIFT) | raw;
     }
-    *id = (sender << TAG_SHIFT) | raw;
-    Some(scoped)
 }
 
 /// Whether a keyexpr `key` declared by the member whose tag is in it is one more than the member
@@ -252,7 +246,7 @@ mod tests {
     }
 
     /// The id the subscriber `id` reaches the observer under from the member tagged `sender`.
-    fn subscriber_from(sender: u64, id: u64) -> Option<u64> {
+    fn subscriber_from(sender: u64, id: u64) -> u64 {
         let wire = lent_wire(
             &crate::declare_build::build_declare_subscriber(
                 crate::policy::DeclareQosExt::Stamped,
@@ -262,13 +256,14 @@ mod tests {
             )
             .expect("the subscriber builds"),
         );
-        let view = wz_codecs::declare::DeclareView::decode(
+        let mut view = wz_codecs::declare::DeclareView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
         )
         .expect("it decodes");
-        match scoped(sender, &view)?.body {
-            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(d) => Some(d.id),
-            _ => None,
+        scope(sender, &mut view);
+        match view.body {
+            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(d) => d.id,
+            other => panic!("a subscriber's Declare reads as {other:?}"),
         }
     }
 
@@ -277,14 +272,14 @@ mod tests {
     /// Turned red by an id scoped by no tag, or one whose high bits are kept.
     #[test]
     fn an_id_reaches_the_observer_under_its_members_tag() {
-        assert_eq!(subscriber_from(1, 2), Some((1 << 32) | 2));
-        assert_eq!(subscriber_from(3, 2), Some((3 << 32) | 2));
+        assert_eq!(subscriber_from(1, 2), (1 << 32) | 2);
+        assert_eq!(subscriber_from(3, 2), (3 << 32) | 2);
         assert_eq!(
             subscriber_from(1, (3 << 32) | 2),
-            Some((1 << 32) | 2),
+            (1 << 32) | 2,
             "no id names another member's row"
         );
-        assert_eq!(subscriber_from(1, 0), None, "0 names no id");
+        assert_eq!(subscriber_from(1, 0), 0, "0 names no id");
     }
 
     /// A member's keyexprs are counted by its tag: at its bound one more is past it, while one it
@@ -310,7 +305,7 @@ mod tests {
     /// A record walk handed a member's tag hands each record under it, a subscriber's Declare by
     /// its id scoped by the member; handed none, the same payload's record comes as it lies,
     /// untagged. Turned red by a walk that hands a member's record past its tag
-    /// (`scope_lent_record` not taken for `Some`), or one that scopes without one.
+    /// (`EachRecord::sender` not answered for `Some`), or one that scopes without one.
     #[cfg(feature = "rx-control")]
     #[test]
     fn a_walk_handed_a_members_tag_scopes_its_declare_under_it() {

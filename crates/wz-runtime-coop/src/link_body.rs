@@ -32,7 +32,7 @@ use wz_session_core::reliability::Reliability;
 use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{CloseTurn, SessionDatagramLink};
+use crate::session_drive::{CloseTurn, OnUnit, SessionDatagramLink};
 use crate::stream_link::{StreamFlow, LOOKS_LINGERING};
 use crate::udp_link::DatagramFlow;
 
@@ -185,6 +185,10 @@ impl SessionDatagramLink for NoLink {
     }
 
     fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        match *self {}
+    }
+
+    fn lend(&self, _f: OnUnit<'_>) -> bool {
         match *self {}
     }
 }
@@ -743,7 +747,11 @@ impl<
     }
 
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        on_flow!(self, flow => flow.recv_with(f))
+        self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
+    }
+
+    fn lend(&self, f: OnUnit<'_>) -> bool {
+        on_flow!(self, flow => flow.lend(f))
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -812,6 +820,15 @@ impl<
 
     fn keep(&self) {
         on_flow!(self, flow => flow.keep())
+    }
+
+    // Each datagram is a receive of its own.
+    fn read_on(&self) {
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.read_on(),
+            LinkBody::Added(link) => link.read_on(),
+        }
     }
 
     // A datagram carries a lean unit whole, as it carries any batch.

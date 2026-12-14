@@ -65,7 +65,7 @@ use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(test)]
 use crate::session_drive::Locator;
 use crate::session_drive::{
-    IpLocator, LinkProto, PostedRead, LONGEST_IPV4_LOCATOR_LEN, LONGEST_IP_LOCATOR_LEN,
+    IpLocator, LinkProto, OnUnit, PostedRead, LONGEST_IPV4_LOCATOR_LEN, LONGEST_IP_LOCATOR_LEN,
 };
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWaits, NoWaits, WaitOn};
@@ -606,7 +606,7 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
 }
 
 /// A link's receive: hands each datagram it reads to the closure, and answers whether it read one.
-type ReceiveOf<L> = fn(&L, &mut dyn FnMut(&[u8])) -> bool;
+type ReceiveOf<L> = fn(&L, OnUnit<'_>) -> bool;
 
 /// The session's link over one datagram socket, held as an [`ErasedSocket`] whatever its platform,
 /// with its receive buffer and its outbound frames in regions of flags `C`: regions of the heap on
@@ -1013,7 +1013,7 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     /// ([`DatagramSocket::lend_recv`]): the head of the queue is lent to `f` there when the
     /// binding admits it, passed over and taken off the queue when it does not, and left at the
     /// head when the session keeps it, to be lent again whole, unjudged, by the next receive.
-    fn recv_lent(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+    fn recv_lent(&self, mut f: OnUnit<'_>) -> bool {
         // The receive memory the link does not hold still marks a receive under way: a receive
         // asked for from inside `f` finds it taken and reads nothing, as the copying form's does.
         let Ok(_lending) = self.rx_buf.try_borrow_mut() else {
@@ -1027,7 +1027,7 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
                 }
                 lent = true;
                 self.keeping.set(false);
-                f(datagram);
+                f.call(datagram);
                 let keep = self.keeping.replace(false);
                 if keep {
                     self.ahead.set(Some(datagram.len()));
@@ -1050,7 +1050,7 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     /// is lent out of that buffer, which the stack has just written, with no heap copy of it. The
     /// buffer stays borrowed while `f` runs; the session's sends go through the socket, not
     /// through it, and a receive from inside `f` finds it lent and reads nothing.
-    fn recv_copied(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+    fn recv_copied(&self, mut f: OnUnit<'_>) -> bool {
         let Ok(mut buf) = self.rx_buf.try_borrow_mut() else {
             return false;
         };
@@ -1077,7 +1077,7 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
             },
         };
         self.keeping.set(false);
-        f(datagram_of(bytes, len));
+        f.call(datagram_of(bytes, len));
         if self.keeping.replace(false) {
             self.ahead.set(Some(len));
         } else {
@@ -1447,8 +1447,14 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     }
 
     // The receive the link was made with for its socket's type (its `recv`).
-    pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+    pub(crate) fn lend(&self, f: OnUnit<'_>) -> bool {
         (self.recv)(self, f)
+    }
+
+    /// [`Self::lend`] into a closure, as the tests read a link.
+    #[cfg(test)]
+    pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
     }
 }
 

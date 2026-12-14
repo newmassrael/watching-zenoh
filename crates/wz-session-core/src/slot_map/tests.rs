@@ -2176,7 +2176,8 @@ fn a_tables_one_call_read_finds_what_its_lend_finds() {
 /// A table's one-call walk (`SlotMap::iter_in`, `next_from_in`, `next_retired_from_in`) visits
 /// what a walk through its lend visits, in slot order, on every policy: the live rows of a wide
 /// type where they lie and not a retired one a pin still holds, which the walk of retired rows
-/// visits alone, and nothing in a table lent no rows. Turned red by `SpanCols::next` stepping at a
+/// visits alone, and nothing in a table lent no rows. A walk that asks each row (`SlotMap::any_in`)
+/// asks the same ones, in the same order, up to the one it finds. Turned red by `SpanCols::next` stepping at a
 /// stride other than the table's or reading a retired row as live, or by the default
 /// `SlotColumns::next` answering other than `SlotsRef::next_from`.
 #[test]
@@ -2209,6 +2210,21 @@ fn a_tables_one_call_walk_visits_what_its_lend_visits() {
     assert_eq!(wide.unpin(pin), Some([2; 4]));
     assert_eq!(wide.iter_in().count(), 2);
 
+    let asked = |until: u64| {
+        let mut rows = std::vec::Vec::new();
+        let found = wide.table().any_in(wide.lend(), |row| {
+            rows.push(row[0]);
+            row[0] == until
+        });
+        (found, rows)
+    };
+    assert_eq!(asked(1), (true, std::vec![1]), "no row past the one found");
+    assert_eq!(
+        asked(2),
+        (false, std::vec![1, 3]),
+        "a freed row is asked nothing"
+    );
+
     let mut fixed = Map::<4>::new();
     let a = fixed.insert(7).unwrap();
     let b = fixed.insert(8).unwrap();
@@ -2227,6 +2243,7 @@ fn a_tables_one_call_walk_visits_what_its_lend_visits() {
         0,
         "lent no rows, walks none"
     );
+    assert!(!lent.any_in(SetHandle::default(), |_| true));
     // SAFETY: a table of the region policy is `ZeroEmpty`.
     let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
     assert_eq!(region.iter_in(SetHandle::default()).count(), 0);

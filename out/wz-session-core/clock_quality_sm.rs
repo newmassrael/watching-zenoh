@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: e60e16cde1fb9dc0bd713d08ed9476156ab88a0691a6f33f880c0e700084e8d2
+// source-hash: 72c153058402cbda3725ac4b2f829fa0cae51bd433363076e1e5f99e3a49e38d
 // source: clock_quality.scxml
 
 
@@ -1334,6 +1334,8 @@ compile_error!("feature `paced-window` requires `transport-batching`, which this
 compile_error!("feature `peer-row-pools` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "publish-fallback", not(feature = "publish-statements")))]
 compile_error!("feature `publish-fallback` requires `publish-statements`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "publish-reached-targets", not(feature = "publish-targets")))]
+compile_error!("feature `publish-reached-targets` requires `publish-targets`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "publish-targets", not(feature = "publish-statements")))]
 compile_error!("feature `publish-targets` requires `publish-statements`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "pubsub-attachment", not(feature = "attachment-bytes")))]

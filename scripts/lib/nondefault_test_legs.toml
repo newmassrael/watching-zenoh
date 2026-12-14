@@ -1203,6 +1203,30 @@
 "wz-capi-coop:engine::path_task_admission:::b4ccfa8c" = "wz-capi-coop|hook|engine::path_task_admission::|"
 "wz-capi-coop:engine::path_task_admission:::b4ccfa8c link-dispatch" = ""
 
+# What a put whose retry was spent with no link taking it answers, the failure a list's passes went
+# on past before it, in the same build.
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542" = "wz-capi-coop|hook|engine::push::put::spent_retry_tests::|"
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 admission-retry" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 link-report" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 listen" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 publish-target" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 query" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 queryable" = ""
+
+# A list's report passes with a retry and a set's does not (`publish-reached-targets` beside
+# `publish-target`), in the build the list legs of `tests::put_targets::` take.
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542" = "wz-capi-coop|hook|engine::push::statements::fallback_tests::|"
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 admission-retry" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 link-report" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 listen" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 publish-target" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 query" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 queryable" = ""
+
 # The process's table of engines grown on the host's pages (`host-pages`): a table that grows
 # with nothing of the allocator (`engine::reach::tests::`), and an open refused at its dials
 # that leaves nothing of the heap held (`tests::redial_heap::`). One build for the two rows.
@@ -2750,6 +2774,31 @@
 "wz-capi-coop:tests::put_targets:::4276d381 publish-targets" = ""
 "wz-capi-coop:tests::put_targets:::4276d381 query" = ""
 "wz-capi-coop:tests::put_targets:::4276d381 queryable" = ""
+
+# Puts to sets and to lists of nodes with their sends reported and retried where each face has a send
+# place of its own (`face-send-places`), whose retry passes the faces apart.
+"wz-capi-coop:tests::put_targets:::5295080a" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::5295080a admission-retry" = ""
+"wz-capi-coop:tests::put_targets:::5295080a face-send-places" = ""
+"wz-capi-coop:tests::put_targets:::5295080a link-report" = ""
+"wz-capi-coop:tests::put_targets:::5295080a listen" = ""
+"wz-capi-coop:tests::put_targets:::5295080a local-subscriber" = ""
+"wz-capi-coop:tests::put_targets:::5295080a publish-reached-targets" = ""
+"wz-capi-coop:tests::put_targets:::5295080a publish-target" = ""
+"wz-capi-coop:tests::put_targets:::5295080a query" = ""
+"wz-capi-coop:tests::put_targets:::5295080a queryable" = ""
+
+# Puts to sets and to lists of nodes (`TargetNodes::reached`) with their sends reported and retried,
+# in the send-lock form: each link's outcome noted as the put's legs settle it.
+"wz-capi-coop:tests::put_targets:::8cb79542" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::8cb79542 admission-retry" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 link-report" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 listen" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 publish-target" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 query" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 queryable" = ""
 
 # A publish addressed to a set of nodes (`publish-targets`): a listener's put to sets of the two
 # clients that dialled it, the session's own subscribers among them.
@@ -4946,6 +4995,10 @@
 "wz-capi-pico:link_report:::db5e7839 session-step" = ""
 "wz-capi-pico:link_report:::db5e7839 time-base" = ""
 
+# A report that counts the sends past its room as taken or not (`publication-reached-targets`).
+"wz-capi-pico:link_report::tests:::a7e129f8" = "wz-capi-pico|hook|link_report::tests::|"
+"wz-capi-pico:link_report::tests:::a7e129f8 publication-reached-targets" = ""
+
 # A declaring door's rule of its set (`entity-link-rules`): its bits judged before the session.
 "wz-capi-pico:link_sets:::731e8679" = "wz-capi-pico|hook|link_sets::|"
 "wz-capi-pico:link_sets:::731e8679 entity-link-rules" = ""
@@ -5113,6 +5166,19 @@
 "wz-capi-pico:publication:::05441e88 publication-targets" = ""
 "wz-capi-pico:publication:::05441e88 session-step" = ""
 "wz-capi-pico:publication:::05441e88 time-base" = ""
+
+# One write to each node of a list that is reached (`publication-reached-targets`): the list read and
+# admitted, its mode's place in each options struct, what the write reads by its links, and a hub's
+# writes to lists of the nodes that dialled it.
+"wz-capi-pico:publication:::66a27bef" = "wz-capi-pico|hook|publication::|"
+"wz-capi-pico:publication:::66a27bef app-transport" = ""
+"wz-capi-pico:publication:::66a27bef config-drive" = ""
+"wz-capi-pico:publication:::66a27bef config-limits" = ""
+"wz-capi-pico:publication:::66a27bef config-policy" = ""
+"wz-capi-pico:publication:::66a27bef connectivity" = ""
+"wz-capi-pico:publication:::66a27bef publication-reached-targets" = ""
+"wz-capi-pico:publication:::66a27bef session-step" = ""
+"wz-capi-pico:publication:::66a27bef time-base" = ""
 
 # The write doors with every statement beside their options (`publication::`), a retry among
 # them, over a session whose config reads its policy and its limits: the form that sends a
@@ -7725,6 +7791,11 @@
 # As `inline_keys_give_room_of_zero_bytes`'s: the bytes an ABI keeps with a write filter's row.
 "wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length|"
 "wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
+
+# A write to the nodes of a list that are reached (`publish-reached-targets`): the list checked, the
+# faces it takes and where it is unreached, beside the sets'.
+"wz-session-core:peer_target:::db463743" = "wz-session-core|hook|peer_target::|"
+"wz-session-core:peer_target:::db463743 publish-reached-targets" = ""
 
 # The one leg a write to one node falls back to (`publish-fallback`): its face, else the lowest
 # group whose members include it, else nowhere.

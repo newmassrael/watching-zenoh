@@ -109,6 +109,43 @@ fn assert_frame_read_alike(unit: &[u8]) {
     assert_eq!(head.sn, view.sn);
     assert_eq!(head.reliable, view.header & wire_const::FLAG_T_FRAME_R != 0);
     assert_eq!(payload_at, unit.len() - PAYLOAD.len());
+    // A link's receive reads a head with no chain ahead of that reader, and leaves it any other.
+    #[cfg(all(feature = "session-unicast", wz_group_walk))]
+    {
+        let bare = crate::inbound::bare_frame_head(crate::ext_admit::ChainRules::BUILD, unit);
+        assert_eq!(bare.is_some(), view.extensions.is_none());
+        if let Some((bare, bare_at)) = bare {
+            assert_eq!(bare.sn, head.sn);
+            assert_eq!(bare.reliable, head.reliable);
+            assert_eq!(bare.priority(), head.priority());
+            assert_eq!(bare.ext_admission(), head.ext_admission());
+            assert_eq!(bare_at, payload_at);
+        }
+    }
+}
+
+/// A unit that is no `Frame` and a `Frame` cut inside its number are the other reader's, which
+/// says what the second is refused for.
+#[cfg(all(feature = "session-unicast", wz_group_walk))]
+#[test]
+fn a_head_the_bare_read_leaves_is_read_by_the_other_reader() {
+    let rules = crate::ext_admit::ChainRules::BUILD;
+    for unit in [
+        &[][..],
+        &[0x04][..],
+        &[0x46, 0x02][..],
+        &[0x25][..],
+        &[0x25, 0xAC][..],
+    ] {
+        assert!(
+            crate::inbound::bare_frame_head(rules, unit).is_none(),
+            "{unit:?}"
+        );
+    }
+    assert!(matches!(
+        crate::unit_walk::read_link_head(rules, &[0x25, 0xAC]),
+        crate::unit_walk::Head::Refused(crate::unit_walk::Refused::FrameHead, Some(_))
+    ));
 }
 
 /// The readers here and the view read the Fragment `unit` alike.

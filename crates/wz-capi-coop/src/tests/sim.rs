@@ -1212,6 +1212,11 @@ impl SessionDatagramLink for SimEnd {
         }
     }
 
+    // A datagram is a receive of its own: what a session asks is counted alone.
+    fn read_on(&self) {
+        WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
+    }
+
     // The buffer is written by a receive alone, so what a receive lent lies there until the next.
     fn lends_until_next_receive(&self) -> bool {
         true
@@ -2319,6 +2324,8 @@ struct World {
     spends_idle: Cell<bool>,
     /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
     keeps_nothing: Cell<bool>,
+    /// How many datagrams the world's links were asked to read on from (`Sim::read_ons`).
+    read_ons: Cell<usize>,
     /// What the test runs inside the first such wait once its moment holds
     /// (`Sim::beside_idle_wait`).
     beside_idle: RefCell<Option<IdleHook>>,
@@ -2662,6 +2669,7 @@ impl Sim {
             world.hosts.borrow_mut().clear();
             world.spends_idle.set(false);
             world.keeps_nothing.set(false);
+            world.read_ons.set(0);
             (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
@@ -3719,6 +3727,13 @@ impl Sim {
     #[cfg(all(feature = "listen", feature = "reassembly-router"))]
     pub(super) fn links_keep_nothing(&self) {
         WORLD.with(|world| world.keeps_nothing.set(true));
+    }
+
+    /// How many datagrams the world's links were asked to read on from
+    /// (`SessionDatagramLink::read_on`).
+    #[cfg(feature = "push")]
+    pub(super) fn read_ons(&self) -> usize {
+        WORLD.with(|world| world.read_ons.get())
     }
 
     /// Run `run` once, on this thread, inside the first wait at rest once `when` holds, before that wait would spend its bound
