@@ -128,6 +128,7 @@
   <sce:feature name="link-end-names"/>
   <sce:feature name="link-history-gate"/>
   <sce:feature name="link-loss-count"/>
+  <sce:feature name="link-loss-detail" requires="link-loss-count"/>
   <sce:feature name="link-peer"/>
   <sce:feature name="link-pipeline" requires="alloc"/>
   <sce:feature name="link-quic-datagram"/>

@@ -1,0 +1,8 @@
+summary = '''
+The link-loss-detail capability keeps the two counts of a loss's detail zext_session_links_t
+appends, framed_data_lost_this_life and declared_links_lost, and loss_detail_result, the member after
+them, answers Z_OK where they were read. A build without it, or a session whose engine keeps
+neither, answers both 0 and loss_detail_result ZEXT_ERR_UNSUPPORTED. Off by default.
+'''
+change = "addition"
+adds = ["link-loss-detail"]

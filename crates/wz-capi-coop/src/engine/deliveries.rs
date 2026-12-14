@@ -738,6 +738,13 @@ impl Deliveries {
         Owing(self)
     }
 
+    /// Whether no thread delivers for the session and no let-go of it is owed, read by a thread
+    /// that delivers none.
+    #[cfg(feature = "held-close")]
+    pub(super) fn at_rest(&self) -> bool {
+        self.none_in_flight() && !self.owes()
+    }
+
     /// Whether a let-go is owed: one deferred and not yet run, or one counted by `Self::owe`
     /// and not yet paid. What a join of the session's let-goes waits on, by [`Self::wait_let_go`].
     pub(super) fn owes(&self) -> bool {

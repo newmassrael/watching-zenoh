@@ -436,7 +436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// Stop the path tasks of the run `stopped`, which the caller ended, of every run with
+    /// Stop the path tasks of the runs a stop of `stopped` ends (`stop_ends`), of every run with
     /// `None` (the close): the library's threads are joined, and a run of the program's is waited
     /// for until it returns or is withdrawn. The task whose turn the caller is in (a close from
     /// its callback) is waited for by none: its faces are let go of here, the turn that holds
@@ -470,13 +470,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .run
                         .as_ref()
                         .and_then(PathRun::program_run)
-                        .is_some_and(|run| stopped.is_none_or(|stopped| stopped == run))
+                        .is_some_and(|run| {
+                            stopped.is_none_or(|stopped| super::stop_ends(run, stopped))
+                        })
                     {
                         held = task.ended.wait(held);
                     }
                 }
             }
         }
+    }
+
+    /// Wake the path tasks, and whether none runs or is armed any more: each thread of the
+    /// library's ended, left to be joined by the stop, and each of the program's returned or
+    /// withdrawn.
+    #[cfg(feature = "held-close")]
+    pub(super) fn path_tasks_ended(&self) -> bool {
+        self.wake_path_tasks();
+        (0..self.paths.tasks.len())
+            .filter_map(|index| self.paths.tasks.get(index))
+            .all(|task| match lock(&task.held).run.as_ref() {
+                None => true,
+                Some(PathRun::Own(thread)) => thread.is_finished(),
+                Some(_) => false,
+            })
     }
 
     /// Arm the path task `door` for a thread the program makes ([`Self::run_path_task`]): from
@@ -495,6 +512,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Read under the reader's lock, which every stop moves the run under too.
         let reader = lock(&self.reader);
+        // And under which a close that waits for the session's threads ends the run.
+        #[cfg(feature = "held-close")]
+        if self.close_held() {
+            return Err(ProgramTaskRefused::Closed);
+        }
         let run = self.reader_run.load(Ordering::Acquire);
         let mut held = lock(&task.held);
         drop(reader);

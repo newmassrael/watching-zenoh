@@ -1951,6 +1951,14 @@ link-quic-datagram = []
 # zenoh-pico's link keeps no room for: off by default, named by the engines that tell a program a
 # link's facts (the pico ABI's `link-facts`).
 link-loss-count = []
+# `link-loss-detail`: of those messages, the data messages a frame had taken
+# (`transport_tx::LinkTx::framed_data_lost_this_life`): each data message of a batch the send place
+# gave up, and the one message of a chain of fragments once a fragment of it was lost or the chain
+# was cut with some of it gone, never a control message nor one dropped for want of room. The send
+# place then reads whether each message it writes is a control message, and each link keeps a word
+# more; off by default, named by the engines that tell a program the detail of a link's loss (the
+# pico ABI's `link-loss-detail`).
+link-loss-detail = ["link-loss-count"]
 
 # `link-end-names`: a link's end may be a name (`link::LinkEnd::Named`: a socket path, a vsock
 # address, a pipe, a device) or a locator written whole, as an engine that reports its faces by

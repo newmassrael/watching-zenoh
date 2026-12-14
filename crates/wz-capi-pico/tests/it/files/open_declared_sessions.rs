@@ -467,6 +467,104 @@ fn keep_open_stops_at_a_failed_step_and_a_second_call_goes_on() {
     }
 }
 
+/// Under `ZEXT_CLOSE_STAY_CLOSING` with a deadline, which waits for the session's threads, a step
+/// that fails stops the close with the session closing: the answer is that step's, the elements
+/// before it are declared still and every write is refused as on a closed session, and the same
+/// call goes on and closes. The CONTROL is the writes the open session takes. Turned red by a
+/// failed step that leaves the session open, or a resume that stops at a null handle.
+#[cfg(feature = "close-keep-closing")]
+#[test]
+fn stay_closing_with_a_deadline_stops_at_a_failed_step_and_a_second_call_goes_on() {
+    use wz_capi_pico::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let text = c"demo/od/closing";
+    let key = view(text);
+    let (kept_drops, gone_drops) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+    unsafe {
+        let key = z_view_keyexpr_loan(&key);
+        let mut kept_closure = counted_closure(&kept_drops);
+        let mut gone_closure = counted_closure(&gone_drops);
+        let mut kept: z_owned_subscriber_t = std::mem::zeroed();
+        let mut gone: z_owned_subscriber_t = std::mem::zeroed();
+        let mut declarations = [
+            subscriber(ZEXT_DECLARE_SUBSCRIBER, key, &mut kept_closure, &mut kept),
+            subscriber(ZEXT_DECLARE_SUBSCRIBER, key, &mut gone_closure, &mut gone),
+        ];
+        let [mut session, mut other] = [(7447, 0), (7448, 1)].map(|(port, at)| {
+            let mut config = listening(&streams, &Streams::at(port));
+            open_with(&world, &mut config, declarations.as_mut_ptr().add(at), 1)
+                .expect("each session opens with one subscriber")
+        });
+        let mut publ: z_owned_publisher_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_publisher(z_session_loan(&*session), &mut publ, key, std::ptr::null()),
+            Z_OK
+        );
+        assert_eq!(writes(&session, text, &publ), [Z_OK; 4], "CONTROL: open");
+        assert_eq!(world.close_keeping(&mut other), Z_OK);
+        let mut ext = close_options(declarations.as_mut_ptr(), declarations.len());
+        ext.on_failure = wz_capi_pico::open_declared::ZEXT_CLOSE_STAY_CLOSING;
+        ext.timeout_ms = wz_capi_pico::open_declared::ZEXT_CLOSE_WAIT_FOREVER;
+        assert_eq!(
+            close_with(&world, &mut session, &ext),
+            Z_ERR_SESSION_CLOSED,
+            "the step on the closed session's subscriber"
+        );
+        assert!(
+            z_internal_subscriber_check(&kept),
+            "the step before it not made"
+        );
+        assert_eq!(kept_drops.load(Ordering::SeqCst), 0, "its closure held");
+        assert!(
+            !z_session_is_closed(z_session_loan(&*session)),
+            "not closed yet"
+        );
+        assert_eq!(
+            writes(&session, text, &publ),
+            [
+                Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                Z_ERR_SESSION_CLOSED,
+                Z_ERR_SESSION_CLOSED
+            ],
+            "closing: each write as on a closed session"
+        );
+        assert_eq!(close_with(&world, &mut session, &ext), Z_OK, "it goes on");
+        assert!(!z_internal_subscriber_check(&kept));
+        assert_eq!(kept_drops.load(Ordering::SeqCst), 1, "its closure, once");
+        assert!(z_session_is_closed(z_session_loan(&*session)));
+        z_undeclare_publisher(z_publisher_move(&mut publ));
+        World::release(session);
+        World::release(other);
+    }
+}
+
+/// A prepared session closed under `ZEXT_CLOSE_STAY_CLOSING` with a deadline is closed at once,
+/// and not started after. Turned red by a close that waits for a start no one makes, or a start of
+/// a session its close took.
+#[cfg(feature = "close-keep-closing")]
+#[test]
+fn stay_closing_with_a_deadline_closes_a_prepared_session() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let mut node = prepared(&world, &streams);
+    let mut ext = close_options(std::ptr::null_mut(), 0);
+    ext.on_failure = wz_capi_pico::open_declared::ZEXT_CLOSE_STAY_CLOSING;
+    ext.timeout_ms = 1;
+    assert_eq!(close_with(&world, &mut node, &ext), Z_OK);
+    // SAFETY: a live session's loan.
+    unsafe {
+        assert!(z_session_is_closed(z_session_loan(&*node)));
+        assert_eq!(
+            zext_session_start(z_session_loan(&*node)),
+            Z_ERR_SESSION_CLOSED
+        );
+    }
+    World::release(node);
+}
+
 /// A session that owes its program nothing is closed under `ZEXT_CLOSE_PENDING_REFUSE` as
 /// `z_close` closes it, with no declaration as with one. Turned red by a reading that finds
 /// something owed on a session that owes nothing, or a refusal of the close itself.

@@ -1,0 +1,9 @@
+summary = '''
+zext_subscriber_set_settings and zext_queryable_set_settings take Z_LOCALITY_ANY in a build that
+hands the entity none of the session's own traffic: the entity hears the peers alone, and the
+settings read back say Z_LOCALITY_REMOTE. They answered ZEXT_ERR_UNSUPPORTED before;
+Z_LOCALITY_SESSION_LOCAL still does.
+'''
+change = "meaning"
+reason = "zenoh-pico's default origin, stated, is what a declaration of such a build already has"
+approved_by = "the owner's delegate, 2026-12-14"

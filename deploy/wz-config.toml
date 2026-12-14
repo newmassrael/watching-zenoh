@@ -1615,6 +1615,22 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "Where a session is in its life and a close that leaves it closing (zext_session_get_state, ZEXT_CLOSE_STAY_CLOSING, wz-own door)."
 
+# Two counts of a loss's detail beside a session's link facts: the data messages its links lost after
+# a frame had taken them, and, of the links lost, those whose peer it had begun to tell its
+# declarations. Off by default: zenoh-pico counts neither, and keeping them has the send place read
+# whether each message is a control message and each link keep a word more. Off,
+# zext_session_get_links answers both 0 and loss_detail_result ZEXT_ERR_UNSUPPORTED. The cooperative
+# engine keeps them (wz-capi-coop's link-loss-detail).
+[[capability]]
+id = "link-loss-detail"
+kconfig = "WZ_CAP_LINK_LOSS_DETAIL"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-facts"]
+help = "Two counts of a loss's detail beside a session's link facts: the data messages lost after a frame took them, and the links lost once their peer was being told the declarations (zext_session_get_links, a wz-own door)."
+
 # The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_group`,
 # `z_link_reliability`, `z_link_auth_identifier`, `z_link_priorities`) answer what the link said:
 # its NICs, the common name of the certificate a `tls/` or `quic/` peer presented and the band its
@@ -1814,6 +1830,24 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A session opened and closed with its declarations (zext_open, zext_close, wz-own doors)."
+
+# A close that waits for its session's threads under one deadline (zext_close with
+# ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0), on session-state's close that leaves the
+# session closing: the first call that finds nothing to refuse the close sets the deadline, which
+# every later call shares, ends the session's threads and waits that long for them and its
+# callbacks, and leaves the session closing where they have not ended, so a later call goes on from
+# there. Off by default: zenoh-pico's close waits for the session's threads however long they take
+# and has no form that answers before. Off, zext_close answers that form ZEXT_ERR_UNSUPPORTED. The
+# cooperative engine waits so (wz-capi-coop's held-close).
+[[capability]]
+id = "close-keep-closing"
+kconfig = "WZ_CAP_CLOSE_KEEP_CLOSING"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["open-declared", "session-state"]
+help = "A close that waits for its session's threads under one deadline over every call of it and leaves the session closing where they have not ended (ZEXT_CLOSE_STAY_CLOSING with a timeout_ms of zext_close, a wz-own door)."
 
 # The node at the far end of the link each sample, query and reply came over, as the link's
 # handshake named it. Off by default: without it the views of a message keep no room for it, so the
