@@ -11644,6 +11644,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5902": {
+      "decision_summary": "The C examples compile as a customer builds them, with /W4 /WX: one number reader over strtol, end and range checked and told the character the sender puts after the number, replaces sscanf, and the environment is read through getenv_s under MSVC.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/examples/c example_number.h and the examples that read numbers or the environment; the Windows package test compiles the examples with /W4 /WX."
+      ],
+      "verification_bullets": [
+        "pc3-win package run: red d2acc935cc, C4996 on sscanf in batching.c:48 and own_transport.c:755 under /WX; the first fix 50dde79e15 compiled but own_transport counted 0 of 24 burst puts (its sender ends the number with ':'); green 886e0cba76, exit 0, 36 PASS, no C4996; merge a9c6c92283 (transports.c keeps the udp-listen gate and ex_env) again exit 0, 36 PASS. No Rust changed; no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
