@@ -208,7 +208,6 @@
   <sce:feature name="request-put-del" requires="rx-request"/>
   <sce:feature name="request-query" requires="codec-request"/>
   <sce:feature name="resource-snapshot"/>
-  <sce:feature name="rest-puts"/>
   <sce:feature name="retry-schedule" requires="session-unicast"/>
   <sce:feature name="room-promises" requires="transport-tx-lend"/>
   <sce:feature name="routing-namespace" requires="alloc keyexpr-prefix"/>
