@@ -23,7 +23,14 @@
 //! The relay of `pico_link_harness` makes each order on this host. `BothEnds` closes both ends
 //! of the stream, so the listener reads the end before the dialler is back. `DiallerEnd` closes
 //! only the dialler's end and leaves the listener's open and silent, so the listener holds the old
-//! link beside the new one until its lease ends it.
+//! link beside the new one until its lease ends it; `DiallerReset` does the same with a reset in
+//! place of the end, which fails the dialler's next send as well as its read. `SendFail` closes
+//! nothing and loses what the dialler sends: its sends fail to arrive, the listener's still reach
+//! it, and the old link ends when the listener's lease of the dialler does.
+//!
+//! The same faults are put between a wz listener and each dialler, the zenoh-pico client and a wz
+//! peer: a wz listener whose `link-takeover` is off, the default, holds the old link as
+//! zenoh-pico's does, and owes the dialler the same recovery.
 //!
 //! ## The control
 //!
@@ -54,7 +61,8 @@ const AFTER_REDIAL: u64 = 100;
 const INTERVAL_US: u64 = 10_000;
 
 /// How long the dialler has to dial again and carry a sample after the cut: past the listener's
-/// lease of ten seconds, which ends the old peer under `Cut::DiallerEnd`.
+/// lease of ten seconds, which ends the old peer under `Cut::DiallerEnd` and `Cut::DiallerReset`
+/// and the old link under `Cut::SendFail`.
 const REDIAL_WITHIN: Duration = Duration::from_secs(45);
 
 /// Which end of the stream the cut closes.
@@ -65,7 +73,21 @@ enum Cut {
     /// The dialler's alone: the listener holds the old link beside the new one until its lease
     /// ends it.
     DiallerEnd,
+    /// The dialler's alone, reset: as `DiallerEnd`, the dialler reading a reset in place of the
+    /// end and failing its next send.
+    DiallerReset,
+    /// Neither: what the dialler sends is lost and what the listener sends reaches it, until the
+    /// listener's lease of the dialler ends the old link.
+    SendFail,
 }
+
+/// Every fault a run puts on the stream.
+const CUTS: [Cut; 4] = [
+    Cut::BothEnds,
+    Cut::DiallerEnd,
+    Cut::DiallerReset,
+    Cut::SendFail,
+];
 
 /// What one run across a cut stream measured.
 #[derive(Debug, Default)]
@@ -89,20 +111,28 @@ struct Dialler<'a> {
     mode: &'a str,
 }
 
-/// A zenoh-pico peer that listens and `dialler`, which dials it through the relay, one of them
-/// publishing and the other subscribing (`dialler_publishes`); the relay cuts the stream as `cut`
-/// says while reliable samples flow, and once the dialler has dialled again and a sample crosses,
-/// the rest are put.
+/// The listener, a peer, and the library it is built on.
+#[derive(Clone, Copy)]
+struct Listener<'a> {
+    exe: &'a Path,
+    library: &'a str,
+}
+
+/// A peer of `listener` that listens and `dialler`, which dials it through the relay, one of
+/// them publishing and the other subscribing (`dialler_publishes`); the relay faults the stream
+/// as `cut` says while reliable samples flow, and once the dialler has dialled again and a sample
+/// crosses, the rest are put.
 fn crossed_run(
-    pico: &Path,
+    listener: Listener<'_>,
     dialler: Dialler<'_>,
     dialler_publishes: bool,
     cut: Cut,
 ) -> Result<Crossed, String> {
     let run = format!(
-        "{} {} dialling a zenoh-pico listener, {} at the dialler, {cut:?}",
+        "{} {} dialling a {} listener, {} at the dialler, {cut:?}",
         dialler.library,
         dialler.mode,
+        listener.library,
         if dialler_publishes {
             "publishing"
         } else {
@@ -116,7 +146,7 @@ fn crossed_run(
     };
     let port = wz_host_test_support::free_port();
     let listening = Probe::spawn(
-        pico,
+        listener.exe,
         &[
             listening_role,
             "peer",
@@ -155,6 +185,8 @@ fn crossed_run(
     match cut {
         Cut::BothEnds => proxy.cut(),
         Cut::DiallerEnd => proxy.cut_dialler_ends(),
+        Cut::DiallerReset => proxy.reset_dialler_ends(),
+        Cut::SendFail => proxy.lose_dialler_sends(),
     }
     let cut_at = Instant::now();
     publisher.ask(
@@ -238,13 +270,13 @@ fn crossed_findings(o: &Crossed) -> Vec<String> {
     found
 }
 
-/// Every run of `dialler` against the zenoh-pico listener, each cut and each direction, as one
-/// line per departure.
-fn departures(pico: &Path, dialler: Dialler<'_>) -> Vec<String> {
+/// Every run of `dialler` against `listener`, each cut and each direction, as one line per
+/// departure.
+fn departures(listener: Listener<'_>, dialler: Dialler<'_>) -> Vec<String> {
     let mut found = Vec::new();
-    for cut in [Cut::BothEnds, Cut::DiallerEnd] {
+    for cut in CUTS {
         for dialler_publishes in [true, false] {
-            match crossed_run(pico, dialler, dialler_publishes, cut) {
+            match crossed_run(listener, dialler, dialler_publishes, cut) {
                 Ok(outcome) => {
                     println!("{outcome:#?}");
                     found.extend(
@@ -269,8 +301,24 @@ fn departures(pico: &Path, dialler: Dialler<'_>) -> Vec<String> {
             runs via --ignored"]
 fn a_peer_that_dials_a_pico_listener_again_carries_both_ways_whichever_end_it_reads_first() {
     let probes = Probes::build();
+    let pico = Listener {
+        exe: &probes.pico,
+        library: "zenoh-pico",
+    };
+    control(&probes, pico);
+    let subject = departures(pico, wz_peer(&probes));
+    assert!(
+        subject.is_empty(),
+        "a wz peer departed across a cut and re-dialled stream to a zenoh-pico listener:\n{}",
+        subject.join("\n")
+    );
+}
+
+/// The zenoh-pico client that dials a zenoh-pico listener under every cut: what qualifies the
+/// host and the harness. A departure fails the test with nothing said of wz.
+fn control(probes: &Probes, pico: Listener<'_>) {
     let control = departures(
-        &probes.pico,
+        pico,
         Dialler {
             exe: &probes.pico,
             library: "zenoh-pico",
@@ -283,17 +331,50 @@ fn a_peer_that_dials_a_pico_listener_again_carries_both_ways_whichever_end_it_re
          the measurement and nothing is said about wz:\n{}",
         control.join("\n")
     );
-    let subject = departures(
-        &probes.pico,
-        Dialler {
-            exe: &probes.wz,
-            library: "wz",
-            mode: "peer",
+}
+
+/// The wz peer that dials.
+fn wz_peer(probes: &Probes) -> Dialler<'_> {
+    Dialler {
+        exe: &probes.wz,
+        library: "wz",
+        mode: "peer",
+    }
+}
+
+/// A wz peer listener whose dialler loses its stream under each cut and dials it again carries
+/// every sample put once the new link is up, both ways, to the zenoh-pico client and to a wz
+/// peer: the zenoh-pico client against a zenoh-pico listener first, the CONTROL, then each
+/// dialler against wz.
+// wz-proves: session-reconnect pico->wz partial
+#[test]
+#[ignore = "runs real zenoh-pico and wz processes through a relay that faults the stream; Layer S \
+            runs via --ignored"]
+fn a_wz_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() {
+    let probes = Probes::build();
+    control(
+        &probes,
+        Listener {
+            exe: &probes.pico,
+            library: "zenoh-pico",
         },
     );
+    let wz = Listener {
+        exe: &probes.wz,
+        library: "wz",
+    };
+    let mut subject = departures(
+        wz,
+        Dialler {
+            exe: &probes.pico,
+            library: "zenoh-pico",
+            mode: "client",
+        },
+    );
+    subject.extend(departures(wz, wz_peer(&probes)));
     assert!(
         subject.is_empty(),
-        "a wz peer departed across a cut and re-dialled stream to a zenoh-pico listener:\n{}",
+        "a dialler departed across a faulted and re-dialled stream to a wz listener:\n{}",
         subject.join("\n")
     );
 }

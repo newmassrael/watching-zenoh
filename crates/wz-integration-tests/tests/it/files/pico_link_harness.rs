@@ -27,7 +27,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -1482,7 +1482,8 @@ fn wait_until(
 /// A relay between a dialler and a listener on the loopback: every connection it accepts is
 /// carried to `upstream`. It can stop reading what the dialler sends (the link fills, as one to a
 /// receiver that does not read does), cut every connection it carries (both ends see it close),
-/// or cut only the dialler's end of each, leaving the listener's open and silent.
+/// close or reset only the dialler's end of each, leaving the listener's open and silent, or lose
+/// what the dialler sends while the listener's sends still reach it.
 pub(super) struct StreamProxy {
     pub(super) port: u16,
     shared: Arc<ProxyShared>,
@@ -1498,9 +1499,23 @@ struct ProxyShared {
     accepted: AtomicUsize,
     /// A handle on each socket of each connection carried, for the cut.
     live: Mutex<Vec<TcpStream>>,
-    /// The dialler's end of each connection carried and whether only that end was cut.
-    dialler_ends: Mutex<Vec<(TcpStream, Arc<AtomicBool>)>>,
+    /// The dialler's end of each connection carried and what the relay does with the connection
+    /// (`CARRIED`, `DIALLER_CUT`, `DIALLER_SENDS_LOST`).
+    dialler_ends: Mutex<Vec<(TcpStream, Arc<AtomicU8>)>>,
 }
+
+/// A connection the relay carries both ways.
+const CARRIED: u8 = 0;
+/// Only the dialler's end of the connection was cut: the listener is told nothing, and what it
+/// writes is read and dropped until the relay closes its end.
+const DIALLER_CUT: u8 = 1;
+/// What the dialler sends on the connection is read and dropped, and what the listener sends
+/// still reaches the dialler: the dialler's sends fail to arrive with nothing to tell it so.
+const DIALLER_SENDS_LOST: u8 = 2;
+
+/// How often a pump that reads the listener looks at what the relay did to its connection while
+/// the listener says nothing: the longest a reset dialler's end waits for the pump's handle on it.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
 
 impl ProxyShared {
     /// Wait while the relay is stalled: `false` once it stops.
@@ -1573,15 +1588,55 @@ impl StreamProxy {
     /// the listener still writes on the old link is read and dropped, as a host does with what
     /// reaches a socket whose peer is gone. The listener's ends close with the relay.
     pub(super) fn cut_dialler_ends(&self) {
-        for (socket, only) in self
+        for (socket, fault) in self
             .shared
             .dialler_ends
             .lock()
             .expect("the relay lock")
             .drain(..)
         {
-            only.store(true, Ordering::SeqCst);
+            fault.store(DIALLER_CUT, Ordering::SeqCst);
             let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Reset the dialler's end of every connection carried so far and leave the listener's end
+    /// open and silent, as [`Self::cut_dialler_ends`] does: the dialler reads a reset in place of
+    /// the stream's end, and a send it makes after fails. The relay lets go of every handle it
+    /// holds on the dialler's end, the last with no linger, which is what sends the reset; the
+    /// pump that reads the listener lets go of its own within `LOOK_EVERY`.
+    pub(super) fn reset_dialler_ends(&self) {
+        let ends: Vec<_> = self
+            .shared
+            .dialler_ends
+            .lock()
+            .expect("the relay lock")
+            .drain(..)
+            .collect();
+        let mut live = self.shared.live.lock().expect("the relay lock");
+        for (socket, fault) in ends {
+            fault.store(DIALLER_CUT, Ordering::SeqCst);
+            let _ = socket2::SockRef::from(&socket).set_linger(Some(Duration::ZERO));
+            let names = (socket.local_addr().ok(), socket.peer_addr().ok());
+            live.retain(|kept| (kept.local_addr().ok(), kept.peer_addr().ok()) != names);
+            // Ends the read of the pump that reads the dialler, which writes nothing to it.
+            let _ = socket.shutdown(Shutdown::Read);
+        }
+    }
+
+    /// From now on lose what the dialler sends on every connection carried so far, and carry what
+    /// the listener sends to it: neither end is told, the dialler's sends fail to arrive, and the
+    /// listener learns of it when its lease of the dialler ends. A connection carried after this
+    /// is carried both ways.
+    pub(super) fn lose_dialler_sends(&self) {
+        for (_, fault) in self
+            .shared
+            .dialler_ends
+            .lock()
+            .expect("the relay lock")
+            .iter()
+        {
+            fault.store(DIALLER_SENDS_LOST, Ordering::SeqCst);
         }
     }
 
@@ -1653,7 +1708,9 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<ProxyShared>) {
         else {
             continue;
         };
-        let only_dialler_cut = Arc::new(AtomicBool::new(false));
+        let fault = Arc::new(AtomicU8::new(CARRIED));
+        // The pump that reads the listener looks at the fault while the listener says nothing.
+        let _ = server.set_read_timeout(Some(LOOK_EVERY));
         shared
             .live
             .lock()
@@ -1663,52 +1720,69 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<ProxyShared>) {
             .dialler_ends
             .lock()
             .expect("the relay lock")
-            .push((client_end, Arc::clone(&only_dialler_cut)));
+            .push((client_end, Arc::clone(&fault)));
         shared.accepted.fetch_add(1, Ordering::SeqCst);
         let up = Arc::clone(shared);
-        let up_cut = Arc::clone(&only_dialler_cut);
-        std::thread::spawn(move || pump(client, server_tx, &up, true, &up_cut));
+        let up_fault = Arc::clone(&fault);
+        std::thread::spawn(move || pump(client, server_tx, &up, true, &up_fault));
         let down = Arc::clone(shared);
-        std::thread::spawn(move || pump(server, client_tx, &down, false, &only_dialler_cut));
+        std::thread::spawn(move || pump(server, client_tx, &down, false, &fault));
     }
 }
 
-/// Carry bytes from `from` to `to` until either closes. The dialler's direction is the one the
-/// stall stops: while it holds, nothing is read from the dialler. A cut or the relay's drop shuts
-/// the sockets down, which ends the read. Once only the dialler's end was cut
-/// (`only_dialler_cut`), the listener is told nothing: its end is not shut, and what it writes
-/// is read and dropped until the relay closes it.
+/// Carry bytes from `from` to `to` until either closes. The dialler's direction (`stallable`) is
+/// the one the stall stops: while it holds, nothing is read from the dialler. A cut or the relay's
+/// drop shuts the sockets down, which ends the read. Once only the dialler's end was cut
+/// (`DIALLER_CUT`), the listener is told nothing: its end is not shut, what it writes is read and
+/// dropped until the relay closes it, and the pump that reads it lets go of the dialler's end, so
+/// a reset of that end is sent with the relay's last handle. Once the dialler's sends are lost
+/// (`DIALLER_SENDS_LOST`), what it writes is read and dropped.
 fn pump(
     mut from: TcpStream,
-    mut to: TcpStream,
+    to: TcpStream,
     shared: &ProxyShared,
     stallable: bool,
-    only_dialler_cut: &AtomicBool,
+    fault: &AtomicU8,
 ) {
     let mut buf = [0u8; 64 * 1024];
-    let mut carrying = true;
+    let mut to = Some(to);
     loop {
         if stallable && !shared.wait_while_stalled() {
             break;
         }
+        if !stallable && fault.load(Ordering::SeqCst) == DIALLER_CUT {
+            to = None;
+        }
         match from.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if carrying && to.write_all(&buf[..n]).is_err() {
-                    if !only_dialler_cut.load(Ordering::SeqCst) {
-                        break;
+                let state = fault.load(Ordering::SeqCst);
+                if stallable && state == DIALLER_SENDS_LOST {
+                    continue;
+                }
+                if let Some(out) = to.as_mut() {
+                    if out.write_all(&buf[..n]).is_err() {
+                        if state != DIALLER_CUT {
+                            break;
+                        }
+                        to = None;
                     }
-                    carrying = false;
                 }
             }
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                ) => {}
             Err(_) => break,
         }
     }
-    if stallable && only_dialler_cut.load(Ordering::SeqCst) {
+    if stallable && fault.load(Ordering::SeqCst) == DIALLER_CUT {
         return;
     }
-    let _ = to.shutdown(Shutdown::Write);
+    if let Some(out) = to {
+        let _ = out.shutdown(Shutdown::Write);
+    }
 }
 
 /// The group the publisher of a relayed run joins, and the subscriber's. Two groups, so nothing
