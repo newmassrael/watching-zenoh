@@ -3,8 +3,9 @@
 
 //! Model tests of the rules a profile or a caller turns on, each off by default: a message cell a
 //! frame states for itself on its stream's one counter, a counter baseline a stream starts from,
-//! a cycle with no frame, header fields judged against expected values, bounds on a frame's size,
-//! and a header placed after an offset into the body, on a synthetic profile.
+//! a counter read and not judged, a cycle with no frame, header fields judged against expected
+//! values and the parts of them one frame is expected to carry, bounds on a frame's size, and a
+//! header placed after an offset into the body, on a synthetic profile.
 //!
 //! The profile's widths, orders, masks and names are made up, deliberately unlike any deployed
 //! one; its CRC is the published CRC-16 with the CCITT polynomial and an all-ones start.
@@ -17,8 +18,8 @@ use crate::e2e_frame::{body, build, expect, open, BuildError, OpenError, Values}
 use crate::e2e_judge::{CounterWidthError, Judge};
 use crate::e2e_profile::{DocError, FrameSpec, Profile};
 use crate::e2e_receiver::{
-    Keying, NewError, ReceiveError, Receiver, Status, FAILED_CRC, FAILED_FIELD, FAILED_SHORT,
-    FAILED_SIZE,
+    CellRefused, Keying, NewError, ReceiveError, Receiver, Status, FAILED_CRC, FAILED_FIELD,
+    FAILED_IDENT, FAILED_LENGTH, FAILED_SHORT, FAILED_SIZE,
 };
 use crate::e2e_stream_sender::{CellValues, SendError, SenderOptions, StreamSender};
 
@@ -367,6 +368,385 @@ fn a_preset_counter_is_one_stream_s_and_refused_outside_its_streams_and_width() 
             stream: 2,
             streams: 2
         })
+    );
+}
+
+// ---------------------------------------------------------------- a counter that is not judged
+
+/// The counter of the optional-rules profile as it states it.
+const JUDGED_COUNTER: &str = r#""counter": {"field": "seq", "max_gap": 3, "timeout_ms": 50}"#;
+
+/// The optional-rules profile with its counter stated as `counter`.
+fn with_counter(counter: &str) -> String {
+    swap(OPT, JUDGED_COUNTER, counter)
+}
+
+/// A counter the profile does not judge is read, reported with its step and kept as the
+/// stream's last counter, and every intact frame is fine: the first, the same frame again, a
+/// step above any gap, a step back, and a frame after any silence. Integrity is judged as ever.
+/// Turned red by a receiver that judges the step of such a counter, reports its first frame as
+/// the baseline, does not keep the counter it received last, or times its silence out.
+#[test]
+fn a_counter_that_is_not_judged_is_reported_and_kept_and_never_an_error() {
+    let p = Profile::parse(&with_counter(
+        r#""counter": {"field": "seq", "judge": false}"#,
+    ))
+    .expect("valid");
+    assert!(!p.counter().judged);
+    assert!(opt().counter().judged, "a counter is judged by default");
+    let mut rx = indexed(p.clone(), 1);
+    let v = rx.receive(0, &frame_of(&p, 1, 7), 0).expect("judged");
+    assert_eq!(
+        (v.status, v.counter, v.step),
+        (Status::Ok, Some(7), None),
+        "the first frame is fine, with no step to report"
+    );
+    let v = rx.receive(0, &frame_of(&p, 1, 7), 10).expect("judged");
+    assert_eq!(
+        (v.status, v.counter, v.step),
+        (Status::Ok, Some(7), Some(0)),
+        "the same frame twice"
+    );
+    let v = rx.receive(0, &frame_of(&p, 1, 107), 20).expect("judged");
+    assert_eq!(
+        (v.status, v.step),
+        (Status::Ok, Some(100)),
+        "a step above any gap"
+    );
+    let v = rx.receive(0, &frame_of(&p, 1, 8), 30).expect("judged");
+    assert_eq!(
+        (v.status, v.step),
+        (Status::Ok, Some(0x1_0000 - 99)),
+        "a step back"
+    );
+    let v = rx
+        .receive(0, &frame_of(&p, 1, 9), 3_600_000)
+        .expect("judged");
+    assert_eq!(
+        (v.status, v.step, v.timeout),
+        (Status::Ok, Some(1), false),
+        "the stream kept 8, and no silence is a timeout"
+    );
+    let mut bad = frame_of(&p, 1, 50);
+    let last = bad.len() - 1;
+    bad[last] ^= 1;
+    let v = rx.receive(0, &bad, 3_600_001).expect("judged");
+    assert_eq!((v.status, v.failed), (Status::Integrity, FAILED_CRC));
+    let v = rx
+        .receive(0, &frame_of(&p, 1, 10), 3_600_002)
+        .expect("judged");
+    assert_eq!(
+        (v.status, v.step),
+        (Status::Ok, Some(1)),
+        "the failure moved nothing"
+    );
+
+    // Joined counter errors change nothing of a counter nobody judges.
+    let joined = Profile::parse(&swap(
+        &with_counter(r#""counter": {"field": "seq", "judge": false}"#),
+        r#""judge": {"ident": "tag", "length": true}"#,
+        r#""judge": {"ident": "tag", "length": true, "counter_errors": "joined"}"#,
+    ))
+    .expect("valid");
+    let mut rx = indexed(joined.clone(), 1);
+    for at in 0..2 {
+        let v = rx.receive(0, &frame_of(&joined, 1, 7), at).expect("judged");
+        assert_eq!(v.status, Status::Ok);
+    }
+
+    // `judge` true is the counter of a profile that leaves it out.
+    let stated = Profile::parse(&with_counter(
+        r#""counter": {"field": "seq", "judge": true, "max_gap": 3, "timeout_ms": 50}"#,
+    ))
+    .expect("valid");
+    assert_eq!(stated.counter(), opt().counter());
+}
+
+/// A counter that is not judged takes none of the rules of a judged one: each is refused at its
+/// place, as is a `judge` that is not a boolean, and a receiver given a `max_gap` of its own for
+/// such a counter is not made. A judged counter still needs its gap and its timeout. Turned red by
+/// a rule read and ignored beside a counter nobody judges.
+#[test]
+fn a_counter_that_is_not_judged_takes_no_rule_of_a_judged_one() {
+    for (key, stated) in [
+        ("max_gap", r#""max_gap": 3"#),
+        ("timeout_ms", r#""timeout_ms": 0"#),
+        ("max_gap_ceiling", r#""max_gap_ceiling": 9"#),
+        ("baseline", r#""baseline": 0"#),
+    ] {
+        let text = with_counter(&alloc::format!(
+            r#""counter": {{"field": "seq", "judge": false, {stated}}}"#
+        ));
+        assert_refused(
+            &text,
+            &alloc::format!("/counter/{key}"),
+            "this counter's `judge` is false",
+        );
+    }
+    assert_refused(
+        &with_counter(r#""counter": {"field": "seq", "judge": "no"}"#),
+        "/counter/judge",
+        "expected true or false",
+    );
+    assert_refused(
+        &with_counter(r#""counter": {"field": "seq", "judge": true}"#),
+        "/counter",
+        "the key `max_gap` is required",
+    );
+
+    let p = Profile::parse(&with_counter(
+        r#""counter": {"field": "seq", "judge": false}"#,
+    ))
+    .expect("valid");
+    let expected = Values::new().whole("tag", TAG);
+    let refused = Receiver::new(
+        p.clone(),
+        &expected,
+        Keying::Indexed { streams: 1 },
+        Some(3),
+        8,
+    );
+    assert_eq!(
+        refused.err(),
+        Some(NewError::GapOfUnjudgedCounter { given: 3 })
+    );
+    assert!(Receiver::new(p, &expected, Keying::Indexed { streams: 1 }, None, 8).is_ok());
+}
+
+// ---------------------------------------------------------------- parts expected of one frame
+
+/// The profile whose `judge.expect` lists the cell's kind and result.
+fn kind_and_result_judged() -> Profile {
+    Profile::parse(&judged_by(
+        r#""judge": {"ident": "tag", "length": true, "expect": [{"field": "cell", "parts": ["what", "how"]}]}"#,
+    ))
+    .expect("valid")
+}
+
+/// A part of the message cell expected of one frame takes the place of the receiver's expected
+/// value for that frame alone, and only in its own bits: the other listed part, the identifier and
+/// the length are judged as the receiver was made, and the next frame judged without it is judged
+/// by the made values again. Turned red by a stated part that is not read, that replaces more
+/// than its bits, that outlives its frame, or that lifts the identifier or the length.
+#[test]
+fn a_part_expected_of_one_frame_replaces_the_receiver_s_for_that_frame_alone() {
+    let p = kind_and_result_judged();
+    let made = Values::new()
+        .whole("tag", TAG)
+        .parts("cell", &[("what", 1), ("how", 0)]);
+    let mut rx =
+        Receiver::new(p.clone(), &made, Keying::Indexed { streams: 1 }, None, 8).expect("made");
+    let at = |who, what, how, counter| reference(&p, &cell_values(who, what, how), counter, b"x");
+    let answer_of_result_3 = CellValues {
+        result: Some(3),
+        ..CellValues::default()
+    };
+
+    let v = rx.receive(0, &at(5, 1, 3, 0), 0).expect("judged");
+    assert_eq!((v.status, v.failed), (Status::Integrity, FAILED_FIELD));
+    let v = rx
+        .receive_expecting(0, &answer_of_result_3, &at(5, 1, 3, 0), 1)
+        .expect("judged");
+    assert_eq!((v.status, v.failed, v.result), (Status::First, 0, Some(3)));
+    let v = rx.receive(0, &at(5, 1, 3, 1), 2).expect("judged");
+    assert_eq!(
+        (v.status, v.failed),
+        (Status::Integrity, FAILED_FIELD),
+        "for that frame alone"
+    );
+    let v = rx.receive(0, &at(5, 1, 0, 1), 3).expect("judged");
+    assert_eq!((v.status, v.step), (Status::Ok, Some(1)));
+
+    // The kind is still the made one, and the made result is no longer the one expected.
+    let v = rx
+        .receive_expecting(0, &answer_of_result_3, &at(5, 2, 3, 2), 4)
+        .expect("judged");
+    assert_eq!(v.failed, FAILED_FIELD);
+    let v = rx
+        .receive_expecting(0, &answer_of_result_3, &at(5, 1, 0, 2), 5)
+        .expect("judged");
+    assert_eq!(v.failed, FAILED_FIELD);
+    // The identifier and the length are judged as the receiver was made.
+    let other_tag = reference(
+        &p,
+        &Values::new()
+            .whole("tag", TAG ^ 1)
+            .parts("cell", &[("who", 5), ("what", 1), ("how", 3)]),
+        2,
+        b"x",
+    );
+    let v = rx
+        .receive_expecting(0, &answer_of_result_3, &other_tag, 6)
+        .expect("judged");
+    assert_eq!((v.status, v.failed), (Status::Integrity, FAILED_IDENT));
+    let mut longer = at(5, 1, 3, 2);
+    longer.push(0);
+    let v = rx
+        .receive_expecting(0, &answer_of_result_3, &longer, 7)
+        .expect("judged");
+    assert_ne!(v.failed & FAILED_LENGTH, 0, "{v:?}");
+    // None of them moved the stream: the next intact frame is one step on.
+    let v = rx
+        .receive_expecting(0, &answer_of_result_3, &at(5, 1, 3, 2), 8)
+        .expect("judged");
+    assert_eq!((v.status, v.step), (Status::Ok, Some(1)));
+
+    // A whole cell listed takes any part stated, in its bits alone; the tag stays judged.
+    let whole = Profile::parse(&judged_by(
+        r#""judge": {"length": true, "expect": [{"field": "tag"}, {"field": "cell"}]}"#,
+    ))
+    .expect("valid");
+    let made = cell_values(5, 1, 0);
+    let mut rx = Receiver::new(
+        whole.clone(),
+        &made,
+        Keying::Indexed { streams: 1 },
+        None,
+        8,
+    )
+    .expect("made");
+    let to_peer_6 = CellValues {
+        sender: Some(6),
+        ..CellValues::default()
+    };
+    let six = reference(&whole, &cell_values(6, 1, 0), 0, b"x");
+    assert_eq!(rx.receive(0, &six, 0).expect("judged").failed, FAILED_FIELD);
+    let v = rx
+        .receive_expecting(0, &to_peer_6, &six, 1)
+        .expect("judged");
+    assert_eq!((v.status, v.failed, v.sender), (Status::First, 0, Some(6)));
+    let five = reference(&whole, &made, 1, b"x");
+    let v = rx
+        .receive_expecting(0, &to_peer_6, &five, 2)
+        .expect("judged");
+    assert_eq!(v.failed, FAILED_FIELD);
+    let six_other_tag = reference(
+        &whole,
+        &Values::new()
+            .whole("tag", TAG ^ 1)
+            .parts("cell", &[("who", 6), ("what", 1), ("how", 0)]),
+        1,
+        b"x",
+    );
+    let v = rx
+        .receive_expecting(0, &to_peer_6, &six_other_tag, 3)
+        .expect("judged");
+    assert_eq!(v.failed, FAILED_FIELD, "the tag is judged as made");
+}
+
+/// A part expected of one frame that the receiver cannot judge is refused before anything moves:
+/// one no listed field judges, a value above what its part holds, one the profile's cell does not
+/// name, and one derived from the node's address, as is a stream the receiver does not have.
+/// Turned red by a stated part read and ignored, or a refusal that moves the stream.
+#[test]
+fn a_part_expected_of_one_frame_the_receiver_cannot_judge_is_refused() {
+    let p = kind_and_result_judged();
+    let made = Values::new()
+        .whole("tag", TAG)
+        .parts("cell", &[("what", 1), ("how", 0)]);
+    let mut rx =
+        Receiver::new(p.clone(), &made, Keying::Indexed { streams: 2 }, None, 8).expect("made");
+    let frame = |counter| reference(&p, &cell_values(5, 1, 0), counter, b"x");
+    assert_eq!(
+        rx.receive(0, &frame(0), 0).expect("judged").status,
+        Status::First
+    );
+    let refusals = [
+        (
+            CellValues {
+                sender: Some(5),
+                ..CellValues::default()
+            },
+            CellRefused::NotJudged { part: "sender" },
+        ),
+        (
+            CellValues {
+                result: Some(4),
+                ..CellValues::default()
+            },
+            CellRefused::DoesNotFit {
+                part: "result",
+                value: 4,
+                max: 3,
+            },
+        ),
+    ];
+    for (stated, why) in refusals {
+        assert_eq!(
+            rx.receive_expecting(0, &stated, &frame(1), 1),
+            Err(ReceiveError::Cell(why))
+        );
+    }
+    assert_eq!(
+        rx.receive_expecting(2, &CellValues::default(), &frame(1), 1),
+        Err(ReceiveError::NoSuchStream {
+            stream: 2,
+            streams: 2
+        })
+    );
+    let v = rx.receive(0, &frame(1), 2).expect("judged");
+    assert_eq!((v.status, v.step), (Status::Ok, Some(1)), "nothing moved");
+    let text = alloc::format!("{}", CellRefused::NotJudged { part: "sender" });
+    assert!(text.contains("judge.expect"), "{text}");
+
+    // A cell that names no result part.
+    let unnamed = Profile::parse(&swap(
+        &judged_by(
+            r#""judge": {"ident": "tag", "length": true, "expect": [{"field": "cell", "parts": ["what", "how"]}]}"#,
+        ),
+        r#""cell": {"field": "cell", "kind": "what", "result": "how", "sender": "who"}"#,
+        r#""cell": {"field": "cell", "kind": "what", "sender": "who"}"#,
+    ))
+    .expect("valid");
+    let mut rx = Receiver::new(
+        unnamed.clone(),
+        &made,
+        Keying::Indexed { streams: 1 },
+        None,
+        8,
+    )
+    .expect("made");
+    let result_1 = CellValues {
+        result: Some(1),
+        ..CellValues::default()
+    };
+    let one = reference(&unnamed, &cell_values(5, 1, 0), 0, b"x");
+    assert_eq!(
+        rx.receive_expecting(0, &result_1, &one, 0),
+        Err(ReceiveError::Cell(CellRefused::NoPart { part: "result" }))
+    );
+
+    // A sender part derived from the address, listed: its expected value is the address's.
+    let derived = Profile::parse(&swap(
+        &judged_by(r#""judge": {"expect": [{"field": "cell", "parts": ["who"]}]}"#),
+        r#"{"name": "who", "lsb": 0, "width": 20}"#,
+        r#"{"name": "who", "lsb": 0, "width": 20, "derive": {"from": "address", "mask": "0xFFFFF"}}"#,
+    ))
+    .expect("valid");
+    let of = Values::new()
+        .whole("tag", TAG)
+        .parts("cell", &[("what", 1), ("how", 0)])
+        .address(0x1234);
+    let mut rx = Receiver::new(
+        derived.clone(),
+        &of,
+        Keying::Indexed { streams: 1 },
+        None,
+        8,
+    )
+    .expect("made");
+    let mine = reference(&derived, &of, 0, b"x");
+    let peer = CellValues {
+        sender: Some(0x1234),
+        ..CellValues::default()
+    };
+    assert_eq!(
+        rx.receive_expecting(0, &peer, &mine, 0),
+        Err(ReceiveError::Cell(CellRefused::Derived { part: "sender" }))
+    );
+    assert_eq!(
+        rx.receive(0, &mine, 0).expect("judged").status,
+        Status::First
     );
 }
 

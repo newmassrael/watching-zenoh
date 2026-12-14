@@ -134,6 +134,13 @@
 //!   baseline to the frame) or `keeps_baseline`. Each default is the judge's
 //!   behaviour with no `judge` object: CRC only, apart, moves. The first intact
 //!   frame of a stream is the baseline unless `counter.baseline` gives one.
+//! * `counter.judge` (optional, default true) set to `false` states a counter
+//!   that is read and not judged: a receiver reports it and its step beside the
+//!   verdict and keeps it as the stream's last counter, and a frame whose
+//!   integrity holds is fine whatever its counter, the same counter again and
+//!   a stream's first frame included. Such a counter has no rule to judge by,
+//!   so `max_gap`, `timeout_ms`, `max_gap_ceiling` and `baseline` are
+//!   refused beside it, and a receiver given a `max_gap` of its own is too.
 //! * `frame` (optional) bounds a frame's whole size: `min_bytes` and
 //!   `max_bytes`, each optional, at least the header's end and the first at
 //!   most the second. A sender refuses to build a frame outside them, and a
@@ -369,10 +376,15 @@ pub struct LengthSpec {
 pub struct CounterSpec {
     /// Index of the field.
     pub field: usize,
-    /// The largest forward step that is not an error.
+    /// Whether a receiver judges the counter (`counter.judge`); one that does
+    /// not reads and keeps it, and no step of it is an error.
+    pub judged: bool,
+    /// The largest forward step that is not an error: the largest step the
+    /// field can make for a counter that is not judged.
     pub max_gap: u64,
     /// The longest silence between valid receptions that is not an error; 0
-    /// ([`JudgeConfig::NO_TIMEOUT`]) when no silence is.
+    /// ([`JudgeConfig::NO_TIMEOUT`]) when no silence is, as for a counter that
+    /// is not judged.
     pub timeout_ms: u64,
     /// The largest `max_gap` a receiver may be given in place of the profile's
     /// own; `None` for the largest step the counter field can make.
@@ -743,6 +755,7 @@ impl Profile {
     /// What a judge of this profile's frames does to its state.
     pub fn counter_rules(&self) -> CounterRules {
         CounterRules {
+            judged: self.counter.judged,
             out_of_range_moves_baseline: self.rules.out_of_range_moves_baseline,
         }
     }
@@ -1483,13 +1496,39 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Ref
     let entries = path.object(value)?;
     path.check_keys(
         entries,
-        "field, max_gap, timeout_ms, max_gap_ceiling, baseline",
+        "field, judge, max_gap, timeout_ms, max_gap_ceiling, baseline",
     )?;
 
     let field_at = path.key("field");
     let field_name = field_at.read_string(path.required(entries, "field")?)?;
     let field = field_called(&fields, field_name, &field_at)?;
     plain(&fields[field], "counter", &field_at)?;
+
+    let judged = match optional(entries, "judge") {
+        Some(v) => path.key("judge").read_bool(v)?,
+        None => true,
+    };
+    if !judged {
+        // A rule stated beside a counter nobody judges would be read as in force: refused, not
+        // ignored.
+        for key in ["max_gap", "timeout_ms", "max_gap_ceiling", "baseline"] {
+            if optional(entries, key).is_some() {
+                return Err(path.key(key).refuse_named(
+                    "`",
+                    key,
+                    "` is a rule of a judged counter, and this counter's `judge` is false",
+                ));
+            }
+        }
+        return Ok(CounterSpec {
+            field,
+            judged,
+            max_gap: fields[field].max_value(),
+            timeout_ms: JudgeConfig::NO_TIMEOUT,
+            max_gap_ceiling: None,
+            baseline: None,
+        });
+    }
 
     let gap_at = path.key("max_gap");
     let max_gap = gap_at.read_uint(path.required(entries, "max_gap")?)?;
@@ -1554,6 +1593,7 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Ref
     };
     Ok(CounterSpec {
         field,
+        judged,
         max_gap,
         timeout_ms,
         max_gap_ceiling,
