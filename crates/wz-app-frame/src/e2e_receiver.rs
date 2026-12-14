@@ -838,16 +838,26 @@ impl Receiver {
     /// one of them cannot be.
     fn expecting(&self, expected: &CellValues) -> Result<Expecting, CellRefused> {
         let cell = self.profile.cell();
-        let field =
-            cell.and_then(|cell| Some((cell.field, self.profile.fields().get(cell.field)?)));
+        let field = cell.and_then(|cell| self.profile.fields().get(cell.field));
         let named = cell.map_or([None; 3], |cell| [cell.kind, cell.result, cell.sender]);
+        // A profile lists a field in `judge.expect` once, so one entry judges every part of the
+        // cell, and it is found once rather than for each part.
+        let judging = cell.and_then(|cell| {
+            self.expected_fields
+                .iter()
+                .position(|judged| judged.field == cell.field)
+        });
+        let mask = judging.map_or(0, |entry| self.expected_fields[entry].mask);
         let given = [expected.kind, expected.result, expected.sender];
-        let mut stated = Expecting::MADE;
+        let mut stated = Expecting {
+            entry: judging.unwrap_or(Expecting::MADE.entry),
+            ..Expecting::MADE
+        };
         for ((part, value), at) in CELL_PARTS.into_iter().zip(given).zip(named) {
             let Some(value) = value else {
                 continue;
             };
-            let Some((index, field)) = field else {
+            let Some(field) = field else {
                 return Err(CellRefused::NoPart { part });
             };
             let (clear, set) = cell_part_bits(field, at, value).map_err(|why| match why {
@@ -855,16 +865,11 @@ impl Receiver {
                 PartRefused::Derived => CellRefused::Derived { part },
                 PartRefused::DoesNotFit { max } => CellRefused::DoesNotFit { part, value, max },
             })?;
-            let entry = self
-                .expected_fields
-                .iter()
-                .position(|judged| judged.field == index && judged.mask & clear == clear)
-                .ok_or(CellRefused::NotJudged { part })?;
-            stated = Expecting {
-                entry,
-                clear: stated.clear | clear,
-                value: stated.value | set,
-            };
+            if mask & clear != clear {
+                return Err(CellRefused::NotJudged { part });
+            }
+            stated.clear |= clear;
+            stated.value |= set;
         }
         Ok(stated)
     }

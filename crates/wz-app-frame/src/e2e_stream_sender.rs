@@ -305,8 +305,6 @@ pub(crate) enum PartRefused {
 /// The bits of the cell field's logical value that `value`, stated of the part `at` of `field`
 /// (the index the cell names it by), takes, and the value it puts there: the one rule by which
 /// the sender writes a stated part and the receiver expects one.
-// Out of line: the sender and the receiver share this body rather than each holding a copy.
-#[inline(never)]
 pub(crate) fn cell_part_bits(
     field: &Field,
     at: Option<usize>,
