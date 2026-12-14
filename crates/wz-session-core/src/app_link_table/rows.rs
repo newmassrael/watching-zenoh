@@ -53,6 +53,43 @@ impl Run {
     }
 }
 
+/// A walk of a table's rows: the heap's, then each lent run's, the latest first. One walk for
+/// every method of the table, whether it reads the rows or writes them, so no method carries a
+/// walk of its own.
+struct Walk {
+    /// The next row, of the `left` the walk has yet to hand out of the rows it is in.
+    at: *mut Row,
+    left: usize,
+    /// The run the walk is in next.
+    next: Option<NonNull<Run>>,
+}
+
+impl Walk {
+    #[inline]
+    fn next_row(&mut self) -> Option<NonNull<Row>> {
+        while self.left == 0 {
+            let run = self.next?;
+            // SAFETY: a run linked into the table (`Rows::walk` begins at its first) is a head
+            // written by `Rows::lend`, its storage, which reaches its rows, lent until its
+            // withdraw unlinks it.
+            let (rows, head) = unsafe { (Run::rows(run), run.as_ref()) };
+            self.at = rows.as_ptr();
+            self.left = head.len;
+            self.next = head.next;
+        }
+        let row = NonNull::new(self.at);
+        self.at = self.at.wrapping_add(1);
+        self.left = self.left.saturating_sub(1);
+        row
+    }
+
+    /// [`Self::next_row`] out of line, which every walk but the one to a handle's row takes.
+    #[inline(never)]
+    fn step(&mut self) -> Option<NonNull<Row>> {
+        self.next_row()
+    }
+}
+
 /// Every row of a table: the heap's, then each lent run's, the latest first.
 pub(super) struct Rows {
     heap: Vec<Row>,
@@ -80,46 +117,71 @@ impl Rows {
         })
     }
 
+    /// The walk of every row, the heap's from `heap`, their first.
+    fn walk(&self, heap: *mut Row) -> Walk {
+        Walk {
+            at: heap,
+            left: self.heap.len(),
+            next: self.lent,
+        }
+    }
+
     pub(super) fn iter(&self) -> impl Iterator<Item = &Row> {
-        self.heap
-            .iter()
-            .chain(Self::runs(self.lent).flat_map(|run| {
-                // SAFETY: the run is linked, every row of it written by `Rows::lend`, and `&self`
-                // reads it for as long as it is borrowed.
-                let rows: &[Row] = unsafe { &*Run::slice(run) };
-                rows.iter()
-            }))
+        let mut walk = self.walk(self.heap.as_ptr().cast_mut());
+        core::iter::from_fn(move || {
+            // SAFETY: the row is the heap's or a linked run's, written by `Rows::lend`, and
+            // `&self` reads it for as long as it is borrowed.
+            walk.step().map(|row| unsafe { row.as_ref() })
+        })
     }
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Row> {
-        self.heap
-            .iter_mut()
-            .chain(Self::runs(self.lent).flat_map(|run| {
-                // SAFETY: the run is linked, every row of it written by `Rows::lend`, and `&mut self`
-                // is the one reach of it for as long as it is borrowed.
-                let rows: &mut [Row] = unsafe { &mut *Run::slice(run) };
-                rows.iter_mut()
-            }))
+        let heap = self.heap.as_mut_ptr();
+        let mut walk = self.walk(heap);
+        core::iter::from_fn(move || {
+            // SAFETY: the row is the heap's or a linked run's, written by `Rows::lend`; `&mut self`
+            // is the one reach of it for as long as it is borrowed, and the walk hands it out once.
+            walk.step().map(|mut row| unsafe { row.as_mut() })
+        })
     }
 
-    /// The row of `handle`; none for 0, which names no link.
+    /// The row of `handle`; none for 0, which names no link. Out of line, as [`Self::find_mut`]
+    /// is: nearly every call of the table begins with one of the two.
+    #[inline(never)]
     pub(super) fn find(&self, handle: LinkHandle) -> Option<&Row> {
         if handle == 0 {
             return None;
         }
-        self.iter().find(|row| row.handle == handle)
+        let mut walk = self.walk(self.heap.as_ptr().cast_mut());
+        loop {
+            // SAFETY: as `Self::iter` states.
+            let row = unsafe { walk.next_row()?.as_ref() };
+            if row.handle == handle {
+                return Some(row);
+            }
+        }
     }
 
+    #[inline(never)]
     pub(super) fn find_mut(&mut self, handle: LinkHandle) -> Option<&mut Row> {
         if handle == 0 {
             return None;
         }
-        self.iter_mut().find(|row| row.handle == handle)
+        let heap = self.heap.as_mut_ptr();
+        let mut walk = self.walk(heap);
+        loop {
+            // SAFETY: as `Self::iter_mut` states.
+            let row = unsafe { walk.next_row()?.as_mut() };
+            if row.handle == handle {
+                return Some(row);
+            }
+        }
     }
 
-    /// A row of the heap.
-    pub(super) fn push(&mut self, row: Row) {
+    /// A row of the heap, where it lies.
+    pub(super) fn push(&mut self, row: Row) -> Option<&mut Row> {
         self.heap.push(row);
+        self.heap.last_mut()
     }
 
     /// The memory the links of `lender`'s run take their queues of, where it gives each link its
