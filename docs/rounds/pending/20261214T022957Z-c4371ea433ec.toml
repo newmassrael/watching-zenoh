@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fuzz the release DLL and build its split package on a fleet Windows machine, by two declared commands.
+'''
+changes = '''
+- feat(pico): Build and test the split package on a fleet Windows host.
+- feat(fuzz): Fuzz the release DLL on a fleet Windows machine.
+- fix(fuzz): Build a sanitized DLL in a directory a checkout can hold.
+- fix(fuzz): Key no COMDAT by a sanitized DLL's global.
+'''
+verification = '''
+- The modules' selftests pass (412, 64 and 12), 16 static gates green; the fuzz nightly the commands need is installed on the Windows machine and its tool environment recorded.
+'''
+carry = '''
+- The first fuzz and split runs there are under way; their results come as their own items.
+'''
