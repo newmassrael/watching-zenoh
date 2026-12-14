@@ -397,6 +397,7 @@ import contextlib
 import ctypes
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -6180,10 +6181,11 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     text = reading.read_text(encoding="utf-8", errors="replace") if reading.is_file() else ""
     only = no_heap_ratchet_gate.program_arm_families(NO_HEAP_PROGRAM.read_text(encoding="utf-8"), multi)
     table = (ROOT / no_heap_ratchet_gate.TABLE).read_text(encoding="utf-8")
-    lacked = families_the_build_lacks(text, table, only, statement)
+    status, lacked, judged = no_heap_verdict(text, table, only, statement)
     for family, capability in sorted(lacked.items()):
         say(f"{said}: {family}: not asked, the package is built without {capability}")
-    status = no_heap_ratchet_gate.check(without_families(text, set(lacked)), table, None, only - set(lacked))
+    for line in judged:
+        say(f"{said}: {line.strip()}")
     say(f"{said}: {'PASS' if status == 0 else 'FAIL'}")
     if status != 0:
         no_heap_sites(exe, env, work, said)
@@ -6207,6 +6209,22 @@ def families_the_build_lacks(reading: str, table: str, only: set[str], statement
                 out[family] = capability
                 break
     return out
+
+
+def no_heap_verdict(reading: str, table: str, only: set[str],
+                    statement: object) -> tuple[int, dict[str, str], list[str]]:
+    """The no-heap ratchet's status of `reading` (`no_heap_ratchet_gate.check`: 0 held, 1 failed, 3
+    not measured), judged against the rows of `only` less the families the build lacks
+    (`families_the_build_lacks`, returned), and every line the gate printed, in the order printed:
+    its outcome for each family, a failed one's reason among them, and its summary. The gate writes a
+    failed family's line to stderr and the rest to stdout; both are taken here, so the caller says
+    each in the one log and summary of the job."""
+    lacked = families_the_build_lacks(reading, table, only, statement)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+        status = no_heap_ratchet_gate.check(without_families(reading, set(lacked)), table, None,
+                                            only - set(lacked))
+    return status, lacked, printed.getvalue().splitlines()
 
 
 def without_families(reading: str, families: set[str]) -> str:
@@ -8524,6 +8542,35 @@ def selftest() -> int:
            families_the_build_lacks(zeros + no_log_line, ratchet_table, single_families, logging) == {}
            and families_the_build_lacks("no-heap: nostd-put not-built\n", ratchet_table, single_families, silent) == {}
            and families_the_build_lacks(zeros, ratchet_table, single_families, silent) == {})
+    # A package's reading as a single-threaded package without log-sink printed it: its subscriber's
+    # and put's families held at 0, its log's not built. Judged as the package judges it, it holds;
+    # the same reading of a build with log-sink is the NOT-MEASURED the package failed on before.
+    st_reading = ("no-heap: nostd-subscriber allocs=0 bytes=0 rounds=150 windows=1 max_allocs=0 grown=0\n"
+                  "no-heap: nostd-put allocs=0 bytes=0 rounds=100 windows=1 max_allocs=0 grown=0\n"
+                  f"no-heap: {log_family} not-built\n")
+    st_held = no_heap_verdict(st_reading, ratchet_table, single_families, silent)
+    st_unmeasured = no_heap_verdict(st_reading, ratchet_table, single_families, logging)
+    expect("a reading with the log's family not built and every other held holds for a build without log-sink",
+           st_held[:2] == (0, {log_family: "log-sink"})
+           and st_held[2][-1].strip().startswith("no-heap-ratchet: PASS, 2 family(ies): 2 held, 0 failed, 0 not"))
+    expect("the same reading of a build with log-sink is not measured, its log's family named",
+           st_unmeasured[:2] == (3, {})
+           and st_unmeasured[2][-1].strip().startswith(
+               "no-heap-ratchet: NOT-MEASURED, 3 family(ies): 2 held, 0 failed, 1 not measured")
+           and any(line.strip().startswith(f"no-heap-ratchet NOT-MEASURED {log_family}:") for line in st_unmeasured[2]))
+    # A failed family's reason is among the lines the package says, before the summary.
+    multi_families = no_heap_ratchet_gate.program_arm_families(no_heap_source, True)
+    mt_reading = ("no-heap: nostd-mt-subscriber allocs=2 bytes=64 rounds=150 windows=1 max_allocs=2 grown=0\n"
+                  "no-heap: nostd-mt-put allocs=0 bytes=0 rounds=100 windows=1 max_allocs=0 grown=0\n"
+                  "no-heap: nostd-mt-log-subscriber not-built\n")
+    mt_status, mt_lacked, mt_lines = no_heap_verdict(mt_reading, ratchet_table, multi_families, silent)
+    mt_reasons = [at for at, line in enumerate(mt_lines)
+                  if line.strip().startswith("no-heap-ratchet FAIL nostd-mt-subscriber: ")]
+    expect("a family that allocated fails with its own reason line, said before the summary",
+           (mt_status, mt_lacked) == (1, {"nostd-mt-log-subscriber": "log-sink"})
+           and len(mt_reasons) == 1 and mt_reasons[0] < len(mt_lines) - 1
+           and "2 allocation(s) of 64 byte(s)" in mt_lines[mt_reasons[0]]
+           and mt_lines[-1].strip().startswith("no-heap-ratchet: FAIL, 2 family(ies): 1 held, 1 failed"))
 
     # The package's headers read off a preprocessed text of them: MSVC's markers, escapes and all, and
     # a GNU one; a system header's declarations are not the package's.
