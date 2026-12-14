@@ -392,7 +392,8 @@ impl Lookup {
         let Some(looking) = state.looking.as_mut() else {
             return LookStep::Idle;
         };
-        let (takes, bytes) = state.record.reading();
+        let mut table = state.record.table();
+        let (takes, bytes) = table.reading();
         let goes_on = looking.step(at, takes, bytes, now_us);
         if state.record.hello().is_some() {
             return LookStep::Found;
@@ -433,8 +434,8 @@ impl Lookup {
     fn rows(&mut self, mut write: impl FnMut(&str) -> bool) -> usize {
         let Some(hello) = self
             .place
-            .held()
-            .and_then(|held| held.state().record.hello())
+            .held_mut()
+            .and_then(|held| held.parts().1.record.hello())
         else {
             return 0;
         };

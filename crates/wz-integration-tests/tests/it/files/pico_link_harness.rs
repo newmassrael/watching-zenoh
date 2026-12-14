@@ -64,8 +64,8 @@ use wz_integration_tests::common::{
 /// between puts), `stop <stream>` (the run ends after the put it is in, answered `stopping`) and
 /// `join <stream> <timeout_ms>` (waits for that thread and answers `run <stream> sent= ok= err=
 /// codes=<code>:<count>,... p50_us= p90_us= p99_us= max_us= next= done=`, the waits of its puts),
-/// and `retry <attempts> <delay_ms>` (the puts of `drop` and `drop64` state that bounded retry from
-/// then on, answered `retry attempts= delay_ms=`; `retry unsupported` from a build compiled without
+/// and `retry <attempts> <delay_us>` (the puts of `drop` and `drop64` state that bounded retry from
+/// then on, answered `retry attempts= delay_us=`; `retry unsupported` from a build compiled without
 /// `ZEXT_FEATURE_PUBLISH_RETRY`, which the control's always is).
 /// Subscriber commands: `peer <ms>`, `report` (per stream its `stream` line, then a `dup` line
 /// of the samples received twice and a `lost` line of the numbers missing below the highest
@@ -389,7 +389,7 @@ static unsigned long long next_seq[STREAMS];
 /* The bounded retry the puts of the two drop streams state (`retry`), all zero for none. Set before
    a run starts, so the run's thread reads it after its creation. */
 static uint32_t retry_attempts = 0;
-static uint32_t retry_delay_ms = 0;
+static uint32_t retry_delay_us = 0;
 #endif
 
 static int declare_publishers(void) {
@@ -444,26 +444,26 @@ static z_result_t put_one(int stream, unsigned long long seq) {
         zext_publisher_put_options_t ext = {.struct_size = sizeof ext};
         zext_publisher_put_options_default(&ext);
         ext.retry.attempts = retry_attempts;
-        ext.retry.delay_ms = retry_delay_ms;
+        ext.retry.delay_us = retry_delay_us;
         return zext_publisher_put(z_publisher_loan(&pubs[stream]), z_bytes_move(&payload), NULL, &ext);
     }
 #endif
     return z_publisher_put(z_publisher_loan(&pubs[stream]), z_bytes_move(&payload), NULL);
 }
 
-/* `retry <attempts> <delay_ms>`: the drop streams' puts state that retry from now on. */
-static void set_retry(unsigned long long attempts, unsigned long long delay_ms) {
+/* `retry <attempts> <delay_us>`: the drop streams' puts state that retry from now on. */
+static void set_retry(unsigned long long attempts, unsigned long long delay_us) {
 #if defined(ZEXT_FEATURE_PUBLISH_RETRY) && ZEXT_FEATURE_PUBLISH_RETRY == 1
-    if (attempts == 0 || attempts > 255 || delay_ms == 0 || delay_ms > 65535) {
-        printf("error retry attempts=%llu delay_ms=%llu out of range\n", attempts, delay_ms);
+    if (attempts == 0 || attempts > UINT32_MAX || delay_us > UINT32_MAX) {
+        printf("error retry attempts=%llu delay_us=%llu out of range\n", attempts, delay_us);
         return;
     }
     retry_attempts = (uint32_t)attempts;
-    retry_delay_ms = (uint32_t)delay_ms;
-    printf("retry attempts=%u delay_ms=%u\n", (unsigned)retry_attempts, (unsigned)retry_delay_ms);
+    retry_delay_us = (uint32_t)delay_us;
+    printf("retry attempts=%u delay_us=%u\n", (unsigned)retry_attempts, (unsigned)retry_delay_us);
 #else
     (void)attempts;
-    (void)delay_ms;
+    (void)delay_us;
     printf("retry unsupported\n");
 #endif
 }
