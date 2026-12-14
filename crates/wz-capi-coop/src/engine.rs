@@ -11680,11 +11680,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &Face<C, L, Abi>,
         row: &registry::RowHold,
     ) -> bool {
-        let peer = face.facts(row).and_then(|facts| facts.peer.as_ref());
+        let facts = face.facts(row);
+        let peer = facts.and_then(|facts| facts.peer.as_ref());
         // A gated publisher's put passes over the links whose gate was closed as it was decided,
         // read in the gates' own table.
         #[cfg(feature = "link-history-gate")]
-        let passes = self.engine.history_gates.passes(reach.gate(), peer);
+        let passes = self
+            .engine
+            .history_gates
+            .passes(reach.gate(), facts.map(|facts| facts.generation));
         #[cfg(not(feature = "link-history-gate"))]
         let passes = true;
         passes && reach.reaches_peer(|| peer)
@@ -13438,6 +13442,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let face = place.face;
             peer = face.up.facts.get().and_then(|facts| facts.peer);
+            #[cfg(feature = "link-history-gate")]
+            if let Some(facts) = face.up.facts.get() {
+                self.engine.history_gates.link_down(facts.generation);
+            }
             face.up.replay.discard(&mut self.engine.replays_under_way);
             face.up.facts.lose(&mut self.engine.standing);
             #[cfg(feature = "access-downsampling")]
@@ -13449,8 +13457,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // onto them.
         if let Some(zid) = peer {
             self.engine.transport.end_peer_chains(&zid);
-            #[cfg(feature = "link-history-gate")]
-            history_gates::link_down(self, at, &zid);
         }
         // What the lost link's peer was told went with it: the next link's peer holds nothing.
         tables_mut(&mut self.app).forget_told(at);
@@ -13516,7 +13522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-sets")]
         let peer = facts.peer;
         #[cfg(feature = "link-history-gate")]
-        let gated_peer = facts.peer;
+        let gated = facts.peer.is_some().then_some(facts.generation);
         #[cfg(not(any(
             feature = "connectivity",
             feature = "gossip",
@@ -13525,11 +13531,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_initial_final
         )))]
         let _ = facts;
-        // Each gated publisher sends the new link nothing until its history has answered the
-        // link's node or its wait has passed.
+        // Each gated publisher sends the new link nothing until its history has answered a query
+        // that came over it or its wait has passed. A face whose peer named no node is not gated.
         #[cfg(feature = "link-history-gate")]
-        if let Some(peer) = gated_peer {
-            self.engine.history_gates.link_up(&peer, now_us);
+        if let Some(link) = gated {
+            self.engine.history_gates.link_up(link, now_us);
         }
         // The face is named by its peer's slot before anything is told or sent over it, so no row
         // meets it under the slot of its making alone first.
@@ -17424,7 +17430,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A gated publisher's history holds the gate of the query's link closed while it
             // answers, and opens it as it returns (`history_gates`).
             #[cfg(feature = "link-history-gate")]
-            let held = self.history_began(call, answer.at, generation);
+            let held = self.history_began(call, generation);
             query::answering::HEADS.answering(&answer, || call.ask(query, row));
             #[cfg(feature = "link-history-gate")]
             if let Some(held) = held {

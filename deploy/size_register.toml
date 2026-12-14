@@ -2361,7 +2361,7 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "cap-C"
-title = "the rules of a table of link gates written once for both of its lengths"
+title = "the rules of a table of link gates written once for both of its lengths: 8,140 B of the release DLL with cap-F, measured as one"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
 status = "branch"
@@ -2375,7 +2375,7 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "cap-F"
-title = "the document's lists of rows read by one body, and a key named on a link by one door: 3,883 B of the release DLL"
+title = "the document's lists of rows read by one body, and a key named on a link by one door: 8,140 B of the release DLL with cap-C, measured as one"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
 status = "branch"
