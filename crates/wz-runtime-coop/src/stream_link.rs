@@ -3236,32 +3236,49 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             if !self.may_write() {
                 return Wrote { done: false, took };
             }
-            #[cfg(feature = "posted-writes")]
-            if self.socket.completes_from_buffer() {
-                match self.write_first_posted(tx, &mut took) {
-                    Some(wrote) => return wrote,
-                    None => continue,
-                }
-            }
             let mut failed = None;
             let mut short = false;
-            tx.region().write_first(|rest| {
+            // A stream whose writes may stand (`StreamSocket::write_posted`) leaves the rest of
+            // the record standing (`None`) where the stack has no room for it; any other takes
+            // what it has room for in the call, the rest written by the next step that finds it.
+            let write = &mut |rest: &[u8]| {
+                // SAFETY: the first published record stays the ring's first, its bytes where they
+                // lie, while a write of its rest stands (`TxRegion::write_first_posted`), and
+                // nothing writes a published record's bytes; every write of the link to the stream
+                // goes through this walk or leads the ring, so none is made while a record is
+                // owed; what is published is dropped only once the stream ended what stood
+                // (`Self::discard`), and the ring goes after the stream (the field order of
+                // `StreamFlow`).
                 #[cfg(feature = "quic")]
-                let written = self.socket.write_lane(rest, Priority::from_wire(mark));
+                let written = if self.socket.completes_from_buffer() {
+                    unsafe { self.socket.write_posted(rest) }
+                } else {
+                    self.socket
+                        .write_lane(rest, Priority::from_wire(mark))
+                        .map(Some)
+                };
                 #[cfg(not(feature = "quic"))]
-                let written = self.socket.write(rest);
+                let written = unsafe { self.socket.write_posted(rest) };
                 match written {
-                    Ok(taken) => {
+                    Ok(Some(taken)) => {
                         short = taken < rest.len();
                         took |= taken > 0;
-                        taken
+                        Some(taken)
+                    }
+                    Ok(None) => {
+                        short = true;
+                        None
                     }
                     Err(e) => {
                         failed = Some(e);
-                        0
+                        Some(0)
                     }
                 }
-            });
+            };
+            #[cfg(feature = "posted-writes")]
+            tx.region().write_first_posted(write);
+            #[cfg(not(feature = "posted-writes"))]
+            tx.region().write_first(|rest| write(rest).unwrap_or(0));
             if let Some(e) = failed {
                 self.fail(tx, e);
                 return Wrote { done: true, took };
@@ -3270,51 +3287,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 return Wrote { done: false, took };
             }
         }
-    }
-
-    /// [`Self::write_owed`]'s write of the first published record, for a stream whose writes may
-    /// stand ([`StreamSocket::write_posted`]): `None` once the stream took it whole, the walk going
-    /// on to the next; else what the walk answers, the rest left standing, or for the next step
-    /// that finds the stream room, or the link ended by the stream's failure.
-    #[cfg(feature = "posted-writes")]
-    #[inline(never)]
-    fn write_first_posted(&self, tx: &TxHold<'_, C>, took: &mut bool) -> Option<Wrote> {
-        let mut failed = None;
-        let mut short = false;
-        tx.region().write_first_posted(|rest| {
-            // SAFETY: the first published record stays the ring's first, its bytes where they lie,
-            // while a write of its rest stands (`TxRegion::write_first_posted`), and nothing writes
-            // a published record's bytes; every write of the link to the stream goes through this
-            // walk or leads the ring, so none is made while a record is owed; what is published is
-            // dropped only once the stream ended what stood (`Self::discard`), and the ring goes
-            // after the stream (the field order of `StreamFlow`).
-            match unsafe { self.socket.write_posted(rest) } {
-                Ok(Some(taken)) => {
-                    short = taken < rest.len();
-                    *took |= taken > 0;
-                    Some(taken)
-                }
-                Ok(None) => {
-                    short = true;
-                    None
-                }
-                Err(e) => {
-                    failed = Some(e);
-                    Some(0)
-                }
-            }
-        });
-        if let Some(e) = failed {
-            self.fail(tx, e);
-            return Some(Wrote {
-                done: true,
-                took: *took,
-            });
-        }
-        short.then_some(Wrote {
-            done: false,
-            took: *took,
-        })
     }
 
     /// Drop what was published unwritten, the link having ended, once a write the stream left
@@ -6856,8 +6828,9 @@ mod tests {
     /// ring, once, as the send finds no room: a frame sent behind it waits, the stream is handed the
     /// same bytes again and nothing else is written meanwhile, and once the write completes the walk
     /// takes it and writes the next. Turned red by a walk that writes a stream whose writes may
-    /// stand in the call (`write_owed` without `write_first_posted`), which leaves none standing,
-    /// or by a send whose short write leaves its rest for a later step (`hand_over`).
+    /// stand in the call (`write_owed` handing the record to `ErasedSocket::write`), which leaves
+    /// none standing, or by a send whose short write leaves its rest for a later step
+    /// (`hand_over`).
     #[cfg(feature = "posted-writes")]
     #[test]
     fn a_frame_the_stream_has_no_room_for_stands_where_it_lies_until_it_completes() {

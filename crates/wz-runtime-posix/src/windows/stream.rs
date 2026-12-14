@@ -39,8 +39,8 @@ use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{
-    close, keep_from_children, last_error, name_of, open_socket, poll_readable, poll_writable,
-    set_flag, set_nonblocking, set_option, RawAddr, WindowsNetError,
+    close, keep_from_children, last_error, name_of, open_socket, poll_readable, set_flag,
+    set_nonblocking, set_option, RawAddr, WindowsNetError,
 };
 
 /// Size `socket`'s two buffers as `buffers` states, the send buffer first, before it binds or
@@ -503,7 +503,9 @@ impl StreamSocket for WindowsTcpSocket {
     // taken in part is offered again until Winsock takes it or says it has no room, so a link
     // that owes the rest waits for room only when the stack has none. A write longer than a `u32`
     // offers that much at a time, and what it took says so. A failure after a part was taken
-    // answers the part, and the next write meets it.
+    // answers the part, and the next write meets it. Out of line: the write in the call and a
+    // posted write's first part are this one body.
+    #[inline(never)]
     fn write(&self, bytes: &[u8]) -> Result<usize, WindowsNetError> {
         let mut taken = 0usize;
         while let Some(rest) = bytes.get(taken..).filter(|rest| !rest.is_empty()) {
@@ -575,12 +577,7 @@ impl StreamSocket for WindowsTcpSocket {
     // the room: its completion on the session's port ends the wait, with no poll.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let started = super::WindowsClock.now_us();
-        let room = self.posted.wait_write(timeout_us).unwrap_or_else(|| {
-            poll_writable(
-                self.socket,
-                i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
-            )
-        });
+        let room = super::wait_for_room(self.socket, timeout_us);
         (room, super::WindowsClock.now_us().saturating_sub(started))
     }
 

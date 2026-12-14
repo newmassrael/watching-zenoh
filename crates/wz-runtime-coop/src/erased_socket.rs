@@ -264,14 +264,14 @@ pub struct SocketOps {
     holds_unread: unsafe fn(&SocketPlace) -> bool,
     // A stream's.
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
-    // A write left standing on the stack from the link's ring, which it takes from there later; a
-    // build whose streams write in the call carries none of it (`posted-writes`).
+    // A write left standing on the stack from the link's ring, which it takes from there later, and
+    // its end: a stream's whose writes may stand (`StreamSocket::COMPLETES_FROM_BUFFER`), none
+    // for one that writes in the call, whose posted write is its write; a build whose streams all
+    // write in the call carries none of it (`posted-writes`).
     #[cfg(feature = "posted-writes")]
-    write_posted: unsafe fn(&SocketPlace, &[u8]) -> Result<Option<usize>, SocketFault>,
+    write_posted: Option<unsafe fn(&SocketPlace, &[u8]) -> Result<Option<usize>, SocketFault>>,
     #[cfg(feature = "posted-writes")]
-    end_posted_write: unsafe fn(&SocketPlace) -> bool,
-    #[cfg(feature = "posted-writes")]
-    completes_from_buffer: bool,
+    end_posted_write: Option<unsafe fn(&SocketPlace) -> bool>,
     // A frame written where its priority goes, for a stream that carries each apart; a build with
     // no such stream carries none of it (`quic`).
     #[cfg(feature = "quic")]
@@ -430,11 +430,17 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             holds_unread: stream_holds_unread::<S>,
             write: stream_write::<S>,
             #[cfg(feature = "posted-writes")]
-            write_posted: stream_write_posted::<S>,
+            write_posted: if S::COMPLETES_FROM_BUFFER {
+                Some(stream_write_posted::<S>)
+            } else {
+                None
+            },
             #[cfg(feature = "posted-writes")]
-            end_posted_write: stream_end_posted_write::<S>,
-            #[cfg(feature = "posted-writes")]
-            completes_from_buffer: S::COMPLETES_FROM_BUFFER,
+            end_posted_write: if S::COMPLETES_FROM_BUFFER {
+                Some(stream_end_posted_write::<S>)
+            } else {
+                None
+            },
             #[cfg(feature = "quic")]
             write_lane: stream_write_lane::<S>,
             #[cfg(feature = "quic")]
@@ -528,11 +534,9 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             holds_unread: no_holds_unread,
             write: no_write,
             #[cfg(feature = "posted-writes")]
-            write_posted: no_write_posted,
+            write_posted: None,
             #[cfg(feature = "posted-writes")]
-            end_posted_write: no_posted_write,
-            #[cfg(feature = "posted-writes")]
-            completes_from_buffer: false,
+            end_posted_write: None,
             #[cfg(feature = "quic")]
             write_lane: no_write_lane,
             #[cfg(feature = "quic")]
@@ -626,11 +630,9 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         write: line_write::<S>,
         // A line takes what it has room for in the call (`SerialDevice::write`).
         #[cfg(feature = "posted-writes")]
-        write_posted: line_write_posted::<S>,
+        write_posted: None,
         #[cfg(feature = "posted-writes")]
-        end_posted_write: no_posted_write,
-        #[cfg(feature = "posted-writes")]
-        completes_from_buffer: false,
+        end_posted_write: None,
         #[cfg(feature = "quic")]
         write_lane: line_write_lane::<S>,
         // A line carries every frame on its one stream of bytes.
@@ -940,7 +942,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn completes_from_buffer(&self) -> bool {
         #[cfg(feature = "posted-writes")]
         {
-            self.table().completes_from_buffer
+            self.table().write_posted.is_some()
         }
         #[cfg(not(feature = "posted-writes"))]
         {
@@ -956,29 +958,23 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// The contract of `StreamSocket::write_posted` for `bytes`.
     pub unsafe fn write_posted(&self, bytes: &[u8]) -> Result<Option<usize>, SocketFault> {
         #[cfg(feature = "posted-writes")]
-        {
+        if let Some(write_posted) = self.table().write_posted {
             // SAFETY: as in `Self::wait_readable`; the caller keeps the posted write's contract.
-            unsafe { (self.table().write_posted)(self.place(), bytes) }
+            return unsafe { write_posted(self.place(), bytes) };
         }
-        // The provided form of `StreamSocket::write_posted`, every stream's in such a build.
-        #[cfg(not(feature = "posted-writes"))]
-        {
-            self.write(bytes).map(Some)
-        }
+        // The provided form of `StreamSocket::write_posted`: a stream that writes in the call.
+        self.write(bytes).map(Some)
     }
 
     /// End a write still standing (`StreamSocket::end_posted_write`): whether none stands now.
     pub fn end_posted_write(&self) -> bool {
         #[cfg(feature = "posted-writes")]
-        {
+        if let Some(end_posted_write) = self.table().end_posted_write {
             // SAFETY: as in `Self::wait_readable`.
-            unsafe { (self.table().end_posted_write)(self.place()) }
+            return unsafe { end_posted_write(self.place()) };
         }
-        // No stream of the build leaves one standing (the tables' refusal).
-        #[cfg(not(feature = "posted-writes"))]
-        {
-            true
-        }
+        // A stream that writes in the call leaves none standing.
+        true
     }
 
     /// Write `bytes`, a frame sent at the priority `lane`, as far as the stream takes them
@@ -1543,15 +1539,6 @@ unsafe fn line_write<S: SerialDevice>(
         .map_err(line_fault::<S>)
 }
 
-#[cfg(all(feature = "serial", feature = "posted-writes"))]
-unsafe fn line_write_posted<S: SerialDevice>(
-    place: &SocketPlace,
-    bytes: &[u8],
-) -> Result<Option<usize>, SocketFault> {
-    // SAFETY: the caller's contract.
-    unsafe { line_write::<S>(place, bytes) }.map(Some)
-}
-
 // A line carries one stream of bytes, every priority's.
 #[cfg(all(feature = "serial", feature = "quic"))]
 unsafe fn line_write_lane<S: SerialDevice>(
@@ -1680,16 +1667,6 @@ unsafe fn datagram_lend_recv<S: DatagramSocket>(
 
 unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
-}
-
-#[cfg(feature = "posted-writes")]
-unsafe fn no_write_posted(_: &SocketPlace, _: &[u8]) -> Result<Option<usize>, SocketFault> {
-    Err(SocketFault::WRONG_FLOW)
-}
-
-#[cfg(feature = "posted-writes")]
-unsafe fn no_posted_write(_: &SocketPlace) -> bool {
-    true
 }
 
 #[cfg(feature = "quic")]

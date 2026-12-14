@@ -416,6 +416,20 @@ std::thread_local! {
     static WRITABLE_POLLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
+/// Wait up to `timeout_us` for room on `socket`: whether it has room. Where a send the socket left
+/// standing on its session's port stands, that send's completion (`Standing::wait_room`), with no
+/// poll; else the stack's, looked at in a poll ([`poll_writable`]). Out of line: a stream's wait
+/// for room and a session's are this one body.
+#[inline(never)]
+pub(crate) fn wait_for_room(socket: winsock::SOCKET, timeout_us: u64) -> bool {
+    Standing::wait_room(socket, timeout_us).unwrap_or_else(|| {
+        poll_writable(
+            socket,
+            i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
+        )
+    })
+}
+
 /// Whether `socket` takes more bytes (or has failed, which the write that follows reports) within
 /// `timeout_ms` milliseconds; at once when it already does. A failed wait is a socket that did not
 /// become writable.
@@ -728,8 +742,8 @@ impl Unheld {
         None
     }
 
-    /// No send stands to wait for.
-    pub(crate) fn wait_write(&self, _timeout_us: u64) -> Option<bool> {
+    /// No send stands to wait for: the caller looks for the stack's room.
+    pub(crate) fn wait_room(_socket: winsock::SOCKET, _timeout_us: u64) -> Option<bool> {
         None
     }
 
@@ -974,27 +988,12 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         self.holds(links, wz_host_sync::keep_timed_waits)
     }
 
-    // Where a send of the socket stands, its completion on the port is the room, as a wait of
-    // the session's answers it; elsewhere the stack's.
+    // Where a send of the socket stands, its completion on the port is the room; elsewhere the
+    // stack's.
     fn wait_room(&self, on: wz_runtime_coop::session_drive::WaitOn, timeout_us: u64) -> bool {
         match on {
             wz_runtime_coop::session_drive::WaitOn::Socket(socket) => {
-                let told = self.port.as_ref().ok().and_then(|port| {
-                    let key = port.held_key(socket).filter(|_| port.tells_room(socket))?;
-                    // Ended once the send completed, or once no send stands: the write that
-                    // follows answers then.
-                    let room = |state: &posted::Ready| {
-                        port.room(state, key) || !port.tells_room(socket)
-                    };
-                    port.wait_for(timeout_us, room);
-                    Some(port.with_state(|state| room(state)))
-                });
-                told.unwrap_or_else(|| {
-                    poll_writable(
-                        socket,
-                        i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
-                    )
-                })
+                wait_for_room(socket, timeout_us)
             }
             // Not a socket that takes bytes: the send that follows answers.
             wz_runtime_coop::session_drive::WaitOn::AppLink(_)
