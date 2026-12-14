@@ -12045,6 +12045,71 @@ mod room_ask {
         );
     }
 
+    /// A retraction owed for want of room is rebuilt, once the link has room, in the form the
+    /// session's `retraction-naming` gives it, as its first send was: beside upstream's empty key
+    /// under `none`, naming the subscriber's key under `declared` and `whole`. Turned red by a
+    /// rebuilt retraction that names the key whatever the session's value (`send_retraction_of`).
+    /// A value the build's domain leaves out is refused and judged no further.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_retraction_owed_for_room_is_rebuilt_as_the_sessions_policy_says() {
+        use crate::declare_build::build_undeclare_subscriber_on_wire;
+        use crate::policy::RetractionNaming;
+        use crate::policy_binding::PolicyValue;
+        for (value, named) in [
+            (RetractionNaming::None, ""),
+            (RetractionNaming::Declared, "home/room"),
+            (RetractionNaming::Whole, "home/room"),
+        ] {
+            let mut params = params();
+            let selected = params.policy.select_retraction_naming(value);
+            if !<RetractionNaming as PolicyValue>::DOMAIN.contains(value) {
+                assert!(selected.is_err(), "{value:?} is outside the build's domain");
+                continue;
+            }
+            assert!(selected.is_ok(), "{value:?} is inside the build's domain");
+            let link = RoomLink::new(true);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink, params, StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.set_room_ask(RoomAsk::Tries);
+            assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+            link.room.store(false, Ordering::SeqCst);
+            assert_eq!(
+                actions.send_undeclare_subscriber_naming(3, 0, "home/room"),
+                Err(SendWireError::NoRoom)
+            );
+            link.free();
+            assert_eq!(actions.send_owed_retractions(), Ok(()));
+            let form = actions.declare_form();
+            let expected =
+                build_undeclare_subscriber_on_wire(form, 3, 0, named).expect("a short key");
+            let expected = expected
+                .try_as_borrowed()
+                .expect("a retraction carries its few extensions")
+                .encode_to_vec();
+            let sent = link.sent();
+            assert_eq!(
+                sent.len(),
+                2,
+                "{value:?}: the declaration and the retraction"
+            );
+            assert!(
+                sent[1]
+                    .windows(expected.len())
+                    .any(|at| at == expected.as_slice()),
+                "{value:?}: the retraction names {named:?}"
+            );
+        }
+    }
+
     /// A retraction its link had no room for is sent by the session once the link has room
     /// (`send_owed_retractions`), and once; while it is owed a declaration finds no room either
     /// and is kept by none; one asked again by its caller is the one owed, not a second; and a
@@ -12512,14 +12577,19 @@ mod lease_expiry {
     not(feature = "tx-lend-only")
 ))]
 mod namespace_egress {
-    use super::{bundle, CountingLink};
+    use super::{params, sink_of, CountingLink, PlainRuntime, StillClock};
+    use crate::policy::RetractionNaming;
+    use crate::policy_binding::PolicyValue;
+    use crate::session_actions::SessionLinkActions;
+    use alloc::sync::Arc;
 
     /// What a session originates through its own declaration and interest sends goes out under
     /// its routing namespace, a queryable's retraction naming its key under it too, while a
-    /// subscriber's retraction names its key as held, as upstream's decorator leaves it. The
-    /// CONTROL is the same declaration before the namespace is installed. Turned red by
-    /// `send_owned_declaration`, `dispatch_originated_interest` or `retract_queryable`
-    /// dispatching what they send undecorated.
+    /// subscriber's retraction names its key as held, as upstream's decorator leaves it; under a
+    /// `retraction-naming` of `none`, the one value of a build that allows no other, neither
+    /// retraction names a key. The CONTROL is the same declaration before the namespace is
+    /// installed. Turned red by `send_owned_declaration`, `dispatch_originated_interest` or
+    /// `retract_queryable` dispatching what they send undecorated.
     #[test]
     fn the_declarations_and_interests_a_namespaced_session_sends_name_their_keys_under_it() {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
@@ -12538,7 +12608,22 @@ mod namespace_egress {
         let taken = |link: &CountingLink| link.frames.lock().expect("no write panicked").len();
         let literal = |text| NamedKey::literal(text).expect("a key");
 
-        let (actions, link) = bundle();
+        // The retractions name the keys they are handed, where the build allows it.
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        if RetractionNaming::DOMAIN.contains(RetractionNaming::Declared) {
+            params
+                .policy
+                .select_retraction_naming(RetractionNaming::Declared)
+                .expect("inside the build's domain");
+        }
+        let names_keys = params.policy.retraction_naming() != RetractionNaming::None;
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&link),
+            params,
+            StillClock,
+        )
+        .expect("the heap has room");
         actions.enter_established();
         assert_eq!(
             actions.send_declare_subscriber(1, literal("demo/s0")),
@@ -12591,15 +12676,21 @@ mod namespace_egress {
         );
         let from = taken(&link);
         let _ = actions.send_undeclare_queryable_naming(3, 0, "demo/q");
-        assert!(
+        assert_eq!(
             wrote(&link, from, "myns/demo/q"),
+            names_keys,
             "the queryable's retraction"
         );
         let from = taken(&link);
         let _ = actions.send_undeclare_subscriber_naming(2, 0, "demo/s");
-        assert!(
-            wrote(&link, from, "demo/s") && !wrote(&link, from, "myns/"),
+        assert_eq!(
+            wrote(&link, from, "demo/s"),
+            names_keys,
             "the subscriber's retraction names its key as held"
+        );
+        assert!(
+            !wrote(&link, from, "myns/"),
+            "the subscriber's retraction is not decorated"
         );
     }
 }
@@ -15023,5 +15114,337 @@ mod ring_lend {
         assert!(matches!(sent, Lend::Refused(CodecError::InvalidUtf8)));
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(link.committed().len(), 1);
+    }
+}
+
+/// What a retraction of a subscriber, a queryable or a token names beside the entity's id is the
+/// session's `retraction-naming`: `none` the id alone, `declared` the key as the declaring API
+/// handed it, `whole` the whole key as one text. A retraction of a key expression names no key
+/// under any value. The build decides the policy, so a value its domain leaves out is refused and
+/// judged no further; the leg that allows every value (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*`)
+/// judges each.
+#[cfg(all(
+    feature = "declare-keyexpr",
+    feature = "declare-undeclare",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+mod retraction_naming {
+    use super::{params, PlainRuntime, StillClock};
+    use crate::declare_build::{
+        build_undeclare_kexpr, build_undeclare_queryable, build_undeclare_queryable_on_wire,
+        build_undeclare_subscriber, build_undeclare_subscriber_on_wire, build_undeclare_token,
+        build_undeclare_token_on_wire,
+    };
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+    use crate::policy::{DeclareQosExt, RetractionNaming};
+    use crate::policy_binding::PolicyValue;
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::session_actions::{DeclaredKind, SessionLinkActions};
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use std::sync::Mutex;
+
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+
+    const VALUES: [RetractionNaming; 3] = [
+        RetractionNaming::None,
+        RetractionNaming::Declared,
+        RetractionNaming::Whole,
+    ];
+    const KINDS: [DeclaredKind; 3] = [
+        DeclaredKind::Subscriber,
+        DeclaredKind::Queryable,
+        DeclaredKind::Token,
+    ];
+
+    /// A link with room for every frame, written whole or into the one slot it lends, as a
+    /// lend-only session writes; it keeps each frame it takes.
+    #[derive(Default)]
+    struct KeptLink {
+        slot: Mutex<Vec<u8>>,
+        frames: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl BoxedLinkDriver for KeptLink {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.frames.lock().expect("the frames").push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            Some(TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            })
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            if slot.is_empty() {
+                slot.resize(8192, 0);
+            }
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.frames.lock().expect("the frames").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, _slot: TxSlot) {}
+    }
+
+    /// The bytes the link took from its `from`th frame on, in one run.
+    fn written_since(link: &KeptLink, from: usize) -> Vec<u8> {
+        link.frames.lock().expect("the frames")[from..].concat()
+    }
+
+    fn taken(link: &KeptLink) -> usize {
+        link.frames.lock().expect("the frames").len()
+    }
+
+    /// The encoded retraction of the entity `id` of `kind`, naming `names` beside its id.
+    fn retraction(
+        form: DeclareQosExt,
+        kind: DeclaredKind,
+        id: u64,
+        names: Option<(crate::wire_id::ExprId, &str)>,
+    ) -> Vec<u8> {
+        let declare = match (kind, names) {
+            (DeclaredKind::Subscriber, None) => build_undeclare_subscriber(form, id),
+            (DeclaredKind::Subscriber, Some((m, s))) => {
+                build_undeclare_subscriber_on_wire(form, id, m, s).expect("a key within the bound")
+            }
+            (DeclaredKind::Queryable, None) => build_undeclare_queryable(form, id),
+            (DeclaredKind::Queryable, Some((m, s))) => {
+                build_undeclare_queryable_on_wire(form, id, m, s).expect("a key within the bound")
+            }
+            (DeclaredKind::Token, None) => build_undeclare_token(form, id),
+            (DeclaredKind::Token, Some((m, s))) => {
+                build_undeclare_token_on_wire(form, id, m, s).expect("a key within the bound")
+            }
+        };
+        let bytes = declare
+            .try_as_borrowed()
+            .expect("a retraction carries its few extensions")
+            .encode_to_vec();
+        bytes
+    }
+
+    /// A session under `value`, established, holding its own declaration of `demo` as 5; none
+    /// where the build's domain leaves `value` out, which the session's policy then refuses.
+    fn session(value: RetractionNaming) -> Option<(Arc<Actions>, Arc<KeptLink>)> {
+        let mut params = params();
+        if !<RetractionNaming as PolicyValue>::DOMAIN.contains(value) {
+            let held = params.policy.retraction_naming();
+            assert!(
+                params.policy.select_retraction_naming(value).is_err(),
+                "{value:?} is outside the build's domain"
+            );
+            assert_eq!(
+                params.policy.retraction_naming(),
+                held,
+                "a refused value leaves the snapshot as it was"
+            );
+            return None;
+        }
+        params
+            .policy
+            .select_retraction_naming(value)
+            .expect("inside the build's domain");
+        let link = Arc::new(KeptLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(actions.send_declare_keyexpr(5, "demo"), Ok(()));
+        Some((actions, link))
+    }
+
+    /// Each kind's retraction, handed the key as the session's declaration 5 and `/x`, names no
+    /// key under `none` (an empty one for a subscriber and a queryable, as upstream's session
+    /// writes them, none at all for a token), `(5, "/x")` under `declared` and `demo/x` whole
+    /// under `whole`, and is none of the other values' bytes. Turned red by a send that names the key whatever
+    /// the session's value (`SessionLinkActions::retraction_names`), or by `whole` composed from
+    /// another declaration's text.
+    #[test]
+    fn each_kinds_retraction_names_its_key_as_the_sessions_policy_says() {
+        // A session that keeps its key expressions as rows of its own composes no whole key from
+        // them, and its retraction goes by the id alone.
+        let whole = (!cfg!(feature = "session-keeps-keyexprs")).then_some((0, "demo/x"));
+        for kind in KINDS {
+            let id = 7;
+            for value in VALUES {
+                let Some((actions, link)) = session(value) else {
+                    continue;
+                };
+                let form = actions.declare_form();
+                let from = taken(&link);
+                let sent = actions.send_undeclare_entity(kind, id, Some((5, "/x")));
+                assert_eq!(sent, Ok(()), "{kind:?} under {value:?}");
+                let wrote = written_since(&link, from);
+                let expected = match value {
+                    RetractionNaming::None => {
+                        kind.retracted_beside_an_empty_key().then_some((0, ""))
+                    }
+                    RetractionNaming::Declared => Some((5, "/x")),
+                    RetractionNaming::Whole => whole,
+                };
+                let forms = [None, Some((0, "")), Some((5, "/x")), Some((0, "demo/x"))];
+                for each in forms {
+                    let bytes = retraction(form, kind, id, each);
+                    let found = wrote.windows(bytes.len()).any(|at| at == bytes.as_slice());
+                    assert_eq!(
+                        found,
+                        each == expected,
+                        "{kind:?} under {value:?}: the retraction naming {each:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A retraction the declaring API hands no key names none under every value, `whole` among
+    /// them: the session has no key to compose. Under `none` a subscriber's and a queryable's go
+    /// beside the empty key upstream's session writes, and a token's by the id alone. Turned red by
+    /// a `whole` that names a key it was not handed.
+    #[test]
+    fn a_retraction_handed_no_key_names_none_under_every_value() {
+        for kind in KINDS {
+            for value in VALUES {
+                let Some((actions, link)) = session(value) else {
+                    continue;
+                };
+                let form = actions.declare_form();
+                let from = taken(&link);
+                assert_eq!(actions.send_undeclare_entity(kind, 9, None), Ok(()));
+                let expected = match value {
+                    RetractionNaming::None => {
+                        kind.retracted_beside_an_empty_key().then_some((0, ""))
+                    }
+                    _ => None,
+                };
+                let bytes = retraction(form, kind, 9, expected);
+                assert!(
+                    written_since(&link, from)
+                        .windows(bytes.len())
+                        .any(|at| at == bytes.as_slice()),
+                    "{kind:?} under {value:?}: {expected:?}"
+                );
+            }
+        }
+    }
+
+    /// Under `none` a subscriber's and a queryable's retraction carry the key extension upstream's
+    /// session writes for `WireExpr::empty()`, byte for byte: the mandatory ZBuf extension `0x0f`
+    /// (`0x5f`), two bytes long, holding the flags of a sender's mapping with no suffix (`0x02`)
+    /// and scope `0` (`commons/zenoh-codec/src/network/declare.rs` @
+    /// `if let Mapping::Sender = wire_expr.mapping {`). A token's carries no extension, as
+    /// upstream's `WireExprType::null()` is not written. Turned red by a `none` that writes the id
+    /// alone for every kind, or an empty key in another shape than upstream's.
+    #[test]
+    fn under_none_the_retractions_carry_upstreams_empty_key_byte_for_byte() {
+        const UPSTREAM_EMPTY_KEY: [u8; 4] = [0x5f, 0x02, 0x02, 0x00];
+        for kind in KINDS {
+            let Some((actions, link)) = session(RetractionNaming::None) else {
+                return;
+            };
+            let form = actions.declare_form();
+            let from = taken(&link);
+            assert_eq!(
+                actions.send_undeclare_entity(kind, 9, Some((5, "/x"))),
+                Ok(())
+            );
+            let wrote = written_since(&link, from);
+            let carries = wrote
+                .windows(UPSTREAM_EMPTY_KEY.len())
+                .any(|at| at == UPSTREAM_EMPTY_KEY);
+            assert_eq!(carries, kind.retracted_beside_an_empty_key(), "{kind:?}");
+            if !kind.retracted_beside_an_empty_key() {
+                let bytes = retraction(form, kind, 9, None);
+                assert!(
+                    wrote.windows(bytes.len()).any(|at| at == bytes.as_slice()),
+                    "{kind:?}: the id alone"
+                );
+            }
+        }
+    }
+
+    /// Under `whole`, a key whose declaration the session holds no text of is not composed: the
+    /// retraction goes by the id alone, which the peer retracts by as well. CONTROL: a key handed
+    /// whole (`0`) is named as handed. Turned red by a `whole` that writes the declaration's id
+    /// beside a rest that is not the whole key.
+    #[test]
+    fn under_whole_a_declaration_of_no_known_text_leaves_the_id_alone() {
+        let Some((actions, link)) = session(RetractionNaming::Whole) else {
+            return;
+        };
+        let form = actions.declare_form();
+        let from = taken(&link);
+        assert_eq!(
+            actions.send_undeclare_entity(DeclaredKind::Subscriber, 3, Some((9, "/x"))),
+            Ok(())
+        );
+        let wrote = written_since(&link, from);
+        for (names, found) in [(None, true), (Some((9, "/x")), false)] {
+            let bytes = retraction(form, DeclaredKind::Subscriber, 3, names);
+            assert_eq!(
+                wrote.windows(bytes.len()).any(|at| at == bytes.as_slice()),
+                found,
+                "{names:?}"
+            );
+        }
+        let from = taken(&link);
+        assert_eq!(
+            actions.send_undeclare_entity(DeclaredKind::Token, 4, Some((0, "demo/y"))),
+            Ok(())
+        );
+        let bytes = retraction(form, DeclaredKind::Token, 4, Some((0, "demo/y")));
+        assert!(
+            written_since(&link, from)
+                .windows(bytes.len())
+                .any(|at| at == bytes.as_slice()),
+            "CONTROL: a key handed whole"
+        );
+    }
+
+    /// The retraction of a key expression has no place for a key, upstream's or zenoh-pico's, so it
+    /// is the same bytes under every value. Turned red by a policy read that reaches it.
+    #[test]
+    fn a_key_expressions_retraction_is_the_same_under_every_value() {
+        for value in VALUES {
+            let Some((actions, link)) = session(value) else {
+                continue;
+            };
+            let form = actions.declare_form();
+            let from = taken(&link);
+            assert_eq!(actions.send_undeclare_kexpr(5), Ok(()));
+            let bytes = build_undeclare_kexpr(form, 5)
+                .try_as_borrowed()
+                .expect("a retraction carries its few extensions")
+                .encode_to_vec();
+            assert!(
+                written_since(&link, from)
+                    .windows(bytes.len())
+                    .any(|at| at == bytes.as_slice()),
+                "under {value:?}"
+            );
+        }
     }
 }

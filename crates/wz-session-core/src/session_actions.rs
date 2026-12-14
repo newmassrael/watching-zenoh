@@ -15360,7 +15360,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Retract the entity `id` of `kind` over the link, naming its key as `names` says (the
-    /// declaration's id and the rest of the key) when its declaration asked to: the one send of
+    /// declaration's id and the rest of the key) when its declaration asked to, in the form the
+    /// session's `retraction-naming` gives it (`Self::retraction_names`): the one send of
     /// every entity's retraction. The reconnect replay's entry is dropped with it, and a
     /// retraction of an entry a paced replay had not told is not sent. A lend-only session writes
     /// it from its parts; any other sends its kind's owned retraction. What its send came to: `Ok`
@@ -15398,10 +15399,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(all(feature = "tx-lend-only", feature = "declare-undeclare"))]
         {
-            #[cfg(feature = "keyexpr-declare-on-use")]
             let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-            #[cfg(feature = "keyexpr-declare-on-use")]
-            let names = self.retraction_key(names, &mut whole);
+            let names = self.retraction_names(kind, names, &mut whole);
             let emit = || -> Result<(), SendWireError> {
                 // The key a queryable's retraction names is decorated by a namespace, which is
                 // done to the owned retraction (`namespace::apply_egress_declare`); the
@@ -16270,6 +16269,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         names: (crate::wire_id::ExprId, &'k str),
         whole: &'k str,
     ) -> (crate::wire_id::ExprId, &'k str) {
+        // A key named whole needs no form of the link's.
+        if self.retraction_naming() == crate::policy::RetractionNaming::Whole {
+            return (0, whole);
+        }
         #[cfg(feature = "keyexpr-declare-on-use")]
         if self.declares_on_use() {
             return names;
@@ -16688,10 +16691,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // reached is not sent, the peer never having heard of it.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            #[cfg(feature = "keyexpr-declare-on-use")]
             let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-            #[cfg(feature = "keyexpr-declare-on-use")]
-            let key = self.retraction_key(key, &mut whole);
+            let key = self.retraction_names(DeclaredKind::Subscriber, key, &mut whole);
             self.retract_subscriber_recorded(subscriber_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_subscriber_on_wire(
@@ -16741,6 +16742,93 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Some(body)
     }
 
+    /// What an entity's retraction names beside its id on this link: the one reading of the
+    /// session's `retraction-naming` (`Self::retraction_naming`), which every retraction of a
+    /// subscriber, a queryable or a token asks before it is written. `named` is the key as the
+    /// declaring API names the entity's own key (a declaration of the session's and the rest of the
+    /// key past it, or `0` and the whole key), `None` for an entity that API retracts by its id
+    /// alone. `none` names no key, as upstream's session writes a retraction of `kind`: beside an
+    /// empty key, or by the id alone ([`DeclaredKind::retracted_beside_an_empty_key`]);
+    /// `declared` names `named`, under `on-use` as the link was told
+    /// it (`Self::retraction_key`); `whole` names the whole key, composed in `whole` from the
+    /// declaration's text and the rest. A key that cannot be composed goes by the id alone, which
+    /// the peer retracts by as well. A runtime that writes a retraction on a handle of its own
+    /// asks it too, so no retraction leaves the session in a form its policy does not give.
+    #[cfg(all(
+        feature = "declare-undeclare",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    // Inlined so a build whose domain holds one value folds the reading to that value's arm, and
+    // keeps no buffer for a form it never writes.
+    #[inline(always)]
+    pub fn retraction_names<'k>(
+        &self,
+        kind: DeclaredKind,
+        named: Option<(crate::wire_id::ExprId, &'k str)>,
+        whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
+    ) -> Option<(crate::wire_id::ExprId, &'k str)> {
+        use crate::policy::RetractionNaming;
+        match self.retraction_naming() {
+            RetractionNaming::None => kind.retracted_beside_an_empty_key().then_some((0, "")),
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            RetractionNaming::Declared => self.retraction_key(named, whole),
+            #[cfg(not(feature = "keyexpr-declare-on-use"))]
+            RetractionNaming::Declared => named,
+            RetractionNaming::Whole => {
+                let (mapping_id, rest) = named?;
+                Some((0, self.whole_key(mapping_id, rest, whole)?))
+            }
+        }
+    }
+
+    /// The whole text of the key `rest` names past the session's declaration `mapping_id`
+    /// (`rest` itself for `0`, which names no declaration), composed in `whole`; `None` for a
+    /// declaration whose text the session does not hold, or a key past `whole`'s bound.
+    #[cfg(all(
+        feature = "declare-undeclare",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn whole_key<'k>(
+        &self,
+        mapping_id: crate::wire_id::ExprId,
+        rest: &'k str,
+        whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
+    ) -> Option<&'k str> {
+        if mapping_id == 0 {
+            return Some(rest);
+        }
+        let declared = self.append_own_mapping(mapping_id, &mut *whole);
+        if !matches!(declared, Some(Ok(()))) || whole.push_str(rest).is_err() {
+            return None;
+        }
+        Some(whole.as_str())
+    }
+
+    /// The session's `retraction-naming`, read by [`Self::retraction_names`] and, for a link
+    /// that names keys in a form of its own, by `Self::retraction_on_link`.
+    #[cfg(any(
+        feature = "key-wire-forms",
+        all(
+            feature = "declare-undeclare",
+            any(
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token"
+            )
+        )
+    ))]
+    fn retraction_naming(&self) -> crate::policy::RetractionNaming {
+        self.params.policy.retraction_naming()
+    }
+
     /// The key an entity's retraction names on this link, `key` (the declaration its key was
     /// declared on and the rest of it) unless the link, under `on-use`, was never told that
     /// declaration or is told it no more: then the whole key, composed in `whole`. One the link
@@ -16769,11 +16857,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             return key;
         }
-        let declared = self.append_own_mapping(mapping_id, &mut *whole);
-        if !matches!(declared, Some(Ok(()))) || whole.push_str(suffix).is_err() {
-            return None;
-        }
-        Some((0, whole.as_str()))
+        Some((0, self.whole_key(mapping_id, suffix, whole)?))
     }
 
     /// R121i-c — encode + dispatch a `Declare(UndeclQueryable)` on
@@ -16834,10 +16918,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // [`Self::retract_subscriber`], whose key rule this follows.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            #[cfg(feature = "keyexpr-declare-on-use")]
             let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-            #[cfg(feature = "keyexpr-declare-on-use")]
-            let key = self.retraction_key(key, &mut whole);
+            let key = self.retraction_names(DeclaredKind::Queryable, key, &mut whole);
             self.retract_queryable_recorded(queryable_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_queryable_on_wire(
@@ -16927,10 +17009,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // [`Self::retract_token_recorded`] too, so the rule is authored once.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            #[cfg(feature = "keyexpr-declare-on-use")]
             let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
-            #[cfg(feature = "keyexpr-declare-on-use")]
-            let key = self.retraction_key(key, &mut whole);
+            let key = self.retraction_names(DeclaredKind::Token, key, &mut whole);
             self.retract_token_recorded(token_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_token_on_wire(
@@ -18828,17 +18908,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
                 {
                     let form = self.declare_form();
-                    let declare = if names_key {
-                        build_undeclare_subscriber_on_wire(
-                            form,
-                            *subscriber_id,
-                            *mapping_id,
-                            suffix.as_deref().unwrap_or_default(),
-                        )
-                        .unwrap_or_else(|_| build_undeclare_subscriber(form, *subscriber_id))
-                    } else {
-                        build_undeclare_subscriber(form, *subscriber_id)
-                    };
+                    let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+                    let named =
+                        names_key.then(|| (*mapping_id, suffix.as_deref().unwrap_or_default()));
+                    let declare =
+                        match self.retraction_names(DeclaredKind::Subscriber, named, &mut whole) {
+                            Some((mapping, rest)) => build_undeclare_subscriber_on_wire(
+                                form,
+                                *subscriber_id,
+                                mapping,
+                                rest,
+                            )
+                            .unwrap_or_else(|_| build_undeclare_subscriber(form, *subscriber_id)),
+                            None => build_undeclare_subscriber(form, *subscriber_id),
+                        };
                     self.dispatch_declare(declare, /*reliable=*/ true)
                 }
                 #[cfg(not(all(feature = "declare-subscriber", feature = "declare-undeclare")))]
@@ -18856,17 +18939,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "declare-queryable", feature = "declare-undeclare"))]
                 {
                     let form = self.declare_form();
-                    let declare = if names_key {
-                        build_undeclare_queryable_on_wire(
-                            form,
-                            *queryable_id,
-                            *mapping_id,
-                            suffix.as_deref().unwrap_or_default(),
-                        )
-                        .unwrap_or_else(|_| build_undeclare_queryable(form, *queryable_id))
-                    } else {
-                        build_undeclare_queryable(form, *queryable_id)
-                    };
+                    let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+                    let named =
+                        names_key.then(|| (*mapping_id, suffix.as_deref().unwrap_or_default()));
+                    let declare =
+                        match self.retraction_names(DeclaredKind::Queryable, named, &mut whole) {
+                            Some((mapping, rest)) => build_undeclare_queryable_on_wire(
+                                form,
+                                *queryable_id,
+                                mapping,
+                                rest,
+                            )
+                            .unwrap_or_else(|_| build_undeclare_queryable(form, *queryable_id)),
+                            None => build_undeclare_queryable(form, *queryable_id),
+                        };
                     // Decorated as the live retraction of a queryable is.
                     #[cfg(feature = "routing-namespace")]
                     let Ok(declare) = self.namespace_egress_declare(declare) else {
@@ -18888,17 +18974,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "declare-token", feature = "declare-undeclare"))]
                 {
                     let form = self.declare_form();
-                    let declare = if names_key {
-                        build_undeclare_token_on_wire(
-                            form,
-                            *token_id,
-                            *mapping_id,
-                            suffix.as_deref().unwrap_or_default(),
-                        )
-                        .unwrap_or_else(|_| build_undeclare_token(form, *token_id))
-                    } else {
-                        build_undeclare_token(form, *token_id)
-                    };
+                    let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+                    let named =
+                        names_key.then(|| (*mapping_id, suffix.as_deref().unwrap_or_default()));
+                    let declare =
+                        match self.retraction_names(DeclaredKind::Token, named, &mut whole) {
+                            Some((mapping, rest)) => {
+                                build_undeclare_token_on_wire(form, *token_id, mapping, rest)
+                                    .unwrap_or_else(|_| build_undeclare_token(form, *token_id))
+                            }
+                            None => build_undeclare_token(form, *token_id),
+                        };
                     self.dispatch_declare(declare, /*reliable=*/ true)
                 }
                 #[cfg(not(all(feature = "declare-token", feature = "declare-undeclare")))]
