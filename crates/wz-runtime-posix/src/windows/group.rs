@@ -285,17 +285,20 @@ mod tests {
         }
     }
 
+    /// Two members of a group on one port of this host, joined on its loopback adapter (found by
+    /// its type, so the test does not depend on what the host routes): a datagram one sends reaches
+    /// the other, from the port the sender sends from. Turned red by a member that sends from
+    /// another port than its sender's, or that passes over another member's datagram as its own.
     #[test]
-    #[ignore = "environment-dependent: needs a multicast route on this host"]
     fn a_datagram_one_member_sends_reaches_another_with_the_senders_own_port() {
+        let loopback =
+            GroupInterface::V4(super::super::loopback_v4().expect("the host's loopback adapter"));
         let probe = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
             .expect("a port");
         let port = probe.local().port();
         let group = SocketAddr::from((GROUP, port));
-        let mut a = WindowsGroupTransport::<256>::join(group, GroupInterface::Routing, None)
-            .expect("member a");
-        let mut b = WindowsGroupTransport::<256>::join(group, GroupInterface::Routing, None)
-            .expect("member b");
+        let mut a = WindowsGroupTransport::<256>::join(group, loopback, None).expect("member a");
+        let mut b = WindowsGroupTransport::<256>::join(group, loopback, None).expect("member b");
         let a_port = a.sender_port().expect("a sender");
         a.send_to_group(b"hello group");
         let mut seen = None;
