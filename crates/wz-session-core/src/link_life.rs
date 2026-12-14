@@ -78,7 +78,7 @@ use crate::face_table::FaceUp;
 #[cfg(feature = "link-settings")]
 use crate::link_settings::LifeTimes;
 #[cfg(feature = "link-times")]
-use crate::link_settings::LinkRetry;
+use crate::link_settings::{LinkRetry, LinkSettings};
 use crate::session_state::{SessionParts, SessionState};
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::unicast_link::{
@@ -185,25 +185,34 @@ pub struct PaceRule {
     factor_bits: u64,
 }
 
-/// How the waits between the tries of a retry grow: zenoh-pico's shape, the only one a build
-/// without `retry-schedule` paces by, so the rule holds nothing ([`Self::PICO`]).
+/// How the waits between the tries of a retry grow: zenoh-pico's shape, each next twice the last,
+/// its own ([`Self::PICO`]) or, under `link-times`, between the first and the longest an endpoint
+/// states. Without `link-times` its own is the only one, so the rule holds nothing.
 #[cfg(not(feature = "retry-schedule"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaceRule;
+pub struct PaceRule {
+    /// The first wait, in milliseconds.
+    #[cfg(feature = "link-times")]
+    first_ms: u64,
+    /// The longest wait, in milliseconds.
+    #[cfg(feature = "link-times")]
+    most_ms: u64,
+}
 
-/// A wait of a pace, in milliseconds: zenoh-pico's fit in 16 bits, a stated schedule's need not.
-#[cfg(feature = "retry-schedule")]
+/// A wait of a pace, in milliseconds: zenoh-pico's fit in 16 bits, a stated schedule's and an
+/// endpoint's need not.
+#[cfg(any(feature = "retry-schedule", feature = "link-times"))]
 type WaitMs = u64;
-#[cfg(not(feature = "retry-schedule"))]
+#[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
 type WaitMs = u16;
 
 /// A pace's wait in microseconds, saturating: the widening is the narrow form's alone, since the
 /// wide one already counts in the clock's width.
-#[cfg(feature = "retry-schedule")]
+#[cfg(any(feature = "retry-schedule", feature = "link-times"))]
 fn wait_us_of(wait_ms: WaitMs) -> u64 {
     wait_ms.saturating_mul(1000)
 }
-#[cfg(not(feature = "retry-schedule"))]
+#[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
 fn wait_us_of(wait_ms: WaitMs) -> u64 {
     u64::from(wait_ms).saturating_mul(1000)
 }
@@ -221,7 +230,30 @@ impl PaceRule {
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`].
     #[cfg(not(feature = "retry-schedule"))]
-    pub const PICO: Self = Self;
+    pub const PICO: Self = Self {
+        #[cfg(feature = "link-times")]
+        first_ms: RetryPace::FIRST_MS as u64,
+        #[cfg(feature = "link-times")]
+        most_ms: RetryPace::MOST_MS as u64,
+    };
+
+    /// The rule the tries of an endpoint stated `stated` are paced by, where its session's is this
+    /// one: the waits the statement names ([`LinkSettings::retry`]), each next twice the last,
+    /// or else the session's.
+    ///
+    /// [`LinkSettings::retry`]: crate::link_settings::LinkSettings::retry
+    #[cfg(feature = "link-times")]
+    pub fn of_endpoint(self, stated: &LinkSettings) -> Self {
+        match stated.retry() {
+            Some(retry) => Self {
+                first_ms: retry.first_ms,
+                most_ms: retry.most_ms.max(retry.first_ms),
+                #[cfg(feature = "retry-schedule")]
+                factor_bits: Self::PICO.factor_bits,
+            },
+            None => self,
+        }
+    }
 
     /// The rule of the schedule `policy` states.
     #[cfg(feature = "retry-schedule")]
@@ -234,11 +266,11 @@ impl PaceRule {
     }
 
     /// The first wait.
-    #[cfg(feature = "retry-schedule")]
+    #[cfg(any(feature = "retry-schedule", feature = "link-times"))]
     const fn first_ms(self) -> WaitMs {
         self.first_ms
     }
-    #[cfg(not(feature = "retry-schedule"))]
+    #[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
     const fn first_ms(self) -> WaitMs {
         RetryPace::FIRST_MS
     }
@@ -248,7 +280,11 @@ impl PaceRule {
     fn after(self, wait_ms: WaitMs) -> WaitMs {
         crate::retry_period::grown_within(wait_ms, self.factor_bits, self.most_ms)
     }
-    #[cfg(not(feature = "retry-schedule"))]
+    #[cfg(all(feature = "link-times", not(feature = "retry-schedule")))]
+    fn after(self, wait_ms: WaitMs) -> WaitMs {
+        wait_ms.saturating_mul(2).min(self.most_ms)
+    }
+    #[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
     fn after(self, wait_ms: WaitMs) -> WaitMs {
         wait_ms.saturating_mul(2).min(RetryPace::MOST_MS)
     }
@@ -291,28 +327,42 @@ impl OpenRetry {
     /// [`LinkSettings::first_open_ms`]: crate::link_settings::LinkSettings::first_open_ms
     #[cfg(feature = "link-times")]
     pub fn first_open(self, stated: impl Iterator<Item = Option<u64>>) -> FirstOpen {
-        let (mut longest, mut unstated) = (None, false);
+        let session_ms = self.ms();
+        let (mut longest, mut waits) = (None, false);
         for wait_ms in stated {
-            unstated |= wait_ms.is_none();
-            longest = longest.max(wait_ms);
+            waits |= wait_ms != Some(0);
+            longest = longest.max(Some(wait_ms.unwrap_or(session_ms)));
         }
-        let retry = match (longest, self) {
-            (None, session) => session,
-            (Some(0), _) if !unstated => {
-                return FirstOpen {
-                    retry: Self::Endless,
-                    waits: false,
-                }
-            }
-            (Some(_), Self::Endless) if unstated => Self::Endless,
-            (Some(longest), Self::For { ms }) if unstated => Self::For {
-                ms: ms.max(longest),
+        match longest {
+            Some(_) if !waits => FirstOpen {
+                retry: Self::Endless,
+                waits,
             },
-            // Only an endpoint that states none is left to try once.
-            (Some(0), _) => Self::Once,
-            (Some(ms), _) => Self::For { ms },
-        };
-        FirstOpen { retry, waits: true }
+            longest => FirstOpen {
+                retry: Self::of_ms(longest.unwrap_or(session_ms)),
+                waits: true,
+            },
+        }
+    }
+
+    /// The bound in milliseconds: `0` for once, `u64::MAX` for no end.
+    #[cfg(feature = "link-times")]
+    const fn ms(self) -> u64 {
+        match self {
+            Self::Once => 0,
+            Self::For { ms } => ms,
+            Self::Endless => u64::MAX,
+        }
+    }
+
+    /// The retry of the bound `ms`, as [`Self::ms`] counts it.
+    #[cfg(feature = "link-times")]
+    const fn of_ms(ms: u64) -> Self {
+        match ms {
+            0 => Self::Once,
+            u64::MAX => Self::Endless,
+            ms => Self::For { ms },
+        }
     }
 
     /// The bound in microseconds: `0` for once, `u64::MAX` for no end.
@@ -337,10 +387,6 @@ pub struct RetryPace {
     wait_ms: WaitMs,
     /// How the waits grow.
     rule: PaceRule,
-    /// How many waits it gave, which an endpoint's own waits are counted by
-    /// ([`Self::next_wait_us_by`]).
-    #[cfg(feature = "link-times")]
-    round: u32,
 }
 
 impl RetryPace {
@@ -362,8 +408,6 @@ impl RetryPace {
             },
             wait_ms: rule.first_ms(),
             rule,
-            #[cfg(feature = "link-times")]
-            round: 0,
         }
     }
 
@@ -371,17 +415,6 @@ impl RetryPace {
     /// after; `None` once the bound has passed, a bound of `0` at once.
     pub fn next_wait_us(&mut self, now_us: u64) -> Option<u64> {
         self.next_wait_as(now_us, |wait_us| wait_us)
-    }
-
-    /// [`Self::next_wait_us`] of an endpoint whose statement names the waits between its tries,
-    /// `retry`: that many-th of them in place of the rule's, within the same bound.
-    #[cfg(feature = "link-times")]
-    pub fn next_wait_us_by(&mut self, now_us: u64, retry: Option<LinkRetry>) -> Option<u64> {
-        let round = self.round;
-        self.round = round.saturating_add(1);
-        self.next_wait_as(now_us, |wait_us| {
-            retry.map_or(wait_us, |retry| retry.wait_ms(round).saturating_mul(1000))
-        })
     }
 
     /// [`Self::next_wait_us`], `of` the rule's wait taken for it, in microseconds.
@@ -783,10 +816,10 @@ struct LinkData {
 ///
 /// [`LinkSettings::retry`]: crate::link_settings::LinkSettings::retry
 #[cfg(feature = "link-times")]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct RoundWait {
-    /// The shortest wait an endpoint states, in microseconds.
-    least_us: Option<u64>,
+    /// The shortest wait an endpoint states, in microseconds, `u64::MAX` while none does.
+    least_us: u64,
     /// Whether an endpoint states none.
     unstated: bool,
 }
@@ -797,13 +830,21 @@ struct RoundWait {
 struct RoundWait;
 
 impl RoundWait {
-    /// The wait, in microseconds, where the session's own is `session_us`.
+    /// A round whose endpoints are yet to be left ([`LinkData::leave_row`]).
+    #[cfg(feature = "link-times")]
+    const NEW: Self = Self {
+        least_us: u64::MAX,
+        unstated: false,
+    };
+
+    /// The wait after a round that left an endpoint at least, in microseconds, where the session's
+    /// own is `session_us`.
     #[cfg(feature = "link-times")]
     fn over(self, session_us: u64) -> u64 {
-        match self.least_us {
-            Some(least_us) if self.unstated => least_us.min(session_us),
-            Some(least_us) => least_us,
-            None => session_us,
+        if self.unstated {
+            self.least_us.min(session_us)
+        } else {
+            self.least_us
         }
     }
 
@@ -820,11 +861,7 @@ impl LinkData {
         match self.dial_retry.take() {
             Some(retry) => {
                 let wait_us = retry.wait_ms(self.rounds).saturating_mul(1000);
-                self.round.least_us = Some(
-                    self.round
-                        .least_us
-                        .map_or(wait_us, |least_us| least_us.min(wait_us)),
-                );
+                self.round.least_us = self.round.least_us.min(wait_us);
             }
             None => self.round.unstated = true,
         }
@@ -834,7 +871,7 @@ impl LinkData {
     #[cfg(feature = "link-times")]
     fn end_round(&mut self) -> RoundWait {
         self.rounds = self.rounds.saturating_add(1);
-        core::mem::take(&mut self.round)
+        core::mem::replace(&mut self.round, RoundWait::NEW)
     }
 
     #[cfg(not(feature = "link-times"))]
@@ -845,7 +882,7 @@ impl LinkData {
     /// The rounds are counted from the first again, the link being up.
     #[cfg(feature = "link-times")]
     fn restart_rounds(&mut self) {
-        self.round = RoundWait::default();
+        self.round = RoundWait::NEW;
         self.rounds = 0;
     }
 
@@ -959,7 +996,7 @@ impl UnicastLink {
                 #[cfg(feature = "link-times")]
                 dial_retry: None,
                 #[cfg(feature = "link-times")]
-                round: RoundWait::default(),
+                round: RoundWait::NEW,
                 #[cfg(feature = "link-times")]
                 rounds: 0,
                 #[cfg(all(
@@ -4172,26 +4209,33 @@ mod tests {
         }
     }
 
-    /// A port's tries wait as its endpoint states, each in place of the pace's own and within the
-    /// same bound. Turned red by a wait that counts no round, or by one past the bound.
+    /// A port's tries wait as its endpoint states, each in place of the session's own and within the
+    /// same bound, and as the session's where it states none. Turned red by a wait that does not
+    /// grow, by one past the longest, or by one past the bound.
     #[cfg(feature = "link-times")]
     #[test]
     fn an_endpoints_waits_stand_in_for_the_paces_within_its_bound() {
-        let retry = Some(LinkRetry {
-            first_ms: 30,
-            most_ms: 50,
-        });
-        let mut pace = RetryPace::from(OpenRetry::For { ms: 100 }, PaceRule::PICO, 0);
-        assert_eq!(pace.next_wait_us_by(0, retry), Some(30 * MS));
-        assert_eq!(pace.next_wait_us_by(30 * MS, retry), Some(50 * MS));
+        let stated = |most_ms| {
+            LinkSettings::default().with_retry(Some(LinkRetry {
+                first_ms: 30,
+                most_ms,
+            }))
+        };
+        let rule = PaceRule::PICO.of_endpoint(&stated(50));
+        let mut pace = RetryPace::from(OpenRetry::For { ms: 100 }, rule, 0);
+        assert_eq!(pace.next_wait_us(0), Some(30 * MS));
+        assert_eq!(pace.next_wait_us(30 * MS), Some(50 * MS));
         assert_eq!(
-            pace.next_wait_us_by(80 * MS, retry),
+            pace.next_wait_us(80 * MS),
             Some(20 * MS),
             "what is left of the bound"
         );
-        assert_eq!(pace.next_wait_us_by(100 * MS, retry), None);
-        let mut own = RetryPace::from(OpenRetry::Endless, PaceRule::PICO, 0);
-        assert_eq!(own.next_wait_us_by(0, None), Some(100 * MS), "CONTROL");
+        assert_eq!(pace.next_wait_us(100 * MS), None);
+        let held = PaceRule::PICO.of_endpoint(&stated(0));
+        let mut pace = RetryPace::from(OpenRetry::Endless, held, 0);
+        assert_eq!([0; 3].map(|_| pace.next_wait_us(0)), [Some(30 * MS); 3]);
+        let own = PaceRule::PICO.of_endpoint(&LinkSettings::default());
+        assert_eq!(own, PaceRule::PICO, "CONTROL: the session's");
     }
 
     /// Only a dial the network has not answered by its deadline is given up: one made, one

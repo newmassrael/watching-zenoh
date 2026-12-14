@@ -6808,8 +6808,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.group() {
             let groups = &state.engine.groups;
             return group_at(&state.faces, groups, self.face.at())
-                .and_then(|group| groups.plan(group.row())?.stated())
-                .map(|stated| stated.life_times())
+                .and_then(|group| groups.plan(group.row()))
+                .map(|plan| plan.stated().life_times())
                 .unwrap_or_default();
         }
         let transport = &state.engine.transport;
@@ -7351,7 +7351,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         self.settle_groups()?;
         let face = self.direct.dial();
-        let partial = {
+        let (partial, waits) = {
             let mut core = self.lock_called();
             let core = &mut core.0;
             if !crate::arena::dials_of(
@@ -7373,14 +7373,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // An open that no endpoint answers ends once its retry is over, unless its face rests
             // (`LinkPlan::rest_or_require`).
-            core.rest_or_require()
+            let partial = core.rest_or_require();
+            // Whether it waits for a link at all is its endpoints' to state.
+            #[cfg(feature = "link-times")]
+            let waits = core.settle_first_open();
+            #[cfg(not(feature = "link-times"))]
+            let waits = true;
+            (partial, waits)
         };
         // The open's look is a read's look at the dial role's face, its life told to open: the
         // session it ends is ended as a read's look ends it, a placing it owes is made by the
         // read's next look, and the open is over where it settled the face (`Self::look`).
         let mut turn = LinkTurn::unset();
         let mut ended = self.look(face, slot, LookOf::Open, &mut turn).is_none() || turn.ended;
-        if !ended && until == OpenUntil::DialBegun {
+        if !ended && (until == OpenUntil::DialBegun || !waits) {
             return Ok(());
         }
         drop(held);

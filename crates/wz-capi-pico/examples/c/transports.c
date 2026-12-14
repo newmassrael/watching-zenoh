@@ -20,6 +20,9 @@
  * stream pair, a datagram pair and a two-member group of its own stack. The test program
  * tests/c/pico_app_transport.c carries this example's exchange over such a transport with
  * partial sends and would-blocks injected.
+ *
+ * requires: query
+ * requires: queryable
  */
 
 #define EXAMPLE_NAME "example-transports"

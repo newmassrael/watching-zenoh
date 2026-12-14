@@ -2,6 +2,8 @@
 // examples/c/config_file.c. The members other than zext are zenoh's own, so the same file opens a
 // zenoh-c program; the zext member is the library's own: the profile and the policies the session
 // opens under.
+//
+// requires: config-document
 {
   mode: "peer",
   listen: {

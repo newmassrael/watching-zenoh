@@ -1511,29 +1511,26 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         #[cfg(feature = "link-settings")]
         let stated = plan.stated();
         #[cfg(feature = "link-settings")]
-        let params = match stated {
-            Some(stated) => MulticastParams {
-                seq_num_res: stated
-                    .sn_resolution
-                    .map_or(params.seq_num_res, |width| width as u8),
-                batch_size: stated.batch(params.batch_size),
-                lease_ms: stated.lease(params.lease_ms),
-                join_interval_ms: stated.join_interval_ms.unwrap_or(params.join_interval_ms),
-                max_sessions: stated.max_members.or(params.max_sessions),
-                #[cfg(feature = "link-times")]
-                tx_queue: wz_session_core::session_init_params::TxQueueConf {
-                    // A group's link is ended by no lease of its own, which bounds no wait.
-                    wait_before_close_us: stated
-                        .send_wait_us(u64::MAX)
-                        .unwrap_or(params.tx_queue.wait_before_close_us),
-                    ..params.tx_queue
-                },
-                ..params
+        let params = MulticastParams {
+            seq_num_res: stated
+                .sn_resolution()
+                .map_or(params.seq_num_res, |width| width as u8),
+            batch_size: stated.batch(params.batch_size),
+            lease_ms: stated.lease(params.lease_ms),
+            join_interval_ms: stated.join_interval_ms().unwrap_or(params.join_interval_ms),
+            max_sessions: stated.max_members().or(params.max_sessions),
+            #[cfg(feature = "link-times")]
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                // A group's link is ended by no lease of its own, which bounds no wait.
+                wait_before_close_us: stated
+                    .send_wait_us(u64::MAX)
+                    .unwrap_or(params.tx_queue.wait_before_close_us),
+                ..params.tx_queue
             },
-            None => params,
+            ..params
         };
         #[cfg(feature = "link-settings")]
-        let initial_sn = stated.and_then(|stated| stated.initial_sn);
+        let initial_sn = stated.initial_sn();
         // A cap the member table cannot hold is refused by its name before the stack is asked to
         // join, as the table built from the same config would refuse to bring the group up.
         let members_config = MulticastConfig::of_group(&params, true);
@@ -1661,7 +1658,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             #[cfg(feature = "transport-stats")]
             InRow(stats.0),
             #[cfg(feature = "link-times")]
-            stated.and_then(|stated| stated.group_keep_alive),
+            stated.group_keep_alive(),
         );
         let counts = tx.part(Stage::<L, C>::counts);
         let join = GroupJoinPart {

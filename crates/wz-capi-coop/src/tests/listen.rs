@@ -798,6 +798,73 @@ fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
     });
 }
 
+/// A connection taken on a port is let go at the bound the port's statement names for the exchange
+/// of its handshake under way: the Init's where its InitSyn never comes, the Open's, counted from
+/// the InitAck, where its OpenSyn does not. The CONTROL is the session's other port, which states
+/// nothing: the same two connections to it are kept to the bound of the whole handshake. Turned red
+/// by a bound that does not reach the timers of a link taken on a port
+/// (`TransportState::build_wire`), or by one port's read for another's links. Run under each seed
+/// of `SEEDS`, the clock moved 10 ms a turn.
+#[cfg(feature = "link-times")]
+#[test]
+fn a_connection_is_let_go_at_the_bound_its_port_states_for_the_exchange_under_way() {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+
+    const INIT_MS: u64 = 100;
+    const OPEN_MS: u64 = 250;
+    const WHOLE_MS: u64 = 600;
+    /// The InitSyn of a client, its length before it: the header, the protocol's version, the
+    /// length of its zid and its role in one byte, and its zid.
+    const INIT_SYN: [u8; 6] = [4, 0, 0x01, 0x09, 0x02, 0xc4];
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let [stating, plain] = [7447, 7448].map(|port| format!("tcp/{SESSION_HOST}:{port}"));
+        let bounds = LinkSettings::default()
+            .with_init_phase_ms(Some(INIT_MS))
+            .with_open_phase_ms(Some(OPEN_MS));
+        let mut statements = LinkStatements::new();
+        statements
+            .state(&stating, bounds)
+            .expect("bounds of at least a millisecond");
+        let mut config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec![stating.clone(), plain.clone()],
+            ..client_config()
+        };
+        config.timeouts.accepting_inactivity_ms = WHOLE_MS;
+        let listener = sim.hand(sim.open_ip_stating(config, statements));
+
+        let since = sim.clock().now_us();
+        let dialled = [(&stating, 3), (&stating, 4), (&plain, 5), (&plain, 6)]
+            .map(|(endpoint, last)| raw_dial(endpoint, last));
+        for opening in [&dialled[1], &dialled[3]] {
+            assert!(
+                matches!(opening.write(&INIT_SYN), Ok(6)),
+                "the InitSyn goes whole"
+            );
+        }
+        let mut ended_ms = [None; 4];
+        sim.turns_with_time(10, "every connection to be let go", || {
+            let now_ms = (sim.clock().now_us() - since) / 1_000;
+            for (ended_ms, stream) in ended_ms.iter_mut().zip(&dialled) {
+                if ended_ms.is_none() && closed_by_peer(stream) {
+                    *ended_ms = Some(now_ms);
+                }
+            }
+            ended_ms.iter().all(Option::is_some)
+        });
+        let [silent, opening, plain_silent, plain_opening] =
+            ended_ms.map(|ended_ms| ended_ms.expect("let go"));
+        assert!((INIT_MS..OPEN_MS).contains(&silent), "{ended_ms:?}");
+        assert!((OPEN_MS..WHOLE_MS).contains(&opening), "{ended_ms:?}");
+        assert!(plain_silent >= WHOLE_MS, "CONTROL: {ended_ms:?}");
+        assert!(plain_opening >= WHOLE_MS, "CONTROL: {ended_ms:?}");
+        assert_eq!(listener.faces_up(), 0);
+    });
+}
+
 /// A session that listens on a `udp/` port takes each client that dials it as a face of its own,
 /// over the port's one socket: it hears what each publishes, and when one goes it keeps the other's
 /// face. The CONTROL is the listener before any client: bound to the port it states, holding no

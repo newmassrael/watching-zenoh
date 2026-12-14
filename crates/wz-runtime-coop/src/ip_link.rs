@@ -15,8 +15,8 @@
 //! a build holds one instance of the walk a session sends with. A stack whose composer holds none
 //! names [`NoLink`], which no link can be, and the variant costs such a build nothing.
 //!
-//! A stack whose links are of more than one type (a test's stand-in, a program's transport) hands
-//! each to its session behind its tables instead ([`owned_behind_tables`]).
+//! A stack whose links are of more than one type (a test's stand-in) hands each to its session
+//! behind its tables instead ([`owned_behind_tables`]).
 
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -415,18 +415,15 @@ where
 
 /// [`owned_behind_tables`] of `whole`, the one handle on a link the stack made just now
 /// ([`PlacesStream::opened`]), with the count not asked.
-#[cfg(any(
-    feature = "app-link",
-    all(
-        test,
-        any(
-            feature = "serial",
-            feature = "ws",
-            feature = "unixpipe",
-            feature = "unixsock-stream",
-            feature = "vsock",
-            feature = "quic"
-        )
+#[cfg(all(
+    test,
+    any(
+        feature = "serial",
+        feature = "ws",
+        feature = "unixpipe",
+        feature = "unixsock-stream",
+        feature = "vsock",
+        feature = "quic"
     )
 ))]
 pub(crate) fn owned_open_opened<E, N>(whole: CellRc<E, N>) -> OwnedOpenLink<N>

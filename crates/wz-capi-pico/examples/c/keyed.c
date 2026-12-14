@@ -31,6 +31,8 @@
  * and reports them at the interval the description states.
  *
  * Built against the library with the instance-key capability.
+ *
+ * requires: instance-key
  */
 
 #define EXAMPLE_NAME "example-keyed"

@@ -229,7 +229,16 @@ the families of a job that has them (the doors', from docs/design/edge-parity.md
 ordered table of rows: a byte goes to the first row whose `owner`, a regular expression, matches
 its owner label (`piece_label`: a wz `crate::module`, a zenoh-pico file, or the label of a byte of
 no source line) and whose `name`, when stated, matches a name of its body as `--bodies` shows it,
-demangled (`job_of`, `job_names`). A byte of a job with families no family row places is that
+demangled (`job_of`, `job_names`). A SITE is code a side writes to be inlined at each place that
+takes a lock or reads a cell (wz's `#[inline]` wrappers over its lock and its atomic cells,
+zenoh-pico's `static inline` lock and atomic functions); the `sites` of `jobs` names their owners,
+one regular expression over an owner label per side. A site's bytes inlined into code outside the
+sites are read by the owner of that code, the first file they are inlined into that is no site's
+(`inlined_callers`, `site_caller`), as a C lock function written in a session header counts at
+the session: a site's bytes are the work of the place that calls it, on both sides by one rule. A
+site's own code left out of line, and bytes whose caller's owner is not read, keep their owner, and
+no area moves: the areas read every byte by its file as above. A byte of a job with families no
+family row places is that
 job's `other` family, and a byte no row places is the job `other`, reported and held like any
 job, so an owner a change brings is seen, not dropped. A row narrowed by name states the cases it
 places bytes in (`places_in`), and each case prints the bytes each such row placed: one that
@@ -521,7 +530,7 @@ COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 # places (module doc, "The jobs"); the keys of the ledger's `jobs`, of a row and of a case's
 # ceilings; and the variable that names the ledger a change's ceilings are compared with.
 JOB_OTHER = "other"
-JOBS_KEYS = frozenset(("about", "ids", "families", "wz", "pico", "ceilings"))
+JOBS_KEYS = frozenset(("about", "ids", "families", "sites", "wz", "pico", "ceilings"))
 JOB_ROW_KEYS = frozenset(("job", "family", "owner", "name", "places_in"))
 CEILING_KEYS = frozenset(("date", "wz_at_most", "targets", "rebases"))
 LEDGER_BASE_VARIABLE = "WZ_SIZE_LEDGER_BASE"
@@ -1441,6 +1450,10 @@ class Span:
     # the call that gave it to `source` (`caller_line`); None in every other reading, for
     # `framed` bytes, and where no call states one.
     line: int | None = None
+    # The files of the code these bytes are inlined into, innermost first (`inlined_callers`),
+    # which the jobs read a site's bytes by (module doc, "The jobs"); () for a function's own code
+    # and for bytes no frame holds.
+    callers: tuple[str, ...] = ()
 
 
 LiveRow = tuple[int, int, LineRow]
@@ -1827,6 +1840,23 @@ def caller_line(chain: Chain) -> int | None:
     return None
 
 
+def inlined_callers(chain: Chain) -> tuple[str, ...]:
+    """The files of the code the bytes of `chain` (innermost first) are inlined into, innermost
+    first: the file of each inlined call and then of the function they are inlined into
+    (`frame_homes`), the language runtime's left out and a file named twice in a row once, up to a
+    file no entry states. () when the innermost frame is a function's own code (depth 0)."""
+    if not chain or chain[0].depth == 0:
+        return ()
+    out: list[str] = []
+    for home in frame_homes(chain):
+        if home is None:
+            break
+        if language_runtime_file(home) or (out and out[-1] == home):
+            continue
+        out.append(home)
+    return tuple(out)
+
+
 def frame_file(chain: Chain) -> str | None:
     """The file of a byte the line table names no source for, held by `chain` (innermost first):
     the file the innermost frame's function is declared in, the compiler's code in a function
@@ -1843,19 +1873,21 @@ def frame_file(chain: Chain) -> str | None:
 def _framed(start: int, stop: int, span: Span | None, chain: Chain | None) -> Span | None:
     """Bytes [start, stop) of `span` (None where no row covers them), held by `chain`: a file
     of the language runtime inlined into code written outside it goes to that code's file
-    (`caller_file`), and bytes of no source go to their frame's (`frame_file`)."""
+    (`caller_file`), and bytes of no source go to their frame's (`frame_file`). Each span with a
+    chain says the files its bytes are inlined into (`inlined_callers`)."""
+    callers = inlined_callers(chain) if chain is not None else ()
     if span is not None and span.source is not None:
         if chain is None or not language_runtime_file(span.source):
-            return Span(start, stop, span.source, line=span.line)
+            return Span(start, stop, span.source, line=span.line, callers=callers)
         caller = caller_file(frame_homes(chain))
         if caller is None:
-            return Span(start, stop, span.source, line=span.line)
+            return Span(start, stop, span.source, line=span.line, callers=callers)
         # A reading that asked for no lines carries none, so its spans join as they did.
         return Span(start, stop, caller, span.source,
-                    line=None if span.line is None else caller_line(chain))
+                    line=None if span.line is None else caller_line(chain), callers=callers)
     home = frame_file(chain) if chain is not None else None
     if home is not None:
-        return Span(start, stop, home, framed=True)
+        return Span(start, stop, home, framed=True, callers=callers)
     return None if span is None else Span(start, stop, None)
 
 
@@ -1888,9 +1920,9 @@ def to_frames(spans: list[Span], frames: Iterable[Frame]) -> list[Span]:
         last = out[-1] if out else None
         if (last is not None and last.end == piece.start and last.source == piece.source
                 and last.inlined == piece.inlined and last.framed == piece.framed
-                and last.line == piece.line):
+                and last.line == piece.line and last.callers == piece.callers):
             out[-1] = Span(last.start, piece.end, last.source, last.inlined, last.framed,
-                           last.line)
+                           last.line, last.callers)
         else:
             out.append(piece)
     return out
@@ -2445,6 +2477,18 @@ def source_at(spans: list[Span], starts: list[int], address: int) -> str | None:
     return None
 
 
+def span_files(spans: Iterable[Span]) -> set[str]:
+    """The files `spans` name: each span's source and each file its bytes are inlined into
+    (`Span.callers`), so the owner of code a site is inlined into is read (`site_caller`) where
+    that code holds no byte of its own."""
+    out: set[str] = set()
+    for span in spans:
+        if span.source is not None:
+            out.add(span.source)
+        out.update(span.callers)
+    return out
+
+
 def wz_source_owners(spans: list[Span], bodies: Iterable[Body],
                      reader: RustSources) -> dict[str, tuple[str | None, str | None]]:
     """Each source file of the wz library -> its owner and how the owner was read (module doc,
@@ -2453,7 +2497,7 @@ def wz_source_owners(spans: list[Span], bodies: Iterable[Body],
     several modules, an alias of merged functions, says nothing of its file); else by its directory
     under `out/`; else (None, None)."""
     out: dict[str, tuple[str | None, str | None]] = {}
-    for path in sorted({span.source for span in spans if span.source is not None}):
+    for path in sorted(span_files(spans)):
         owner = reader.owner(path)
         if owner is not None:
             out[path] = (owner, BY_PATH)
@@ -2509,7 +2553,7 @@ def pico_source_owners(spans: list[Span], exports: Iterable[str],
     roots = [e.rstrip("/") + "/" for e in exports]
     held = [a.rstrip("/") + "/" for a in allocator]
     out: dict[str, tuple[str | None, str | None]] = {}
-    for path in sorted({span.source for span in spans if span.source is not None}):
+    for path in sorted(span_files(spans)):
         rel = next((path[len(root):] for root in roots if path.startswith(root)), None)
         kept = next((path[len(root):] for root in held if path.startswith(root)), None)
         if rel is not None:
@@ -2656,6 +2700,9 @@ class Piece:
     # Whether neither the line table nor a frame names a source for these bytes and they are placed
     # by the body's symbols (`symbol_piece`): `owner` is then a symbol's owner, not a file's.
     symbol_placed: bool = False
+    # For a site's bytes inlined into code outside the sites, the owner of that code, which the
+    # jobs read in place of `owner` (`site_caller`); None for every other piece.
+    caller: str | None = None
 
 
 def name_area(rules: Rules, body: Body, areas: list[str]) -> tuple[str | None, set[str]]:
@@ -2696,15 +2743,36 @@ def symbol_piece(rules: Rules, body: Body, size: int) -> tuple[Piece, set[str]]:
     return Piece(body, size, None, owner, body.area, symbol_placed=True), used
 
 
+def site_caller(callers: Iterable[str], owner: str | None,
+                owners: Mapping[str, tuple[str | None, str | None]],
+                sites: re.Pattern[str] | None) -> str | None:
+    """The owner the jobs read a site's bytes by (module doc, "The jobs"): for bytes of an owner
+    `sites` matches, the owner of the first of `callers` (`inlined_callers`) it does not match;
+    None for the bytes of any other owner, for a site's own code (no caller outside the sites) and
+    where a caller's owner is not read (`owners`), so such bytes keep their owner's job."""
+    if sites is None or owner is None or not sites.search(owner):
+        return None
+    for path in callers:
+        found = owners.get(path, (None, None))[0]
+        if found is None:
+            return None
+        if not sites.search(found):
+            return found
+    return None
+
+
 def attribute(bodies: Iterable[Body], spans: list[Span],
               owners: Mapping[str, tuple[str | None, str | None]], rules: Rules,
-              areas: list[str]) -> tuple[list[Piece], set[str]]:
+              areas: list[str],
+              sites: re.Pattern[str] | None = None) -> tuple[list[Piece], set[str]]:
     """Each body's bytes by the source the line table gives them (module doc, "Who wrote a byte"):
     a byte of the body's own file goes to the area a name rule gives the body when one does, every
     other byte to the owner rule of its file's owner; a byte no span gives a source goes by the
     body's symbols (`symbol_piece`). `spans` are `dwarf_spans`, so the file of inlined language
-    runtime code is its caller's and the file of a byte of no source line its frame's. Returns the
-    pieces and the rules that placed a byte."""
+    runtime code is its caller's and the file of a byte of no source line its frame's. A piece of a
+    site (`sites`, the owners of the side's `jobs` `sites`) inlined into other code also names that
+    code's owner (`site_caller`), which moves no area. Returns the pieces and the rules that placed
+    a byte."""
     starts = [span.start for span in spans]
     pieces: list[Piece] = []
     used: set[str] = set()
@@ -2712,7 +2780,8 @@ def attribute(bodies: Iterable[Body], spans: list[Span],
         own = source_at(spans, starts, body.address)
         named, by_name = name_area(rules, body, areas)
         low, high = body.address, body.address + body.size
-        sizes: dict[tuple[str | None, str | None, str | None, str | None, bool], int] = {}
+        sizes: dict[tuple[str | None, str | None, str | None, str | None, bool, str | None],
+                    int] = {}
         covered = unsourced = 0
         at = max(bisect.bisect_right(starts, low) - 1, 0)
         while at < len(spans) and spans[at].start < high:
@@ -2727,18 +2796,20 @@ def attribute(bodies: Iterable[Body], spans: list[Span],
                 continue
             moved = span.inlined
             owner = owners.get(span.source, (None, None))[0]
+            caller = site_caller(span.callers, owner, owners, sites)
             if named is not None and span.source == own:
                 used |= by_name
-                key: tuple[str, str | None, str | None, str | None, bool] = (
-                    span.source, owner, named, moved, span.framed)
+                key: tuple[str, str | None, str | None, str | None, bool, str | None] = (
+                    span.source, owner, named, moved, span.framed, caller)
             else:
                 prefix = owner_rule(rules, owner) if owner is not None else None
                 if prefix is not None:
                     used.add(f"owners {prefix}")
                 key = (span.source, owner, rules.owners[prefix] if prefix is not None else None,
-                       moved, span.framed)
+                       moved, span.framed, caller)
             sizes[key] = sizes.get(key, 0) + count
-        pieces += [Piece(body, count, *key) for key, count in sizes.items()]
+        pieces += [Piece(body, count, source, owner_, area, moved_, framed, caller=caller_)
+                   for (source, owner_, area, moved_, framed, caller_), count in sizes.items()]
         unsourced += body.size - covered
         if unsourced:
             piece, placed = symbol_piece(rules, body, unsourced)
@@ -3409,6 +3480,15 @@ def job_rows(table: dict, side: str) -> tuple[JobRow, ...]:
                  for row in table["jobs"][side])
 
 
+def job_sites(table: dict, side: str) -> re.Pattern[str] | None:
+    """The owners of a side's sites (module doc, "The jobs"), whose bytes inlined into other code
+    the jobs read by that code's owner; None where the ledger states none for the side."""
+    jobs = table.get("jobs")
+    sites = jobs.get("sites", {}) if isinstance(jobs, dict) else {}
+    pattern = sites.get(side) if isinstance(sites, dict) else None
+    return None if pattern is None else re.compile(pattern)
+
+
 def job_families(table: dict) -> dict[str, list[str]]:
     """Each job that has families -> its declared families."""
     families = table["jobs"].get("families", {})
@@ -3493,7 +3573,7 @@ def job_bytes(pieces: Iterable[Piece], rows: tuple[JobRow, ...],
     by_row = [0] * len(rows)
     seen: dict[tuple[str, tuple[str, ...]], int | None] = {}
     for piece in pieces:
-        label = piece_label(piece)
+        label = piece.caller if piece.caller is not None else piece_label(piece)
         names = job_names(piece.body, demangled)
         if (label, names) not in seen:
             seen[(label, names)] = job_row(rows, label, names)
@@ -4120,7 +4200,7 @@ def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
     if not isinstance(jobs, dict):
         return [f"{where} is no object: each case's jobs are held there"]
     out = [f"{where} has the unknown key {key!r}" for key in sorted(set(jobs) - JOBS_KEYS)]
-    missing = sorted(JOBS_KEYS - {"about", "families"} - set(jobs))
+    missing = sorted(JOBS_KEYS - {"about", "families", "sites"} - set(jobs))
     if missing:
         return out + [f"{where} states no {', '.join(missing)}"]
     ids: list[str] = []
@@ -4151,6 +4231,16 @@ def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
                 continue
             seen.append(entry["id"])
         families[job] = seen
+    sites = jobs.get("sites", {})
+    if (not isinstance(sites, dict) or not set(sites) <= set(SIDES)
+            or not all(isinstance(pattern, str) for pattern in sites.values())):
+        out.append(f"{where}: sites is no object of one regular expression per side")
+    else:
+        for side, pattern in sites.items():
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                out.append(f"{where}: sites of {side} is no regular expression ({e})")
     if out:
         return out
     placed: dict[str, set[str]] = {"wz": set(), "pico": set()}
@@ -4934,7 +5024,8 @@ def count_case(read: CaseRead, table: dict, prefixes: build_normalization.Prefix
     sources = {"wz": wz_source_owners(read.spans["wz"], placed["wz"][0], reader),
                "pico": pico_source_owners(read.spans["pico"], read.pico_export,
                                           read.allocator_tree)}
-    pieces = {side: attribute(placed[side][0], read.spans[side], sources[side], rules[side], areas)
+    pieces = {side: attribute(placed[side][0], read.spans[side], sources[side], rules[side], areas,
+                              job_sites(table, side))
               for side in SIDES}
     return Counted(tally_pieces(*pieces["wz"], areas), tally_pieces(*pieces["pico"], areas),
                    {side: listed for side, (listed, _) in pieces.items()}, by_symbol, sources,
@@ -6568,7 +6659,8 @@ def dll_selftest(expect: Callable[[str, bool], None]) -> None:
                       (0x1018, 0x101C, pdb_path(matcher), pdb_path(ptr), False),
                       (0x101C, 0x1020, pdb_path(matcher), None, False),
                       (0x1020, 0x1028, pdb_path(vec), None, False),
-                      (0x1028, 0x1030, pdb_path(tx), None, False),
+                      (0x1028, 0x102C, pdb_path(tx), None, False),
+                      (0x102C, 0x1030, pdb_path(tx), None, False),
                       (0x1030, 0x1040, pdb_path(tx), None, True)])
     expect("a folded body's lines are its first record's",
            [(s.start, s.end, s.source) for s in read.spans if 0x1050 <= s.start < 0x1070]
@@ -7367,6 +7459,9 @@ def cmd_selftest() -> int:
     # Inlined standard library code goes to its caller's file; a library body keeps its own.
     wz_rs, ptr_rs = "/wz/crates/wz-x/src/lib.rs", "/rustc/abc/library/core/src/ptr/mod.rs"
     opt_rs = "/rustc/abc/library/core/src/option.rs"
+    # A site's file, a second site's and two callers' (`inlined_callers`, `site_caller`).
+    site_rs, guard_rs = "/wz/crates/wz-sync/src/lib.rs", "/wz/crates/wz-sync/src/guard.rs"
+    a_rs, c_rs = "/wz/crates/wz-x/src/a.rs", "/wz/crates/wz-x/src/c.rs"
     fortified = "/usr/include/x86_64-linux-gnu/bits/string_fortified.h"
     expect("a language runtime file is one of Rust's standard library, a crate it vendors or a C "
            "toolchain's header, and no file of a crate or of zenoh-pico",
@@ -7475,6 +7570,16 @@ def cmd_selftest() -> int:
                (0x1100, 0x1110, opt_rs, None), (0x1110, 0x1120, ptr_rs, None),
                (0x1200, 0x1208, None, None)]
            and not any(s.framed for s in homed))
+    expect("a span says the files its bytes are inlined into, the runtime's left out and up to a "
+           "file no entry states, and a function's own code and bytes no frame holds none",
+           [s.callers for s in homed]
+           == [(), (wz_rs,), (wz_rs,), (), (wz_rs,), (), (), (), ()]
+           and inlined_callers((Frame(0, 4, 2, site_rs), Frame(0, 8, 1, ptr_rs),
+                                Frame(0, 16, 0, None, a_rs))) == (site_rs, a_rs)
+           and inlined_callers((Frame(0, 4, 1, a_rs), Frame(0, 8, 0, None, a_rs))) == (a_rs,)
+           and inlined_callers((Frame(0, 4, 1, None), Frame(0, 8, 0, None, a_rs))) == ()
+           and inlined_callers((Frame(0, 8, 0, None, site_rs),)) == ()
+           and span_files([Span(0, 1, a_rs, callers=(c_rs,)), Span(1, 2, None)]) == {a_rs, c_rs})
     line_head = (shape + b"/wz/crates/wz-x/src\x00\x00"
                  + b"lib.rs\x00" + uleb(1) + b"\x00\x00" + ptr_rs.encode() + b"\x00" + uleb(0)
                  + b"\x00\x00" + b"\x00")
@@ -7611,7 +7716,8 @@ def cmd_selftest() -> int:
            "a byte no frame holds stays unattributed",
            [row for row in frame_rows if row[3] is None and row[2] != fortified]
            == [(0x4000, 0x4004, api_c, None, False), (0x4004, 0x4008, api_c, None, True),
-               (0x400C, 0x4020, api_c, None, True), (0x4100, 0x4108, wz_rs, None, True),
+               (0x400C, 0x4010, api_c, None, True), (0x4010, 0x4020, api_c, None, True),
+               (0x4100, 0x4108, wz_rs, None, True),
                (0x4108, 0x410C, helper_rs, None, True), (0x410C, 0x4110, wz_rs, None, True),
                (0x4200, 0x4210, wz_rs, None, True), (0x4300, 0x4310, opt_rs, None, True),
                (0x4400, 0x4404, None, None, False)])
@@ -7622,7 +7728,7 @@ def cmd_selftest() -> int:
            == [(0x4008, 0x400C, api_c, fortified, False),
                (0x4500, 0x4510, api_c, fortified, False),
                (0x4600, 0x4608, fortified, None, False)]
-           and len(frame_rows) == 12)
+           and len(frame_rows) == 13)
     frules = Rules((), {"src": "x", TOOLCHAIN_OWNER: "language"}, "/")
     fbodies, _ = place_bodies([Symbol(0x4000, 0x20, "_z_a", ("src/api/api.c",)),
                                Symbol(0x4500, 0x10, "_z_e", ("src/api/api.c",)),
@@ -8371,6 +8477,44 @@ def cmd_selftest() -> int:
            "places in none",
            read_job_.rows == (4, 5, 6))
 
+    # A site (a lock wrapper, a cell's access) inlined into other code is that code's job, and
+    # moves no area; its own code left out of line keeps its owner.
+    sowners_ = {site_rs: ("wz_sync", BY_PATH), guard_rs: ("wz_sync::guard", BY_PATH),
+                a_rs: ("wz_x::a", BY_PATH)}
+    sites_ = re.compile(r"^wz_sync(::guard)?$")
+    expect("a site's bytes are read by the first owner they are inlined into that is no site's, "
+           "and a site's own code, another owner's bytes, a caller whose owner is not read and a "
+           "side with no sites by none",
+           site_caller((a_rs,), "wz_sync", sowners_, sites_) == "wz_x::a"
+           and site_caller((guard_rs, a_rs), "wz_sync", sowners_, sites_) == "wz_x::a"
+           and site_caller((guard_rs,), "wz_sync", sowners_, sites_) is None
+           and site_caller((), "wz_sync", sowners_, sites_) is None
+           and site_caller((c_rs, a_rs), "wz_sync", sowners_, sites_) is None
+           and site_caller((a_rs,), "wz_x::a", sowners_, sites_) is None
+           and site_caller((a_rs,), "wz_sync", sowners_, None) is None)
+    srules_ = Rules((), {"wz_x": "x", "wz_sync": "sys"}, "::")
+    sbodies_, _ = place_bodies([Symbol(0x1000, 0x20, "_Ra", ("wz_x::a::f",)),
+                                Symbol(0x1100, 0x10, "_Rs", ("wz_sync::lock",))],
+                               srules_, ["x", "sys"])
+    sspans_ = [Span(0x1000, 0x1010, a_rs), Span(0x1010, 0x1018, site_rs, callers=(a_rs,)),
+               Span(0x1018, 0x1020, site_rs, callers=(guard_rs, a_rs)),
+               Span(0x1100, 0x1110, site_rs)]
+    sited_, sused_ = attribute(sbodies_, sspans_, sowners_, srules_, ["x", "sys"], sites_)
+    unsited_, uused_ = attribute(sbodies_, sspans_, sowners_, srules_, ["x", "sys"])
+    srows_ = job_rows({"jobs": {"wz": [{"job": "session", "owner": "^wz_x"},
+                                       {"job": "system", "owner": "^wz_sync"}]}}, "wz")
+    skeys_ = ["session", "system", "other"]
+    expect("a site inlined into a function is that function's job and its own body the site's, "
+           "where no sites leave every byte its owner's job, and the areas read alike",
+           job_bytes(sited_, srows_, {}, skeys_, {}).jobs
+           == {"session": 0x20, "system": 0x10, "other": 0}
+           and job_bytes(unsited_, srows_, {}, skeys_, {}).jobs
+           == {"session": 0x10, "system": 0x20, "other": 0}
+           and tally_pieces(sited_, sused_, ["x", "sys"]).by_area
+           == tally_pieces(unsited_, uused_, ["x", "sys"]).by_area == {"x": 0x10, "sys": 0x20}
+           and [(p.size, p.caller) for p in sited_ if p.owner == "wz_sync"]
+           == [(0x10, "wz_x::a"), (0x10, None)])
+
     # A row's name is read against the demangled names --bodies shows: a v0 mangling writes an
     # identifier after its length, which no word boundary precedes.
     group_rows_ = {"jobs": {"wz": [
@@ -8648,6 +8792,26 @@ def cmd_selftest() -> int:
                    "is narrowed by name")
                and jobs_refused(lambda t: t["jobs"]["wz"].insert(
                    0, {"job": "doors", "owner": "x", "places_in": [twin]}), "and no name"))
+        expect("sites that are no object of a regular expression per side are refused",
+               jobs_refused(lambda t: t["jobs"].update({"sites": {"wz": "("}}),
+                            "sites of wz is no regular expression")
+               and jobs_refused(lambda t: t["jobs"].update({"sites": {"ghost": "x"}}),
+                                "sites is no object")
+               and jobs_refused(lambda t: t["jobs"].update({"sites": ["x"]}),
+                                "sites is no object"))
+        wz_sites_, pico_sites_ = job_sites(committed, "wz"), job_sites(committed, "pico")
+        expect("the committed sites are the lock wrappers and the cells on both sides, not the "
+               "platform's own code",
+               wz_sites_ is not None and pico_sites_ is not None
+               and all(wz_sites_.search(o) for o in (
+                   "wz_host_sync", "wz_host_sync::in_place", "wz_session_core::runtime_cell"))
+               and not any(wz_sites_.search(o) for o in (
+                   "wz_host_sync::unix", "wz_session_core::runtime_cells", "wz_session_core"))
+               and all(pico_sites_.search(o) for o in (
+                   "include/zenoh-pico/session/utils.h", "include/zenoh-pico/collections/atomic.h"))
+               and not any(pico_sites_.search(o) for o in (
+                   "src/collections/atomic.c", "src/system/unix/system.c",
+                   "include/zenoh-pico/utils/pointers.h")))
         expect("a declared job no wz row places, and a ledger with no jobs, are refused",
                jobs_refused(lambda t: t["jobs"]["ids"].append({"id": "lonely", "title": "l"}),
                             "no wz row places the job 'lonely'")

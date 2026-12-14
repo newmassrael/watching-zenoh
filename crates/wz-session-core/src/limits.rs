@@ -355,9 +355,9 @@ mod enforcement {
         impl TableLock for Lock {
             fn lock_with(
                 &self,
-                f: &mut dyn FnMut(&mut AppLinkTable) -> crate::app_transport::LockedCall,
+                call: &mut dyn crate::app_transport::TableCall,
             ) -> crate::app_transport::LockedCall {
-                f(&mut self.0.lock().unwrap())
+                call.run(&mut self.0.lock().unwrap())
             }
         }
         struct Up;

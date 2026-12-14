@@ -109,15 +109,33 @@ mod placed {
     use super::*;
     #[cfg(feature = "app-transport")]
     use crate::arena::ArenaPart;
-    use crate::arena::{RegionPlan, ARENA_ROWS};
+    use crate::arena::{ListedRows, RegionPlan, ARENA_ROWS};
     use crate::engine::app_table;
     use core::ptr::addr_of_mut;
     use wz_session_core::caps;
 
-    /// The bytes of the session's block, and the rows of the plan its arena was laid out by.
+    /// The rows of the block the build lays out whatever the open's config says: the tables of the
+    /// application's half of callback set `Abi`, none of a count or a size of zero where the build
+    /// keeps that table, and the session's keys. A constant, so a report walks no description.
+    const fn build_rows<Abi: EngineCallbacks>() -> [MemoryRow; TABLES.len() + 1] {
+        let mut rows = [key_row(caps::KEY_ARENA_BYTES); TABLES.len() + 1];
+        let mut at = 0;
+        while let (Some((_, [table, ..])), Some((_, [row, ..]))) =
+            (TABLES.split_at_checked(at), rows.split_at_mut_checked(at))
+        {
+            let (count, entry_bytes) = app_table::<Abi>(*table);
+            *row = row_of(table_names(*table), count, entry_bytes);
+            at = at.saturating_add(1);
+        }
+        rows
+    }
+
+    /// The bytes of the session's block, and the rows of the plan its arena was laid out by, the
+    /// first `laid` of the list.
     pub(crate) struct HeldMemory {
         block: usize,
-        rows: [Option<ArenaRow>; ARENA_ROWS],
+        rows: ListedRows<ARENA_ROWS>,
+        laid: usize,
         /// The rows that hold a link's queues and the bytes of one row's, where the memory the
         /// block came from gives each link its own.
         #[cfg(feature = "app-transport")]
@@ -129,8 +147,8 @@ mod placed {
 
     impl HeldMemory {
         /// Write at `at` what the open of a block of `block` bytes laid out by `plan` took, the queues
-        /// of the links over a program's transport taken apart from it where `per_link`: row by row
-        /// where it lies, so the open's frame holds no table of them.
+        /// of the links over a program's transport taken apart from it where `per_link`: the plan's
+        /// list copied where it lies, so the open's frame holds no table of the rows.
         ///
         /// # Safety
         /// `at` is valid for writes of a `Self` and aligned for it; `late` is of the block the
@@ -144,32 +162,25 @@ mod placed {
         ) {
             #[cfg(feature = "app-transport")]
             let apart = per_link.then(|| plan.transport().queues_apart()).flatten();
-            let mut laid = plan.rows();
-            // SAFETY: the caller's: each field, and each row of the table, is written once through
-            // a pointer to it, inside the value `at` is valid for.
+            let (rows, laid) = plan.listed();
+            // SAFETY: the caller's: each field is written once through a pointer to it, inside the
+            // value `at` is valid for, the list before it is read there.
             unsafe {
                 addr_of_mut!((*at).block).write(block);
+                addr_of_mut!((*at).laid).write(laid);
                 #[cfg(wz_rows_late)]
                 addr_of_mut!((*at).late).write(late);
-                let rows = addr_of_mut!((*at).rows).cast::<Option<ArenaRow>>();
-                for place in 0..ARENA_ROWS {
-                    let row = laid.next().copied();
-                    // The block holds the table of the links' rows and no queue of them.
-                    #[cfg(feature = "app-transport")]
-                    let row = row.map(|row| match apart {
-                        Some((table, _, _)) if row.name == ArenaPart::ProgramLinkQueues => {
-                            ArenaRow {
-                                entry_bytes: table,
-                                ..row
-                            }
-                        }
-                        _ => row,
-                    });
-                    rows.add(place).write(row);
-                }
+                let held = addr_of_mut!((*at).rows);
+                held.copy_from_nonoverlapping(rows, 1);
                 #[cfg(feature = "app-transport")]
-                addr_of_mut!((*at).queues_apart)
-                    .write(apart.map(|(_, links, queues)| (links, queues)));
+                {
+                    // The block holds the table of the links' rows and no queue of them.
+                    if let Some((table, _, _)) = apart {
+                        (&mut *held).resize(ArenaPart::ProgramLinkQueues, table);
+                    }
+                    addr_of_mut!((*at).queues_apart)
+                        .write(apart.map(|(_, links, queues)| (links, queues)));
+                }
             }
         }
 
@@ -185,15 +196,17 @@ mod placed {
 
         /// Hand `each` the parts of the block beside the state.
         fn parts<Abi: EngineCallbacks>(&self, each: &mut dyn FnMut(MemoryRow)) {
-            for table in TABLES {
-                let (rows, bytes) = app_table::<Abi>(table);
-                if rows != 0 && bytes != 0 {
-                    each(row_of(table_names(table), rows, bytes));
+            let built: &'static [MemoryRow] = const { &build_rows::<Abi>() };
+            for row in built {
+                if row.count != 0 && row.entry_bytes != 0 {
+                    each(*row);
                 }
             }
-            each(key_row(caps::KEY_ARENA_BYTES));
-            for row in self.rows.iter().flatten() {
-                each(laid_row(row));
+            for row in self.rows.iter().take(self.laid) {
+                if let Some(record) = row.record() {
+                    each(laid_row(&record));
+                }
+                each(laid_row(&row));
             }
         }
 
