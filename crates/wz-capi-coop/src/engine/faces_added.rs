@@ -401,7 +401,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             LinkTimes {
                 accept_timeout_ms: transport
                     .life_times(transport.endpoints.listen_text(port), None)
-                    .open_ms
+                    .handshake_ms
                     .unwrap_or(times.accept_timeout_ms),
                 ..times
             }

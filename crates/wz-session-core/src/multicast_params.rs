@@ -260,6 +260,22 @@ impl MulticastParams {
         }
     }
 
+    /// [`Self::keep_alive`] of a group whose endpoint states how many keepalives it sends in a
+    /// lease (`link-settings`), `per_lease`: that many in the lease its preset divides, the
+    /// group's own where its preset sends none.
+    #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+    pub fn keep_alive_of(
+        &self,
+        per_lease: Option<u32>,
+    ) -> Option<crate::session_init_params::KeepAliveConf> {
+        use crate::session_init_params::KeepAliveConf;
+        match (per_lease, self.join_rule) {
+            (None, _) => self.keep_alive(),
+            (Some(per_lease), GroupJoinRule::Zenoh) => Some(KeepAliveConf::zenoh(per_lease)),
+            (Some(per_lease), GroupJoinRule::Pico) => Some(KeepAliveConf::pico(per_lease)),
+        }
+    }
+
     /// What a batch of a compressing group gives to its `BatchHeader`: counted inside the
     /// group's batch size, as upstream writes the header into the same mtu-sized buffer
     /// (`io/zenoh-transport/src/common/batch.rs` @ `let _ = writer.write_u8(h.as_u8());`).

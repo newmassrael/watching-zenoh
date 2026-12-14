@@ -1194,12 +1194,17 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-settings")]
         let stated = self.link_settings_of(endpoint, node.as_ref());
         // A handshake bound stated for the endpoint holds the link's handshake to it in either
-        // role, as the life of its face holds its dial and its handshake to it.
+        // role, as the life of its face holds its dial and its handshake to it, and a bound of one
+        // of its exchanges ends it there.
         #[cfg(feature = "link-settings")]
-        let timeouts = match stated.and_then(|stated| stated.handshake_ms) {
-            Some(ms) => SessionTimeouts {
-                opening_ms: ms,
-                accepting_inactivity_ms: ms,
+        let timeouts = match stated {
+            Some(stated) => SessionTimeouts {
+                opening_ms: stated.handshake(timeouts.opening_ms),
+                accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
+                phases: wz_session_core::session_timeouts::PhaseBounds {
+                    init_ms: stated.init_phase_ms,
+                    open_ms: stated.open_phase_ms,
+                },
                 ..timeouts
             },
             None => timeouts,

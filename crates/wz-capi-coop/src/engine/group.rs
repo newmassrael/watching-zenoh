@@ -1659,6 +1659,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             shared,
             #[cfg(feature = "transport-stats")]
             InRow(stats.0),
+            #[cfg(feature = "link-settings")]
+            stated.and_then(|stated| stated.group_keep_alive),
         );
         let counts = tx.part(Stage::<L, C>::counts);
         let join = GroupJoinPart {
@@ -3108,6 +3110,10 @@ struct GroupRun<T> {
     /// the messages of the members of a session before it, whose rows are this one's members'
     /// again.
     fresh: bool,
+    /// How many keepalives the group sends in a lease where its endpoint states it
+    /// (`link-settings`), told the session's step as it is opened.
+    #[cfg(feature = "link-settings")]
+    keep_alives: Option<u32>,
 }
 
 /// The state the session core's one step body keeps for a group's session between its steps.
@@ -3292,6 +3298,7 @@ impl<T> Vacant<'_, T> {
         transport: T,
         shared: JoinShared,
         #[cfg(feature = "transport-stats")] stats: InRow<RunStats>,
+        #[cfg(feature = "link-settings")] keep_alives: Option<u32>,
     ) {
         let Self(place) = self;
         place.table = Some(table);
@@ -3303,6 +3310,8 @@ impl<T> Vacant<'_, T> {
             stats,
             step: None,
             fresh: true,
+            #[cfg(feature = "link-settings")]
+            keep_alives,
         });
     }
 }
@@ -3402,11 +3411,15 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: as above, under the session's lock, and nothing is handed out while the session is
         // opened.
         let dispatcher = prepared.exclusive(unsafe { Hold::assume() });
-        run.step = Some(SessionStep::opened(
+        let step = run.step.insert(SessionStep::opened(
             dispatcher,
             &mut StepLink(&mut run.transport),
             due,
         ));
+        #[cfg(feature = "link-settings")]
+        step.state_keep_alives(run.keep_alives);
+        #[cfg(not(feature = "link-settings"))]
+        let _ = step;
     }
 
     /// One step of the session the place holds, its members' chains staged in `chains`, the
@@ -5387,6 +5400,8 @@ mod place_tests {
                 shared,
                 #[cfg(feature = "transport-stats")]
                 stats,
+                #[cfg(feature = "link-settings")]
+                None,
             );
         place.open(due);
     }
@@ -5946,6 +5961,8 @@ mod place_tests {
                 cells,
                 #[cfg(feature = "transport-stats")]
                 stats,
+                #[cfg(feature = "link-settings")]
+                None,
             );
         assert!(!place.holds(), "a join not opened yet holds no session");
         assert!(

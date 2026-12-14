@@ -521,6 +521,10 @@ pub struct GroupStep<W: WordCell, P> {
     /// least a millisecond.
     #[cfg(feature = "transport-keepalive")]
     alive_due_ms: u64,
+    /// How many keepalives the group sends in a lease where its endpoint states it; `None` for
+    /// its preset's.
+    #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+    keep_alives: Option<u32>,
 }
 
 impl<W: WordCell, P: Copy> GroupStep<W, P> {
@@ -548,7 +552,16 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             lost_at_open,
             #[cfg(feature = "transport-keepalive")]
             alive_due_ms: 0,
+            #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+            keep_alives: None,
         }
+    }
+
+    /// Have the group send `per_lease` keepalives in a lease from its first tick on, as its
+    /// endpoint states, or as its preset sends them for `None`: told before the first step.
+    #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+    pub fn state_keep_alives(&mut self, per_lease: Option<u32>) {
+        self.keep_alives = per_lease;
     }
 
     /// Owe a JOIN at the next step, as one the group's holder asks between two beacons.
@@ -619,7 +632,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         G: TableGrowth,
         W2: MemberRow,
     {
-        let Some(conf) = params.keep_alive() else {
+        #[cfg(feature = "link-settings")]
+        let conf = params.keep_alive_of(self.keep_alives);
+        #[cfg(not(feature = "link-settings"))]
+        let conf = params.keep_alive();
+        let Some(conf) = conf else {
             self.alive_due_ms = u64::MAX;
             return None;
         };
@@ -2728,5 +2745,60 @@ mod tests {
             Some(mine.join_interval_ms),
             "the due is the next JOIN"
         );
+    }
+
+    /// A group whose endpoint states how many keepalives it sends in a lease sends that many in
+    /// one quiet lease, in either preset, the zenoh one, which sends none of its own, among them.
+    /// The CONTROL is each preset with nothing stated. Turned red by a step that reads the preset's
+    /// count alone (`GroupStep::alive_tick`).
+    #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+    #[test]
+    fn a_group_sends_as_many_keepalives_in_a_lease_as_its_endpoint_states() {
+        let lease_ms = 3_000;
+        let pico = u32::try_from(
+            params([0xAA, 0xBB, 0xCC, 0xDD])
+                .limits
+                .pico_keepalives_per_lease(),
+        )
+        .expect("a count of a build");
+        for (join_rule, stated, sent) in [
+            (GroupJoinRule::Pico, Some(5), 5),
+            (GroupJoinRule::Zenoh, Some(5), 5),
+            (GroupJoinRule::Pico, None, pico),
+            (GroupJoinRule::Zenoh, None, 0),
+        ] {
+            let mine = MulticastParams {
+                lease_ms,
+                join_interval_ms: 60_000,
+                join_rule,
+                ..params([0xAA, 0xBB, 0xCC, 0xDD])
+            };
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            step.state_keep_alives(stated);
+            let mut host = Alive::default();
+            // The first tick begins at the first step and the JOIN is its speech, so the quiet
+            // lease counted is the one after it.
+            for now_ms in (0..=2 * lease_ms).step_by(100) {
+                if now_ms == lease_ms + 100 {
+                    wire.sent.clear();
+                }
+                alive_at(
+                    &mine,
+                    &mut dispatcher,
+                    &mut wire,
+                    &mut step,
+                    &mut host,
+                    now_ms,
+                );
+            }
+            assert_eq!(
+                keep_alives(&wire),
+                sent as usize,
+                "{join_rule:?} {stated:?}"
+            );
+        }
     }
 }

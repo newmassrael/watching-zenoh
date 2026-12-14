@@ -100,6 +100,14 @@ pub struct LinkSettings {
     /// handshake, a link taken on a listener its handshake; `None` for the session's. A link's
     /// alone.
     pub handshake_ms: Option<u64>,
+    /// How long the link's Init exchange may take within `handshake_ms`, in milliseconds: from its
+    /// InitSyn to the InitAck, or on a link taken on a listener to the InitSyn; `None` leaves it
+    /// to the whole handshake's bound. A link's alone.
+    pub init_phase_ms: Option<u64>,
+    /// How long the link's Open exchange may take within `handshake_ms`, in milliseconds: from
+    /// its OpenSyn to the OpenAck, or on a link taken on a listener from its InitAck to the
+    /// OpenSyn; `None` leaves it to the whole handshake's bound. A link's alone.
+    pub open_phase_ms: Option<u64>,
     /// What is made of a link to the node this link reaches that went the other way, the two
     /// nodes having dialled each other at once; `None` for the session's `crossing-links`. A
     /// link's alone.
@@ -111,6 +119,14 @@ pub struct LinkSettings {
     /// How long the session waits between its tries of the endpoint; `None` for the session's
     /// own pace. Whether it tries again, and until when, stays the session's.
     pub retry: Option<LinkRetry>,
+    /// How long the session's open waits for its first link where it dials the endpoint, in
+    /// milliseconds, the longest of the endpoints it dials: 0 waits for none, the open returning
+    /// once its first dial is begun and the session dialling on behind it; `None` for the
+    /// session's. A dialled link's alone, read before any link names its node.
+    pub first_open_ms: Option<u64>,
+    /// The keepalives a group sends in one lease, whatever its preset; `None` for the group's
+    /// preset's. A group's alone.
+    pub group_keep_alive: Option<u32>,
 }
 
 /// The waits between the tries of one endpoint ([`LinkSettings::retry`]): the first, each next
@@ -149,7 +165,7 @@ impl LinkRetry {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LifeTimes {
     /// [`LinkSettings::handshake_ms`].
-    pub open_ms: Option<u64>,
+    pub handshake_ms: Option<u64>,
     /// [`LinkSettings::retry`].
     pub retry: Option<LinkRetry>,
 }
@@ -169,6 +185,10 @@ pub enum LinkMember {
     Members,
     /// [`LinkSettings::handshake_ms`].
     Handshake,
+    /// [`LinkSettings::init_phase_ms`].
+    InitPhase,
+    /// [`LinkSettings::open_phase_ms`].
+    OpenPhase,
     /// [`LinkSettings::crossing`].
     Crossing,
     /// [`LinkSettings::carrier`].
@@ -177,6 +197,10 @@ pub enum LinkMember {
     Send,
     /// [`LinkSettings::retry`], its first wait.
     Retry,
+    /// [`LinkSettings::first_open_ms`].
+    FirstOpen,
+    /// [`LinkSettings::group_keep_alive`].
+    GroupKeepAlive,
 }
 
 /// What an endpoint's statement is judged against at the open: the layer outside it, a session's
@@ -218,8 +242,8 @@ pub enum LinkSettingsRefused {
     /// A zid that names no node: no byte, more than 16, or every byte zero.
     NoNode,
     /// A member stated as zero, which names no value: a lease, a keep-alive count, a beacon
-    /// interval, a handshake, a send's wait, a first wait between tries, a batch and a member cap
-    /// are each at least 1.
+    /// interval, a handshake, an exchange of it, a send's wait, a first wait between tries, a
+    /// batch and a member cap are each at least 1.
     Zero(LinkMember),
     /// A member of a group's kind stated for a link, one of a link's kind for a group, or a
     /// carrier for a node.
@@ -263,8 +287,14 @@ impl LinkSettings {
                 self.max_members.map(|members| members as u64),
             ),
             (LinkMember::Handshake, self.handshake_ms),
+            (LinkMember::InitPhase, self.init_phase_ms),
+            (LinkMember::OpenPhase, self.open_phase_ms),
             (LinkMember::Send, self.send_ms),
             (LinkMember::Retry, self.retry.map(|retry| retry.first_ms)),
+            (
+                LinkMember::GroupKeepAlive,
+                self.group_keep_alive.map(u64::from),
+            ),
         ]
         .into_iter()
         .find(|(_, value)| *value == Some(0));
@@ -298,11 +328,15 @@ impl LinkSettings {
         let group = [
             (LinkMember::KeepAlive, self.keep_alive.is_some()),
             (LinkMember::Handshake, self.handshake_ms.is_some()),
+            (LinkMember::InitPhase, self.init_phase_ms.is_some()),
+            (LinkMember::OpenPhase, self.open_phase_ms.is_some()),
             (LinkMember::Crossing, self.crossing.is_some()),
+            (LinkMember::FirstOpen, self.first_open_ms.is_some()),
         ];
         let link = [
             (LinkMember::JoinInterval, self.join_interval_ms.is_some()),
             (LinkMember::Members, self.max_members.is_some()),
+            (LinkMember::GroupKeepAlive, self.group_keep_alive.is_some()),
         ];
         let foreign = if outer.group { &group[..] } else { &link[..] }
             .iter()
@@ -354,7 +388,7 @@ impl LinkSettings {
     /// What the life of the link reads of the statement.
     pub fn life_times(&self) -> LifeTimes {
         LifeTimes {
-            open_ms: self.handshake_ms,
+            handshake_ms: self.handshake_ms,
             retry: self.retry,
         }
     }
@@ -384,9 +418,13 @@ impl LinkSettings {
             join_interval_ms: self.join_interval_ms.or(outer.join_interval_ms),
             max_members: self.max_members.or(outer.max_members),
             handshake_ms: self.handshake_ms.or(outer.handshake_ms),
+            init_phase_ms: self.init_phase_ms.or(outer.init_phase_ms),
+            open_phase_ms: self.open_phase_ms.or(outer.open_phase_ms),
             crossing: self.crossing.or(outer.crossing),
             send_ms: self.send_ms.or(outer.send_ms),
             retry: self.retry.or(outer.retry),
+            first_open_ms: self.first_open_ms.or(outer.first_open_ms),
+            group_keep_alive: self.group_keep_alive.or(outer.group_keep_alive),
         }
     }
 
@@ -410,8 +448,8 @@ impl LinkSettings {
         }
     }
 
-    /// The statement judged as a node's: a link's, with no carrier, since the stack a link rides is
-    /// chosen before the link names its node.
+    /// The statement judged as a node's: a link's, with no carrier and no wait of the open for its
+    /// first link, since both are read before the link names its node.
     fn judged_for_node(self) -> Result<Self, LinkSettingsRefused> {
         let settings = self.judged()?;
         let foreign = [
@@ -421,6 +459,11 @@ impl LinkSettings {
                 settings.join_interval_ms.is_some(),
             ),
             (LinkMember::Members, settings.max_members.is_some()),
+            (LinkMember::FirstOpen, settings.first_open_ms.is_some()),
+            (
+                LinkMember::GroupKeepAlive,
+                settings.group_keep_alive.is_some(),
+            ),
         ]
         .into_iter()
         .find_map(|(member, stated)| stated.then_some(member));
@@ -1069,7 +1112,7 @@ mod tests {
     /// from the zero check, or by a check of `>= 1` read as `> 1`.
     #[test]
     fn a_member_stated_as_zero_is_refused() {
-        let cases: [(LinkMember, StatedAs); 8] = [
+        let cases: [(LinkMember, StatedAs); 11] = [
             (LinkMember::Batch, |n| LinkSettings {
                 batch_size: Some(u16::from(n)),
                 ..LinkSettings::default()
@@ -1103,6 +1146,18 @@ mod tests {
                     first_ms: u64::from(n),
                     most_ms: 0,
                 }),
+                ..LinkSettings::default()
+            }),
+            (LinkMember::InitPhase, |n| LinkSettings {
+                init_phase_ms: Some(u64::from(n)),
+                ..LinkSettings::default()
+            }),
+            (LinkMember::OpenPhase, |n| LinkSettings {
+                open_phase_ms: Some(u64::from(n)),
+                ..LinkSettings::default()
+            }),
+            (LinkMember::GroupKeepAlive, |n| LinkSettings {
+                group_keep_alive: Some(u32::from(n)),
                 ..LinkSettings::default()
             }),
         ];
@@ -1276,6 +1331,52 @@ mod tests {
         assert_eq!(LinkSettings::default().handshake(10_000), 10_000);
     }
 
+    /// The exchanges of a handshake and the open's wait for its first link are a link's, a group's
+    /// count of keepalives a group's, and the open's wait is neither a node's nor refused at 0,
+    /// which is a wait for none. Turned red by a kind check that leaves one out of its list, or by
+    /// a first open of 0 refused as a member of zero.
+    #[test]
+    fn the_exchanges_and_the_first_open_are_a_links_and_the_groups_count_a_groups() {
+        let of = |stated: fn(&mut LinkSettings)| {
+            let mut settings = LinkSettings::default();
+            stated(&mut settings);
+            settings
+        };
+        let link = link_under(SnResolution::Bits32);
+        let group = group_under(None);
+        for (member, settings) in [
+            (LinkMember::InitPhase, of(|s| s.init_phase_ms = Some(5))),
+            (LinkMember::OpenPhase, of(|s| s.open_phase_ms = Some(5))),
+            (LinkMember::FirstOpen, of(|s| s.first_open_ms = Some(0))),
+        ] {
+            assert_eq!(settings.judged(), Ok(settings), "{member:?}");
+            assert_eq!(settings.admit_under(link), Ok(()));
+            assert_eq!(
+                settings.admit_under(group),
+                Err(LinkSettingsRefused::NotOfItsKind(member))
+            );
+        }
+        let count = of(|s| s.group_keep_alive = Some(5));
+        assert_eq!(count.admit_under(group), Ok(()));
+        assert_eq!(
+            count.admit_under(link),
+            Err(LinkSettingsRefused::NotOfItsKind(
+                LinkMember::GroupKeepAlive
+            ))
+        );
+        for (member, settings) in [
+            (LinkMember::FirstOpen, of(|s| s.first_open_ms = Some(0))),
+            (LinkMember::GroupKeepAlive, count),
+        ] {
+            assert_eq!(
+                LinkStatements::new().state_node(&[7], settings),
+                Err(LinkSettingsRefused::NotOfItsKind(member))
+            );
+        }
+        let phase = of(|s| s.init_phase_ms = Some(5));
+        assert_eq!(LinkStatements::new().state_node(&[7], phase), Ok(()));
+    }
+
     /// A send's wait is a link's and a group's, in microseconds where it is read, and on a link it
     /// ends no later than the link's lease. Turned red by a kind check that names it of one kind,
     /// a wait read as milliseconds, or one past the lease.
@@ -1361,6 +1462,10 @@ mod tests {
                 first_ms: 100,
                 most_ms: 800,
             }),
+            init_phase_ms: Some(400),
+            open_phase_ms: Some(600),
+            first_open_ms: Some(2_000),
+            group_keep_alive: Some(6),
         };
         assert_eq!(LinkSettings::default().within(outer), outer);
         assert_eq!(outer.within(LinkSettings::default()), outer);
@@ -1380,6 +1485,10 @@ mod tests {
                 first_ms: 50,
                 most_ms: 50,
             }),
+            init_phase_ms: Some(100),
+            open_phase_ms: Some(300),
+            first_open_ms: Some(0),
+            group_keep_alive: Some(2),
         };
         assert_eq!(
             inner.within(outer),

@@ -839,6 +839,80 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// [`open_with`] of `config` whose endpoints read the statements `statements`.
+    #[cfg(feature = "link-settings")]
+    fn open_stating(
+        sim: &Sim,
+        transport: &Arc<AppTransport>,
+        config: CoopConfig,
+        statements: wz_session_core::link_settings::LinkStatements,
+    ) -> Held {
+        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        let policy = crate::engine::resolve_policy(&config);
+        Session::open_made_in(
+            links,
+            sim.clock(),
+            sim.entropy(),
+            crate::tests::sim::Stated { config, statements },
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .unwrap_or_else(|refused| panic!("a statement refused the open: {refused:?}"))
+    }
+
+    /// A group whose endpoint states how many keepalives it sends in a lease sends that many in
+    /// each quiet one. The CONTROL is the same group with the lease and the beacon interval stated
+    /// alone, which sends its preset's. Turned red by a join that does not tell its session the
+    /// count (`GroupPlace::open`).
+    #[cfg(all(feature = "group", feature = "link-settings"))]
+    #[test]
+    fn a_group_sends_the_keepalives_its_endpoint_states_in_each_lease() {
+        use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+
+        let group_at = crate::tests::group_stack::GROUP;
+        let sent_in_a_lease = |group_keep_alive| {
+            let sim = Sim::new(SEED);
+            let (transport, asked, word) = bound_transport();
+            let mut statements = LinkStatements::new();
+            let stated = LinkSettings {
+                lease_ms: Some(3_000),
+                join_interval_ms: Some(60_000),
+                group_keep_alive,
+                ..LinkSettings::default()
+            };
+            statements
+                .state(group_at, stated)
+                .expect("a lease, a beacon and a count");
+            let config = crate::tests::group_stack::member_config(1, group_at);
+            let engine = open_stating(&sim, &transport, config, statements);
+            let group = asked.port(group_at);
+            transport.event(group, ProgramEvent::Connected).unwrap();
+            let sent = |asked: &Asked| {
+                let sent = asked.sent.lock().unwrap();
+                sent.iter().filter(|on| **on == group).count()
+            };
+            let mut before = 0;
+            for now_ms in (0..=6_000).step_by(100) {
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                if now_ms == 3_000 {
+                    before = sent(&asked);
+                }
+                sim.advance_ms(100);
+            }
+            let in_a_lease = sent(&asked) - before;
+            drop(engine);
+            transport.release_drive(word);
+            in_a_lease
+        };
+        let preset = sent_in_a_lease(None);
+        assert_ne!(preset, 10, "CONTROL: the preset's own count");
+        assert_eq!(sent_in_a_lease(Some(10)), 10);
+    }
+
     /// A port and a group whose endpoints state the waits between their tries, refused after the
     /// open returned, are tried again at those waits, the second longer than the first, and not at
     /// the pace of the open's persistence, whose first wait is 100 ms. The CONTROL is the step a
@@ -886,24 +960,7 @@ mod under_way {
             statements
                 .state(&endpoint, retry)
                 .expect("waits of at least a millisecond");
-            let links = app_links(SessionTransport::new(
-                Arc::clone(&transport),
-                &config.limits,
-            ));
-            let policy = crate::engine::resolve_policy(&config);
-            let engine: Held = Session::open_made_in(
-                links,
-                sim.clock(),
-                sim.entropy(),
-                crate::tests::sim::Stated { config, statements },
-                policy,
-                crate::OpenKeyIds::none(),
-                crate::arena::OpenStorage {
-                    memory: &crate::arena::AllocatorMemory,
-                    plan: crate::arena::PlanFrom::config(),
-                },
-            )
-            .unwrap_or_else(|refused| panic!("{endpoint}: refused at the open: {refused:?}"));
+            let engine = open_stating(&sim, &transport, config, statements);
             for (wait_ms, opens) in [(20, 2), (30, 3), (30, 4)] {
                 transport
                     .event(asked.port(&endpoint), ProgramEvent::Closed)

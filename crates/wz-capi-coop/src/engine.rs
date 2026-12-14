@@ -14443,10 +14443,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.route_faces();
         }
+        #[cfg(feature = "link-settings")]
+        let until = if self.settle_first_open() {
+            until
+        } else {
+            OpenUntil::DialBegun
+        };
         self.open_links(until)?;
         #[cfg(feature = "scout-answer")]
         self.begin_answering();
         Ok(())
+    }
+
+    /// Settle how long the open waits for its first link by what its endpoints to dial state
+    /// (`link-settings`, `OpenRetry::first_open`), the dial role's life and what the session
+    /// reads of its persistence after the open told it: whether the open waits for one at all. A
+    /// session that looks its node up has no endpoint to read yet, and waits its own.
+    #[cfg(feature = "link-settings")]
+    fn settle_first_open(&self) -> bool {
+        let Some(mut held) = self.live() else {
+            return true;
+        };
+        let core = &mut held.0;
+        let transport = &core.engine.transport;
+        let first = core.engine.config.persistence.connect.first_open(
+            (0..transport.endpoints.dials()).map(|row| {
+                transport
+                    .link_settings_for(transport.endpoints.dial_text(row), None)
+                    .and_then(|stated| stated.first_open_ms)
+            }),
+        );
+        core.engine.config.persistence.connect = first.retry;
+        if let Some(place) = core.faces.get_mut(0) {
+            place.row.life.open_for(first.retry);
+        }
+        first.waits
     }
 
     /// Have the session answer the Scouts of its scouting group from now on (`scout-answer`):

@@ -268,7 +268,51 @@ pub enum OpenRetry {
     Endless,
 }
 
+/// How an open whose endpoints state how long it waits for its first link goes about it
+/// ([`OpenRetry::first_open`]).
+#[cfg(feature = "link-settings")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstOpen {
+    /// How long the endpoints are dialled again while none has answered.
+    pub retry: OpenRetry,
+    /// Whether the open waits for that first link at all.
+    pub waits: bool,
+}
+
 impl OpenRetry {
+    /// How the open of a session whose own retry is this one goes about its first link, `stated`
+    /// what each endpoint it dials states of its wait for one
+    /// ([`LinkSettings::first_open_ms`]): the longest of them, an endpoint that states none
+    /// waiting the session's. An open whose every endpoint states 0 waits for none, and dials on
+    /// without end behind it.
+    ///
+    /// [`LinkSettings::first_open_ms`]: crate::link_settings::LinkSettings::first_open_ms
+    #[cfg(feature = "link-settings")]
+    pub fn first_open(self, stated: impl Iterator<Item = Option<u64>>) -> FirstOpen {
+        let (mut longest, mut unstated) = (None, false);
+        for wait_ms in stated {
+            unstated |= wait_ms.is_none();
+            longest = longest.max(wait_ms);
+        }
+        let retry = match (longest, self) {
+            (None, session) => session,
+            (Some(0), _) if !unstated => {
+                return FirstOpen {
+                    retry: Self::Endless,
+                    waits: false,
+                }
+            }
+            (Some(_), Self::Endless) if unstated => Self::Endless,
+            (Some(longest), Self::For { ms }) if unstated => Self::For {
+                ms: ms.max(longest),
+            },
+            // Only an endpoint that states none is left to try once.
+            (Some(0), _) => Self::Once,
+            (Some(ms), _) => Self::For { ms },
+        };
+        FirstOpen { retry, waits: true }
+    }
+
     /// The bound in microseconds: `0` for once, `u64::MAX` for no end.
     const fn us(self) -> u64 {
         match self {
@@ -957,6 +1001,13 @@ impl UnicastLink {
         self.data.role
     }
 
+    /// Dial the endpoints again for as long as `retry` says while none has answered, in place of
+    /// the retry the link was made with. Asked before the open.
+    #[cfg(feature = "link-settings")]
+    pub fn open_for(&mut self, retry: OpenRetry) {
+        self.data.times.retry = retry;
+    }
+
     /// Have the session go on without this link when no endpoint answers its open, the open's
     /// retry over: its life rests ([`Effects::rests`]) where it would end the session. What a
     /// session that listens and is not told to fail on its connect endpoints asks of its dial
@@ -1024,7 +1075,7 @@ impl UnicastLink {
     #[cfg(feature = "link-settings")]
     pub fn bound_dial(&mut self, times: LifeTimes) {
         if self.data.stage == DialStage::Owed {
-            self.data.dial_open_us = times.open_ms.map(|ms| ms.saturating_mul(1000));
+            self.data.dial_open_us = times.handshake_ms.map(|ms| ms.saturating_mul(1000));
             self.data.dial_retry = times.retry;
         }
     }
@@ -1579,6 +1630,12 @@ impl FaceLife {
         let effects = self.0.input(input, now_us);
         census.moved(was, self.0.counts_as_handshake());
         effects
+    }
+
+    /// [`UnicastLink::open_for`].
+    #[cfg(feature = "link-settings")]
+    pub fn open_for(&mut self, retry: OpenRetry) {
+        self.0.open_for(retry);
     }
 
     /// [`UnicastLink::rest_when_unreached`].
@@ -2391,7 +2448,7 @@ mod state_look_tests {
             row: usize,
         ) -> LifeTimes {
             LifeTimes {
-                open_ms: self
+                handshake_ms: self
                     .bounds
                     .iter()
                     .find(|(bounded, _)| *bounded == row)
@@ -3935,7 +3992,7 @@ mod tests {
         let link = made(&mut slot, TIMES, 2);
         link.input(LinkInput::Open, 0);
         link.bound_dial(LifeTimes {
-            open_ms: Some(3),
+            handshake_ms: Some(3),
             ..LifeTimes::default()
         });
         assert!(link.input(LinkInput::DialPending, 0).is_empty());
@@ -4062,6 +4119,45 @@ mod tests {
                 refused_at(link, stated[1], 0),
                 Some(wait_ms * MS),
                 "{stated:?}"
+            );
+        }
+    }
+
+    /// An open waits for its first link as long as the longest its endpoints state, the session's
+    /// own wait standing for an endpoint that states none, and for none where each states 0.
+    /// Turned red by the shortest or the last wait taken, by an endpoint that states none left
+    /// out, or by a 0 beside another endpoint's wait read as no wait at all.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn an_open_waits_the_longest_its_endpoints_state_and_for_none_where_all_state_zero() {
+        let waits = |retry| FirstOpen { retry, waits: true };
+        let of = |ms| OpenRetry::For { ms };
+        let behind = FirstOpen {
+            retry: OpenRetry::Endless,
+            waits: false,
+        };
+        for (session, stated, first) in [
+            (OpenRetry::Once, [None, None], waits(OpenRetry::Once)),
+            (of(70), [None, None], waits(of(70))),
+            (OpenRetry::Once, [Some(0), Some(0)], behind),
+            (OpenRetry::Endless, [Some(0), Some(0)], behind),
+            (OpenRetry::Once, [Some(90), Some(40)], waits(of(90))),
+            (OpenRetry::Endless, [Some(40), Some(90)], waits(of(90))),
+            (OpenRetry::Once, [Some(0), Some(90)], waits(of(90))),
+            (OpenRetry::Once, [Some(0), None], waits(OpenRetry::Once)),
+            (OpenRetry::Once, [None, Some(90)], waits(of(90))),
+            (of(120), [None, Some(90)], waits(of(120))),
+            (of(70), [Some(90), None], waits(of(90))),
+            (
+                OpenRetry::Endless,
+                [None, Some(90)],
+                waits(OpenRetry::Endless),
+            ),
+        ] {
+            assert_eq!(
+                session.first_open(stated.into_iter()),
+                first,
+                "{session:?} {stated:?}"
             );
         }
     }
