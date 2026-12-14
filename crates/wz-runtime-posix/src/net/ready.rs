@@ -10,10 +10,48 @@
 
 wz_runtime_coop::with_heap_link_seams! {
     use core::ffi::c_int;
+    use core::sync::atomic::{AtomicBool, Ordering};
 
     use wz_runtime_coop::session_drive::{ReadySet, SessionWake, WaitOn};
 
     use super::{drain, FdWake};
+
+    /// A set's own wake, written once until a wait of the set takes it: what the wake is for is
+    /// looked at after that wait, so a second write before then tells nothing new.
+    struct SetWake {
+        wake: FdWake,
+        written: AtomicBool,
+    }
+
+    impl SetWake {
+        fn open() -> Option<Self> {
+            FdWake::open().map(|wake| Self {
+                wake,
+                written: AtomicBool::new(false),
+            })
+        }
+
+        /// The descriptor the set registers the wake by.
+        fn read(&self) -> c_int {
+            self.wake.read
+        }
+
+        fn wake(&self) {
+            // A swap, not a compare: one left out still publishes what its caller marked before it
+            // to the swap that lowers the mark in `taken`.
+            if !self.written.swap(true, Ordering::AcqRel) {
+                SessionWake::wake(&self.wake);
+            }
+        }
+
+        /// A wait of the set found the wake: drained, then its mark lowered, before the wait
+        /// answers and its owner looks at what the wake is for, so a wake left out between the two
+        /// marked what that look finds; lowered after the look, it would be lost.
+        fn taken(&self) {
+            drain(self.wake.read);
+            self.written.swap(false, Ordering::AcqRel);
+        }
+    }
 
     /// The key a set's own wake is registered under: a link's key is a row of a session's table,
     /// far below it.
@@ -68,21 +106,21 @@ wz_runtime_coop::with_heap_link_seams! {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) struct EpollSet {
         epoll: c_int,
-        wake: FdWake,
+        wake: SetWake,
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     impl EpollSet {
         /// A set holding its wake alone; `None` where the kernel made no instance or no wake.
         pub(crate) fn made() -> Option<Self> {
-            let wake = FdWake::open()?;
+            let wake = SetWake::open()?;
             // SAFETY: a flag argument; the call makes a descriptor or fails.
             let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
             if epoll < 0 {
                 return None;
             }
             let set = Self { epoll, wake };
-            set.control(libc::EPOLL_CTL_ADD, set.wake.read, WAKE_KEY, false)
+            set.control(libc::EPOLL_CTL_ADD, set.wake.read(), WAKE_KEY, false)
                 .then_some(set)
         }
 
@@ -116,7 +154,7 @@ wz_runtime_coop::with_heap_link_seams! {
             for event in events.iter().take(got) {
                 let key = event.u64 as usize;
                 if key == WAKE_KEY {
-                    drain(self.wake.read);
+                    self.wake.taken();
                     continue;
                 }
                 if let Some(slot) = keys.get_mut(found) {
@@ -158,7 +196,7 @@ wz_runtime_coop::with_heap_link_seams! {
         }
 
         fn wake(&self) {
-            SessionWake::wake(&self.wake);
+            self.wake.wake();
         }
 
         fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
@@ -186,14 +224,14 @@ wz_runtime_coop::with_heap_link_seams! {
     #[cfg(target_os = "macos")]
     pub(crate) struct KqueueSet {
         queue: c_int,
-        wake: FdWake,
+        wake: SetWake,
     }
 
     #[cfg(target_os = "macos")]
     impl KqueueSet {
         /// A set holding its wake alone; `None` where the kernel made no queue or no wake.
         pub(crate) fn made() -> Option<Self> {
-            let wake = FdWake::open()?;
+            let wake = SetWake::open()?;
             // SAFETY: no argument; the call makes a descriptor or fails.
             let queue = unsafe { libc::kqueue() };
             if queue < 0 {
@@ -201,7 +239,7 @@ wz_runtime_coop::with_heap_link_seams! {
             }
             let set = Self { queue, wake };
             (super::set_close_on_exec(queue).is_ok()
-                && set.change(set.wake.read, libc::EVFILT_READ, libc::EV_ADD, WAKE_KEY))
+                && set.change(set.wake.read(), libc::EVFILT_READ, libc::EV_ADD, WAKE_KEY))
             .then_some(set)
         }
 
@@ -261,7 +299,7 @@ wz_runtime_coop::with_heap_link_seams! {
             for event in events.iter().take(got) {
                 let key = event.udata as usize;
                 if key == WAKE_KEY {
-                    drain(self.wake.read);
+                    self.wake.taken();
                     continue;
                 }
                 // A link registered for its input and its room is answered once.
@@ -305,7 +343,7 @@ wz_runtime_coop::with_heap_link_seams! {
         }
 
         fn wake(&self) {
-            SessionWake::wake(&self.wake);
+            self.wake.wake();
         }
 
         fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
@@ -451,6 +489,49 @@ wz_runtime_coop::with_heap_link_seams! {
                 "the wake ended the wait from another thread"
             );
             woke.join().expect("the waker ends");
+        }
+
+        /// What the set's wake holds, read and written back as it was: how many writes it took.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        fn writes(set: &KernelSet) -> u64 {
+            let fd = set.wake.read();
+            let mut count = [0u8; 8];
+            // SAFETY: a live buffer of an eventfd's word, on the set's non-blocking eventfd.
+            let read = unsafe { libc::read(fd, count.as_mut_ptr().cast(), count.len()) };
+            if read != 8 {
+                return 0;
+            }
+            // SAFETY: as above, the word read written back, so the wake holds what it held.
+            let written = unsafe { libc::write(fd, count.as_ptr().cast(), count.len()) };
+            assert_eq!(written, 8, "the word goes back");
+            u64::from_ne_bytes(count)
+        }
+
+        /// The set's wake is written once until a wait takes it, and once more after: a wait that
+        /// took it lowers its mark. Turned red by a wake that writes while one is unread, or by a
+        /// wait that takes the wake and leaves its mark up, after which no wake ends a wait.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[test]
+        fn the_sets_wake_is_written_once_until_a_wait_takes_it() {
+            let set = KernelSet::made().expect("the host makes a set");
+            let mut keys = [0usize; 4];
+            set.wake();
+            set.wake();
+            set.wake();
+            assert_eq!(writes(&set), 1, "once until a wait takes it");
+            let began = Instant::now();
+            assert_eq!(set.wait(&mut keys, 60_000), 0, "the wake ends the wait");
+            assert!(began.elapsed() < Duration::from_secs(5));
+            assert_eq!(writes(&set), 0, "the wait took it");
+            set.wake();
+            set.wake();
+            assert_eq!(writes(&set), 1, "once more after the wait took it");
+            let began = Instant::now();
+            assert_eq!(set.wait(&mut keys, 60_000), 0);
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "the wake after a wait ends the next"
+            );
         }
 
         /// A wait that never sleeps answers a held link by its key and a wake by no key, each at
