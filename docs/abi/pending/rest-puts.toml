@@ -3,7 +3,9 @@ A publisher's plain put on a link at rest written into the bytes the link lends 
 one step (the rest-puts capability), under its face's own send place. What reaches the peer is the
 same either way. Off, as in the zenoh-pico preset, each such put is sent as any send is and the
 library links none of the step's bodies. No door and no layout changes; the host-peer-all and
-host-peer-raweth profiles turn it on.
+host-peer-raweth profiles turn it on, and so do the extension profiles and both libraries of the
+release, for what a put costs. The capability has no policy: there is no difference in what a
+session sends or answers for one to choose.
 '''
 change = "addition"
 adds = ["rest-puts"]
