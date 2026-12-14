@@ -723,14 +723,8 @@ pub struct SubInterestRefusals {
     pub future_interests: u32,
     /// CURRENT interests read while the answer to another of the same peer was under way, of
     /// which no row could keep what is owed: answered by nothing. The read of a face that owes an
-    /// answer stops before an Interest no row could keep, so it counts only a key with no room.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    /// answer stops before an Interest no row could keep, so it counts only a key with no room. A
+    /// build that keeps no Interest owed (`carries-interest-answer` off) counts none here.
     pub owed_answers: u32,
 }
 
@@ -5007,13 +5001,6 @@ impl InterestSide<crate::bounded::Static> {
             refusals: SubInterestRefusals {
                 chains: 0,
                 future_interests: 0,
-                #[cfg(all(
-                    feature = "storage-profile",
-                    feature = "declare-subscriber",
-                    feature = "interest-future",
-                    feature = "declare-undeclare",
-                    feature = "carries-interest-answer"
-                ))]
                 owed_answers: 0,
             },
             #[cfg(feature = "interest-future")]

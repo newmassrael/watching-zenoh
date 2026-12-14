@@ -518,7 +518,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-dial-in-flight",
             "carries-dial-address-reader",
             "carries-interest-future",
-            "carries-interest-answer",
+            # `carries-interest-answer` LEFT this list for `DEFERRED` as `compound-cfg`: what a
+            # link's read keeps owed of its peer's Interests while an answer is under way exists
+            # only where the policy can turn a link's answer on, and the methods the engine keeps
+            # them through (`TableViewMut::owe_link_interest` and those beside it, `pubsub.rs`)
+            # are behind an `all(..)` with it.
             "carries-query-replies-with-final",
             "carries-multicast-send-hold",
             "carries-link-admission",
@@ -979,6 +983,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # at the transport profile under a bare `#[cfg(feature = ..)]`, so
                 # both features now gate public items a probe reads.
                 "codec-scout",
+                # MOVED HERE from `NO_PUBLIC_PATH` (see the note there): its public sites, the
+                # methods of the peer's side that keep a link's owed Interests
+                # (`TableViewMut::owe_link_interest`, `answer_owed_link_interest`,
+                # `link_interests_full`, `pubsub.rs`), are all behind an `all(..)`.
+                "carries-interest-answer",
                 # MOVED HERE from `NO_PUBLIC_PATH`: the word a link's promises of room are
                 # counted in, owned by the row that holds the link, is `pub mod promise_word`
                 # (`lib.rs`), and the link is lent it by `BoxedLinkDriver::lend_promises`
