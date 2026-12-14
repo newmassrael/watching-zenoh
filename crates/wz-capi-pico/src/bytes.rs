@@ -1174,31 +1174,6 @@ impl HeldRun {
         })
     }
 
-    /// A string that DESCRIBES the caller's `len` bytes at `start` (pico
-    /// `z_string_from_str`): `z_string_data` answers `start` itself.
-    ///
-    /// # Safety
-    /// As [`ByteBuf::aliased`].
-    unsafe fn aliased(
-        start: *const u8,
-        len: usize,
-        release: Release,
-    ) -> Result<Box<HeldRun>, NoRoom> {
-        let block = Block::alias(start, len, release).map_err(|release| {
-            drop(release);
-            NoRoom
-        })?;
-        let view_start = block.span().0;
-        try_box(HeldRun {
-            backing: Some(block),
-            filled: len,
-            self_view: z_loaned_slice_t {
-                _start: view_start,
-                _len: len,
-            },
-        })
-    }
-
     /// Put in `bytes` this run as a payload that SHARES its block, a string's minus its
     /// terminator ([`payload_over`]). One body, out of line, for `z_bytes_from_slice` and
     /// `z_bytes_from_string`.
@@ -1683,17 +1658,17 @@ unsafe fn slice_from(
         match (mode.makes, mode.copies) {
             (Makes::Bytes, true) => store_bytes(out.cast(), ByteBuf::copy_of(bytes)),
             (Makes::Bytes, false) => store_aliased_payload(out.cast(), data, len, release),
-            (Makes::Slice, true) => store_slice(out.cast(), ByteBuf::copy_of(bytes)),
-            (Makes::Slice, false) => store_slice(out.cast(), ByteBuf::aliased(data, len, release)),
-            (Makes::String, true) => store_string(out.cast(), HeldRun::text(bytes)),
-            (Makes::String, false) => store_string(
-                out.cast(),
-                HeldRun::aliased(
-                    data,
-                    len,
-                    Release::new(deleter, data as *mut c_void, context),
-                ),
-            ),
+            (Makes::Slice, true) => store_run(out.cast(), HeldRun::joined(&[bytes], false)),
+            (Makes::String, true) => store_run(out.cast(), HeldRun::joined(&[bytes], true)),
+            (made @ (Makes::Slice | Makes::String), false) => {
+                // A slice's deleter is owed on every path, so its release is made before any
+                // refusal; a string's only once the string is made.
+                let release = match made {
+                    Makes::String => Release::new(deleter, data as *mut c_void, context),
+                    _ => release,
+                };
+                store_slice(out.cast(), ByteBuf::aliased(data, len, release))
+            }
             (Makes::SliceView | Makes::StringView, _) => {
                 // A slice's view and a string's are one layout of a start and a length.
                 *out.cast::<z_view_slice_t>() = z_view_slice_t {
@@ -3655,6 +3630,42 @@ mod slice_from_tests {
             z_slice_drop(z_slice_move(&mut slice));
             z_string_drop(z_string_move(&mut string));
             assert_eq!(runs.load(Ordering::SeqCst), 4, "each released once");
+        }
+    }
+
+    /// A string that takes an empty text describes the caller's text itself, so its data is still
+    /// a C string, and owes its deleter once, when dropped; a slice copied from no bytes has a
+    /// data pointer all the same. Turned red by the taken string's empty run losing its block (a
+    /// view of no text, its deleter run at the call), or by an empty copied slice's data null.
+    #[test]
+    fn an_empty_taken_string_reads_the_callers_text_and_an_empty_slice_a_pointer() {
+        // SAFETY: as above; the text outlives the string that describes it.
+        unsafe {
+            let runs = AtomicUsize::new(0);
+            let context = core::ptr::from_ref(&runs).cast_mut().cast::<c_void>();
+            let mut source = *b"\0";
+            let at = source.as_mut_ptr();
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(
+                z_string_from_str(&mut string, at.cast(), Some(counted), context),
+                Z_OK
+            );
+            let loaned = z_string_loan(&string);
+            assert_eq!(z_string_data(loaned).cast::<u8>(), at.cast_const());
+            assert_eq!(z_string_len(loaned), 0);
+            assert_eq!(runs.load(Ordering::SeqCst), 0, "none released at the call");
+            z_string_drop(z_string_move(&mut string));
+            assert_eq!(runs.load(Ordering::SeqCst), 1, "released once");
+
+            let mut slice = z_owned_slice_t::null_value();
+            assert_eq!(
+                z_slice_copy_from_buf(&mut slice, core::ptr::null(), 0),
+                Z_OK
+            );
+            let loaned = z_slice_loan(&slice);
+            assert!(!z_slice_data(loaned).is_null());
+            assert_eq!(z_slice_len(loaned), 0);
+            z_slice_drop(z_slice_move(&mut slice));
         }
     }
 
