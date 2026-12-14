@@ -1979,6 +1979,39 @@ pub(super) fn answer_link<
     )
 }
 
+/// Answer `asked` through `sink`, its face's actions, whose link is `link`, from `start`
+/// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id, and
+/// what is left of it, kept, where the link had no room. Where another send holds its face's place
+/// (`held_off`), nothing is written and it is kept from `start`, waiting for that place.
+// One body for an Interest answered as it is read and for one kept owed behind another's answer.
+#[cfg(feature = "interest-answer")]
+#[inline(never)]
+pub(super) fn answer_link_from<
+    S: wz_session_core::response_sink::DeclareReplySink + ?Sized,
+    Abi: EngineCallbacks,
+>(
+    tables: &super::CoopTables<Abi>,
+    asked: &LinkInterest<'_>,
+    start: AnswerProgress,
+    link: FaceLink,
+    sink: &S,
+    #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
+) -> (bool, Option<OwedAnswer>) {
+    #[cfg(all(wz_plans, wz_face_places))]
+    if held_off {
+        return (
+            false,
+            OwedAnswer::of(asked, start).map(|owed| owed.waiting_place(true)),
+        );
+    }
+    let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
+    // A key the session composed fits the buffer it is kept in.
+    (
+        told_kept,
+        stopped.and_then(|progress| OwedAnswer::of(asked, progress)),
+    )
+}
+
 /// How far an answer went ([`answer_link`], [`answer_member`]): the row it goes on from, the id
 /// from which an entity was declared after the Interest was read, and, for a linked peer's, what it
 /// met so far of each kind an AGGREGATE Interest asks, and which of the end's declarations it told.

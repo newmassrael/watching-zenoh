@@ -2313,25 +2313,34 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         }
     }
 
-    /// A linked peer's Interest of face `face`, lent where its frame lies, read by its own arm
-    /// (`SubscriberPeer::take_link_interest`): its end retires what the face keeps of it, its
-    /// FUTURE half is kept where `keeps` says (a client's face of a session that asks its faces,
-    /// `EngineHalf::asks_faces`), and a CURRENT one is answered from the session's tables through
-    /// `sink` as one burst (`replay::answer_link`), nothing staged. A face the face table no longer
-    /// holds answers nothing. What is left of an answer its link had no room for, kept for the
-    /// face's read to go on with once it has room (`Self::resume_link_answer`). Where another send
-    /// holds the face's place (`held_off`), the Interest is taken all the same and its answer kept
-    /// from its start, nothing written: the face's read goes on with it once the place is free.
+    /// A step of the answers to a linked peer's Interests of face `face`, through `sink`, its
+    /// face's actions, as one burst, nothing staged: what the face owes them after it. `read` is
+    /// an Interest the face read, lent where its frame lies: its end retires what the face keeps of
+    /// it, and its FUTURE half is kept where `keeps` says (a client's face of a session that asks
+    /// its faces, `EngineHalf::asks_faces`; `SubscriberPeer::take_link_interest`). While `owed`,
+    /// the answer to an earlier one, is under way, its CURRENT half is kept owed in the rows of the
+    /// peer's side from the entity id the session numbers next (`TableViewMut::owe_link_interest`),
+    /// nothing written, unless it is that one's own end or that one asked again, which ends it; it
+    /// is answered from the session's tables as it is read otherwise. With no `read`, `owed` goes
+    /// on from where it stopped: the rows from there the tables held when its Interest was read and
+    /// hold still, then its end, the aggregated subscribers told as the kept row says of them now.
+    /// Once nothing is left of the answer under way, the Interests kept owed are answered in turn,
+    /// each from where the session's numbering stood at its read, until one stops where the link
+    /// has no room. Where another send holds the face's place (`held_off`), nothing is written:
+    /// an answer is kept from where it stands. A face the face table no longer holds owes nothing.
     #[cfg(feature = "interest-answer")]
-    pub(super) fn answer_link_interest<S: ResponseSink + DeclareReplySink>(
+    pub(super) fn step_link_answer<S: ResponseSink + DeclareReplySink>(
         &mut self,
         face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-        sink: &S,
+        read: Option<&wz_session_core::driver_loop::InPlaceRecord<'_, '_>>,
+        owed: Option<super::replay::OwedAnswer>,
         keeps: bool,
+        sink: &S,
         #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
-    ) -> Option<super::replay::OwedAnswer> {
-        let interest = record.interest()?;
+    ) -> super::replay::OwedAnswers {
+        use super::replay::{answer_link_from, AnswerProgress, OwedAnswers};
+        #[cfg(not(all(wz_plans, wz_face_places)))]
+        let held_off = false;
         let SessionState {
             faces,
             app,
@@ -2339,47 +2348,113 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             delivery,
             ..
         } = &mut *self.state;
-        let set = face_set(
+        let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
             faces,
             face,
-        )?;
+        ) else {
+            return OwedAnswers::default();
+        };
         let link = super::link_sets::face_link(set);
         // Nothing of the link is touched without its place, the burst's window among it.
-        #[cfg(all(wz_plans, wz_face_places))]
         let burst = (!held_off).then(|| sink.begin_burst());
-        #[cfg(not(all(wz_plans, wz_face_places)))]
-        let burst = Some(sink.begin_burst());
-        let mut owed = None;
-        set.peer.subscribers_mut().take_link_interest(
-            &mut app.tables,
-            interest,
-            record.sender(),
-            keeps,
-            &mut |tables, asked| {
-                let start = super::replay::AnswerProgress::start(tables);
-                #[cfg(all(wz_plans, wz_face_places))]
-                if held_off {
-                    owed = super::replay::OwedAnswer::of(asked, start)
-                        .map(|owed| owed.waiting_place(true));
-                    return false;
+        // What is left of an answer written through an Interest's own arm, which hands back only
+        // whether it told the aggregated subscribers.
+        let left = core::cell::Cell::new(None);
+        let mut head = match read {
+            Some(record) => match (record.interest(), owed) {
+                (None, owed) => owed,
+                (Some(interest), Some(owed)) if interest.interest_id != owed.id() => {
+                    let made_from = app.tables.next_entity_id();
+                    set.peer.subscribers_mut().owe_link_interest(
+                        &mut app.tables,
+                        interest,
+                        record.sender(),
+                        keeps,
+                        made_from,
+                    );
+                    Some(owed)
                 }
-                let (told_kept, stopped) =
-                    super::replay::answer_link(tables, asked, start, link, sink);
-                // A key the session composed fits the buffer it is kept in.
-                owed = stopped.and_then(|progress| super::replay::OwedAnswer::of(asked, progress));
-                told_kept
+                (Some(interest), _) => {
+                    set.peer.subscribers_mut().take_link_interest(
+                        &mut app.tables,
+                        interest,
+                        record.sender(),
+                        keeps,
+                        &mut |tables, asked| {
+                            let (told_kept, stopped) = answer_link_from(
+                                tables,
+                                asked,
+                                AnswerProgress::start(tables),
+                                link,
+                                sink,
+                                #[cfg(all(wz_plans, wz_face_places))]
+                                held_off,
+                            );
+                            left.set(stopped);
+                            told_kept
+                        },
+                    );
+                    left.take()
+                }
             },
-        );
+            None => owed.and_then(|owed| {
+                #[cfg(all(wz_plans, wz_face_places))]
+                let owed = owed.waiting_place(held_off);
+                if held_off {
+                    return Some(owed);
+                }
+                let asked = owed.asked();
+                let id = asked.id;
+                // What the kept row holds of the aggregated subscribers now decides whether the end
+                // tells them: a subscriber declared meanwhile told them by the row's id, and one
+                // gone meanwhile may have left none for them to stand for.
+                let progress = match set
+                    .peer
+                    .subscribers_mut()
+                    .link_interest_untold(&app.tables, id)
+                {
+                    Some(tell) => owed.progress().aggregated_subscribers(tell),
+                    None => owed.progress(),
+                };
+                let (told_kept, stopped) =
+                    super::replay::answer_link(&app.tables, &asked, progress, link, sink);
+                if told_kept {
+                    set.peer.subscribers_mut().hold_link_interest_told(id);
+                }
+                stopped.map(|progress| owed.went(progress))
+            }),
+        };
+        while head.is_none()
+            && set.peer.subscribers_mut().answer_owed_link_interest(
+                &app.tables,
+                &mut |tables, asked, made_from| {
+                    let (told_kept, stopped) = answer_link_from(
+                        tables,
+                        asked,
+                        AnswerProgress::made_from(made_from),
+                        link,
+                        sink,
+                        #[cfg(all(wz_plans, wz_face_places))]
+                        held_off,
+                    );
+                    left.set(stopped);
+                    told_kept
+                },
+            )
+        {
+            head = left.take();
+        }
         if let Some(burst) = burst {
             sink.end_burst(burst);
         }
-        owed
+        let full = head.is_some() && set.peer.subscribers_mut().link_interests_full();
+        OwedAnswers { head, full }
     }
 
     /// A linked client's Interest of face `face`, lent where its frame lies, which the session
-    /// answers none of: its FUTURE half kept, as `Self::answer_link_interest` keeps one, and
+    /// answers none of: its FUTURE half kept, as `Self::step_link_answer` keeps one, and
     /// nothing answered, for the router the session may make to hold with the face
     /// (`PeerTables::hand_over`); its end retires what the face keeps of it. A face the face
     /// table no longer holds keeps nothing.
@@ -2414,173 +2489,6 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             true,
             &mut |_, _| false,
         );
-    }
-
-    /// Go on with `owed`, the answer to a linked peer's Interest of face `face` that stopped where
-    /// its link had no room (`Self::answer_link_interest`), from where it stopped, through `sink`
-    /// as one burst: the rows from there the tables held when the Interest was read and hold
-    /// still, then its end. Where the aggregated subscribers are declared by the Interest's kept row's id now, the
-    /// row holds them as told, as a whole answer leaves it. What is left where the link had no room
-    /// again; nothing for a face the face table no longer holds.
-    #[cfg(feature = "interest-answer")]
-    pub(super) fn resume_link_answer<S: ResponseSink + DeclareReplySink>(
-        &mut self,
-        face: HeldFace,
-        owed: super::replay::OwedAnswer,
-        sink: &S,
-    ) -> Option<super::replay::OwedAnswer> {
-        let SessionState {
-            faces,
-            app,
-            #[cfg(all(test, feature = "std"))]
-            delivery,
-            ..
-        } = &mut *self.state;
-        let set = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            faces,
-            face,
-        )?;
-        let link = super::link_sets::face_link(set);
-        let burst = sink.begin_burst();
-        let asked = owed.asked();
-        let id = asked.id;
-        // What the kept row holds of the aggregated subscribers now decides whether the end tells
-        // them: a subscriber declared meanwhile told them by the row's id, and one gone meanwhile
-        // may have left none for them to stand for.
-        let progress = match set
-            .peer
-            .subscribers_mut()
-            .link_interest_untold(&app.tables, id)
-        {
-            Some(tell) => owed.progress().aggregated_subscribers(tell),
-            None => owed.progress(),
-        };
-        let (told_kept, stopped) =
-            super::replay::answer_link(&app.tables, &asked, progress, link, sink);
-        sink.end_burst(burst);
-        if told_kept {
-            set.peer.subscribers_mut().hold_link_interest_told(id);
-        }
-        stopped.map(|progress| owed.went(progress))
-    }
-
-    /// A linked peer's Interest of face `face`, lent where its frame lies, read while the face
-    /// owes the answer to an earlier one: its end and its FUTURE half taken as
-    /// `Self::answer_link_interest` takes them, and its CURRENT half kept owed in the rows of the
-    /// peer's side from the entity id the session numbers next, nothing written
-    /// (`TableViewMut::owe_link_interest`). A face the face table no longer holds keeps nothing.
-    #[cfg(feature = "interest-answer")]
-    pub(super) fn owe_link_interest(
-        &mut self,
-        face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-        keeps: bool,
-    ) {
-        let Some(interest) = record.interest() else {
-            return;
-        };
-        let SessionState {
-            faces,
-            app,
-            #[cfg(all(test, feature = "std"))]
-            delivery,
-            ..
-        } = &mut *self.state;
-        let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            faces,
-            face,
-        ) else {
-            return;
-        };
-        let made_from = app.tables.next_entity_id();
-        set.peer.subscribers_mut().owe_link_interest(
-            &mut app.tables,
-            interest,
-            record.sender(),
-            keeps,
-            made_from,
-        );
-    }
-
-    /// Answer the Interests of face `face` kept owed (`Self::owe_link_interest`), the first
-    /// first, through `sink` as one burst, each from the session's tables as
-    /// `Self::answer_link_interest` answers one it reads, from where the session's numbering stood
-    /// when it was read: until one stops where the link has no room, which is what is left. Where
-    /// another send holds the face's place (`held_off`), the first is kept from its start,
-    /// nothing written. Nothing for a face the face table no longer holds.
-    #[cfg(feature = "interest-answer")]
-    pub(super) fn answer_owed_link_interests<S: ResponseSink + DeclareReplySink>(
-        &mut self,
-        face: HeldFace,
-        sink: &S,
-        #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
-    ) -> Option<super::replay::OwedAnswer> {
-        let SessionState {
-            faces,
-            app,
-            #[cfg(all(test, feature = "std"))]
-            delivery,
-            ..
-        } = &mut *self.state;
-        let set = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            faces,
-            face,
-        )?;
-        let link = super::link_sets::face_link(set);
-        #[cfg(all(wz_plans, wz_face_places))]
-        let burst = (!held_off).then(|| sink.begin_burst());
-        #[cfg(not(all(wz_plans, wz_face_places)))]
-        let burst = Some(sink.begin_burst());
-        let mut owed = None;
-        while owed.is_none()
-            && set.peer.subscribers_mut().answer_owed_link_interest(
-                &app.tables,
-                &mut |tables, asked, made_from| {
-                    let start = super::replay::AnswerProgress::made_from(made_from);
-                    #[cfg(all(wz_plans, wz_face_places))]
-                    if held_off {
-                        owed = super::replay::OwedAnswer::of(asked, start)
-                            .map(|owed| owed.waiting_place(true));
-                        return false;
-                    }
-                    let (told_kept, stopped) =
-                        super::replay::answer_link(tables, asked, start, link, sink);
-                    owed =
-                        stopped.and_then(|progress| super::replay::OwedAnswer::of(asked, progress));
-                    told_kept
-                },
-            )
-        {}
-        if let Some(burst) = burst {
-            sink.end_burst(burst);
-        }
-        owed
-    }
-
-    /// Whether the rows of face `face`'s peer's side hold their quota, so that an Interest read
-    /// now could not be kept owed (`TableViewMut::link_interests_full`). A face the face table no
-    /// longer holds keeps none.
-    #[cfg(feature = "interest-answer")]
-    pub(super) fn link_interests_full(&mut self, face: HeldFace) -> bool {
-        let SessionState {
-            faces,
-            #[cfg(all(test, feature = "std"))]
-            delivery,
-            ..
-        } = &mut *self.state;
-        face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            faces,
-            face,
-        )
-        .is_some_and(|set| set.peer.subscribers_mut().link_interests_full())
     }
 
     /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:
