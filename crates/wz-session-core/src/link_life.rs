@@ -291,28 +291,42 @@ impl OpenRetry {
     /// [`LinkSettings::first_open_ms`]: crate::link_settings::LinkSettings::first_open_ms
     #[cfg(feature = "link-times")]
     pub fn first_open(self, stated: impl Iterator<Item = Option<u64>>) -> FirstOpen {
-        let (mut longest, mut unstated) = (None, false);
+        let session_ms = self.ms();
+        let (mut longest, mut waits) = (None, false);
         for wait_ms in stated {
-            unstated |= wait_ms.is_none();
-            longest = longest.max(wait_ms);
+            waits |= wait_ms != Some(0);
+            longest = longest.max(Some(wait_ms.unwrap_or(session_ms)));
         }
-        let retry = match (longest, self) {
-            (None, session) => session,
-            (Some(0), _) if !unstated => {
-                return FirstOpen {
-                    retry: Self::Endless,
-                    waits: false,
-                }
-            }
-            (Some(_), Self::Endless) if unstated => Self::Endless,
-            (Some(longest), Self::For { ms }) if unstated => Self::For {
-                ms: ms.max(longest),
+        match longest {
+            Some(_) if !waits => FirstOpen {
+                retry: Self::Endless,
+                waits,
             },
-            // Only an endpoint that states none is left to try once.
-            (Some(0), _) => Self::Once,
-            (Some(ms), _) => Self::For { ms },
-        };
-        FirstOpen { retry, waits: true }
+            longest => FirstOpen {
+                retry: Self::of_ms(longest.unwrap_or(session_ms)),
+                waits: true,
+            },
+        }
+    }
+
+    /// The bound in milliseconds: `0` for once, `u64::MAX` for no end.
+    #[cfg(feature = "link-times")]
+    const fn ms(self) -> u64 {
+        match self {
+            Self::Once => 0,
+            Self::For { ms } => ms,
+            Self::Endless => u64::MAX,
+        }
+    }
+
+    /// The retry of the bound `ms`, as [`Self::ms`] counts it.
+    #[cfg(feature = "link-times")]
+    const fn of_ms(ms: u64) -> Self {
+        match ms {
+            0 => Self::Once,
+            u64::MAX => Self::Endless,
+            ms => Self::For { ms },
+        }
     }
 
     /// The bound in microseconds: `0` for once, `u64::MAX` for no end.
@@ -783,10 +797,10 @@ struct LinkData {
 ///
 /// [`LinkSettings::retry`]: crate::link_settings::LinkSettings::retry
 #[cfg(feature = "link-times")]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct RoundWait {
-    /// The shortest wait an endpoint states, in microseconds.
-    least_us: Option<u64>,
+    /// The shortest wait an endpoint states, in microseconds, `u64::MAX` while none does.
+    least_us: u64,
     /// Whether an endpoint states none.
     unstated: bool,
 }
@@ -797,13 +811,21 @@ struct RoundWait {
 struct RoundWait;
 
 impl RoundWait {
-    /// The wait, in microseconds, where the session's own is `session_us`.
+    /// A round whose endpoints are yet to be left ([`LinkData::leave_row`]).
+    #[cfg(feature = "link-times")]
+    const NEW: Self = Self {
+        least_us: u64::MAX,
+        unstated: false,
+    };
+
+    /// The wait after a round that left an endpoint at least, in microseconds, where the session's
+    /// own is `session_us`.
     #[cfg(feature = "link-times")]
     fn over(self, session_us: u64) -> u64 {
-        match self.least_us {
-            Some(least_us) if self.unstated => least_us.min(session_us),
-            Some(least_us) => least_us,
-            None => session_us,
+        if self.unstated {
+            self.least_us.min(session_us)
+        } else {
+            self.least_us
         }
     }
 
@@ -820,11 +842,7 @@ impl LinkData {
         match self.dial_retry.take() {
             Some(retry) => {
                 let wait_us = retry.wait_ms(self.rounds).saturating_mul(1000);
-                self.round.least_us = Some(
-                    self.round
-                        .least_us
-                        .map_or(wait_us, |least_us| least_us.min(wait_us)),
-                );
+                self.round.least_us = self.round.least_us.min(wait_us);
             }
             None => self.round.unstated = true,
         }
@@ -834,7 +852,7 @@ impl LinkData {
     #[cfg(feature = "link-times")]
     fn end_round(&mut self) -> RoundWait {
         self.rounds = self.rounds.saturating_add(1);
-        core::mem::take(&mut self.round)
+        core::mem::replace(&mut self.round, RoundWait::NEW)
     }
 
     #[cfg(not(feature = "link-times"))]
@@ -845,7 +863,7 @@ impl LinkData {
     /// The rounds are counted from the first again, the link being up.
     #[cfg(feature = "link-times")]
     fn restart_rounds(&mut self) {
-        self.round = RoundWait::default();
+        self.round = RoundWait::NEW;
         self.rounds = 0;
     }
 
@@ -959,7 +977,7 @@ impl UnicastLink {
                 #[cfg(feature = "link-times")]
                 dial_retry: None,
                 #[cfg(feature = "link-times")]
-                round: RoundWait::default(),
+                round: RoundWait::NEW,
                 #[cfg(feature = "link-times")]
                 rounds: 0,
                 #[cfg(all(
