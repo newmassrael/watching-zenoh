@@ -486,9 +486,10 @@ fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
 /// the session flag clear, the reason), then the stream's end; under `fin`, the end alone, as
 /// zenoh-pico closes a link it refuses with nothing written
 /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
-/// `_Z_INFO("Refusing connection as max connections currently reached");`). Either way the face that
-/// holds the node stands. Turned red by an admission's refusal that does not read the policy
-/// (`refuse_link` of the session core). Run under each seed of `SEEDS`.
+/// `_Z_INFO("Refusing connection as max connections currently reached");`). The listener asks its
+/// admission at the OpenSyn, once its InitAck went, so the refused peer reads the InitAck first.
+/// Either way the face that holds the node stands. Turned red by an admission's refusal that does
+/// not read the policy (`refuse_link` of the session core). Run under each seed of `SEEDS`.
 #[cfg(feature = "link-admission")]
 #[test]
 fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says() {
@@ -497,6 +498,10 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
     /// gives its length: the header, the protocol's version, the length of its zid and its role in
     /// one byte, and its zid.
     const INIT_SYN: [u8; 9] = [7, 0, 0x01, 0x09, 0x32, 0xc1, 0xc1, 0xc1, 0xc1];
+    /// The OpenSyn that follows it, behind its length: the header, a lease of 10 s in
+    /// milliseconds, the initial sequence number, and the empty cookie of a listener that sends
+    /// none.
+    const OPEN_SYN: [u8; 7] = [5, 0, 0x02, 0x90, 0x4e, 0x00, 0x00];
     each_seed(|seed| {
         for (value, told) in [
             (LinkRefusal::CloseWithReason, &[2u8, 0, 0x03, 0x04][..]),
@@ -523,11 +528,27 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
                 matches!(second.write(&INIT_SYN), Ok(9)),
                 "{value:?}: the InitSyn goes whole"
             );
+            let mut ack = Vec::new();
+            sim.turns_until("the listener's InitAck", || {
+                let mut buf = [0u8; 256];
+                while let Ok(Some(n @ 1..)) = second.try_read(&mut buf) {
+                    ack.extend_from_slice(buf.get(..n).unwrap_or_default());
+                }
+                matches!(ack.as_slice(), [lo, hi, unit @ ..]
+                    if unit.len() >= usize::from(u16::from_le_bytes([*lo, *hi])))
+            });
+            assert!(
+                matches!(second.write(&OPEN_SYN), Ok(7)),
+                "{value:?}: the OpenSyn goes whole"
+            );
             let mut read = Vec::new();
             sim.turns_until("the listener to refuse the link", || {
                 read_to_end(&second, &mut read)
             });
-            assert_eq!(read, told, "{value:?}: what the refused peer reads");
+            assert_eq!(
+                read, told,
+                "{value:?}: what the refused peer reads past the InitAck {ack:?}"
+            );
             assert_eq!(
                 listener.faces_up(),
                 1,
