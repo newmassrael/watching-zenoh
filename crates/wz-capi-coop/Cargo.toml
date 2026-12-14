@@ -1268,7 +1268,6 @@ push = [
 # to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.
 query = [
     "engine-rows",
-    "wz-runtime-coop/query",
     "wz-session-core/declare-queryable",
     "wz-session-core/query-get",
     "wz-session-core/query-reply",

@@ -12423,7 +12423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the link went between the decision and the write, and nothing was written.
     #[cfg(wz_plans)]
     #[inline(always)]
-    fn wrote_off_link(&self) {
+    pub(super) fn wrote_off_link(&self) {
         #[cfg(test)]
         self.takes.writes_off_link.fetch_add(1, Ordering::Relaxed);
     }
@@ -13735,6 +13735,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_plans)]
     #[inline(never)]
     fn begin_plan(&self) -> Option<Planning<'_, L, C, Abi>> {
+        #[cfg(test)]
+        self.takes.plans_begun.fetch_add(1, Ordering::Relaxed);
         let slot = self.plans.take(OnFull::Block(None), || 0)?;
         let held = PlanHeld(self.live()?);
         Some(Planning {
@@ -14094,7 +14096,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_plans)]
     #[cold]
     #[inline(never)]
-    fn leg_refused(&self, face: &DirectFace<L, C, Abi>, at: usize) {
+    pub(super) fn leg_refused(&self, face: &DirectFace<L, C, Abi>, at: usize) {
         if !cfg!(feature = "declaration-refusal-excludes") {
             return;
         }
