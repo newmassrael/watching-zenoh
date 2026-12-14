@@ -286,7 +286,8 @@ pub const ZEXT_ERR_CLOSE_PENDING: ZResult = -23;
 /// A read task was asked of a session opened prepared (`zext_open` with `ZEXT_OPEN_START_LATER`)
 /// and not started yet (`zext_session_start`): the start of the library's task
 /// (`zp_start_read_task`) or the run of the program's (`zext_session_task_run`, which stays
-/// armed). Nothing was started or read.
+/// armed), or a write or a get (a put, a delete, a publisher's put or delete, a get). Nothing was
+/// started, read or sent.
 pub const ZEXT_ERR_SESSION_NOT_STARTED: ZResult = -24;
 
 // -25 to -32: the program's own transport.

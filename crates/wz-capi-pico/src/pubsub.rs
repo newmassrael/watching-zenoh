@@ -117,6 +117,25 @@ fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     }
 }
 
+/// What a write or a get made at a door answers for where its session stands in its life (`life`),
+/// read once before anything of it is taken: `closed`, the door's own answer to a closed session,
+/// once the session is closed or its close has begun (`Z_OK` for a door that leaves a closed
+/// session's refusal to the engine); `ZEXT_ERR_SESSION_NOT_STARTED` while it is prepared and not
+/// started; `Z_OK` for one the session takes. A close that begins after this reading finds the
+/// write taken already, as zenoh-pico's session check is read once at its door
+/// (`vendor/zenoh-pico/src/api/api.c` @ `_z_session_weak_upgrade_if_open(&pub->_zn);`).
+// Out of line, and of no engine's type: every door reads this one body.
+#[inline(never)]
+pub(crate) fn life_refusal(life: wz_capi_coop::Life, closed: ZResult) -> ZResult {
+    if life.is_closed() {
+        closed
+    } else if life.waits_for_start() {
+        crate::result::ZEXT_ERR_SESSION_NOT_STARTED
+    } else {
+        Z_OK
+    }
+}
+
 #[cfg(test)]
 mod publish_code_tests {
     use super::publish_code;
@@ -2311,12 +2330,14 @@ impl PlainPublisher {
         mut opts: Option<&mut PublishOptions<'a>>,
         stated: Option<&'a WriteStatements>,
     ) -> ZResult {
-        // A put or a delete on a publisher whose session was closed answers
-        // `_Z_ERR_SESSION_CLOSED`, as pico's do under `Z_FEATURE_SESSION_CHECK` (on by
-        // default), and before the write filter is consulted.
+        // A put or a delete on a publisher whose session was closed, or whose close has begun,
+        // answers `_Z_ERR_SESSION_CLOSED`, as pico's do under `Z_FEATURE_SESSION_CHECK` (on by
+        // default), and before the write filter is consulted; one on a prepared session is
+        // refused as not started.
         let filter = &self.filter;
-        if engine.is_closed() {
-            return Z_ERR_SESSION_CLOSED;
+        let refused = life_refusal(engine.life(), Z_ERR_SESSION_CLOSED);
+        if refused != Z_OK {
+            return refused;
         }
         // As a session's put ([`z_put`]) while no link of a session the application drives is up.
         if engine.write_unlinked() {
@@ -5031,9 +5052,19 @@ unsafe fn send_on_session<'a>(
     // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
     // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
     // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A
-    // write meant for this session's subscribers alone sends nothing there either.
-    if remote && engine.is_closed() {
-        return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+    // write meant for this session's subscribers alone sends nothing there either. A session
+    // whose close has begun is read as closed. A prepared session takes no write before its start
+    // (`zext_session_start`): its links are not opened, and the write is refused rather than
+    // taken as one sent to no link; the prepared state is the extension's own, so no write of
+    // zenoh-pico's meets it.
+    let closed = if remote {
+        Z_ERR_TRANSPORT_NOT_AVAILABLE
+    } else {
+        Z_OK
+    };
+    let refused = life_refusal(engine.life(), closed);
+    if refused != Z_OK {
+        return refused;
     }
     // A session the application drives refuses, and counts, a write made while no link of it is
     // up, as zenoh-pico answers a write with no transport: nothing is held to send later.

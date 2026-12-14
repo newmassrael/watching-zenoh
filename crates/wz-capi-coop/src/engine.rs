@@ -1360,6 +1360,29 @@ pub enum StartRefused {
     Links(OpenError),
 }
 
+/// Where a session stands in its life, read once ([`Session::life`]): what a door that takes a
+/// write or a get reads before it takes anything, so one reading answers each of its refusals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Life {
+    closed: bool,
+    held: u8,
+}
+
+impl Life {
+    /// Whether the session is closed, or its close began: ended by a move of its links, or the
+    /// program's close begun, whose close may still wait for the read task before the session is
+    /// marked closed. It takes nothing new.
+    pub const fn is_closed(self) -> bool {
+        self.closed
+    }
+
+    /// Whether the session is prepared and not started, or its start is under way
+    /// ([`Session::waits_for_start`]): its links are not opened yet.
+    pub const fn waits_for_start(self) -> bool {
+        held::waits_for_start(self.held)
+    }
+}
+
 /// What a session's links wait for (`Session::links_held`): one byte, moved by compare and swap
 /// so a start is taken once and no reader starts while it is under way.
 mod held {
@@ -21608,6 +21631,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// start is under way: no read task may run until it is.
     pub fn waits_for_start(&self) -> bool {
         held::waits_for_start(self.links_held.load(Ordering::Acquire))
+    }
+
+    /// Where the session stands in its life: what a write's door reads before it takes anything
+    /// (`Life`). Its end and its close are read before its links' hold, so a session whose close
+    /// began reads closed whatever its links waited for.
+    pub fn life(&self) -> Life {
+        Life {
+            closed: Session::is_closed(self) || self.is_closing(),
+            held: self.links_held.load(Ordering::Acquire),
+        }
     }
 
     /// Start a prepared session ([`Self::hold_links_to_start`]), once: its links opened on the
