@@ -509,10 +509,14 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
     }
 }
 
-/// A peer that only dials the watcher, so that its one link is its first transport.
+/// A peer that only dials the watcher, so that its one link is its first transport, stating
+/// `initial-final-every-peer-link` at `every` where it is `Some`.
 #[cfg(feature = "declarations-synced-event")]
-unsafe fn open_dialling_peer(world: &World, streams: &Arc<Streams>) -> Node {
+unsafe fn open_dialling_peer(world: &World, streams: &Arc<Streams>, every: Option<&CStr>) -> Node {
     let mut cfg = config();
+    if let Some(value) = every {
+        state_initial_final(&mut cfg, value);
+    }
     assert_eq!(
         zp_config_insert(
             z_config_loan_mut(&mut cfg),
@@ -526,52 +530,124 @@ unsafe fn open_dialling_peer(world: &World, streams: &Arc<Streams>) -> Node {
         .expect("the dialling peer opens")
 }
 
-/// A peer that only dials, whose one link is its first transport, ends what it tells the watcher
-/// of its declarations with the end of its initial declarations where its build follows zenoh's
-/// rule (`initial-final-every-peer-link`), so the watch is told once that the peer has sent what it
-/// held; under zenoh-pico's rule it pushes nothing to its first transport and the watch is told
-/// no sync. The CONTROL is the peer's subscriber, declared once the sync was told where it is
-/// owed, told the watch after it. Turned red by the rule not following the build (`INITIAL_FINAL`
-/// in `src/session.rs`).
+/// States `initial-final-every-peer-link` at `value` in `cfg`, which the build admits.
+#[cfg(all(
+    feature = "declarations-synced-event",
+    feature = "config-policy",
+    feature = "initial-final-every-peer-link"
+))]
+unsafe fn state_initial_final(cfg: &mut z_owned_config_t, value: &CStr) {
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(cfg),
+            c"initial-final-every-peer-link".as_ptr(),
+            value.as_ptr(),
+        ),
+        Z_OK,
+        "initial-final-every-peer-link = {value:?}"
+    );
+}
+
+/// A build that cannot state the policy states nothing.
+#[cfg(all(
+    feature = "declarations-synced-event",
+    not(all(feature = "config-policy", feature = "initial-final-every-peer-link"))
+))]
+unsafe fn state_initial_final(_cfg: &mut z_owned_config_t, value: &CStr) {
+    panic!("a build without the policy's code or the API layer states no {value:?}");
+}
+
+/// A peer that only dials, whose one link is its first transport and which states
+/// `initial-final-every-peer-link` at `every` (nothing for `None`), ends what it tells the watcher
+/// of its declarations with the end of its initial declarations where `told`, so the watch is told
+/// once that the peer has sent what it held; under zenoh-pico's rule it pushes nothing to its first
+/// transport and the watch is told no sync. The CONTROL is the peer's subscriber, declared once the
+/// sync was told where it is owed, told the watch after it.
 #[cfg(feature = "declarations-synced-event")]
-#[test]
-fn a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says() {
+unsafe fn dialler_ends_its_initial_declarations(every: Option<&CStr>, told: bool) {
     let _program = crate::programs::admit();
-    let every = cfg!(feature = "initial-final-every-peer-link");
     let world = World::new();
     let streams = Streams::new();
+    let watcher = open_watcher(&world, &streams);
+    let log = Log::default();
+    let (mut handle, rc) = watch(&watcher, ZEXT_ENTITY_SUBSCRIBER, &log);
+    assert_eq!(rc, Z_OK);
+    let dialler = open_dialling_peer(&world, &streams, every);
+    world.until("the dialler's link is up", || world.faces_up(&dialler) == 1);
+    if told {
+        world.until(
+            "the watch is told the dialling peer's initial declarations are final",
+            || !log.of_kind(ZEXT_DECLARATION_SYNCED).is_empty(),
+        );
+    }
+    let mut declared = declare_all(&dialler);
+    world.until(
+        "CONTROL: the watch is told the dialler's subscriber",
+        || log.declared("demo/watch/sub").is_some(),
+    );
+    world.for_ms(300);
+    assert_eq!(
+        log.of_kind(ZEXT_DECLARATION_SYNCED).len(),
+        usize::from(told),
+        "a sync over the dialler's first transport only under zenoh's rule"
+    );
+
+    z_undeclare_subscriber(z_subscriber_move(&mut declared.subscriber));
+    z_undeclare_queryable(z_queryable_move(&mut declared.queryable));
+    z_liveliness_undeclare_token(z_liveliness_token_move(&mut declared.token));
+    drop_listener(&mut handle);
+    world.close(dialler);
+    world.close(watcher);
+}
+
+/// A dialling peer that states nothing of the policy opens at zenoh-pico's `off` in every build,
+/// the capability's too, and tells its first transport no end of its initial declarations. Turned
+/// red by the rule following the build and not the session (`initial_final` in `src/session.rs`).
+#[cfg(feature = "declarations-synced-event")]
+#[test]
+fn a_peer_that_only_dials_and_states_nothing_tells_its_first_transport_no_final() {
+    // SAFETY: as the tests above.
+    unsafe { dialler_ends_its_initial_declarations(None, false) };
+}
+
+/// In a build with the capability, a dialling peer that states the policy `on` tells its first
+/// transport the end of its initial declarations, while one of the same build at `off` tells none:
+/// the rule is the session's. Turned red by a policy the API layer refuses, or a rule read from the
+/// build (`initial_final` in `src/session.rs`).
+#[cfg(all(
+    feature = "declarations-synced-event",
+    feature = "config-policy",
+    feature = "initial-final-every-peer-link"
+))]
+#[test]
+fn each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says() {
     // SAFETY: as the tests above.
     unsafe {
-        let watcher = open_watcher(&world, &streams);
-        let log = Log::default();
-        let (mut handle, rc) = watch(&watcher, ZEXT_ENTITY_SUBSCRIBER, &log);
-        assert_eq!(rc, Z_OK);
-        let dialler = open_dialling_peer(&world, &streams);
-        world.until("the dialler's link is up", || world.faces_up(&dialler) == 1);
-        if every {
-            world.until(
-                "the watch is told the dialling peer's initial declarations are final",
-                || !log.of_kind(ZEXT_DECLARATION_SYNCED).is_empty(),
-            );
-        }
-        let mut declared = declare_all(&dialler);
-        world.until(
-            "CONTROL: the watch is told the dialler's subscriber",
-            || log.declared("demo/watch/sub").is_some(),
-        );
-        world.for_ms(300);
-        assert_eq!(
-            log.of_kind(ZEXT_DECLARATION_SYNCED).len(),
-            usize::from(every),
-            "a sync over the dialler's first transport only under zenoh's rule"
-        );
+        dialler_ends_its_initial_declarations(Some(c"on"), true);
+        dialler_ends_its_initial_declarations(Some(c"off"), false);
+    }
+}
 
-        z_undeclare_subscriber(z_subscriber_move(&mut declared.subscriber));
-        z_undeclare_queryable(z_queryable_move(&mut declared.queryable));
-        z_liveliness_undeclare_token(z_liveliness_token_move(&mut declared.token));
-        drop_listener(&mut handle);
-        world.close(dialler);
-        world.close(watcher);
+/// In a build without the capability the policy's domain is `off` alone: a statement of `on` is
+/// refused. Turned red by a domain that admits `on` where the build carries no code for it.
+#[cfg(all(
+    feature = "config-policy",
+    not(feature = "initial-final-every-peer-link")
+))]
+#[test]
+fn a_build_without_the_capability_refuses_a_session_that_tells_every_link_its_final() {
+    // SAFETY: a fresh config, let go of here.
+    unsafe {
+        let mut cfg = config();
+        assert_eq!(
+            wz_capi_pico::config_policy::zext_config_set_policy(
+                z_config_loan_mut(&mut cfg),
+                c"initial-final-every-peer-link".as_ptr(),
+                c"on".as_ptr(),
+            ),
+            wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE
+        );
+        wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut cfg));
     }
 }
 
