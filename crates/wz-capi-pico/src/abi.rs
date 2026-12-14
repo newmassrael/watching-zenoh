@@ -459,7 +459,9 @@ enum Live {
     /// Its first word, the handle, is not null.
     Handle,
     /// Any of its bytes is set: a value the program's own storage holds as the host lays it out
-    /// (a mutex, a task, a link), which has no handle word of its own.
+    /// (a mutex, a task, a link), which has no handle word of its own. Only the families that
+    /// hold such a value build it (`sync`, `connectivity`).
+    #[cfg(any(feature = "multi-thread", feature = "connectivity"))]
     Bytes,
 }
 
@@ -534,6 +536,7 @@ impl TypeFacts {
     /// The facts of an owned block of `size` bytes that is the value itself, with no handle: live
     /// while any byte is set, let go of by `release`, given the whole block, or by nothing when
     /// the value holds nothing to let go of.
+    #[cfg(any(feature = "multi-thread", feature = "connectivity"))]
     pub(crate) const fn of_bytes(
         size: usize,
         release: Option<unsafe fn(*mut u8) -> crate::result::ZResult>,
@@ -561,6 +564,7 @@ impl TypeFacts {
     unsafe fn holds(&self, obj: *const u8) -> bool {
         match self.live {
             Live::Handle => !obj.cast::<Handle>().read().is_null(),
+            #[cfg(any(feature = "multi-thread", feature = "connectivity"))]
             Live::Bytes => core::slice::from_raw_parts(obj, usize::from(self.size))
                 .iter()
                 .any(|&byte| byte != 0),
