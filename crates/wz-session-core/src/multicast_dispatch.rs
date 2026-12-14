@@ -854,6 +854,8 @@ impl<W: MemberRow> PeerSlot<W> {
     /// then Discovered -> Active. The two transitions are driven together
     /// because a multicast peer has no further handshake: a validated JOIN is a
     /// live member (§3.2 "first Join validated" -> steady state Active).
+    // Always inlined: its one caller, the JOIN's body, is out of line already.
+    #[inline(always)]
     fn admit(
         &mut self,
         src: SocketAddr,
@@ -2097,9 +2099,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             patch,
             now_ms,
         } = join;
-        let mut on_evict = Some(on_evict);
-        let mut left = None;
         let mut found = self.find_by_src(src);
+        // At most one member is let go a JOIN, the one another node replaced or the one whose terms
+        // changed: one site lets it go, so its row's release is written once.
+        let mut gone = None;
         if judges_rejoin {
             let replaced = found.filter(|&idx| {
                 self.peers.get(idx).is_some_and(|peer| {
@@ -2109,31 +2112,29 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 })
             });
             if let Some(idx) = replaced {
-                left = self.let_go_row(idx, MulticastPeerLostReason::Replaced, on_evict.take());
+                gone = Some((idx, MulticastPeerLostReason::Replaced));
                 found = None;
             }
-            if found.is_none() && self.running && !self.has_room() {
-                self.count_refusal();
-                return JoinMet {
-                    left,
-                    outcome: JoinOutcome::Refused(JoinRefuse::PeerTableFull),
-                };
-            }
+        }
+        // A replaced member left `found` empty, so this lets go no second one.
+        if let (Some(idx), JoinTerms::Refused { lets_go: true }) = (found, &terms) {
+            gone = Some((idx, MulticastPeerLostReason::CapabilitiesChanged));
+        }
+        let left = gone.and_then(|(idx, reason)| self.let_go_row(idx, reason, on_evict));
+        if judges_rejoin && found.is_none() && self.running && !self.has_room() {
+            self.count_refusal();
+            return JoinMet {
+                left,
+                outcome: JoinOutcome::Refused(JoinRefuse::PeerTableFull),
+            };
         }
         let (baseline, qos_next_sns) = match terms {
             JoinTerms::Agreed {
                 baseline,
                 qos_next_sns,
             } => (baseline, qos_next_sns),
-            JoinTerms::Refused { lets_go } => {
+            JoinTerms::Refused { .. } => {
                 self.note_incompatible_join();
-                if let Some(idx) = found.filter(|_| lets_go) {
-                    left = self.let_go_row(
-                        idx,
-                        MulticastPeerLostReason::CapabilitiesChanged,
-                        on_evict.take(),
-                    );
-                }
                 return JoinMet {
                     left,
                     outcome: JoinOutcome::Refused(JoinRefuse::Unshared),
@@ -2266,15 +2267,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Let the member in row `idx` go for `reason`, its row and what the row keeps of its messages
-    /// handed to `on_evict` first, where there is one, so its next member cannot go on with them:
+    /// handed to `on_evict` first, so its next member cannot go on with them:
     /// the departure it answers ([`Self::depart`]).
     fn let_go_row(
         &mut self,
         idx: usize,
         reason: MulticastPeerLostReason,
-        on_evict: Option<impl FnOnce(usize, &mut W::Chains)>,
+        on_evict: impl FnOnce(usize, &mut W::Chains),
     ) -> Option<MulticastPeerLost> {
-        if let (Some(on_evict), Some(chains)) = (on_evict, self.member_chains_mut(idx)) {
+        if let Some(chains) = self.member_chains_mut(idx) {
             on_evict(idx, chains);
         }
         self.depart(idx, reason)
@@ -2609,7 +2610,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ) -> bool {
         match self.find_by_src(src) {
             Some(idx) => {
-                if let Some(lost) = self.let_go_row(idx, reason, Some(on_evict)) {
+                if let Some(lost) = self.let_go_row(idx, reason, on_evict) {
                     on_lost(lost);
                 }
                 true
