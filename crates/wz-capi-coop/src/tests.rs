@@ -391,6 +391,13 @@ enum Command {
         feature = "declarations-synced-event"
     ))]
     FinishInitial,
+    /// Spend the next number of the reliable channel and send nothing on it: the next reliable
+    /// frame is one past the number its peer expects after a frame, a jump of the channel.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    SkipReliable,
     /// Close the session and stop, as a router that goes away does.
     Close,
     /// Ask a query of request id `.0` on the key.
@@ -1876,6 +1883,17 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_declare_final_reply(wz_session_core::extbound::INITIAL_INTEREST_ID);
+            }
+            #[cfg(any(
+                feature = "remote-declaration-watch",
+                feature = "declarations-synced-event"
+            ))]
+            Command::SkipReliable => {
+                let _ = self.actions.next_outbound_frame_sn(
+                    wz_session_core::qos::Priority::DEFAULT,
+                    true,
+                    self.actions.negotiated_sn_mask(),
+                );
             }
             Command::Close => {
                 self.actions.send_close_with_reason(CloseReason::Generic);
@@ -7958,6 +7976,16 @@ mod listen_locators;
 ))]
 #[cfg(feature = "push")]
 mod listen_host;
+// A jump of a client's reliable channel under `reliable-gap-reconnect`'s
+// `until-declarations-synced`, before and after its peer ended its initial declarations.
+#[cfg(all(
+    feature = "push",
+    any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
+mod gap_after_sync;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
 // The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
 #[cfg(all(
