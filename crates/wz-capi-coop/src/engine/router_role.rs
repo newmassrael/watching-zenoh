@@ -1459,7 +1459,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Ask `query`, the session's get `rid` names, on `keyexpr` of the router, whose leg of it
-    /// the issue held (`registry::ROUTER_FACE`): the router asks the faces it holds, as it asks for
+    /// the issue held (`registry::ROUTER_PLACE`): the router asks the faces it holds, as it asks for
     /// its own session, or the face of the one node a get addressed to one names
     /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the
     /// session, which hands them to the get's row (`Self::hand_routed`). A query the wire cannot
@@ -2037,12 +2037,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many of the session's publishers and queriers the router holds the interest of
     /// (`Self::ask_in_router`), the queriers where `queryables`; `None` while no router is made.
-    // Read by the one test of them, which only the builds it names compile.
-    #[cfg(all(
-        test,
-        feature = "local-subscriber",
-        any(feature = "query", feature = "queryable")
-    ))]
+    #[cfg(test)]
     pub(crate) fn router_held_interests(&self, queryables: bool) -> Option<usize> {
         self.router.get().map(|role| {
             role.local

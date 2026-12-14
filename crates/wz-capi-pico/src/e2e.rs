@@ -198,7 +198,7 @@ pub(crate) fn holds_keys_to_the_gate(facts: &crate::ext_interface::zext_session_
 /// layer met it first.
 #[cfg(feature = "replay-cache")]
 pub(crate) fn refused_by_the_key_gate(canon: bool, key: &str) -> bool {
-    canon && wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(key).is_err()
+    canon && !wz_session_core::keyexpr_canon::is_outbound_pico_safe(key)
 }
 
 /// The replay policies of a session, as the core reports them.

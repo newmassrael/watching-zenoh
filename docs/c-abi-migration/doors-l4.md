@@ -359,3 +359,160 @@ a row of the table set), the keyexpr bodies (client-l2, ledger attribution).
 | SC-1e | `1168c627d2` | `HelloRow::locator_views`: one loop over the kept ends (the adapter chain of `FirstHello::views` read 1,656 B) | `scouting_host` tests read the views against the kept locators |
 | L4-10 | `486de92132` | `z_liveliness_get` a row of `get_door` (`GetFrom::Liveliness`); the snapshot's fan follows the shared adoption | `liveliness::tests::a_liveliness_get_on_no_session_drops_its_closure_once` |
 | L4-3 undone | `41cd57f18e` | L4-3's `TextSink` read 1,279 B in the twin against the 1,232 B of the three generic copies; undone, as a step that does not shrink | the existing `endpoint::tests` |
+
+## 11. The doors against zenoh-pico's, paired by the work (2026-12-14)
+
+Status: the plan of the register's step `left-doors` (`deploy/size_register.toml`). Read from the
+explain document of `pico-api-coop-nostd` at `8b5c98e026` and its `--lines` output on main of
+2026-12-14. A target is an estimate from the code until its step is measured.
+
+### 11.1 The count
+
+The area reads 115,792 B against 74,440 B. Most of that gap is where the same work is counted:
+zenoh-pico's doors call its collections (`language`), its session layer (`sessions`) and its time
+range (`language`), and wz's door crates hold that work themselves (`base-doors.md` section 1).
+So the count here is by work and crosses the areas. On wz's side it is every body of
+`wz-capi-pico` and `wz-ext-pubsub` whole, and the door lines inlined into the engine's bodies. On
+zenoh-pico's side it is its doors whole, and the functions of other areas that do what a wz door
+body does, found by name: 60,823 B. What wz's engine does (the link's open, the register of a
+declaration) is on neither side.
+
+| job | wz | zenoh-pico | difference |
+|---|---:|---:|---:|
+| advanced | 56,298 | 33,855 | +22,443 |
+| open, close, tasks | 11,104 | 3,086 | +8,018 |
+| query, get, reply | 14,508 | 10,101 | +4,407 |
+| scout, hello | 2,787 | 1,482 | +1,305 |
+| places of objects | 1,087 | 0 | +1,087 |
+| put, publisher, matching | 8,060 | 7,572 | +488 |
+| key expressions | 5,172 | 5,130 | +42 |
+| encoding | 1,894 | 2,063 | -169 |
+| config, endpoints | 2,158 | 3,408 | -1,250 |
+| subscriber, liveliness, sample | 2,515 | 4,140 | -1,625 |
+| closures, handlers | 2,549 | 4,677 | -2,128 |
+| connectivity, info | 11,223 | 13,663 | -2,440 |
+| bytes, strings, serialisation | 9,970 | 20,304 | -10,334 |
+| admin space | 5,646 | 19,958 | -14,312 |
+| the rest, the engine's door lines and the clocks with it | 8,169 | 5,824 | +2,345 |
+| **total** | **143,140** | **135,263** | **+7,877** |
+
+The doors hold 7,877 B more than zenoh-pico's for the same work, and the api image's other
+excess is not theirs.
+
+### 11.2 The one cause, and the rules that remove it
+
+In the area's bodies 16,281 B are lines of `core::ptr` (7,472), `core::option` (5,797) and
+`core::result` (3,012): a value made, carried and taken apart. No body holds much of it, so it
+does not go body by body. Five shapes make it, and each has one rule.
+
+| rule | the shape it ends | read in the bodies by line |
+|---|---|---:|
+| **R1 An empty place is zero.** A place a door fills is lent zeroed, by one body, and its fill writes only what is not empty. The type says its zero is its empty state (`wz_session_core::bounded::ZeroEmpty`, the session image's own contract) | `write_in`, `make_in` and `default()` writing each empty field | 3,068 |
+| **R2 A refusal is a code, a value lies where it is kept.** A maker that may refuse writes into its caller's place and answers the code alone | a large value returned in a `Result`, then `map_err`, `?` and a move | 3,653 |
+| **R3 A carrier is read, not taken apart.** What a step made is lent to the next by reference, and only what is consumed is moved out | a struct destructured into locals and written again as the next struct | in the bodies' own lines |
+| **R5 One body writes one grammar, and none is the zero word.** A key's or a link's grammar is written by one body from a list of its parts, and an index that may be none is a non-zero word, so no reader compares it with a mark of its own | one body for each caller's list of parts; `== NONE` beside each read | 1,300 |
+| **R4 Judge, then take.** Every refusal is asked before a value with a drop is taken, so a body lets go of it at one exit | the same values dropped at each early return | 1,821 |
+
+### 11.3 The targets
+
+The bodies the steps change. A body not named keeps its size.
+
+| body | now | target | by |
+|---|---:|---:|---|
+| `advanced::declare_subscriber_state` | 7,019 | 5,200 | R1 (the state, the host's part and its tables), R2, R4 |
+| `advanced::declare_advanced_in` | 4,278 | 3,700 | R1, R2 |
+| `Block::publish` | 3,875 | 3,600 | R2, R4 |
+| `advanced_subscriber::host::step` | 2,444 | 2,300 | R2 |
+| `host::retract`, `let_go_part`, `Block::retract` | 2,313 | 2,000 | R4 |
+| `pico_time_range::age_seconds_text` | 1,682 | 350 | the seventeen places by one 64-bit product, not by the double's bits |
+| `advanced::detect_publishers_on` | 886 | 780 | R1, R2 |
+| `plans::parse_pico_adv_key` | 814 | 600 | one walk of the key (zenoh-pico's is 638) |
+| `session::place_session` with its closure | 4,511 | 3,700 | R3, R2: the request lent to the engine's input |
+| `session::open_request` | 2,405 | 2,150 | R2 |
+| `get::get_family` | 3,746 | 3,000 | R3: the source read where its maker wrote it; R4 |
+| `z_owned_query_t::keep_copy` | 1,286 | 1,050 | R1 |
+| `QueryMarshal::reply`, `RowCall::keep` | 1,669 | 1,500 | R2 |
+| the publisher's declaration (`PlainPublisher::declare`, `declare_publisher_into`, `write_filter::declare_filtered`, `door::declare`, `door::declare_by`, the engine's `declare_filtered`) | 3,989 | 3,300 | R2: one code from the engine to the door |
+| `SampleParts::write_kept` | 839 | 690 | R1 |
+| `z_scout` | 1,454 | 1,350 | R2 |
+| **these bodies** | **43,210** | **35,270** | **-7,940** |
+
+The doors then read 135,200 B, under zenoh-pico's 135,263 B. The sum holds only if every step
+gives its estimate.
+
+### 11.4 What wz alone does
+
+Two parts have no body in zenoh-pico and stay, so every other job has to pay for them:
+
+- **The samples kept with no memory taken after the open**, about 9,900 B: an advanced publisher's
+  cache and an advanced subscriber's hold-back are records in chunks the session lends
+  (`advanced_cache/chunks.rs` 3,726, `advanced_subscriber/held.rs` 2,035, `walked.rs` 1,737,
+  `advanced_cache/memory.rs` 692, `wz-session-core`'s `chunks.rs` 673, `sample_head.rs` 663,
+  `byte_run.rs` 374). zenoh-pico allocates each sample and each map entry.
+- **The places of objects**, 1,087 B: `object_slot.rs` and `process_pool.rs`, where zenoh-pico
+  calls `z_malloc`.
+
+### 11.5 The steps
+
+| step | what | state |
+|---|---|---|
+| LD-1 | the seconds of a history get by one 64-bit product | this branch |
+| LD-1b | R5: the `@adv` keys by one writer of chunks; a chunk's name a non-zero word, and a cache's queue read where it lies | this branch |
+| LD-2 | R1: an entity's place lent zeroed, the advanced states and what they keep `ZeroEmpty`; R2: the subscriber's rows and the publisher's cache made where they stay | this branch |
+| LD-3 | R3 and R4 in the get family: what a get is asked under, lent to its source | this branch |
+| LD-4 | R3 and R2 in the open: the session placed from its request where the request lies | this branch |
+| LD-5 | R2 in the publisher's declaration: one body for the plain, the advanced and the beacon publisher | this branch |
+| LD-6 | R4 in the advanced publish: an admitted sample kept or withdrawn at one end. R5: the five chunks of an `@adv` key by one walk, and a source named once. R1: a kept sample and a kept query written in their place | this branch |
+| LD-7 | R2 and R4 in the advanced publisher's declaration: what it holds of its cache waits in one place, let go of at one way out; its own key by one body. A pool's share walked by a call a step, and a key judged yes or no with no refusal's text | this branch |
+| LD-8 | R3 in the rest: the put's options, a get's question and a cache's sample lent to the body that reads them; a miss listener's record handed out once; a fraction of a second written by one body for the query's text and the time range's. R5: a key judged yes or no asks nothing of the body that names its refusal | this branch |
+
+The branch is measured at its tip, and a step that leaves an image larger is undone.
+
+### 11.6 What was measured
+
+| tip | base | api | default | client |
+|---|---|---:|---:|---:|
+| `0a879dd1d5` (LD-1 to LD-6) | `7018e3b413` | -5,465 | -1,228 | -464 |
+| `2ca2378001` (LD-7 too) | `8e94dc5bee` | -7,145 | -1,132 | -464 |
+| `73a05d3e2e` (LD-8 too) | `8e94dc5bee` | -8,466 | -1,132 | -464 |
+
+Flash; RAM is the same in the three images at each. The release DLL reads -8,792 B at
+`73a05d3e2e` against `8e94dc5bee`, its RAM the same.
+
+The targets of 11.3 take back 7,940 B in the api image, and **the tip takes back 8,466 B, so the
+step is met there**. Of them 8,184 B are lines 11.1 counts (the door crates' bodies, and the
+engine's `declare_filtered`), so by that count the doors read 134,956 B against zenoh-pico's
+135,263 B, 307 B under. The sum is met and not each target: what one body is short of, another gave.
+The count was made in the api image alone. The doors of the default and the client image are not
+paired by the work yet; the register keeps that as `left-doors-small`.
+
+In the api image at `73a05d3e2e`, each target with the bodies taken out of it and the shared ones it
+now calls:
+
+| body | target | measured | |
+|---|---:|---:|---|
+| `Block::publish`, with the one put's end | -275 | -1,096 | met |
+| the publisher's declaration | -689 | -1,192 | met |
+| the three retracts, with `let_go_of`, `end_kept` and the turn they run in | -313 | -377 | met |
+| `plans::parse_pico_adv_key`, with `last_chunk` and `c_strtoul` | -214 | -400 | met |
+| `advanced::detect_publishers_on` | -106 | -143 | met |
+| `get::get_family`, with `session_source`, `session_get` and `Getting::ask` | -746 | -743 | short |
+| `pico_time_range::age_seconds_text` | -1,332 | -1,226 | short |
+| `advanced::declare_subscriber_state` | -1,819 | -1,593 | short |
+| `session::place_session`, with `place_requested` | -811 | -459 | short |
+| `advanced::declare_advanced_in`, with `write_own_key` and `key_copy` | -578 | -312 | short |
+| `z_owned_query_t::keep_copy` | -236 | -29 | short |
+| `QueryMarshal::reply`, `RowCall::keep` | -169 | -6 | short |
+| `session::open_request`, `z_scout` | -359 | 0 | not begun |
+| `advanced_subscriber::host::step` | -144 | +11 | grew |
+| `SampleParts::write_kept` | -149 | +20 | grew |
+
+At `bcc472dc81` the DLL read 104 B more than at `a557518bbc` while the api image read less: the body
+that judges a key had become short enough for the DLL's build to lay out in its callers, each with
+the refusal's text it then dropped. A judge that answers yes or no is therefore a body of its own,
+out of line, and the text is made only where it is told.
+
+`declare_advanced_in` had grown by 538 B at the first tip, and its lines said why: the writer of its
+own `@adv` key had become a short body laid out at both its calls, and the publisher and its cache
+came back as one value in a `Result`, taken apart and moved again, with the cache let go of at each
+refusal. LD-7 writes the key by one body and lets the cache go at one way out.

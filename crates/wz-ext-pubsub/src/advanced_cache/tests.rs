@@ -889,7 +889,7 @@ fn rows_put(
     rows.keep(
         span.table(),
         room,
-        body,
+        &body,
         Some(&SourceInfo::new(&[0x07], 9, sn)),
         &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
     );
@@ -1184,7 +1184,7 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
         rows.keep(
             span.table(),
             room,
-            body,
+            &body,
             Some(&SourceInfo::new(&[0x07], 9, sn)),
             &TimestampHint::new(secs << 32, &[1]).unwrap(),
         );
@@ -1271,7 +1271,7 @@ fn lent_put(lent: &Lent, sn: u32) -> Result<(), PublishError> {
     let room = cache.check_room(&plain_body(sn))?;
     cache.keep(
         room,
-        plain_body(sn),
+        &plain_body(sn),
         Some(&SourceInfo::new(&[0x07], 9, sn)),
         &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
     );
@@ -1355,7 +1355,7 @@ fn a_lent_cache_answers_a_sample_with_all_it_was_sent_with() {
         .expect("room");
     lent.cache.keep(
         room,
-        numbered_body(b"payload"),
+        &numbered_body(b"payload"),
         Some(&SourceInfo::new(&[0x07], 9, 41)),
         &TimestampHint::new(1234, &[1]).unwrap(),
     );
@@ -1398,7 +1398,7 @@ fn a_lent_cache_let_go_of_reads_its_bytes_no_more() {
     cache.retract();
     cache.keep(
         CacheRoom::unreserved(),
-        plain_body(1),
+        &plain_body(1),
         None,
         &TimestampHint::new(1, &[1]).unwrap(),
     );
@@ -1454,7 +1454,7 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
             .expect("room");
         lent.cache.keep(
             room,
-            numbered_body(payload),
+            &numbered_body(payload),
             Some(&SourceInfo::new(&[0x07], 9, sn)),
             &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
         );
@@ -1506,7 +1506,7 @@ fn a_memory_made_in_a_place_shares_its_chunks_among_its_caches_and_shares() {
         .expect("a chunk free");
     let cache = CacheIn::new(rows, at);
     let room = cache.check_room(&plain_body(1)).expect("room");
-    cache.keep(room, plain_body(1), None, &TimestampHint::default());
+    cache.keep(room, &plain_body(1), None, &TimestampHint::default());
     assert_eq!(cache.len(), 1);
     assert_eq!(at.get().free(), 4, "the queue's chunk and the sample's");
     assert!(at.get().reserve(5).is_none(), "taken whole or not at all");

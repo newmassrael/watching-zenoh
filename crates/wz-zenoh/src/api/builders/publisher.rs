@@ -170,7 +170,9 @@ impl<T> PublicationBuilder<PublisherBuilder<'_, '_>, T> {
         self
     }
 
-    /// Offers the publication again when no link had room for it, as `retry` says.
+    /// Offers the publication again to the links that had no room for it, as `retry` says: its
+    /// delay is in microseconds, and one of none gives the processor up once between two offers.
+    /// One no link had room for on any of them is dropped, as congestion drops a publication.
     ///
     /// A build whose `publisher-admission-retry` policy is off refuses a stated retry when the
     /// publication is made, and a router session refuses it always.
@@ -525,7 +527,9 @@ impl PublisherBuilder<'_, '_> {
         self
     }
 
-    /// Offers the data again when no link had room for it, as `retry` says.
+    /// Offers the data again to the links that had no room for it, as `retry` says: its delay is
+    /// in microseconds, and one of none gives the processor up once between two offers. Data no
+    /// link had room for on any of them is dropped, as congestion drops a publication.
     ///
     /// A build whose `publisher-admission-retry` policy is off refuses a stated retry when the
     /// publisher is declared, and a router session refuses it always.

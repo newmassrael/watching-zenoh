@@ -60,6 +60,24 @@ pub trait TextOut: fmt::Write {
         self.push_str(decimal(n, &mut digits));
     }
 
+    /// Append the fraction `part` of `one`, a power of ten past it and no more than `10^18`, as
+    /// it stands after a whole number: a point and the digits down to the last that is not zero,
+    /// and nothing for none.
+    fn push_fraction(&mut self, part: u64, one: u64) {
+        debug_assert!(part < one);
+        // The one before the fraction keeps the zeros it opens with and stands where the point
+        // does.
+        let mut rest = one.wrapping_add(part);
+        while rest.is_multiple_of(10) {
+            rest /= 10;
+        }
+        if rest != 1 {
+            let mut digits = [0u8; 20];
+            self.push_str(".");
+            self.push_str(decimal(rest, &mut digits).get(1..).unwrap_or_default());
+        }
+    }
+
     /// Append `n` in lowercase hexadecimal with no leading zeros, as `{n:x}` prints it, without
     /// going through `core::fmt`.
     fn push_hex_u128(&mut self, n: u128) {
@@ -1584,6 +1602,26 @@ mod tests {
         assert!(write!(short, "{}", Named("id", 7)).is_err());
         assert_eq!(short.prefix(), "the field `");
         assert_eq!(short.demanded(), "the field `".len() + "id".len());
+    }
+
+    /// A fraction is its point and digits, the zeros it opens with kept and those it ends in left
+    /// out, and nothing where it is none. Turned red by an opening zero lost, an ending one kept,
+    /// or a bare point.
+    #[test]
+    fn a_fraction_keeps_its_opening_zeros_and_drops_its_ending_ones() {
+        const WIDEST: u64 = 1_000_000_000_000_000_000;
+        for (part, one, shown) in [
+            (0, 1_000_000_000, ""),
+            (0, 1, ""),
+            (500_000_000, 1_000_000_000, ".5"),
+            (1, 1_000_000_000, ".000000001"),
+            (20_300, 1_000_000, ".0203"),
+            (WIDEST - 1, WIDEST, ".999999999999999999"),
+        ] {
+            let mut text: FixedText<32> = FixedText::new();
+            text.push_fraction(part, one);
+            assert_eq!(text.finish(), Ok(shown), "{part} of {one}");
+        }
     }
 
     /// A signed number is its decimal, with a minus before a negative one, as `{n}` prints it,

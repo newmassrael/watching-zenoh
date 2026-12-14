@@ -404,7 +404,7 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
             .declare_filtered(request("demo/pub/away", slots([1])))
             .expect("declared on its set");
         fence("demo/fence/1");
-        let away_key = u64::from(away.wire.mapping_id);
+        let away_key = u64::from(away.own.id);
         assert_ne!(
             away_key, 0,
             "the publisher's key is a declaration of its own"
@@ -423,7 +423,7 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
             .declare_filtered(request("demo/pub/here", slots([0])))
             .expect("declared on its set");
         fence("demo/fence/2");
-        let here_key = u64::from(here.wire.mapping_id);
+        let here_key = u64::from(here.own.id);
         assert!(
             router.seen(|s| s.keyexprs.contains(&here_key)),
             "CONTROL: the key of the publisher on slot 0 is declared to the dial role's face"
@@ -728,7 +728,7 @@ fn a_publish_is_handed_the_faces_its_own_take_reached_whatever_a_later_one_reach
 
 /// A get on a set asks the dial role's face only when the set names slot 0: on a set of no face
 /// the session holds it asks nobody. The CONTROL is the get on slot 0, asked of the router. Turned
-/// red by a walk of the faces that reads no set (`FaceWires::next_face_on`).
+/// red by a walk of the faces that reads no set (`FaceWires::up_wires_on`).
 #[cfg(all(feature = "link-sets", feature = "query"))]
 #[test]
 fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
@@ -791,10 +791,7 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
                 .is_ok(),
             "a set is carried"
         );
-        let retry = AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
-        };
+        let retry = AdmissionRetry::new(2, 5_000).expect("a further pass");
         for (stated, named) in [
             (
                 remote().with_links(one_link()).with_admission_retry(retry),
@@ -1066,7 +1063,7 @@ mod world {
     /// A get limited to the slot of a node's first port asks the peer that port took alone: one
     /// leg, and that peer's answer alone. The CONTROL is the same get on every link, two legs
     /// and both answers. Run under each seed of `SEEDS`. Turned red by a walk of the faces that
-    /// reads no set (`FaceWires::next_face_on`).
+    /// reads no set (`FaceWires::up_wires_on`).
     #[test]
     fn a_get_on_one_ports_slot_asks_the_peer_behind_that_port_alone() {
         each_seed(|seed| {
@@ -1425,10 +1422,7 @@ fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
         let engine = sim.open_ip(sim.config());
 
         let remote = || PublishOptions::put().with_locality(Locality::Remote);
-        let retry = AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
-        };
+        let retry = AdmissionRetry::new(2, 5_000).expect("a further pass");
         for (stated, named) in [
             (remote().with_links(one_link()), StatementNotHonoured::Links),
             (

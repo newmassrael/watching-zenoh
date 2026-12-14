@@ -359,7 +359,7 @@ memory-provider = []
 # stack, through the calls of its port, and over no socket of the system's. The model threads the
 # transport from the stance to each dial and listen config (`OpenStance::app_transport`); the
 # links themselves are the runtime's (`wz_runtime_tokio::app_link`).
-app-transport = ["wz-runtime-tokio/transport-link-app"]
+app-transport = ["reader-never-waits", "wz-runtime-tokio/transport-link-app"]
 # A subscriber whose callback runs off the receive path. The model has nothing behind it: the lane
 # is the session core's (`wz_session_core::delivery_lane::copied`), fed through the subscriber
 # factory every face already takes, and the doors and the thread that runs the callback are the
@@ -561,7 +561,7 @@ udp-listen = []
 # `wz-capi-c/interest-answer`): this engine's runtime takes the session core with the answer named
 # and answers where the session's policy of the same name is on, which the carrier lets a stage
 # after the build select.
-interest-answer = ["wz-session-core/carries-interest-answer"]
+interest-answer = ["reader-never-waits", "wz-session-core/carries-interest-answer"]
 # What the answer to a peer's subscriber Interest keeps (`wz-capi-pico/interest-future`,
 # `wz-capi-c/interest-future`): this engine's runtime takes the session core with it named and
 # keeps a row where the session's policy of the same name or its `interest-answer` policy is on.
@@ -586,7 +586,11 @@ interface-list-no-heap = []
 # Each face's own send place (`wz-capi-pico/face-send-places`): this engine's runtime sends on
 # each link through a writer of its own whatever is named, so the feature only carries the
 # capability's name.
-face-send-places = []
+face-send-places = ["reader-never-waits"]
+# The session's read waits for no link's room (`wz-capi-pico/reader-never-waits`): this engine's
+# runtime writes each link through a writer of its own whatever is named, so the feature only carries
+# the capability's name.
+reader-never-waits = []
 # A put of the program's batch window appended to its link's open frame
 # (`wz-capi-pico/window-joins`): this engine's runtime writes each link through a writer of its own
 # whatever is named, so the feature only carries the capability's name.
@@ -825,7 +829,7 @@ config-plan = []
 locality-check = ["unstable-api"]
 encoding-parts = ["unstable-api"]
 publication-options = ["unstable-api"]
-publication-targets = ["publication-options"]
+publication-targets = ["publication-options", "reader-never-waits"]
 publication-fallback = ["publication-targets", "link-report"]
 publisher-settings = ["unstable-api", "encoding-parts"]
 publisher-metadata = ["publisher-settings"]
@@ -1086,7 +1090,7 @@ wz-auth = { path = "../wz-auth", optional = true }
 # a key's wire form, the write filter's plane and answer), which `faces` re-exports: this crate is
 # one engine of that port, and a C ABI over another engine names the same types without it.
 # `shared-sinks`: the group node hands the engine its own closure as a subscriber's callback.
-wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
+wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "admission-retry"] }
 # The lock and the mutex the faces' state is held under and the TLS material an open carries:
 # the platform's, in its host build.
 wz-platform = { path = "../wz-platform" }

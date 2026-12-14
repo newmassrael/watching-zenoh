@@ -238,11 +238,10 @@ fn a_lent_listener_alone_makes_no_map_and_is_heard_first() {
     );
 }
 
-/// A state written in its place is the one the builder makes, whatever the place held before: a
-/// live sample is held back while the history get it was told of is out, a forward gap asks for
-/// its range, and both go on in order once their gets end. The place is filled with ones first,
-/// so a field `State::write_in` left unwritten (the span samples are held back in, above all) is
-/// read as it was left. Turned red by a field written at another value than the builder's.
+/// A state written in its zeroed place is the one the builder makes: a live sample is held back
+/// while the history get it was told of is out, a forward gap asks for its range, and both go on in
+/// order once their gets end. Turned red by a field written at another value than the builder's, or
+/// left as zero where the builder's is not.
 #[cfg(feature = "engine-host")]
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
@@ -255,14 +254,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     // SAFETY: the span is the test's box, zero, reached by nothing but the share, and both stand
     // while the state does.
     let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut *span)), &mut share) };
-    let mut place = Box::<State>::new_uninit();
-    // SAFETY: the place is the box's, valid for writes of a `State`, and holds no state yet.
-    unsafe {
-        place
-            .as_mut_ptr()
-            .cast::<u8>()
-            .write_bytes(0xFF, core::mem::size_of::<State>());
-    }
+    let mut place = Box::<State>::new_zeroed();
     // SAFETY: the hold-back is the test's, reached by nothing but the state, and stands while it
     // does.
     let state = unsafe {
@@ -1813,8 +1805,8 @@ fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
 /// delivers go to `delivered`, its holes to `misses`.
 ///
 /// # Safety
-/// `span` is valid for reads and writes, and reached by nothing else, and `share` stands where it
-/// is, while the state stands.
+/// `place` is zero. `span` is valid for reads and writes, and reached by nothing else, and `share`
+/// stands where it is, while the state stands.
 #[cfg(feature = "engine-host")]
 unsafe fn over_lent<'p>(
     place: &'p mut core::mem::MaybeUninit<State>,
@@ -1864,7 +1856,7 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
         Arc::new(Mutex::new(Vec::new())),
     );
     let mut share = CacheTable::none();
-    let mut place = Box::<State>::new_uninit();
+    let mut place = Box::<State>::new_zeroed();
     // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
     let state = unsafe {
         over_lent(
@@ -1914,7 +1906,7 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
         Arc::new(Mutex::new(Vec::new())),
     );
     let mut share = CacheTable::none();
-    let mut place = Box::<State>::new_uninit();
+    let mut place = Box::<State>::new_zeroed();
     // SAFETY: as the test above's.
     let state = unsafe {
         over_lent(
@@ -1973,7 +1965,7 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
         Arc::new(Mutex::new(Vec::new())),
     );
     let mut share = CacheTable::none();
-    let mut place = Box::<State>::new_uninit();
+    let mut place = Box::<State>::new_zeroed();
     // SAFETY: as `a_lent_hold_back_that_evicts_gives_up_the_wait_when_full`'s.
     let state = unsafe {
         over_lent(
@@ -2059,7 +2051,7 @@ fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
         Arc::new(Mutex::new(Vec::new())),
     );
     let mut share = CacheTable::none();
-    let mut place = Box::<State>::new_uninit();
+    let mut place = Box::<State>::new_zeroed();
     // SAFETY: as the test above's.
     let state = unsafe {
         over_lent(

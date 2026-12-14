@@ -174,7 +174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn drop(&mut self) {
         #[cfg(any(
             all(wz_one_lock, any(feature = "listen", feature = "group")),
-            feature = "queryable"
+            wz_owes_answers
         ))]
         let engine = self.engine_at();
         // SAFETY: the hold holds what the lend lent beside the place and each part it wrote at the
@@ -189,7 +189,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             drop_part(addr_of_mut!((*engine).handed));
             let_go_state(self.state_at(), Written::Lent);
-            #[cfg(feature = "queryable")]
+            #[cfg(wz_owes_answers)]
             drop_part(addr_of_mut!((*engine).requests_kept));
         }
     }
