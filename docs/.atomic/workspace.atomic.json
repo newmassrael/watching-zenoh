@@ -10986,6 +10986,56 @@
       "carry_forward_bullets": [
         "Two capabilities of the release profile, key-wire-forms and link-tcp, have no family in the no-heap layer yet."
       ]
+    },
+    "Round 5860": {
+      "decision_summary": "Let bx read what a Windows crate test needs instead of declaring the memory one crate was read to need.",
+      "changes_bullets": [
+        "build(bx): Let bx read what a Windows crate test needs."
+      ],
+      "verification_bullets": [
+        "16 static gates rc 0; the run it answers met its 2,560 MB limit at 2,603 MB and ended in a compiler error about a metadata stub."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first run of a crate is still held to the estimate bx makes before it has read one."
+      ]
+    },
+    "Round 5861": {
+      "decision_summary": "Compile the tests of the pico and cooperative crates in the two release profiles on every change, and repair the four that did not.",
+      "changes_bullets": [
+        "test(capi-coop): Build the begun open only with its callers.",
+        "test(capi-pico): Build the harness's wide permit where a test asks.",
+        "test(ci): Compile the release profile's tests on each change.",
+        "fix(capi-coop): Time the walk on whichever plan the open makes.",
+        "fix(capi-coop): Compile a test's reader only where the tests are.",
+        "test(posix): Read a scouting asker's egress on Windows."
+      ],
+      "verification_bullets": [
+        "clippy of every target rc 0 for the posix crate on windows-msvc, the cooperative crate in six forms and the pico crate in three; one named test green in the release profile; 17 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The new leg itself has not run yet and its time is not measured; the two new Windows tests are compiled, not run."
+      ]
+    },
+    "Round 5862": {
+      "decision_summary": "Read a link's own wait only in a build whose sends wait, so link-times compiles alone.",
+      "changes_bullets": [
+        "fix(link-times): Read a link's own wait only where a send waits."
+      ],
+      "verification_bullets": [
+        "The build of the pico crate with link-times alone ended in E0609 on main and compiles with this; 13 link-settings tests pass on the branch above it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No lane compiles each of these capabilities alone."
+      ]
     }
   },
   "inventory_entries": {
