@@ -362,7 +362,11 @@ impl<'a> TargetNodes<'a> {
         }
         self.nodes.chunks(at_once).all(|nodes| {
             (whole && nodes.iter().all(|node| names_node(node, own)))
-                || reaches(Self { nodes, ..self })
+                || reaches(Self {
+                    nodes,
+                    #[cfg(feature = "publish-reached-targets")]
+                    whole: self.whole,
+                })
         })
     }
 }
