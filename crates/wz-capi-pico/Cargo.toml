@@ -298,9 +298,9 @@ link-udp = []
 # link's transmit slots within UDP's link MTU (`wz-capi-coop`'s `PlanShape::over`). A `tls/`
 # link runs over the same connections, so the `tls/` link turns it on.
 link-tcp = []
-# `scout` (`Z_FEATURE_SCOUTING`): `z_scout`, the one-shot survey of the group and the
-# `z_hello` family that reads its answers, and the lookup `z_open` runs when its config names no
-# locator, which the engine's dial walk runs (`wz-capi-coop`'s `lookup-walk`), on the window's
+# `scout` (`Z_FEATURE_SCOUTING`): `z_scout`, the one-shot survey of the group, and the readers
+# of a hello's fields (every build has the hello's own doors, `src/hello.rs`), and the lookup
+# `z_open` runs when its config names no locator, which the engine's dial walk runs (`wz-capi-coop`'s `lookup-walk`), on the window's
 # sockets. A scout needs no session: it turns the engine's window on, which is how a client finds
 # a router. The
 # session's own scouting vocabulary is named because the plane reads the locator grammar and the
