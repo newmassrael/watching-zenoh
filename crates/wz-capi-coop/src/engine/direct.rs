@@ -15742,7 +15742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let legs = core::cell::Cell::new(0);
         let _send = self.send_held();
         #[cfg(wz_in_place)]
-        let _ = self.legs_after_take(&Counted(&legs), reached, None);
+        let _ = self.legs_after_take(&Counted(&legs), reached, &SendWait::of(false));
         #[cfg(not(wz_in_place))]
         let fan = Fan {
             how: wz_session_core::face_send::FaceSend::Probe,

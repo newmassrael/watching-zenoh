@@ -4218,7 +4218,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Send `put` under the hold `core` its caller took, where every send ends in its call: one
     /// leg to every face it reaches, each link's room waited for there. No other thread stands
-    /// behind the hold, which the send-lock form lets go of instead (`Self::walk_after_take`).
+    /// behind the hold, which the send-lock form lets go of instead (`Self::send_by_passes`).
     #[cfg(all(wz_in_place, not(any(wz_face_places, wz_send_lock, wz_dial_alone))))]
     #[inline(never)]
     pub(in crate::engine) fn fan_out_unheld<'s, 'p>(
@@ -4357,29 +4357,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         send: SendHeld<'_>,
     ) -> Result<usize, FanoutError> {
         let sent = self.send_by_passes(leg, reached, wait, send);
+        #[cfg(not(wz_in_place))]
         if sent == Err(FanoutError::NoRoom) {
             self.count_unsent_drop();
         }
-        sent
-    }
-
-    /// The faces' legs of a put whose take read `reached`, where every send ends in its call: sent
-    /// once to each face under the send lock `send` its caller took, each link's room waited for
-    /// there (`Self::legs_after_take`), as zenoh-pico's put writes the message it encoded once to
-    /// each peer under its transmit lock. What the last leg that failed came to, else `Ok(0)`,
-    /// which the caller answers by `wait` (`SendWait::answer`).
-    #[cfg(all(wz_send_lock, wz_in_place))]
-    pub(in crate::engine) fn walk_after_take(
-        &self,
-        leg: &LinkLeg<'_>,
-        reached: &DroppedOn,
-        wait: &SendWait,
-        send: SendHeld<'_>,
-    ) -> Result<usize, FanoutError> {
-        // Marked as a publish's holder of the send lock for as long as it holds it.
-        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-        let sent = self.legs_after_take(leg, reached, Some(wait));
-        drop(send);
         sent
     }
 

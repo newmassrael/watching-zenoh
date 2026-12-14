@@ -185,7 +185,10 @@ use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
-#[cfg(any(feature = "push", all(wz_send_legs, wz_send_lock, wz_in_place)))]
+#[cfg(any(
+    all(feature = "push", not(wz_one_link)),
+    all(wz_send_legs, wz_send_lock, wz_in_place)
+))]
 use wz_session_core::face_send::mark_of_place;
 use wz_session_core::face_send::Holder;
 // What a droppable put meets of a held face's place, a put's alone.
@@ -18030,7 +18033,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         leg: &dyn LegAfterTake<C, SinkOf<L>>,
         to: &DroppedOn,
-        wait: Option<&SendWait>,
+        wait: &SendWait,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         #[cfg(wz_window_joins)]
@@ -18039,7 +18042,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in (0..=last.unwrap_or(0)).filter(|at| last.is_some() && to.contains(*at)) {
             let step = |actions: &LinkHandle<C, SinkOf<L>>| {
                 #[cfg(wz_window_joins)]
-                if self.joined_window(windowed, || leg.joins_window(at, actions), wait) {
+                if self.joined_window(windowed, || leg.joins_window(at, actions), Some(wait)) {
                     return LegSent::of(Ok(0), LegFate::Took);
                 }
                 let _sending =
@@ -18060,9 +18063,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if sent.planned {
                 self.takes.planned.fetch_add(1, Ordering::Relaxed);
             }
-            if let Some(wait) = wait {
-                wait.made(sent.fate);
-            }
+            wait.made(sent.fate);
             if sent.outcome.is_err() {
                 outcome = sent.outcome;
             }
@@ -18170,6 +18171,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// `leg` sent to each face of `to` once the take that decided it is let go of, where every send
+    /// ends in its call: a put's leg and a get's request alike, once to each face under the send
+    /// lock, whose hold `held` its caller took, each link's room waited for there
+    /// (`Self::legs_after_take`), as zenoh-pico's put writes the message it encoded once to each
+    /// peer under its transmit lock. What the last leg that failed came to, else `Ok(0)`.
+    #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
+    #[inline(never)]
+    fn send_by_passes(
+        &self,
+        leg: &dyn LegAfterTake<C, SinkOf<L>>,
+        to: &DroppedOn,
+        wait: &SendWait,
+        held: SendHeld<'_>,
+    ) -> Result<usize, FanoutError> {
+        // Marked as a send's holder of the send lock for as long as it holds it.
+        #[cfg(feature = "push")]
+        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+        let sent = self.legs_after_take(leg, to, wait);
+        drop(held);
+        sent
+    }
+
     /// The request `send` of a get written to each face of `to` once the take that decided it is
     /// let go of, where the faces share the session's send lock: sent as a put's leg is
     /// (`Self::send_by_passes`) within a blocking message's wait, whose last want of room is the
@@ -18224,23 +18247,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             |()| (),
         );
-    }
-
-    /// The request `send` of a get written to each face of `to` once the take that decided it is
-    /// let go of, where every send ends in its call: under the send lock alone, each face's link
-    /// waited for there (`Self::legs_after_take`). Each face is told what came of it
-    /// (`RequestLeg`).
-    #[cfg(all(wz_send_lock, wz_in_place, feature = "query"))]
-    #[inline(never)]
-    fn own_after_take(&self, send: &GetSend<'_>, to: &DroppedOn) {
-        let leg = RequestLeg {
-            send,
-            #[cfg(test)]
-            refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
-        };
-        let _send = self.send_held();
-        // What a link refused the request for is the get's to read (`GetSend::refused`).
-        let _ = self.legs_after_take(&leg, to, None);
     }
 
     /// One pass of `Self::own_after_take` in the one-lock form: the request `leg` sent, as `fan`

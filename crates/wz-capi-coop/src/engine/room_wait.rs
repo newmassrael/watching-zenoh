@@ -76,7 +76,7 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 /// (`Session::on_dial`): what is left here is whether a face's link took the message.
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 pub(super) struct SendWait {
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     droppable: bool,
     /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
@@ -99,12 +99,12 @@ pub(super) struct SendWait {
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 impl SendWait {
     /// The wait of a message that may be dropped when `droppable`.
-    #[cfg(any(wz_send_waits, feature = "push"))]
+    #[cfg(any(wz_send_waits, feature = "push", all(feature = "query", wz_send_lock)))]
     pub(super) const fn of(droppable: bool) -> Self {
-        #[cfg(not(feature = "push"))]
+        #[cfg(any(not(feature = "push"), all(wz_in_place, wz_send_lock)))]
         let _ = droppable;
         Self {
-            #[cfg(feature = "push")]
+            #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
             #[cfg(wz_promises)]
             to_end: core::cell::Cell::new(false),
@@ -153,7 +153,7 @@ impl SendWait {
     }
 
     /// Whether the message may be dropped.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     pub(super) const fn droppable(&self) -> bool {
         self.droppable
     }
