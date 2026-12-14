@@ -11918,16 +11918,19 @@ layer_c1pw_pico_windows_release_check() {
 # toolchain's own linker with no library of Visual Studio (crates/.cargo/capi-nostd.toml), so this
 # host links it too: `--dll-check-release` links each profile a release ships for x64 and for x86,
 # its debug and its release build, as the packager links them, and reads each DLL and import
-# library as the packager reads them. Mbed TLS and its C side, which no C compiler of this host
-# builds for Windows, are stood in for, so what is read is the DLL less their objects; the Windows
-# package job reads the whole.
+# library as the packager reads them, its exports held to what the package's headers declare. It
+# links, for x64, each arm of a release profile with one zenoh-pico switch at 0 whose headers
+# declare other doors, and holds its exports to its headers the same way: a door a switch leaves in
+# the headers and out of the DLL is found in the build that has the switch off, which no release
+# profile is. Mbed TLS and its C side, which no C compiler of this host builds for Windows, are stood
+# in for, so what is read is the DLL less their objects; the Windows package job reads the whole.
 layer_c1pd_pico_windows_release_dll() {
     bash scripts/provision-kconfiglib.sh || return 1
     python3 scripts/lib/pico_windows_package.py --dll-check-release || {
         echo "  C1pd FAIL: a release profile's DLL holds what a package's DLL must not, or did not link" >&2
         return 1
     }
-    _runci_lane_did C1pd 1 "link of each release profile's DLL for x64 and x86 Windows, its debug and release builds, each read as the packager reads it"
+    _runci_lane_did C1pd 1 "link of each release profile's DLL for x64 and x86 Windows, its debug and release builds, each read as the packager reads it, and of each switch arm for x64, its exports held to its headers"
 }
 
 # ─── Layer C1x — routing-routes: the route cache the forwarders compute through ─

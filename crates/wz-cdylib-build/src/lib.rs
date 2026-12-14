@@ -69,6 +69,11 @@
 //! [`no_unwind_c_flags`] are the C compiler's flags a build script compiles C into a library that
 //! never unwinds with, where [`target_drops_c_unwind_tables`] says the target drops Rust's own.
 //!
+//! # Control Flow Guard of the C a library compiles
+//!
+//! [`target_c_control_flow_guard`] says whether a build script compiles its C with
+//! [`CONTROL_FLOW_GUARD_C_FLAG`]: on an MSVC target whose Rust is compiled with the guard's checks.
+//!
 //! # What a static library defines
 //!
 //! [`archive_defines`] reads the index of a static library a build script made, so the script can
@@ -81,6 +86,7 @@
 
 mod archive;
 mod dll_name;
+mod guard;
 mod import_library;
 mod pico;
 mod unwind;
@@ -88,6 +94,10 @@ mod version_resource;
 
 pub use archive::archive_defines;
 pub use dll_name::{dll_file_name, ProductVersion, VERSION_PART_MAX};
+pub use guard::{
+    c_control_flow_guard, rust_control_flow_guard_checks, target_c_control_flow_guard,
+    CONTROL_FLOW_GUARD_C_FLAG,
+};
 pub use import_library::{
     emit_link_without_sdk, import_library, links_without_sdk, Convention, Import, Machine,
     SystemLibrary,

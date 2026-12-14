@@ -704,14 +704,14 @@ the order below.
 | gate | `admit_head_in_place` on the session's words | `ingest_fragment_by_src_qos` on the member's row |
 | armed by | the session's facts (markers, caps, zid), `set_max_message_bytes` | the member's markers, its row's ring |
 | chain key | the peer's zid (`P::KEYED`) | `multicast_chain_key(peer_idx)` |
-| hand | `ingest_keeping`, `lend_rejoined` / `end_rejoined` | `ingest` (borrowed) |
+| hand | `ingest_keeping`, the kept chain let go as its walk ends | `ingest` (borrowed) |
 | walk | `walk_records_in_place` (no column; a rejoined record counts nothing) | `walk_lent` with the member's column and its count |
 | before the records | nothing | `MulticastSource(member)` |
 | a chain that does not decode | reported (`ParseError`) | dropped |
 
 Each row is a column the arm fills before one stage body (the hand can be `ingest_keeping` for both:
-the sinks a group reaches take the default `lend_rejoined` / `end_rejoined`, so a kept chain is let go
-as the walk ends; the decode error the body returns, and only the link's arm reports it). What decides
+no sink takes a kept chain, which `driver_loop.rs` @ `fn walk_rejoined` lets go as the walk
+ends; the decode error the body returns, and only the link's arm reports it). What decides
 whether one body is one instance is the delivery closure: the Router's `ingest_delivering`, `judge`,
 `drive_open_chain` and `finish` are generic over it, and it holds the sink. A link's sink is a type
 parameter from the read (`ReadSink<DirectSink>` in the twin); a member's is `&mut dyn EventSink`

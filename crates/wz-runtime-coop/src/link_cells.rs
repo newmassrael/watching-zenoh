@@ -107,8 +107,9 @@ pub trait CountKind: Sized + 'static {
     /// session hands the stack once
     /// ([`SessionLinks::lend_groups`](crate::session_drive::SessionLinks::lend_groups)): a table
     /// a session lent, for a kind whose sessions lend their links tables; the length of a buffer
-    /// of each group's own on the heap, the session's group batch, for [`OnHeap`]'s. Flagged as
-    /// cells whatever the kind: a group is held by the one task that drives it.
+    /// of each group's own on the heap, the session's group batch, for [`OnHeap`]'s. A lent
+    /// table is flagged as the kind's cells are ([`Self::Flag`]), so a build claims every table
+    /// it lends by one form.
     type Groups: crate::group_transport::GroupSource;
 
     /// Whether a link of this kind may be refused for want of memory
@@ -155,7 +156,7 @@ impl CountKind for OneTask {
     type Buffers = Option<LinkTables<Cell<bool>>>;
     #[cfg(feature = "udp-listen")]
     type Ports = Option<crate::udp_link::LentPorts<Cell<bool>>>;
-    type Groups = Option<LentByteCells>;
+    type Groups = Option<LentByteCells<Cell<bool>>>;
 
     #[inline]
     fn read(word: &CountWord) -> usize {
@@ -205,7 +206,7 @@ impl CountKind for Atomic {
     type Buffers = Option<LinkTables<AtomicBool>>;
     #[cfg(feature = "udp-listen")]
     type Ports = Option<crate::udp_link::LentPorts<AtomicBool>>;
-    type Groups = Option<LentByteCells>;
+    type Groups = Option<LentByteCells<AtomicBool>>;
 
     #[inline]
     fn read(word: &CountWord) -> usize {
@@ -287,7 +288,7 @@ impl CountKind for OneFace {
     type Buffers = Option<LinkTables<AtomicBool>>;
     #[cfg(feature = "udp-listen")]
     type Ports = Option<crate::udp_link::LentPorts<AtomicBool>>;
-    type Groups = Option<LentByteCells>;
+    type Groups = Option<LentByteCells<AtomicBool>>;
 
     #[inline]
     fn read(word: &CountWord) -> usize {

@@ -9,6 +9,7 @@
 //! runtime, whose symbols they would otherwise meet, and the tests call the labels by those names.
 
 use core::arch::global_asm;
+use core::mem::offset_of;
 
 /// The symbol of the C name `$name`: x86 gives C names a leading underscore, x64 does not.
 #[cfg(all(target_arch = "x86_64", not(test)))]
@@ -355,3 +356,139 @@ global_asm!(
     "sub eax, esp",
     "ret",
 );
+
+// Control Flow Guard (`/guard:cf`, which the build of the library asks for in
+// `crates/.cargo/capi-nostd.toml`): a call through a pointer calls the check pointer with the target
+// (x86, in `ecx`) or the dispatch pointer with it (x64, in `rax`), which the loader of a process that
+// enforces the guard writes with its own routine before the image runs; until it does, or where the
+// process does not enforce it, they hold the routines below, which check nothing: the check
+// returns and the dispatch jumps to the target. The pointers are read-only to the image's own code
+// (`.00cfg`, which the linker merges into `.rdata`), as Visual Studio's runtime places them.
+
+/// The symbol of a name the linker defines, which the test build names as the program's link does.
+#[cfg(target_arch = "x86_64")]
+macro_rules! linker_symbol {
+    ($name:literal) => {
+        $name
+    };
+}
+#[cfg(target_arch = "x86")]
+macro_rules! linker_symbol {
+    ($name:literal) => {
+        concat!("_", $name)
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+global_asm!(
+    ".section .00cfg,\"dr\"",
+    concat!(".globl ", symbol!("__guard_check_icall_fptr")),
+    ".p2align 3",
+    concat!(symbol!("__guard_check_icall_fptr"), ":"),
+    concat!(".quad ", symbol!("_guard_check_icall_nop")),
+    concat!(".globl ", symbol!("__guard_dispatch_icall_fptr")),
+    concat!(symbol!("__guard_dispatch_icall_fptr"), ":"),
+    concat!(".quad ", symbol!("_guard_dispatch_icall_nop")),
+    ".text",
+    ".p2align 4",
+    concat!(symbol!("_guard_check_icall_nop"), ":"),
+    "ret",
+    ".p2align 4",
+    concat!(symbol!("_guard_dispatch_icall_nop"), ":"),
+    "jmp rax",
+);
+// x86 has no dispatch: its call sites call the check, then the target themselves.
+#[cfg(target_arch = "x86")]
+global_asm!(
+    ".section .00cfg,\"dr\"",
+    concat!(".globl ", symbol!("__guard_check_icall_fptr")),
+    ".p2align 2",
+    concat!(symbol!("__guard_check_icall_fptr"), ":"),
+    concat!(".long ", symbol!("_guard_check_icall_nop")),
+    ".text",
+    ".p2align 4",
+    concat!(symbol!("_guard_check_icall_nop"), ":"),
+    "ret",
+);
+
+// The image's load configuration directory (`crate::load_config`), which the linker finds by this
+// name and points the image's header at: Visual Studio 2022's C runtime's, field for field. The
+// tables, counts and flags are the linker's own symbols, which it defines for every image, as the
+// address of a table it made or as an absolute value (a count, the flags), zero where it made none;
+// the cookie and the pointers are this crate's. A field the runtime leaves zero is zero here.
+#[cfg(target_arch = "x86_64")]
+global_asm!(
+    ".section .rdata,\"dr\"",
+    concat!(".globl ", symbol!("_load_config_used")),
+    ".p2align 3",
+    concat!(symbol!("_load_config_used"), ":"),
+    ".long {size}",
+    ".zero {to_cookie}",
+    concat!(".quad ", symbol!("__security_cookie")),
+    // SEHandlerTable and SEHandlerCount: x86's alone.
+    ".quad 0",
+    ".quad 0",
+    concat!(".quad ", symbol!("__guard_check_icall_fptr")),
+    concat!(".quad ", symbol!("__guard_dispatch_icall_fptr")),
+    concat!(".quad ", linker_symbol!("__guard_fids_table")),
+    concat!(".quad ", linker_symbol!("__guard_fids_count")),
+    concat!(".long ", linker_symbol!("__guard_flags")),
+    ".zero {code_integrity}",
+    concat!(".quad ", linker_symbol!("__guard_iat_table")),
+    concat!(".quad ", linker_symbol!("__guard_iat_count")),
+    concat!(".quad ", linker_symbol!("__guard_longjmp_table")),
+    concat!(".quad ", linker_symbol!("__guard_longjmp_count")),
+    ".zero {to_eh_continuation}",
+    concat!(".quad ", linker_symbol!("__guard_eh_cont_table")),
+    concat!(".quad ", linker_symbol!("__guard_eh_cont_count")),
+    ".zero {to_end}",
+    ".text",
+    size = const size_of::<Directory>(),
+    to_cookie = const offset_of!(Directory, security_cookie) - 4,
+    code_integrity = const size_of::<crate::load_config::CodeIntegrity>(),
+    to_eh_continuation = const offset_of!(Directory, guard_eh_continuation_table)
+        - offset_of!(Directory, guard_long_jump_target_count)
+        - 8,
+    to_end = const size_of::<Directory>() - offset_of!(Directory, guard_eh_continuation_count) - 8,
+);
+#[cfg(target_arch = "x86")]
+global_asm!(
+    ".section .rdata,\"dr\"",
+    concat!(".globl ", symbol!("_load_config_used")),
+    ".p2align 2",
+    concat!(symbol!("_load_config_used"), ":"),
+    ".long {size}",
+    ".zero {to_cookie}",
+    concat!(".long ", symbol!("__security_cookie")),
+    concat!(".long ", linker_symbol!("__safe_se_handler_table")),
+    concat!(".long ", linker_symbol!("__safe_se_handler_count")),
+    concat!(".long ", symbol!("__guard_check_icall_fptr")),
+    // GuardCFDispatchFunctionPointer: x64's alone.
+    ".long 0",
+    concat!(".long ", linker_symbol!("__guard_fids_table")),
+    concat!(".long ", linker_symbol!("__guard_fids_count")),
+    concat!(".long ", linker_symbol!("__guard_flags")),
+    ".zero {code_integrity}",
+    concat!(".long ", linker_symbol!("__guard_iat_table")),
+    concat!(".long ", linker_symbol!("__guard_iat_count")),
+    concat!(".long ", linker_symbol!("__guard_longjmp_table")),
+    concat!(".long ", linker_symbol!("__guard_longjmp_count")),
+    ".zero {to_eh_continuation}",
+    concat!(".long ", linker_symbol!("__guard_eh_cont_table")),
+    concat!(".long ", linker_symbol!("__guard_eh_cont_count")),
+    ".zero {to_end}",
+    ".text",
+    size = const size_of::<Directory>(),
+    to_cookie = const offset_of!(Directory, security_cookie) - 4,
+    code_integrity = const size_of::<crate::load_config::CodeIntegrity>(),
+    to_eh_continuation = const offset_of!(Directory, guard_eh_continuation_table)
+        - offset_of!(Directory, guard_long_jump_target_count)
+        - 4,
+    to_end = const size_of::<Directory>() - offset_of!(Directory, guard_eh_continuation_count) - 4,
+);
+
+/// The directory of the target's width, whose offsets the directory above is laid out by.
+#[cfg(target_arch = "x86_64")]
+type Directory = crate::load_config::LoadConfigDirectory64;
+#[cfg(target_arch = "x86")]
+type Directory = crate::load_config::LoadConfigDirectory32;

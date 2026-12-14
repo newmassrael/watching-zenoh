@@ -1360,6 +1360,29 @@ pub enum StartRefused {
     Links(OpenError),
 }
 
+/// Where a session stands in its life, read once ([`Session::life`]): what a door that takes a
+/// write or a get reads before it takes anything, so one reading answers each of its refusals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Life {
+    closed: bool,
+    held: u8,
+}
+
+impl Life {
+    /// Whether the session is closed, or its close began: ended by a move of its links, or the
+    /// program's close begun, whose close may still wait for the read task before the session is
+    /// marked closed. It takes nothing new.
+    pub const fn is_closed(self) -> bool {
+        self.closed
+    }
+
+    /// Whether the session is prepared and not started, or its start is under way
+    /// ([`Session::waits_for_start`]): its links are not opened yet.
+    pub const fn waits_for_start(self) -> bool {
+        held::waits_for_start(self.held)
+    }
+}
+
 /// What a session's links wait for (`Session::links_held`): one byte, moved by compare and swap
 /// so a start is taken once and no reader starts while it is under way.
 mod held {
@@ -6814,23 +6837,27 @@ const _: () = assert!(!<RouterPeers as ChainPeers>::LINK_KEYED);
 #[cfg(feature = "reassembly-router")]
 pub(crate) type SessionReassembly = wz_runtime_coop::reassembly_rx::SessionReassembly<
     RouterPeers,
-    <crate::ChainPolicy as ChainStore>::Chains,
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains,
 >;
 
 /// What the session holds for its life to make each of its reassembly Routers' staging of: the
 /// table of chain buffers its open lent, or, where its tables take their memory on use, the
 /// length of the buffer each chain takes of the allocator at its first fragment. Either names the
 /// most chains one Router holds open at once.
-pub(crate) type ChainSource = <crate::ChainPolicy as ChainStore>::Source;
+pub(crate) type ChainSource =
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Source;
 
 /// The reassembly Router of a face of a session under `policy`, its chains staged as `chains`
 /// says, where the session's policy rejoins its links' fragments in Routers (`reassembly-router`
 /// on); `None` where they rejoin in each link's own buffers, as zenoh-pico's do.
 #[cfg(feature = "reassembly-router")]
 fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> Option<SessionReassembly> {
-    policy
-        .reassembly_router()
-        .then(|| session_reassembly(policy, <crate::ChainPolicy as ChainStore>::chains(chains)))
+    policy.reassembly_router().then(|| {
+        session_reassembly(
+            policy,
+            <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::chains(chains),
+        )
+    })
 }
 
 /// The handle on the cell a face's row lends its reassembly Router in to its link's receive for
@@ -6841,8 +6868,9 @@ type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 /// The link's own buffers a face's link may stage its fragments in, one for each reliability,
 /// claimed of the session's chain buffers, as zenoh-pico rejoins a peer's messages in a buffer for
 /// each reliability.
-type OwnStage =
-    wz_runtime_coop::reassembly_rx::SessionFaceRejoin<<crate::ChainPolicy as ChainStore>::Chains>;
+type OwnStage = wz_runtime_coop::reassembly_rx::SessionFaceRejoin<
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains,
+>;
 
 /// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
 /// face's Router, lent through the face's own cell for each step of the link's pump, where the
@@ -21634,6 +21662,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held::waits_for_start(self.links_held.load(Ordering::Acquire))
     }
 
+    /// Where the session stands in its life: what a write's door reads before it takes anything
+    /// (`Life`). Its end and its close are read before its links' hold, so a session whose close
+    /// began reads closed whatever its links waited for.
+    pub fn life(&self) -> Life {
+        Life {
+            closed: Session::is_closed(self) || self.is_closing(),
+            held: self.links_held.load(Ordering::Acquire),
+        }
+    }
+
     /// Start a prepared session ([`Self::hold_links_to_start`]), once: its links opened on the
     /// calling thread as the open would have opened them, or handed on to the first run of its
     /// read task, as its hold says. [`StartRefused::NotPrepared`] for a session not prepared or
@@ -25662,7 +25700,9 @@ impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, X, P> ComposedLinks
 where
     U: wz_runtime_coop::udp_link::DatagramSocket,
     D: wz_runtime_coop::stream_link::StreamDial,
-    G: wz_runtime_coop::group_transport::GroupJoiner,
+    G: wz_runtime_coop::group_transport::GroupJoiner<
+        wz_runtime_coop::group_transport::GroupLent<N>,
+    >,
 {
     type WithTls<S: wz_runtime_coop::stream_link::StreamDial> =
         wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, X>;

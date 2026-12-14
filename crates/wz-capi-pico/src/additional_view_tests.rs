@@ -239,6 +239,44 @@ mod transfer_event_types {
     };
 }
 
+// The core's doors a transfer endpoint's binding to a session calls, behind a gated private module
+// as the replay types are; the sample's and the id's where the replay doors do not already name them.
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+mod transfer_binding_types {
+    use super::{view, InCore};
+
+    stands_for!(
+        view::pubsub::z_put_options_t => crate::pubsub::z_put_options_t,
+        view::connectivity::z_loaned_transport_t => crate::connectivity::z_loaned_transport_t,
+        view::connectivity::z_loaned_transport_event_t => crate::connectivity::z_loaned_transport_event_t,
+        view::connectivity::z_owned_closure_transport_event_t => crate::connectivity::z_owned_closure_transport_event_t,
+        view::connectivity::z_moved_closure_transport_event_t => crate::connectivity::z_moved_closure_transport_event_t,
+        view::connectivity::z_owned_transport_events_listener_t => crate::connectivity::z_owned_transport_events_listener_t,
+        view::connectivity::z_moved_transport_events_listener_t => crate::connectivity::z_moved_transport_events_listener_t,
+        view::connectivity::z_transport_events_listener_options_t => crate::connectivity::z_transport_events_listener_options_t,
+        view::publication::zext_send_report_t => crate::publication::zext_send_report_t,
+        view::publication::zext_qos_t => crate::publication::zext_qos_t,
+        view::publication::zext_link_set_t => crate::link_slots::zext_link_set_t,
+        view::publication::zext_retry_t => crate::publication::zext_retry_t,
+        view::publication::zext_put_options_t => crate::publication::zext_put_options_t,
+    );
+
+    #[cfg(not(feature = "replay-cache"))]
+    stands_for!(
+        view::zid::z_id_t => crate::zid::z_id_t,
+        view::pubsub::z_loaned_sample_t => crate::pubsub::z_loaned_sample_t,
+        view::pubsub::z_owned_closure_sample_t => crate::pubsub::z_owned_closure_sample_t,
+        view::pubsub::z_moved_closure_sample_t => crate::pubsub::z_moved_closure_sample_t,
+        view::pubsub::z_owned_subscriber_t => crate::pubsub::z_owned_subscriber_t,
+        view::pubsub::z_moved_subscriber_t => crate::pubsub::z_moved_subscriber_t,
+    );
+}
+
 #[cfg(feature = "time-base")]
 mod time_base_types {
     use super::{view, InCore};
@@ -323,7 +361,7 @@ fn every_function_the_view_imports_has_the_core_s_signature() {
     same_fn!(ext_interface::zext_interface_bytes_view(_, _, _));
     same_fn!(ext_interface::zext_interface_runtime_facts(_));
     same_fn!(ext_interface::zext_interface_run_in_callback(_, _));
-    #[cfg(feature = "query")]
+    #[cfg(wz_session_facts)]
     same_fn!(ext_interface::zext_interface_session_facts(_, _));
     // A block, so the census named above reads a statement and not a possible public item.
     #[cfg(feature = "event-ring")]
@@ -479,6 +517,137 @@ fn every_function_and_value_of_the_time_base_is_the_core_s() {
         context,
         now_ns,
         drop
+    );
+}
+
+/// The binding's imports and the values it allocates or reads are the core's: each function's
+/// signature, each type the binding keeps or lays out, and the put's options as long as the struct
+/// every core reads, whatever optional members its build lays after them. Turned red by a view
+/// declaration that drifts from the core, or a base of the put's options the core moved.
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+#[test]
+fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
+    same_fn!(pubsub::z_closure_sample(_, _, _, _));
+    same_fn!(pubsub::z_closure_sample_move(_));
+    same_fn!(pubsub::z_declare_subscriber(_, _, _, _, _));
+    same_fn!(pubsub::z_sample_payload(_));
+    same_fn!(pubsub::z_subscriber_move(_));
+    same_fn!(pubsub::z_undeclare_subscriber(_));
+    same_fn!(connectivity::z_closure_transport_event(_, _, _, _));
+    same_fn!(connectivity::z_closure_transport_event_move(_));
+    same_fn!(connectivity::z_declare_transport_events_listener(
+        _,
+        _,
+        _,
+        _
+    ));
+    same_fn!(connectivity::z_transport_event_kind(_));
+    same_fn!(connectivity::z_transport_event_transport(_));
+    same_fn!(connectivity::z_transport_events_listener_move(_));
+    same_fn!(connectivity::z_transport_zid(_));
+    same_fn!(connectivity::z_undeclare_transport_events_listener(_));
+    same_fn!(link_peer::zext_sample_get_link_peer(_, _));
+    same_fn!(publication::zext_put(_, _, _, _, _));
+    assert_eq!(
+        view::pubsub::Z_SAMPLE_KIND_DELETE,
+        crate::pubsub::Z_SAMPLE_KIND_DELETE
+    );
+    assert_eq!(
+        view::publication::ZEXT_SEND_NO_ROUTE,
+        crate::publication::ZEXT_SEND_NO_ROUTE
+    );
+    assert_eq!(
+        view::publication::ZEXT_SEND_DROPPED,
+        crate::publication::ZEXT_SEND_DROPPED
+    );
+    same_size!(view::zid::z_id_t, crate::zid::z_id_t);
+    same_size!(
+        view::pubsub::z_owned_closure_sample_t,
+        crate::pubsub::z_owned_closure_sample_t
+    );
+    same_size!(
+        view::pubsub::z_owned_subscriber_t,
+        crate::pubsub::z_owned_subscriber_t
+    );
+    same_size!(
+        view::connectivity::z_owned_closure_transport_event_t,
+        crate::connectivity::z_owned_closure_transport_event_t
+    );
+    same_size!(
+        view::connectivity::z_owned_transport_events_listener_t,
+        crate::connectivity::z_owned_transport_events_listener_t
+    );
+    same_size!(
+        view::publication::zext_send_report_t,
+        crate::publication::zext_send_report_t
+    );
+    same_fields!(
+        view::publication::zext_send_report_t,
+        crate::publication::zext_send_report_t;
+        struct_size,
+        outcome,
+        reserved
+    );
+    same_size!(
+        view::publication::zext_qos_t,
+        crate::publication::zext_qos_t
+    );
+    same_fields!(
+        view::publication::zext_qos_t,
+        crate::publication::zext_qos_t;
+        stated,
+        congestion_control,
+        priority,
+        reliability,
+        is_express
+    );
+    same_size!(
+        view::publication::zext_link_set_t,
+        crate::link_slots::zext_link_set_t
+    );
+    same_fields!(view::publication::zext_link_set_t, crate::link_slots::zext_link_set_t; slots);
+    same_size!(
+        view::publication::zext_retry_t,
+        crate::publication::zext_retry_t
+    );
+    same_fields!(
+        view::publication::zext_retry_t,
+        crate::publication::zext_retry_t;
+        attempts,
+        delay_us
+    );
+    same_fields!(
+        view::publication::zext_put_options_t,
+        crate::publication::zext_put_options_t;
+        struct_size,
+        reserved_size,
+        qos,
+        links,
+        retry,
+        destination,
+        attachment,
+        report,
+        reserved_tail
+    );
+    let base = <crate::publication::zext_put_options_t as crate::sized_in::SizedIn>::BASE;
+    assert_eq!(
+        size_of::<view::publication::zext_put_options_t>(),
+        base,
+        "the view's options are the struct every core reads"
+    );
+    assert_eq!(
+        view::publication::zext_put_options_t::default().struct_size,
+        base,
+        "the view's defaults state that struct's size"
+    );
+    assert_eq!(
+        align_of::<view::publication::zext_put_options_t>(),
+        align_of::<crate::publication::zext_put_options_t>()
     );
 }
 

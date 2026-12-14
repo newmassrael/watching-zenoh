@@ -4511,7 +4511,11 @@ mod tests {
 
     /// A group no other test joins, on a port of this test's, on the interface the host joins a
     /// group on where the locator names none.
-    #[cfg(feature = "peer")]
+    #[cfg(any(
+        all(feature = "multicast-transport", target_os = "linux"),
+        all(feature = "peer", not(feature = "multicast-transport")),
+        all(feature = "peer", not(feature = "transport_compression"))
+    ))]
     fn group_endpoint() -> String {
         format!("udp/239.255.77.14:{}", wz_host_test_support::free_port())
     }

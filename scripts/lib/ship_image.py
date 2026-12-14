@@ -22,7 +22,9 @@ text to the build and nothing here is imported from the measured tree but its pa
 that tree's own `dll_check`, whatever its commands are there: this file replaces three functions
 `dll_check` calls by name, `resolve_build` to give the build a profile kept outside the tree and to
 say what it was, `library_features` to read and to narrow the capabilities it builds, and
-`linked_findings` to keep the link it is handed. `--selftest` holds this tree's `dll_check` to them.
+`linked_findings` to keep the link it is handed, and empties the widths it names by
+`SWITCH_ARM_ARCHES`, at which it links each switch arm of the profile too, so it links the profile
+alone. `--selftest` holds this tree's `dll_check` to them.
 What `dll_check` judges (names, imports) is Layer C1pd's and is not read here.
 
 ## What it prints
@@ -65,6 +67,10 @@ from pathlib import Path
 ARCH = "x64"
 #: The functions of the packager `dll_check` calls by name and this file replaces.
 TAKEN = ("library_features", "linked_findings", "resolve_build")
+# What a tree's `dll_check` names the widths by at which it links each profile's switch arms too,
+# each a link of its own; emptied here, as the image is the profile's own link alone. A tree whose
+# check links no arm reads no such name, and the emptied one is read by none.
+ARMS_AT = "SWITCH_ARM_ARCHES"
 #: A line of lld-link's map: address, size, alignment, then the output section's name, or an input
 #: section indented by 8, or a symbol indented by 16.
 _MAP_LINE = re.compile(r"^([0-9a-fA-F]{8,16}) ([0-9a-fA-F]{8,16}) +\d+ ( {16}| {8}|)(\S.*)$")
@@ -169,6 +175,7 @@ def link(package: types.ModuleType, library: types.ModuleType, named: tuple[str,
     package.resolve_build = resolved  # type: ignore[attr-defined]
     package.library_features = features  # type: ignore[attr-defined]
     package.linked_findings = findings  # type: ignore[attr-defined]
+    setattr(package, ARMS_AT, ())
     first = getattr(library, "first_link_args", None)
     if first is None:
         scratch.mkdir(parents=True, exist_ok=True)
@@ -253,6 +260,13 @@ def selftest() -> int:
                 fake.library.first_link_args(Path("/t/x.map"))
             for _ in range(handed):
                 fake.linked_findings(types.SimpleNamespace(dll=Path("/t/x.dll")), None, ())
+            # A switch arm is a link of its own, of its own features and map, held to its headers
+            # and not to `linked_findings`, as this tree's packager links one.
+            for arch in arches:
+                if arch in fake.SWITCH_ARM_ARCHES:
+                    fake.library_features(plan["features"][:1], {})
+                    if hasattr(fake.library, "first_link_args"):
+                        fake.library.first_link_args(Path("/t/arm.map"))
             return 1
 
         def resolve_build(_decl: dict, option: str, name: str) -> dict:
@@ -261,6 +275,7 @@ def selftest() -> int:
 
         fake = types.SimpleNamespace(dll_check=dll_check, resolve_build=resolve_build, library_features=lambda stated, _table: list(stated),
                                      linked_findings=None, DLL_CHECK_LINK_ARGS=("-C", "x"),
+                                     SWITCH_ARM_ARCHES=(ARCH,),
                                      library=types.SimpleNamespace(first_link_args=lambda m: (str(m),)))
         return fake
 
@@ -310,6 +325,7 @@ def selftest() -> int:
     # Read as text: the packager's own code makes links, and no link is this selftest's subject.
     read = names_read(Path(__file__).with_name("pico_windows_package.py").read_text(encoding="utf-8"), "dll_check")
     expect("this tree's dll_check calls by name what a link is taken by", read.issuperset(TAKEN), sorted(read))
+    expect("this tree's dll_check reads by name the widths it links switch arms at", ARMS_AT in read, sorted(read))
 
     for failure in failures:
         print(f"ship_image selftest: FAIL {failure}")

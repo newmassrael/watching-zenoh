@@ -127,6 +127,12 @@ fn main() {
             cmake_config.cflag("-g");
         }
     }
+    // A library whose Rust is compiled with Control Flow Guard's checks compiles its C with them.
+    println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
+    let guarded = wz_cdylib_build::target_c_control_flow_guard();
+    if guarded {
+        cmake_config.cflag(wz_cdylib_build::CONTROL_FLOW_GUARD_C_FLAG);
+    }
     let dst = cmake_config
         .define("TF_PSA_CRYPTO_DIR", &crypto)
         .define("MBEDTLS_CONFIG_FILE", config.join(TLS_CONFIG))
@@ -170,6 +176,9 @@ fn main() {
         for flag in wz_cdylib_build::no_unwind_c_flags() {
             channel.flag(flag);
         }
+    }
+    if guarded {
+        channel.flag(wz_cdylib_build::CONTROL_FLOW_GUARD_C_FLAG);
     }
     channel.compile("wz_tls");
     compile_aes_paths(&crypto, &config, &csrc, &include);

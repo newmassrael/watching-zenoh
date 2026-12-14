@@ -290,7 +290,7 @@ pub(crate) enum FragmentRead<C> {
 fn hand_completed<const SLOTS: usize, const CAP: usize, S>(
     staging: &mut S,
     read: FragmentRead<S::Chain>,
-    deliver: impl FnOnce(ChainBytes<'_>),
+    deliver: impl FnOnce(ChainBytes<'_, S::Flag>),
 ) -> Rejoined
 where
     S: ChainStaging<SLOTS, CAP>,
@@ -368,7 +368,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
         &mut self,
         frag: FaceFragment<'_>,
         max_bytes: usize,
-        deliver: impl FnOnce(ChainBytes<'_>),
+        deliver: impl FnOnce(ChainBytes<'_, S::Flag>),
     ) -> Rejoined {
         let read = self.peer.fragment(&mut self.staging, frag, max_bytes);
         hand_completed(&mut self.staging, read, deliver)
@@ -440,7 +440,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
         &mut self,
         member: &mut RejoinPair<S::Chain>,
         frag: FaceFragment<'_>,
-        deliver: impl FnOnce(ChainBytes<'_>),
+        deliver: impl FnOnce(ChainBytes<'_, S::Flag>),
     ) -> Rejoined {
         let read = self.read(member, frag);
         self.hand(read, deliver)
@@ -460,7 +460,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
     pub(crate) fn hand(
         &mut self,
         read: FragmentRead<S::Chain>,
-        deliver: impl FnOnce(ChainBytes<'_>),
+        deliver: impl FnOnce(ChainBytes<'_, S::Flag>),
     ) -> Rejoined {
         hand_completed(&mut self.staging, read, deliver)
     }
