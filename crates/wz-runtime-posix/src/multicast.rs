@@ -46,7 +46,7 @@ use wz_runtime_coop::udp_link::{Received, UDP_RX_CAPACITY};
 #[cfg(feature = "interface-by-address")]
 use wz_session_core::address_text::read_ip_addr;
 #[cfg(feature = "host-multicast")]
-use wz_session_core::byte_cells::ByteBuf;
+use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 #[cfg(feature = "host-multicast")]
 use wz_session_core::group_locator::sent_by_own;
 use wz_session_core::text_out::AddrText;
@@ -790,7 +790,7 @@ impl Keeping {
     ///
     /// `buf` is the receive half's buffer, the same one at each call: it lies on the heap, apart
     /// from the half, which reads it only after a call that answered a datagram and gives it back
-    /// only once the socket is closed (`HostGroupReceive::give_back_rx`).
+    /// only once the socket is closed (the drop of `HostGroupReceive`).
     #[cfg(not(feature = "group-destinations"))]
     fn try_recv<S: MulticastSocket>(
         &mut self,
@@ -1158,15 +1158,16 @@ pub fn mark_traffic_class<S: MulticastSocket>(socket: &S, dscp: u32) -> Result<(
 /// read, the send socket writes, and a datagram is taken only when one is queued. The joined socket
 /// and the buffer it reads into are the transport's receive half ([`HostGroupReceive`]), which a
 /// joiner of the heap profile makes apart (`HostGroupTransport::halves`) to be held apart from
-/// the send socket the group's senders share.
+/// the send socket the group's senders share. `F` is the flag of the table a buffer its session
+/// lent is a cell of ([`GroupRx`]).
 #[cfg(feature = "host-multicast")]
-pub struct HostGroupTransport<S: MulticastSocket> {
+pub struct HostGroupTransport<S: MulticastSocket, F: CellFlag = core::cell::Cell<bool>> {
     /// The socket every datagram is sent from, `None` once the session has released the link.
     write: Option<S>,
     /// The group and its port, where every datagram is sent.
     group: SocketAddr,
     /// The receive half while the transport is held whole, `None` where it was made apart.
-    receive: Option<HostGroupReceive<S>>,
+    receive: Option<HostGroupReceive<S, F>>,
     /// The group's carrier, which the receive half holds too, wherever it is taken.
     carrier: Carrier,
 }
@@ -1201,7 +1202,7 @@ impl Carrier {
 /// The receive half of a group joined on the host's sockets: the joined socket, the buffer each
 /// datagram is read into, and the datagram it lent and was asked to keep.
 #[cfg(feature = "host-multicast")]
-pub struct HostGroupReceive<S: MulticastSocket> {
+pub struct HostGroupReceive<S: MulticastSocket, F: CellFlag = core::cell::Cell<bool>> {
     /// The joined socket the group is read on, `None` once the session has released the link.
     read: ManuallyDrop<Option<S>>,
     /// The address the group's own send socket sends from: what it sends comes back on the joined
@@ -1213,7 +1214,7 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     keeping: Keeping,
     /// What each datagram is read into: a buffer the session lent, or the half's own, cut into
     /// `slots` slots of a datagram each.
-    rx: ManuallyDrop<GroupRx<Vec<u8>>>,
+    rx: ManuallyDrop<GroupRx<Vec<u8>, F>>,
     /// The slots `rx` is cut into, each as long as the group's batch: more than one where the
     /// joiner gave a buffer of a burst ([`GROUP_RX_SLOTS`]), which a host whose sockets take
     /// several datagrams in one call ([`MulticastSocket::RECEIVES_BURSTS`]) reads at once.
@@ -1345,14 +1346,14 @@ fn arms_again(armed: Option<c_int>, ms: c_int) -> bool {
 }
 
 #[cfg(feature = "host-multicast")]
-impl<S: MulticastSocket> HostGroupTransport<S> {
+impl<S: MulticastSocket, F: CellFlag> HostGroupTransport<S, F> {
     /// The transport of the group `group` (its address and port), read on `read` and written
     /// from `write`, the two [`bind_link`] makes, receiving into `rx` when
     /// its session lent a buffer, which is then as long as the group's batch, and otherwise into
     /// one of its own that reads a datagram up to the largest UDP payload whole. A datagram longer
     /// than the buffer is told cut by the socket, and the reader drops it unread and counts it
     /// ([`Self::cut`]).
-    pub fn new(read: S, write: S, group: SocketAddr, rx: Option<ByteBuf>) -> Self {
+    pub fn new(read: S, write: S, group: SocketAddr, rx: Option<ByteBuf<F>>) -> Self {
         let rx = GroupRx::lent_or_own(rx, || alloc::vec![0; UDP_RX_CAPACITY]);
         Self::with_rx(read, write, group, rx, Destinations::unjudged())
     }
@@ -1364,7 +1365,7 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
         read: S,
         write: S,
         group: SocketAddr,
-        rx: GroupRx<Vec<u8>>,
+        rx: GroupRx<Vec<u8>, F>,
         destinations: Destinations,
     ) -> Self {
         let receive = HostGroupReceive::beside(
@@ -1380,7 +1381,7 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
     }
 
     /// The transport that sends from `write` to `group` beside `receive`, sharing its carrier.
-    fn of_halves(write: Option<S>, group: SocketAddr, receive: HostGroupReceive<S>) -> Self {
+    fn of_halves(write: Option<S>, group: SocketAddr, receive: HostGroupReceive<S, F>) -> Self {
         Self {
             write,
             group,
@@ -1431,7 +1432,7 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
 // receive half, and the socket's close and the buffer's release inlined into each was most of their
 // drop glue.
 #[cfg(feature = "host-multicast")]
-impl<S: MulticastSocket> Drop for HostGroupReceive<S> {
+impl<S: MulticastSocket, F: CellFlag> Drop for HostGroupReceive<S, F> {
     #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: each is dropped once, here, and nothing reads it after.
@@ -1443,7 +1444,7 @@ impl<S: MulticastSocket> Drop for HostGroupReceive<S> {
 }
 
 #[cfg(feature = "host-multicast")]
-impl<S: MulticastSocket> HostGroupReceive<S> {
+impl<S: MulticastSocket, F: CellFlag> HostGroupReceive<S, F> {
     /// The half that reads `read`, joined to `group` beside the send socket `write`, into `rx`,
     /// cut into the slots `rx` names, dropping what `write` sent and what `destinations` does
     /// not keep, by the group's carrier `carrier`. `wait`: the half's receive waits on the
@@ -1453,7 +1454,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         read: S,
         write: &S,
         group: SocketAddr,
-        rx: (GroupRx<Vec<u8>>, usize),
+        rx: (GroupRx<Vec<u8>, F>, usize),
         destinations: Destinations,
         carrier: Carrier,
         wait: bool,
@@ -1482,7 +1483,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         read: Option<S>,
         own: Option<SocketAddr>,
         group: SocketAddr,
-        (rx, slots): (GroupRx<Vec<u8>>, usize),
+        (rx, slots): (GroupRx<Vec<u8>, F>, usize),
         destinations: Destinations,
         carrier: Carrier,
         waits: bool,
@@ -1512,7 +1513,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
 // A build without `group-rx-burst` reads a datagram a call into the whole buffer, the one body
 // zenoh-pico's group read is.
 #[cfg(all(feature = "host-multicast", not(feature = "group-rx-burst")))]
-impl<S: MulticastSocket> HostGroupReceive<S> {
+impl<S: MulticastSocket, F: CellFlag> HostGroupReceive<S, F> {
     /// Wait in the joined socket's receive, for at most `timeout_us` past `since_us`, the caller's
     /// reading of the clock `now_us` reads, for a datagram a member sent, past those the group's
     /// own send socket sent, and keep it for the next receive to lend: `true` once one is kept.
@@ -1667,7 +1668,7 @@ enum SocketRead {
 // A build with `group-rx-burst` reads, on a host whose sockets take several datagrams in one call,
 // a burst of them into the buffer's slots and lends it one a receive.
 #[cfg(feature = "group-rx-burst")]
-impl<S: MulticastSocket> HostGroupReceive<S> {
+impl<S: MulticastSocket, F: CellFlag> HostGroupReceive<S, F> {
     /// Wait in the joined socket's receive, for at most `timeout_us` past `since_us`, the caller's
     /// reading of the clock `now_us` reads, for a datagram a member sent, past those the group's
     /// own send socket sent, and keep it for the next receive to lend: `true` once one is kept.
@@ -1885,19 +1886,10 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
 }
 
 #[cfg(feature = "host-multicast")]
-impl<S: MulticastSocket> HostGroupReceive<S> {
+impl<S: MulticastSocket, F: CellFlag> HostGroupReceive<S, F> {
     /// Keep the datagram the last receive lent, for the next receive to lend again.
     fn keep_lent(&mut self) {
         self.kept = self.held.is_some();
-    }
-
-    /// The buffer the session lent, given back as the group is left. A receive posted into it
-    /// writes it until the socket that posted it is closed, so the socket goes first.
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        if S::COMPLETES_INTO_BUFFER && self.rx.is_lent() {
-            self.stop();
-        }
-        self.rx.give_back()
     }
 
     /// Receive nothing more. Closing the joined socket is leaving the group: the host drops its
@@ -1914,7 +1906,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
 }
 
 #[cfg(feature = "host-multicast")]
-impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
+impl<S: MulticastSocket + 'static, F: CellFlag> GroupTransport for HostGroupTransport<S, F> {
     // The datagram lies in the receive buffer, which nothing writes until the next receive: a
     // datagram kept is lent again from where it lies, and costs no copy.
     fn keeps_input(&self) -> bool {
@@ -1933,12 +1925,6 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
         self.receive
             .as_ref()
             .is_some_and(|receive| receive.rx.is_lent())
-    }
-
-    // Asked once the group is left, when no receive reads into the buffer again. A receive half
-    // taken out of the transport keeps its buffer, which goes with it.
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        self.receive.as_mut()?.give_back_rx()
     }
 
     fn open(&mut self) -> bool {
@@ -2046,13 +2032,13 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
 
 #[cfg(feature = "host-multicast")]
 wz_runtime_coop::with_heap_link_seams! {
-    impl<S: MulticastSocket + 'static> wz_runtime_coop::group_transport::SplitGroup
-        for HostGroupTransport<S>
+    impl<S: MulticastSocket + 'static, F: CellFlag> wz_runtime_coop::group_transport::SplitGroup
+        for HostGroupTransport<S, F>
     {
-        type Receive = HostGroupReceive<S>;
+        type Receive = HostGroupReceive<S, F>;
     }
 
-    impl<S: MulticastSocket + 'static> HostGroupTransport<S> {
+    impl<S: MulticastSocket + 'static, F: CellFlag> HostGroupTransport<S, F> {
         /// [`Self::with_rx`] with its two halves made apart, as a session's joiner hands them: the
         /// half's reader is its own, so the joined socket's receive may wait in it, where it can be
         /// given a time to wait for. `rx` is cut into `slots` slots of a datagram each, which a
@@ -2063,7 +2049,7 @@ wz_runtime_coop::with_heap_link_seams! {
             read: S,
             write: S,
             group: SocketAddr,
-            rx: GroupRx<Vec<u8>>,
+            rx: GroupRx<Vec<u8>, F>,
             slots: usize,
             destinations: Destinations,
         ) -> wz_runtime_coop::group_transport::GroupHalves<Self> {
@@ -2088,7 +2074,9 @@ wz_runtime_coop::with_heap_link_seams! {
         }
     }
 
-    impl<S: MulticastSocket> wz_runtime_coop::group_transport::GroupReceive for HostGroupReceive<S> {
+    impl<S: MulticastSocket, F: CellFlag> wz_runtime_coop::group_transport::GroupReceive
+        for HostGroupReceive<S, F>
+    {
         fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
             self.receive(f)
         }
@@ -2107,11 +2095,6 @@ wz_runtime_coop::with_heap_link_seams! {
 
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             self.read.as_ref()?.input_wait()
-        }
-
-        // The buffer is the half's once it is taken out, and goes back with it.
-        fn give_back_rx(&mut self) -> Option<ByteBuf> {
-            HostGroupReceive::give_back_rx(self)
         }
 
         // A receive posted into the buffer that completed: the datagram lies there already. So do
@@ -2288,7 +2271,7 @@ pub(crate) fn foreign_membership<S: MulticastSocket + 'static>(
     } else {
         Destinations::unjudged()
     };
-    let rx = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
+    let rx: GroupRx<Vec<u8>> = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
     let mut link =
         HostGroupTransport::with_rx(sockets.read, sockets.write, sockets.group, rx, destinations);
     let plain = SocketConfig {
@@ -2352,10 +2335,10 @@ mod tests {
     const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0x7a, 0x7709);
 
     /// A group lent a buffer receives into it where it lies, says the bytes stay there until its
-    /// next receive, and gives the buffer back once as it is left. The CONTROL is a group that made
-    /// its own: it lends a datagram for the call only and gives nothing back.
+    /// next receive, and holds the buffer until it is dropped, which gives it back. The CONTROL is a
+    /// group that made its own: it lends a datagram for the call only.
     #[test]
-    fn a_group_lent_a_buffer_receives_into_it_and_gives_it_back_once() {
+    fn a_group_lent_a_buffer_receives_into_it_and_gives_it_back_as_it_drops() {
         use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
         static CELLS: ByteCells<64, 1> = ByteCells::new();
@@ -2373,10 +2356,6 @@ mod tests {
             "CONTROL: its own buffer is lent for the call"
         );
         own.close();
-        assert!(
-            own.give_back_rx().is_none(),
-            "CONTROL: its own buffer stays"
-        );
 
         let buf = CELLS.claim().expect("the cell");
         let base = buf.raw().0 as usize;
@@ -2397,11 +2376,13 @@ mod tests {
         assert_eq!(bytes, b"hello");
         assert_eq!(at, base, "read where the lent buffer lies");
         lent.close();
-        let back = lent.give_back_rx().expect("the lent buffer");
-        assert!(lent.give_back_rx().is_none(), "given back once");
-        assert_eq!(CELLS.in_use(), 1, "the session holds it until it lets go");
-        drop(back);
-        assert_eq!(CELLS.in_use(), 0);
+        assert_eq!(
+            CELLS.in_use(),
+            1,
+            "a closed group holds its buffer until dropped"
+        );
+        drop(lent);
+        assert_eq!(CELLS.in_use(), 0, "the table has its buffer again");
     }
 
     /// What the group's own send socket sends comes back on the joined socket while the loopback is
@@ -2414,7 +2395,7 @@ mod tests {
         let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
         let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
         let to = read.local();
-        let mut group = HostGroupTransport::new(read, write, to, None);
+        let mut group = HostGroupTransport::<PosixUdpSocket>::new(read, write, to, None);
         group.send_to_group(b"own");
         group.send_to_group(b"own again");
         member.send_to(to, b"member").expect("sent");
@@ -2452,7 +2433,7 @@ mod tests {
         let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
         let control = PosixUdpSocket::bind(loopback).expect("a socket of the host's");
         let to = read.local();
-        let mut group = HostGroupTransport::new(read, write, to, None);
+        let mut group = HostGroupTransport::<PosixUdpSocket>::new(read, write, to, None);
         let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let host = named(|each| control.interfaces_of(address, each));
         assert!(
@@ -2499,7 +2480,7 @@ mod tests {
         let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
         let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
         let to = read.local();
-        let mut group = HostGroupTransport::new(read, write, to, None);
+        let mut group = HostGroupTransport::<PosixUdpSocket>::new(read, write, to, None);
         let mut half = group.receive.take().expect("the receive half");
         half.waits = half
             .read
@@ -3505,7 +3486,10 @@ mod tests {
             let read = PosixUdpSocket::bind(loopback).expect("a joined socket");
             let write = PosixUdpSocket::bind(loopback).expect("a send socket");
             let to = read.local();
-            (HostGroupTransport::new(read, write, to, None), to)
+            (
+                HostGroupTransport::<PosixUdpSocket>::new(read, write, to, None),
+                to,
+            )
         };
         let (mut emits, to) = open();
         assert_eq!(
@@ -3570,7 +3554,7 @@ mod tests {
                     None,
                     None,
                     peer.local(),
-                    (GroupRx::lent_or_own(None, Vec::new), 1),
+                    (GroupRx::<Vec<u8>>::lent_or_own(None, Vec::new), 1),
                     Destinations::unjudged(),
                     Carrier::up(),
                     false,
@@ -3597,9 +3581,9 @@ mod tests {
             );
         }
 
-        /// A buffer the session lent goes back with the receive half made apart from the group, and
-        /// the transport beside it holds none. Turned red by a half that keeps the lent buffer when
-        /// the group is left, or a transport that answers it though the half holds it.
+        /// A buffer the session lent goes back with the receive half made apart from the group, as
+        /// the half is dropped, and the transport beside it holds none. Turned red by a transport
+        /// that holds the buffer, or a half whose drop keeps it.
         #[test]
         fn a_lent_buffer_goes_back_with_the_receive_half() {
             use wz_session_core::byte_cells::{ByteCells, ByteSource};
@@ -3611,15 +3595,14 @@ mod tests {
             let to = read.local();
             let buf = HALF_CELLS.claim().expect("the cell");
             let GroupHalves {
-                transport: mut group,
+                transport: group,
                 receive: mut half,
             } = halves_of(read, write, to, Some(buf));
-            assert!(group.give_back_rx().is_none(), "the transport holds none");
+            drop(group);
+            assert_eq!(HALF_CELLS.in_use(), 1, "the transport holds none; the half holds it");
             half.close();
-            let back = half.give_back_rx().expect("the lent buffer");
-            assert!(half.give_back_rx().is_none(), "given back once");
-            drop(back);
-            assert_eq!(HALF_CELLS.in_use(), 0);
+            drop(half);
+            assert_eq!(HALF_CELLS.in_use(), 0, "the table has its buffer again");
         }
 
         /// The receive half made apart from a group reads what the group reads: a member's datagram,
@@ -3761,7 +3744,7 @@ mod tests {
                 Some(read),
                 Some(write.local()),
                 to,
-                (GroupRx::lent_or_own(None, || alloc::vec![0; 64]), 1),
+                (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 64]), 1),
                 Destinations::unjudged(),
                 Carrier::up(),
                 false,
@@ -3827,7 +3810,7 @@ mod tests {
                 Some(read),
                 Some(write.local()),
                 to,
-                (GroupRx::lent_or_own(None, || alloc::vec![0; 64]), 1),
+                (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 64]), 1),
                 Destinations::unjudged(),
                 Carrier::up(),
                 false,
@@ -3879,7 +3862,7 @@ mod tests {
                     Some(read),
                     None,
                     to,
-                    (GroupRx::lent_or_own(None, || alloc::vec![0; 64]), 1),
+                    (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 64]), 1),
                     Destinations::unjudged(),
                     Carrier::up(),
                     false,
@@ -4085,7 +4068,7 @@ mod tests {
         let write = PosixUdpSocket::bind(loopback).expect("its sending socket");
         let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
         let to = read.local();
-        let rx = GroupRx::lent_or_own(None, || alloc::vec![0; 8]);
+        let rx = GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 8]);
         let mut link = HostGroupTransport::with_rx(read, write, to, rx, Destinations::unjudged());
         member.send_to(to, b"longer than eight").expect("sent");
         member.send_to(to, b"member").expect("sent");
@@ -4123,7 +4106,7 @@ mod tests {
             let write = PosixUdpSocket::bind(loopback).expect("its sending socket");
             let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
             let to = read.local();
-            let rx = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
+            let rx = GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
             let mut link = HostGroupTransport::with_rx(
                 read,
                 write,
@@ -4180,7 +4163,7 @@ mod tests {
             Some(write.local()),
             to,
             (
-                GroupRx::lent_or_own(None, || alloc::vec![0; 16 * slots]),
+                GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 16 * slots]),
                 slots,
             ),
             Destinations::unjudged(),
@@ -4245,7 +4228,7 @@ mod tests {
             &write,
             to,
             (
-                GroupRx::lent_or_own(None, || alloc::vec![0; 16 * slots]),
+                GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 16 * slots]),
                 slots,
             ),
             Destinations::unjudged(),

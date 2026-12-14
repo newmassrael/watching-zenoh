@@ -25,9 +25,10 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::RefCell;
+use core::marker::PhantomData;
 use core::net::SocketAddr;
 
-use wz_session_core::byte_cells::ByteBuf;
+use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::raweth_link::{frame_into, RethLocator, RethRoutes, MAX_ETH_FRAME_SIZE};
 
@@ -76,30 +77,34 @@ pub trait RawEthOpen {
 /// A group over raw Ethernet, as its endpoint configures it, on a device `D`. The device is
 /// shared by the half that sends and the half that receives, each borrowing it for one frame, so a
 /// send made while a datagram the receive lent is read (a reply its reader answers) reaches it.
-pub struct RawEthGroup<D> {
+/// `F` is the flag of the table a buffer its session lent is a cell of, which its receive half
+/// holds ([`GroupRx`]).
+pub struct RawEthGroup<D, F: CellFlag = core::cell::Cell<bool>> {
     /// `None` once the group is left: it sends nothing after.
     device: Option<Rc<RefCell<D>>>,
     endpoint: RethLocator,
     routes: RethRoutes,
     /// What each frame is written into before it is sent.
     tx: Box<[u8]>,
+    /// The flag of the buffer its receive half holds.
+    rx: PhantomData<fn() -> F>,
 }
 
 /// The half of a [`RawEthGroup`] that receives: the device it shares with the half that sends,
 /// and the buffer each frame is read into, a frame longer than it cut, and a cut frame does not
 /// deframe, so a lent buffer shorter than a frame drops the frames it cannot hold.
-pub struct RawEthReceive<D> {
+pub struct RawEthReceive<D, F: CellFlag = core::cell::Cell<bool>> {
     /// `None` once the group is left: it reads nothing after.
     device: Option<Rc<RefCell<D>>>,
     endpoint: RethLocator,
-    rx: GroupRx<Box<[u8]>>,
+    rx: GroupRx<Box<[u8]>, F>,
 }
 
-impl<D: RawEthDevice + 'static> RawEthGroup<D> {
+impl<D: RawEthDevice + 'static, F: CellFlag> RawEthGroup<D, F> {
     /// The group `endpoint` describes, on `device`, its two halves made apart, reading into what
     /// the session gave it: a buffer it lent, or one of the group's own of the length it sized or
     /// of the largest frame. `None` when the heap has no room for a buffer of the group's own.
-    pub fn new(device: D, endpoint: RethLocator, rx: GroupBuffer) -> Option<GroupHalves<Self>> {
+    pub fn new(device: D, endpoint: RethLocator, rx: GroupBuffer<F>) -> Option<GroupHalves<Self>> {
         let rx = GroupRx::given(rx, MAX_ETH_FRAME_SIZE, |len| {
             crate::link_storage::zeroed_bytes(len).map(alloc::vec::Vec::into_boxed_slice)
         })?;
@@ -115,12 +120,13 @@ impl<D: RawEthDevice + 'static> RawEthGroup<D> {
                 endpoint,
                 routes: RethRoutes::default(),
                 tx: alloc::vec![0u8; MAX_ETH_FRAME_SIZE].into_boxed_slice(),
+                rx: PhantomData,
             },
         })
     }
 }
 
-impl<D: RawEthDevice> RawEthReceive<D> {
+impl<D: RawEthDevice, F: CellFlag> RawEthReceive<D, F> {
     /// Lend the next frame of a source the whitelist names, as its member's datagram, to `f`. A
     /// frame of another protocol on the interface, or from a source the whitelist does not name, is
     /// read past. The device is let go of before `f` runs.
@@ -143,7 +149,7 @@ impl<D: RawEthDevice> RawEthReceive<D> {
 }
 
 // The half split out is boxed, so the device lives as long as it may.
-impl<D: RawEthDevice + 'static> GroupTransport for RawEthGroup<D> {
+impl<D: RawEthDevice + 'static, F: CellFlag> GroupTransport for RawEthGroup<D, F> {
     fn open(&mut self) -> bool {
         self.device.is_some()
     }
@@ -201,11 +207,11 @@ impl<D: RawEthDevice + 'static> GroupTransport for RawEthGroup<D> {
     }
 }
 
-impl<D: RawEthDevice + 'static> SplitGroup for RawEthGroup<D> {
-    type Receive = RawEthReceive<D>;
+impl<D: RawEthDevice + 'static, F: CellFlag> SplitGroup for RawEthGroup<D, F> {
+    type Receive = RawEthReceive<D, F>;
 }
 
-impl<D: RawEthDevice> GroupReceive for RawEthReceive<D> {
+impl<D: RawEthDevice, F: CellFlag> GroupReceive for RawEthReceive<D, F> {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         self.receive(f)
     }
@@ -214,10 +220,6 @@ impl<D: RawEthDevice> GroupReceive for RawEthReceive<D> {
         self.device
             .as_ref()
             .and_then(|device| device.borrow().input_wait())
-    }
-
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        self.rx.give_back()
     }
 
     fn close(&mut self) {
@@ -241,14 +243,14 @@ impl<J, O> RawethJoiner<J, O> {
 
 // The two kinds of group are one closed type, each the joiner's own: a session holds either by
 // value and calls it with no table between.
-impl<J: GroupJoiner, O: RawEthOpen> GroupJoiner for RawethJoiner<J, O> {
-    type Transport = EitherGroup<J::Transport, RawEthGroup<O::Device>>;
+impl<F: CellFlag, J: GroupJoiner<F>, O: RawEthOpen> GroupJoiner<F> for RawethJoiner<J, O> {
+    type Transport = EitherGroup<J::Transport, RawEthGroup<O::Device, F>>;
 
     fn join(
         &self,
         group: &GroupLocator,
         options: GroupOptions,
-        rx: GroupBuffer,
+        rx: GroupBuffer<F>,
     ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let Some(endpoint) = group.raweth() else {
             return self.inner.join(group, options, rx).map(GroupHalves::left);
@@ -283,6 +285,9 @@ mod tests {
     use wz_session_core::raweth_link::{
         deframe, frame, member_address, RawEthHeader, DEFAULT_ETHTYPE,
     };
+
+    /// What a group of a session that lent no buffer is handed.
+    const UNSIZED: GroupBuffer = GroupBuffer::Unsized;
 
     const OWN: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
     #[cfg(feature = "reassembly")]
@@ -381,7 +386,7 @@ mod tests {
     fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> GroupHalves<impl SplitGroup> {
         let group = parse_group_locator(endpoint).expect("a group endpoint");
         let mut joined = joiner(medium)
-            .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
+            .join(&group, GroupOptions::default(), UNSIZED)
             .expect("a reth group joins");
         assert!(joined.transport.open());
         joined
@@ -415,19 +420,19 @@ mod tests {
         let joiner = joiner(&medium);
         let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9").expect("reth");
         let group = joiner
-            .join(&reth, GroupOptions::default(), GroupBuffer::Unsized)
+            .join(&reth, GroupOptions::default(), UNSIZED)
             .expect("a reth group joins")
             .transport;
         assert_eq!(joiner.raweth.opened.borrow().as_slice(), ["eth9"]);
         assert_eq!(group.frame_budget(), Some(1514 - 16));
         let udp = parse_group_locator("udp/224.0.0.224:7446").expect("udp");
         assert!(matches!(
-            joiner.join(&udp, GroupOptions::default(), GroupBuffer::Unsized),
+            joiner.join(&udp, GroupOptions::default(), UNSIZED),
             Err(LinkOpenError::Unsupported)
         ));
         let down = parse_group_locator("reth/02:00:00:00:00:01#iface=down").expect("reth");
         assert!(matches!(
-            joiner.join(&down, GroupOptions::default(), GroupBuffer::Unsized),
+            joiner.join(&down, GroupOptions::default(), UNSIZED),
             Err(LinkOpenError::Refused)
         ));
     }
@@ -444,7 +449,7 @@ mod tests {
             loopback: Some(wz_session_core::policy::MulticastLoopback::On),
         };
         assert!(matches!(
-            joiner.join(&reth, stated, GroupBuffer::Unsized),
+            joiner.join(&reth, stated, UNSIZED),
             Err(LinkOpenError::Unsupported)
         ));
         assert!(joiner.raweth.opened.borrow().is_empty());

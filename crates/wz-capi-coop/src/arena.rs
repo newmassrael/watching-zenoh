@@ -1991,9 +1991,12 @@ impl TransportRows {
     /// when it is joined, so a joined group's datagram is read where the session's memory holds
     /// it. `None` for a plan that counts no group, which laid no table of them out.
     #[cfg(all(feature = "group", not(wz_on_use)))]
-    pub(crate) fn group_rx_from(&self, lend: &mut Placer<'_>) -> Option<LentByteCells> {
+    pub(crate) fn group_rx_from(
+        &self,
+        lend: &mut Placer<'_>,
+    ) -> Option<LentByteCells<LinkCellFlag>> {
         let (buffers, bytes) = self.group_rx;
-        (buffers > 0).then(|| lend.byte_cells(bytes, buffers))
+        (buffers > 0).then(|| lend.byte_cells_of(bytes, buffers))
     }
 
     /// The rows of the table of groups the plan lays out, one for each group it counts

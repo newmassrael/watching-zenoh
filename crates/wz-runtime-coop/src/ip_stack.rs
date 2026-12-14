@@ -682,7 +682,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner,
+    G: GroupJoiner<N::Flag>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -736,7 +736,7 @@ where
 
     /// The same links, which join the multicast groups `groups` joins
     /// ([`SessionLinks::open_group`]).
-    pub fn with_groups<J: GroupJoiner>(self, groups: J) -> IpLinks<U, D, L, J, N, X, P> {
+    pub fn with_groups<J: GroupJoiner<N::Flag>>(self, groups: J) -> IpLinks<U, D, L, J, N, X, P> {
         IpLinks {
             net: self.net,
             local: self.local,
@@ -920,7 +920,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner,
+    G: GroupJoiner<N::Flag>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -1220,7 +1220,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner,
+    G: GroupJoiner<N::Flag>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -3098,23 +3098,28 @@ mod tests {
         wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
     }
 
-    /// Links lent a table of group buffers hand each group they join one of them, and refuse a
-    /// group past the table as exhausted, before the joiner is asked; the buffer a group gives back
-    /// as it is left serves the next. The CONTROL is links lent no table, whose joiner is handed
-    /// none and makes its own.
+    /// Links of an atomic kind lent a table of group buffers of their kind's flag hand each group
+    /// they join one of them, and refuse a group past the table as exhausted, before the joiner is
+    /// asked; a group left is dropped, which is the buffer's way back, and the next join claims
+    /// the same cell. The CONTROL is links lent no table, whose joiner is handed none and makes
+    /// its own. Turned red by a kind whose groups are claimed by another flag than its cells.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn heap_links_lent_group_buffers_hand_one_to_each_group() {
+        use crate::link_cells::Atomic;
         use alloc::vec::Vec;
         use core::cell::RefCell;
+        use core::sync::atomic::AtomicBool;
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
-        use wz_session_core::byte_cells::ByteBuf;
+        use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 
         const GROUP: &str = "udp/239.1.2.3:7447#iface=lo";
 
-        /// A group holding the buffer it was handed, which it gives back once.
-        struct Held(Option<ByteBuf>);
-        impl GroupTransport for Held {
+        /// A group holding the buffer it was handed until it is dropped.
+        struct Held<F: CellFlag> {
+            _rx: Option<ByteBuf<F>>,
+        }
+        impl<F: CellFlag> GroupTransport for Held<F> {
             fn open(&mut self) -> bool {
                 true
             }
@@ -3127,34 +3132,33 @@ mod tests {
             fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
                 false
             }
-            fn give_back_rx(&mut self) -> Option<ByteBuf> {
-                self.0.take()
-            }
         }
-        impl crate::group_transport::SplitGroup for Held {
+        impl<F: CellFlag> crate::group_transport::SplitGroup for Held<F> {
             type Receive = NoInput;
         }
 
-        /// Joins every group, and records whether each was handed a buffer.
+        /// Joins every group, and records where the buffer each was handed lies, `None` for
+        /// none.
         struct Joiner {
-            lent: RefCell<Vec<bool>>,
+            lent: RefCell<Vec<Option<usize>>>,
         }
-        impl GroupJoiner for Joiner {
-            type Transport = Held;
+        impl<F: CellFlag> GroupJoiner<F> for Joiner {
+            type Transport = Held<F>;
 
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
                 _options: GroupOptions,
-                rx: crate::group_transport::GroupBuffer,
-            ) -> Result<crate::group_transport::GroupHalves<Held>, LinkOpenError> {
+                rx: crate::group_transport::GroupBuffer<F>,
+            ) -> Result<crate::group_transport::GroupHalves<Held<F>>, LinkOpenError> {
                 let lent = match rx {
                     crate::group_transport::GroupBuffer::Lent(buf) => Some(buf),
                     _ => None,
                 };
-                self.lent.borrow_mut().push(lent.is_some());
+                let at = lent.as_ref().map(|buf| buf.raw().0 as usize);
+                self.lent.borrow_mut().push(at);
                 Ok(crate::group_transport::GroupHalves {
-                    transport: Held(lent),
+                    transport: Held { _rx: lent },
                     receive: NoInput,
                 })
             }
@@ -3164,7 +3168,9 @@ mod tests {
         };
 
         let group = group_of(GROUP);
-        let plain = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_groups(joiner());
+        let plain = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
+            .with_groups(joiner())
+            .counted_by::<Atomic>();
         let _own = plain
             .open_group(
                 GROUP,
@@ -3174,7 +3180,7 @@ mod tests {
             .expect("CONTROL: a group with a buffer of its own");
         assert_eq!(
             *plain.groups.lent.borrow(),
-            [false],
+            [None],
             "CONTROL: no buffer handed"
         );
 
@@ -3191,19 +3197,20 @@ mod tests {
         let mut arena =
             unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
         let groups = arena
-            .lend_byte_cells(group_len, 1)
+            .lend_byte_cells_of::<AtomicBool>(group_len, 1)
             .expect("the group table");
 
-        let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_groups(joiner());
+        let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
+            .with_groups(joiner())
+            .counted_by::<Atomic>();
         links.lend_groups(Some(groups));
-        let mut first = links
+        let first = links
             .open_group(
                 GROUP,
                 &group,
                 crate::group_transport::GroupOptions::default(),
             )
-            .expect("a group in the table's buffer")
-            .transport;
+            .expect("a group in the table's buffer");
         assert_eq!(groups.in_use(), 1, "the group took the table's buffer");
         assert!(
             matches!(
@@ -3217,17 +3224,12 @@ mod tests {
             "a second group finds the table held"
         );
         assert_eq!(
-            *links.groups.lent.borrow(),
-            [true],
+            links.groups.lent.borrow().len(),
+            1,
             "the refused group never reached the joiner"
         );
 
-        first.close();
-        let buf = first
-            .give_back_rx()
-            .expect("the lent buffer, as the group is left");
-        assert!(first.give_back_rx().is_none(), "given back once");
-        drop(buf);
+        drop(first);
         assert_eq!(groups.in_use(), 0, "the table has its buffer again");
         let _next = links
             .open_group(
@@ -3236,7 +3238,9 @@ mod tests {
                 crate::group_transport::GroupOptions::default(),
             )
             .expect("the buffer serves the next group");
-        assert_eq!(*links.groups.lent.borrow(), [true, true]);
+        let lent = links.groups.lent.borrow();
+        assert!(lent[0].is_some(), "the first group was lent a buffer");
+        assert_eq!(lent[1], lent[0], "the next group claims the same cell");
     }
 
     /// Links whose kind takes their memory on use hand each group the length of its own buffer

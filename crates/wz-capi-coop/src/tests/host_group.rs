@@ -64,11 +64,11 @@ fn the_hosts_group_is_held_as_its_own_type() {
 
     same(
         PhantomData::<<Links as SessionLinks<crate::LinkCount>>::Group>,
-        PhantomData::<HostGroupTransport<host::UdpSocket>>,
+        PhantomData::<HostGroupTransport<host::UdpSocket, crate::arena::LinkCellFlag>>,
     );
     same(
         PhantomData::<<ClosedLinks as SessionLinks<crate::LinkCount>>::Group>,
-        PhantomData::<HostGroupTransport<host::UdpSocket>>,
+        PhantomData::<HostGroupTransport<host::UdpSocket, crate::arena::LinkCellFlag>>,
     );
 }
 

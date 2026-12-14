@@ -25537,7 +25537,7 @@ impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, X, P> ComposedLinks
 where
     U: wz_runtime_coop::udp_link::DatagramSocket,
     D: wz_runtime_coop::stream_link::StreamDial,
-    G: wz_runtime_coop::group_transport::GroupJoiner,
+    G: wz_runtime_coop::group_transport::GroupJoiner<N::Flag>,
 {
     type WithTls<S: wz_runtime_coop::stream_link::StreamDial> =
         wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, X>;
