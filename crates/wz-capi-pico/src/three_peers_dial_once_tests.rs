@@ -432,3 +432,105 @@ fn a_peer_whose_first_dials_ended_unanswered_dials_no_endpoint_past_its_answer()
          and back: {carried:?}"
     );
 }
+
+/// How long the other two run on once the first closed: past several of the second a session waits
+/// before it dials a lost endpoint again, so a dial the first made while it closed, or after, is
+/// taken by its relay.
+const AFTER_CLOSE: Duration = Duration::from_millis(2_500);
+
+/// The three nodes opened at one moment and run for [`RUN`] putting each 100 ms; then the first
+/// closes while the other two run on for [`AFTER_CLOSE`], and close after it. What each
+/// connection from node `i` to node `j` carried, at `[i][j]`, and how many connections each other
+/// node had made to the first when its close began. Every relay takes connections until the last
+/// node closed, so a dial the first makes while it closes is counted.
+fn first_closes_first() -> (Vec<Vec<Vec<Carried>>>, [usize; 2]) {
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let relays: Vec<Vec<Option<Relay>>> = (0..3)
+        .map(|from| {
+            (0..3)
+                .map(|to| (from != to).then(|| Relay::to(ports[to])))
+                .collect()
+        })
+        .collect();
+    let start = Arc::new(Barrier::new(3));
+    let (ran, closed) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(3)));
+    let nodes: Vec<JoinHandle<()>> = (0..3)
+        .map(|at| {
+            let listen = ports[at];
+            let connect: Vec<u16> = relays[at]
+                .iter()
+                .flatten()
+                .map(|relay| relay.port)
+                .collect();
+            let (start, ran, closed) = (start.clone(), ran.clone(), closed.clone());
+            std::thread::spawn(move || unsafe {
+                start.wait();
+                let mut session = open(listen, &connect, ZIDS[at], None);
+                let until = Instant::now() + RUN;
+                while Instant::now() < until {
+                    put(&session);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                ran.wait();
+                if at == 0 {
+                    z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                    z_session_drop(z_session_move(&mut session));
+                    closed.wait();
+                } else {
+                    closed.wait();
+                    let until = Instant::now() + AFTER_CLOSE;
+                    while Instant::now() < until {
+                        put(&session);
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                    z_session_drop(z_session_move(&mut session));
+                }
+            })
+        })
+        .collect();
+    ran.wait();
+    let before_close = [1, 2].map(|at| {
+        relays[at][0]
+            .as_ref()
+            .map_or(0, |relay| relay.carried.lock().unwrap().len())
+    });
+    for node in nodes {
+        node.join().expect("a node's thread");
+    }
+    let carried = relays
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|relay| relay.map(Relay::stop).unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    (carried, before_close)
+}
+
+/// Three peers that dial one another at once, the first of which closes while the other two run
+/// on: the first makes one connection to each other node, before its close as after it, and each
+/// of them one to it until it closes, so it holds as many links as nodes that dialled it and nodes
+/// it dialled, as zenoh's runtime ends its connectors before it closes a transport
+/// (`zenoh/src/net/runtime/mod.rs` @ `self.task_controller.terminate_all_async().await;`) and
+/// zenoh-pico's close stops the tasks that add its peers first
+/// (`vendor/zenoh-pico/src/session/utils.c` @ `_Z_RETURN_IF_ERR(_z_runtime_stop(&zn->_runtime));`).
+/// The others dial it again once it is gone, a node they lost. Turned red by a dial the closing
+/// node begins as its links end, or by an endpoint dialled again while its node is held.
+#[test]
+fn a_peer_that_closes_first_dials_no_node_again() {
+    let (carried, before_close) = first_closes_first();
+    assert!(
+        carried[0][1].len() == 1 && carried[0][2].len() == 1,
+        "the first node's connections to the second and the third, the bytes each carried out and \
+         back: {:?} and {:?}",
+        carried[0][1],
+        carried[0][2]
+    );
+    assert_eq!(
+        before_close,
+        [1, 1],
+        "the second's and the third's connections to the first before it closed: {carried:?}"
+    );
+}
