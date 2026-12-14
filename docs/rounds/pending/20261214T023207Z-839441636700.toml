@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Walk a group member's datagram once, whichever chains hold it.
+'''
+changes = '''
+- docs(design): File what the one walk of a chosen place saved.
+- test(session-core): Hold a chosen Router's chains to their deadline.
+- refactor(group): Walk a member's datagram once whichever chains hold it.
+- docs(size): Close the group's turn at what it came to.
+'''
+verification = '''
+- nostd, pdef and api 0 before the merge; 148 session-core, 183 and 148 coop, 30 MCU and 88 multicast tests green on the merged tip, six mutations red, 14 static gates and the size register green.
+'''
+carry = '''
+- 1,130 B of the turn that was not made stay on file as the first entry of its design.
+'''
