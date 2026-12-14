@@ -589,11 +589,14 @@ fn main() {
         // The threads of a read team past its first own faces, each waiting on its own in a
         // readiness set of its stack's (`src/engine/owners.rs`): only a session that takes faces
         // has faces of its own to give them, and only a host's stack (POSIX or Windows) makes a
-        // set, whose monotonic clock the owners read a stuck turn on.
+        // set, whose monotonic clock the owners read a stuck turn on. An image whose threads are
+        // a kernel's may be built for such a family too (a simulated board's), so the build says
+        // the threads are the host's (`std` or `host-sys`).
         let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
-        let host = family
-            .split(',')
-            .any(|family| family == "unix" || family == "windows");
+        let host = (set("CARGO_FEATURE_STD") || set("CARGO_FEATURE_HOST_SYS"))
+            && family
+                .split(',')
+                .any(|family| family == "unix" || family == "windows");
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
         }
