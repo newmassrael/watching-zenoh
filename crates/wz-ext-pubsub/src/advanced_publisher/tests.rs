@@ -573,7 +573,7 @@ impl SampleKeep for KeptStamps {
     fn keep(
         &self,
         room: CacheRoom,
-        _body: SampleBody<'_>,
+        _body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {

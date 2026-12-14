@@ -756,7 +756,7 @@ pub trait SampleKeep {
     fn keep(
         &self,
         room: CacheRoom,
-        body: SampleBody<'_>,
+        body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     );
@@ -775,13 +775,13 @@ impl SampleKeep for CacheStore {
     fn keep(
         &self,
         room: CacheRoom,
-        body: SampleBody<'_>,
+        body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
         // A cache on the heap takes nothing as it admits, so its room holds nothing to fill.
         drop(room);
-        self.retain(body, source_info, timestamp);
+        self.retain_lent(body, source_info, timestamp);
     }
 
     fn withdraw(&self, room: CacheRoom) {
@@ -797,7 +797,7 @@ impl SampleKeep for CacheIn {
     fn keep(
         &self,
         room: CacheRoom,
-        body: SampleBody<'_>,
+        body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
@@ -828,37 +828,34 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
     opts: &mut PublishOptions<'a>,
     send: impl FnOnce(&mut PublishOptions<'a>) -> Result<usize, PublishError>,
 ) -> Result<usize, PublishError> {
-    let kept = match keep {
-        Some(keep) => {
-            let body = SampleBody {
-                keyexpr: put.keyexpr,
-                payload: match &put.payload {
-                    SamplePayload::Bytes(bytes) => bytes,
-                    #[cfg(feature = "transport-shm")]
-                    SamplePayload::Chunk(_) => &[],
-                },
-                kind: put.kind,
-                encoding: put.options.encoding.as_ref().map(CarriedEncoding::view),
-                attachment: put.options.attachment.as_deref(),
-                #[cfg(feature = "transport-shm")]
-                shared: match &put.payload {
-                    SamplePayload::Bytes(_) => None,
-                    SamplePayload::Chunk(chunk) => Some(Arc::clone(chunk).send_handle()),
-                },
-            };
-            let room = keep.check_room(&body)?;
-            Some((keep, room, body))
-        }
+    let body = SampleBody {
+        keyexpr: put.keyexpr,
+        payload: match &put.payload {
+            SamplePayload::Bytes(bytes) => bytes,
+            #[cfg(feature = "transport-shm")]
+            SamplePayload::Chunk(_) => &[],
+        },
+        kind: put.kind,
+        encoding: put.options.encoding.as_ref().map(CarriedEncoding::view),
+        attachment: put.options.attachment.as_deref(),
+        #[cfg(feature = "transport-shm")]
+        shared: match &put.payload {
+            SamplePayload::Chunk(chunk) if keep.is_some() => Some(Arc::clone(chunk).send_handle()),
+            _ => None,
+        },
+    };
+    let admitted = match keep {
+        Some(keep) => Some((keep, keep.check_room(&body)?)),
         None => None,
     };
     let sent = stamp_and_send(put, stamps, time, opts, send);
     // The one end of an admission: what was sent is kept in its room, and a put refused after it
     // gives the room back, so a cache that reserves room for what it admits loses none to a put
     // that sent nothing.
-    if let Some((keep, room, body)) = kept {
+    if let Some((keep, room)) = admitted {
         match (&sent, &opts.timestamp) {
             (Ok(_), Some(timestamp)) => {
-                keep.keep(room, body, opts.source_info.as_ref(), timestamp);
+                keep.keep(room, &body, opts.source_info.as_ref(), timestamp);
             }
             _ => keep.withdraw(room),
         }

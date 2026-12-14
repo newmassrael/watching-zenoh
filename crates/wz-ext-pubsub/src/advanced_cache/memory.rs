@@ -226,7 +226,7 @@ impl CacheIn {
     pub fn keep(
         &self,
         room: CacheRoom,
-        body: SampleBody<'_>,
+        body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
