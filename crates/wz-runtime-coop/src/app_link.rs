@@ -4374,7 +4374,9 @@ mod tests {
                 let clock = Arc::clone(&until) as SharedClock;
                 let ended = AtomicBool::new(false);
                 scope(|threads| {
-                    let opening = threads.spawn(move || {
+                    // The clock is taken by the open's waits; the flag and the transport are read
+                    // after the spawn as well, so they are lent, not moved.
+                    let opening = threads.spawn(|| {
                         let mut refused = false;
                         let mut waits = AppWaits::new(Arc::clone(&transport));
                         waits.wake.count_on(clock);
