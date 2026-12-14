@@ -186,23 +186,18 @@ pub struct PaceRule {
 }
 
 /// How the waits between the tries of a retry grow: zenoh-pico's shape, each next twice the last,
-/// between the first and the longest an endpoint states ([`Self::of_endpoint`]), else its
-/// ([`Self::PICO`]).
-#[cfg(all(feature = "link-times", not(feature = "retry-schedule")))]
+/// its own ([`Self::PICO`]) or, under `link-times`, between the first and the longest an endpoint
+/// states. Without `link-times` its own is the only one, so the rule holds nothing.
+#[cfg(not(feature = "retry-schedule"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaceRule {
     /// The first wait, in milliseconds.
+    #[cfg(feature = "link-times")]
     first_ms: u64,
     /// The longest wait, in milliseconds.
+    #[cfg(feature = "link-times")]
     most_ms: u64,
 }
-
-/// How the waits between the tries of a retry grow: zenoh-pico's shape, the only one a build
-/// without `retry-schedule` and `link-times` paces by, so the rule holds nothing
-/// ([`Self::PICO`]).
-#[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaceRule;
 
 /// A wait of a pace, in milliseconds: zenoh-pico's fit in 16 bits, a stated schedule's and an
 /// endpoint's need not.
@@ -234,15 +229,13 @@ impl PaceRule {
     };
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`].
-    #[cfg(all(feature = "link-times", not(feature = "retry-schedule")))]
+    #[cfg(not(feature = "retry-schedule"))]
     pub const PICO: Self = Self {
+        #[cfg(feature = "link-times")]
         first_ms: RetryPace::FIRST_MS as u64,
+        #[cfg(feature = "link-times")]
         most_ms: RetryPace::MOST_MS as u64,
     };
-    /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
-    /// [`RetryPace::MOST_MS`].
-    #[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
-    pub const PICO: Self = Self;
 
     /// The rule the tries of an endpoint stated `stated` are paced by, where its session's is this
     /// one: the waits the statement names ([`LinkSettings::retry`]), each next twice the last,
