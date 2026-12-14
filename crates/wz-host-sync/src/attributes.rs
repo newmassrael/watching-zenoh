@@ -1143,7 +1143,65 @@ mod name_tests {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadDescription, GetThreadPriority,
+    };
+
+    /// The calling thread's description, its units as bytes; empty where it has none.
+    fn description_here() -> Vec<u8> {
+        let mut text: *mut u16 = core::ptr::null_mut();
+        // SAFETY: the calling thread's pseudo-handle and a live local the call writes.
+        let read = unsafe { GetThreadDescription(GetCurrentThread(), &mut text) };
+        assert!(
+            read >= 0 && !text.is_null(),
+            "the description is read: {read:#x}"
+        );
+        let mut units = Vec::new();
+        // SAFETY: the system's NUL-ended text, read up to its NUL and given back once below.
+        unsafe {
+            let mut at = text;
+            while *at != 0 {
+                units.push(u8::try_from(*at).unwrap_or(b'?'));
+                at = at.add(1);
+            }
+            LocalFree(text.cast());
+        }
+        units
+    }
+
+    /// A thread given a stack runs its body, and one given a name too has it as its description
+    /// before its body runs, beside a control given neither. Turned red by a sized start that
+    /// hands its entry anything but the waiter the entry reads its parameter as (the process
+    /// ends in an access violation), or by a name not given (`name_this_thread`).
+    #[test]
+    fn a_thread_given_a_stack_and_a_name_runs_its_body_under_the_name() {
+        let seen = |attributes: ThreadAttributes| {
+            let (tx, rx) = channel();
+            let thread = spawn_attributed(None, &attributes, move || {
+                let _ = tx.send(description_here());
+            })
+            .expect("Windows makes the thread");
+            let seen = rx.recv().expect("the body ran");
+            thread.join();
+            seen
+        };
+        assert_eq!(
+            seen(ThreadAttributes::HOST),
+            Vec::<u8>::new(),
+            "the control"
+        );
+        let sized = ThreadAttributes {
+            stack_bytes: 256 * 1024,
+            ..ThreadAttributes::HOST
+        };
+        assert_eq!(seen(sized), Vec::<u8>::new(), "a stack alone");
+        let named = ThreadAttributes {
+            name: ThreadName::new(b"wz-named-task").expect("printable and short"),
+            ..sized
+        };
+        assert_eq!(seen(named), b"wz-named-task".to_vec());
+    }
 
     /// A thread given a level of Windows's scheduler runs at it, and a policy Windows has no form
     /// of is refused. Turned red by a level not set on the thread, or a POSIX policy let through.
