@@ -235,6 +235,11 @@ impl SocketFault {
     }
 }
 
+/// A stream's write left standing on the stack from the link's ring: the bytes taken, none while
+/// it stands (`StreamSocket::write_posted`).
+#[cfg(feature = "posted-writes")]
+type PostedWrite = unsafe fn(&SocketPlace, &[u8]) -> Result<Option<usize>, SocketFault>;
+
 /// The calls of one socket type, made once for it ([`Self::datagram`], [`Self::stream`], and a
 /// serial line's `line`): each a forward to the socket's trait over the place its
 /// [`ErasedSocket`] holds it in. A call of another flow's is a shared body that answers it
@@ -269,7 +274,7 @@ pub struct SocketOps {
     // for one that writes in the call, whose posted write is its write; a build whose streams all
     // write in the call carries none of it (`posted-writes`).
     #[cfg(feature = "posted-writes")]
-    write_posted: Option<unsafe fn(&SocketPlace, &[u8]) -> Result<Option<usize>, SocketFault>>,
+    write_posted: Option<PostedWrite>,
     #[cfg(feature = "posted-writes")]
     end_posted_write: Option<unsafe fn(&SocketPlace) -> bool>,
     // A frame written where its priority goes, for a stream that carries each apart; a build with
