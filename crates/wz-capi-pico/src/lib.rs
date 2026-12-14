@@ -425,6 +425,18 @@ mod advanced_block;
     feature = "time-base"
 ))]
 mod advanced_refusals;
+// What the doors that take a loaned entity answer once it is undeclared or dropped, on the sessions
+// of the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod vacated_entities;
 // The history doors: an advanced publisher's cache in bytes the program lends, and a clock one
 // session's history stamps are read from (`zext.h`).
 #[cfg(feature = "advanced")]

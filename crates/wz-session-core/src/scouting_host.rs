@@ -367,10 +367,11 @@ pub const SCOUT_MAX_PERIOD_MS: u64 = 8_000;
 /// Refused, by what it is ([`ScoutingLocatorRefusal`]): a locator that is not a `udp/` group, a
 /// pair with no `=`, which zenoh-pico's reader refuses as well
 /// (`vendor/zenoh-pico/src/protocol/config.c` @ `_Z_ERROR_LOG(_Z_ERR_CONFIG_INVALID_VALUE);`), an
-/// `iface=` that names no interface, and any other key, of the config or of the metadata, by its
-/// name. zenoh-pico's reader ends at the first key it does not know and keeps what came before it
-/// (`if (found == false) {`), so a key after it is dropped unread; here the locator is refused
-/// instead: a scout that searches somewhere the caller did not ask about is worse than an error.
+/// `iface=` whose last value is empty, which names no interface, and any other key, of the config
+/// or of the metadata, by its name. zenoh-pico's reader ends at the first key it does not know and
+/// keeps what came before it (`if (found == false) {`), so a key after it is dropped unread; here
+/// the locator is refused instead: a scout that searches somewhere the caller did not ask about is
+/// worse than an error.
 ///
 /// Out of line: a scout and an open's lookup each read their group, and the reader inlined into
 /// the scout was a second copy of it.
@@ -378,30 +379,32 @@ pub const SCOUT_MAX_PERIOD_MS: u64 = 8_000;
 pub fn parse_multicast_locator(
     locator: &str,
 ) -> Result<ScoutingLocator<'_>, ScoutingLocatorRefusal<'_>> {
-    use crate::group_locator::IFACE_KEY;
-    use crate::locator_grammar::pairs;
-    // `UDP_CONFIG_TOUT_STR` and `UDP_CONFIG_JOIN_STR`.
-    const TOUT_KEY: &str = "tout";
-    const JOIN_KEY: &str = "join";
-    let parts = crate::endpoint::read_endpoint(locator);
-    if parts.scheme != crate::endpoint::Scheme::Udp {
+    use crate::endpoint::{read_endpoint, EndpointView, Scheme};
+    /// The keys of zenoh-pico's UDP link, `iface` the first of them.
+    const KEYS: &[&str] = match Scheme::Udp.pico_config_keys() {
+        Some(keys) => keys,
+        None => &[],
+    };
+    let parts = read_endpoint(locator);
+    if parts.scheme != Scheme::Udp {
         return Err(ScoutingLocatorRefusal::NotAGroup);
     }
-    // zenoh-pico's separators of a `key=value;...` span (`INT_STR_MAP_LIST_SEPARATOR`,
-    // `INT_STR_MAP_KEYVALUE_SEPARATOR`) are the grammar's.
-    // zenoh-pico's link reads no key of a locator's metadata.
-    if let Some(pair) = pairs(parts.metadata).next() {
-        let (key, _) = pair.map_err(ScoutingLocatorRefusal::NoValue)?;
-        return Err(ScoutingLocatorRefusal::UnreadKey(key));
+    // zenoh-pico's link reads no key of a locator's metadata, so a reading of it with no key stops
+    // at its first pair.
+    let metadata = EndpointView {
+        config: parts.metadata,
+        ..parts
     }
-    let mut iface = None;
-    for pair in pairs(parts.config) {
-        match pair.map_err(ScoutingLocatorRefusal::NoValue)? {
-            (IFACE_KEY, "") => return Err(ScoutingLocatorRefusal::NoInterface),
-            (IFACE_KEY, name) => iface = Some(name),
-            (TOUT_KEY | JOIN_KEY, _) => {}
-            (key, _) => return Err(ScoutingLocatorRefusal::UnreadKey(key)),
-        }
+    .link_config(&[]);
+    let config = parts.link_config(KEYS);
+    match metadata.stopped().or(config.stopped()) {
+        Some(Err(pair)) => return Err(ScoutingLocatorRefusal::NoValue(pair)),
+        Some(Ok(key)) => return Err(ScoutingLocatorRefusal::UnreadKey(key)),
+        None => {}
+    }
+    let iface = config.first_value();
+    if iface == Some("") {
+        return Err(ScoutingLocatorRefusal::NoInterface);
     }
     let addr = crate::address_text::read_socket_addr(parts.address.as_bytes())
         .ok_or(ScoutingLocatorRefusal::NotAGroup)?;

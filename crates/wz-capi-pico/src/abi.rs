@@ -1329,6 +1329,21 @@ pub(crate) unsafe fn handle_at<S, T>(ptr: *const S) -> Option<*const T> {
     Some(handle as *const T)
 }
 
+/// What a door answers for a loaned entity it found no handle by: `vacated` for a block whose entity
+/// was undeclared or dropped, which is zenoh-pico's code for it there, and `Z_ERR_NULL` for a null
+/// pointer, which zenoh-pico reads through.
+#[inline]
+pub(crate) fn vacant_code<S>(
+    block: *const S,
+    vacated: crate::result::ZResult,
+) -> crate::result::ZResult {
+    if block.is_null() {
+        crate::result::Z_ERR_NULL
+    } else {
+        vacated
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};

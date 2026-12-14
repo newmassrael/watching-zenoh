@@ -103,7 +103,7 @@ pub(crate) struct Filtered {
     /// The row's words the entity's key is lent from.
     pub(crate) loan: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
     /// What the engine answered of the entity: its id, and its key as the record keeps it and as
-    /// the wire names it.
+    /// its declaration names it.
     pub(crate) declared: wz_capi_port::DeclaredFiltered,
 }
 
@@ -181,73 +181,46 @@ pub(crate) fn declare_filtered(
     })
 }
 
-/// What a filtered entity's door asks of its filter beside its key: the plane it counts, where
-/// the entity sends, the schema of the encoding it is declared with and the one node it is
-/// addressed to (`None` for every node), each read off the door's options before the session is.
-pub(crate) struct FilteredAsk<'s> {
-    pub(crate) plane: FilterPlane,
-    pub(crate) destination: wz_session_core::locality::Locality,
-    pub(crate) schema: Option<&'s [u8]>,
-    pub(crate) node: Option<wz_session_core::session_zid::SessionZid>,
-}
-
-/// A filtered entity its door declared ([`declare_door_filtered`]): the session it lies in, the
-/// key the door read, the set of links its writes are limited to, and its filter as
-/// [`declare_filtered`] left it.
-pub(crate) struct DoorFiltered<'a> {
+/// What the door of a filtered entity reads before the entity is declared ([`door_entity`]).
+pub(crate) struct DoorEntity<'a> {
     /// The session's handle, whose policy a publisher reads what its doors admit by.
     #[cfg(any(feature = "publish-retry", feature = "publication-targets"))]
     pub(crate) handle: &'a PicoSessionHandle,
     pub(crate) session: PicoSession<'a>,
     pub(crate) key: &'a str,
-    /// What a querier keeps for its gets; a publisher's filter's row keeps its own.
-    #[cfg(feature = "switch-doors")]
+    /// The declaration the caller's key is, where it is one.
+    pub(crate) existing: Option<&'a DeclaredKeyexpr>,
+    /// The set of links the entity's writes are limited to.
     pub(crate) links: wz_session_core::link_restriction::EntityLinks,
-    pub(crate) filtered: Filtered,
 }
 
-/// The declaration of a filtered entity a door makes, one body for the publisher's door and the
-/// querier's: the session and the key read (`crate::session::declaration_prologue`, a closed
-/// session met by the declaration), the set of links the door admitted (`links`), or, for a door
-/// that stated none, the one the session's config gives the key, then the key, the entity's id and
-/// its write filter declared as `ask` says on the caller's own declaration of the key where it
-/// is one ([`declare_filtered`]). Refused, nothing is declared.
+/// What the publisher's door and the querier's read before they declare their entity: the session
+/// and the key (`crate::session::declaration_prologue`, a closed session met by the declaration),
+/// and the set of links the door admitted (`links`), or, for a door that stated none, the one the
+/// session's config gives the key.
 ///
 /// # Safety
 /// `zs` and `keyexpr` are null or live loans, which outlive the answer.
 #[inline(never)]
-pub(crate) unsafe fn declare_door_filtered<'a>(
+pub(crate) unsafe fn door_entity<'a>(
     zs: *const crate::session::z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     links: wz_session_core::link_restriction::EntityLinks,
-    ask: FilteredAsk<'_>,
-) -> Result<DoorFiltered<'a>, ZResult> {
+) -> Result<DoorEntity<'a>, ZResult> {
     // SAFETY: the caller's.
     let (handle, key) = unsafe {
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
     }?;
     #[cfg(feature = "entity-link-table")]
     let links = links.with_set(handle.ext.entity_links.entity_set(key, links.set()));
-    let session = PicoSession::of(handle);
-    let filtered = declare_filtered(
-        session,
-        ask.plane,
-        key,
-        // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
-        unsafe { crate::keyexpr::declared_of(keyexpr) },
-        ask.destination,
-        ask.schema,
-        links,
-        ask.node,
-    )?;
-    Ok(DoorFiltered {
+    Ok(DoorEntity {
         #[cfg(any(feature = "publish-retry", feature = "publication-targets"))]
         handle,
-        session,
+        session: PicoSession::of(handle),
         key,
-        #[cfg(feature = "switch-doors")]
+        // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
+        existing: unsafe { crate::keyexpr::declared_of(keyexpr) },
         links,
-        filtered,
     })
 }
 
@@ -599,9 +572,10 @@ mod tests {
             ))
         };
         assert_eq!(keyexpr, "demo/filtered");
-        let (id, rest) = declared.wire.names_in(keyexpr);
-        assert_ne!(id, 0, "the wire names the key's own declaration");
-        assert_eq!(rest, None, "the declaration names the whole key");
+        assert_ne!(
+            declared.own.id, 0,
+            "the wire names the key's own declaration"
+        );
         assert_eq!(
             filter.key_loan(pico.engine),
             Some(loan),

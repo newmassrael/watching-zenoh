@@ -689,8 +689,8 @@ fn a_send_passed_over_on_one_of_its_faces_is_not_passed_over_on_all() {
 /// one that comes while it waits counts in the next generation and is passed over there, and a
 /// send in no line (a droppable one, or a first pass) is passed over on a face any send waits on.
 /// The next generation is served once every send of the served one has gone, by its send (the
-/// face left out of the next pass's set) or its expiry (the wait's end), and a send of the next
-/// generation that gives up first leaves the served one served. The CONTROL is a face out of
+/// face left out of the next pass's set) or its expiry (the wait's end), and one of its own found
+/// no room; a send of the next generation that gives up first leaves the served one served. The CONTROL is a face out of
 /// every set, never waited on. Turned red by a generation served while the one before still
 /// counts a send, one never served once that one is empty, or a count left past its send's end.
 #[cfg(wz_behind_waiters)]
@@ -730,10 +730,15 @@ fn a_faces_line_serves_its_generations_in_turn() {
     first.stand(&only(1));
     assert_eq!(
         rooms.line_of(0),
-        (0, 1, true),
-        "the first send's send on the face serves the next generation"
+        (0, 1, false),
+        "the first send's send on the face leaves its line to the next generation"
     );
     assert!(!later.stand(&only(0)), "which is passed over no more");
+    assert_eq!(
+        rooms.line_of(0),
+        (0, 1, true),
+        "and is served once its send found no room"
+    );
     assert_eq!(
         rooms.line_of(1),
         (1, 0, false),
@@ -749,15 +754,64 @@ fn a_faces_line_serves_its_generations_in_turn() {
     );
     assert!(after.stand(&only(0)));
     drop(later);
+    assert!(!after.stand(&only(0)), "and is passed over no more");
     assert_eq!(
         rooms.line_of(0),
         (1, 0, false),
-        "and is served once it empties"
+        "served once that one is empty"
     );
-    assert!(!after.stand(&only(0)));
     drop(after);
     assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
     assert!(!rooms.behind(0, None), "and none is passed over there");
+}
+
+/// A generation whose turn came holds back no send that comes after it until one of its sends
+/// found no room: the sends it counts sleep then, passed over until that turn, on a link that may
+/// have room. A send that comes and finds no room meanwhile joins it, and it is served. Once one
+/// found none, a later send is held back behind it as behind any. CONTROL: the send ahead, which
+/// found no room as it joined, holds back a later one. Turned red by a generation served as the
+/// one before it empties (`FaceLine::leave`), or one never served (`RoomTable::stand`).
+#[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_generation_asleep_on_its_turn_holds_back_no_later_send() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    let ahead = waiting_on(&rooms, &only(0));
+    assert!(
+        rooms.behind(0, None),
+        "CONTROL: the send ahead holds back a later one"
+    );
+    let mut asleep = waiting_on(&rooms, &only(0));
+    drop(ahead);
+    assert_eq!(counted(&rooms, 0), (0, 1), "its generation is alone");
+    assert!(
+        !rooms.behind(0, None),
+        "and holds back no send until one of its own found no room"
+    );
+    let mut beside = waiting_on(&rooms, &only(0));
+    assert_eq!(
+        rooms.line_of(0),
+        (0, 2, true),
+        "a send that finds none meanwhile joins it"
+    );
+    assert!(!beside.stand(&only(0)) && !asleep.stand(&only(0)));
+    assert!(
+        rooms.behind(0, None),
+        "and a later one is held back from then on"
+    );
+    let after = waiting_on(&rooms, &only(0));
+    assert_eq!(rooms.line_of(0), (1, 2, true), "in the next generation");
+    drop(beside);
+    assert!(
+        rooms.behind(0, None),
+        "for as long as one that looked waits"
+    );
+    drop(asleep);
+    assert_eq!(counted(&rooms, 0), (1, 0), "the send after alone");
+    drop(after);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
 }
 
 /// A send asks the lines of the faces with no read of the table of rooms where no send stands in
@@ -2345,7 +2399,7 @@ mod stalled_link {
     /// CONTROL: the second get waited, and was given room inside its wait. Turned red by a get
     /// with room sent through the wait (`Session::own_after_take` calling `Session::until_room`
     /// before its first pass), by a walk of the faces owed nothing (`Session::tell_faces_owed`),
-    /// by a second walk of the faces for one past the only one (`FaceWires::next_face_on`),
+    /// by a second walk of the faces to find whom it is asked of (`Session::faces_reached`),
     /// and by passes after the first that answer or write the request otherwise than it does.
     #[cfg(all(feature = "query", wz_send_lock))]
     #[test]
@@ -2461,8 +2515,10 @@ mod stalled_link {
 
     /// A get sent while no face is owed a declaration walks no face for what it is owed, before it
     /// or after it. CONTROL: the peer reads the query, and one sent while its link owes the peer a
-    /// declaration it had no room for walks the faces. Turned red by a send that walks the faces
-    /// where none is owed anything (`Session::tell_faces_owed`).
+    /// declaration it had no room for walks the faces, but where the request is written after the
+    /// take, each face written what it alone is owed before it. Turned red by a send that walks the
+    /// faces where none is owed anything (`Session::tell_faces_owed`), and there by a get decided
+    /// under the faces' send lock (`Session::ask_legs`).
     #[cfg(all(feature = "query", not(wz_plans), not(wz_told_at_once)))]
     #[test]
     fn a_get_sent_while_no_face_is_owed_walks_no_face() {
@@ -2492,9 +2548,48 @@ mod stalled_link {
             subscribe(&asker, "demo/stall/s").expect("the subscriber is declared");
             let before = walks();
             let _ = ask(&asker, "demo/q", &remote_get(), None);
+            #[cfg(not(wz_send_lock))]
             assert!(
                 walks() > before,
                 "CONTROL: a declaration is owed (seed {seed:#x})"
+            );
+            #[cfg(wz_send_lock)]
+            assert_eq!(
+                walks(),
+                before,
+                "the request's face is written what it is owed, no other looked at (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A get takes no slot of the session's plans, where its request is written after the take that
+    /// decided it under each face's own place: no slot another operation holds holds it up, and it
+    /// copies no entry. CONTROL: the peer reads the query, and a declaration takes a slot. Turned red
+    /// by a get decided through a plan (`Session::ask_legs`).
+    #[cfg(all(wz_request_after_take, wz_plans))]
+    #[test]
+    fn a_get_takes_no_slot_of_the_plans() {
+        use super::super::get::{ask, remote_get};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xc6);
+            let begun = || asker.takes.plans_begun.load(SeqCst);
+            let before = begun();
+            assert_eq!(ask(&asker, "demo/q", &remote_get(), None).0, Ok(1));
+            assert_eq!(begun(), before, "the get takes a slot (seed {seed:#x})");
+            subscribe(&asker, "demo/s").expect("the subscriber is declared");
+            assert!(
+                begun() > before,
+                "CONTROL: a declaration takes a slot (seed {seed:#x})"
+            );
+            sim.rest(&asker);
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                1,
+                "CONTROL: the query is read"
             );
         });
     }
@@ -2796,6 +2891,56 @@ mod stalled_link {
             );
             assert!(seen.later_returned, "the later publish returned");
             assert_eq!(seen.line_left, (0, 0), "no send is left in the line");
+        });
+    }
+
+    /// A blocking publish made while the one send of its face's line sleeps on its turn, the link
+    /// with room, is sent at once, passed over for none. CONTROL: made while the send ahead waits
+    /// for room, it is passed over. Turned red by a generation served as the one before it empties
+    /// (`FaceLine::leave`): puts made one after another from several threads then each wait a tick
+    /// behind the others, on a link with room, for as long as they put.
+    #[test]
+    fn a_blocking_publish_is_not_passed_over_for_a_send_asleep_on_its_turn() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = sim.open_ip(CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue: keeping(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            sim.rest(&publisher);
+            let passes = || {
+                publisher
+                    .takes
+                    .passed_behind
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            };
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let put = || {
+                let held = EngineHold::clone(&publisher);
+                std::thread::spawn(move || blocking_on_stall(&held, b"later"))
+            };
+            let ahead = publisher.waits_in_line(0);
+            let (from, held_back) = (passes(), put());
+            next_pass_or_end(&publisher, &held_back, from, bound);
+            let passed_over = passes() > from;
+            let asleep = publisher.waits_in_line(0);
+            drop(ahead);
+            assert_eq!(held_back.join().expect("it ends"), Ok(0));
+            assert!(passed_over, "CONTROL: passed over for the send ahead");
+            let (from, later) = (passes(), put());
+            next_pass_or_end(&publisher, &later, from, bound);
+            let passed_over = passes() > from;
+            drop(asleep);
+            assert_eq!(later.join().expect("it ends"), Ok(0));
+            assert!(!passed_over, "the send asleep on its turn holds it back");
+            assert_eq!(
+                counted_line(&publisher),
+                (0, 0),
+                "no send is left in the line"
+            );
         });
     }
 

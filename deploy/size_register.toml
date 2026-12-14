@@ -58,7 +58,7 @@ about = "a group (multicast) session: its join, its members, its step"
 id = "query"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "hold_leg", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
+wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
 pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query"]
 about = "gets, queries, queryables and their replies"
 
@@ -1738,10 +1738,10 @@ design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "withdrawn"
 families = ["multicast"]
-cases = ["pico-api-coop-nostd", "pico-default"]
+cases = ["pico-api-coop-nostd"]
 owner = "a388"
-measured = ["pico-api-coop-nostd=+128", "pico-default=+48"]
-reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out"
+measured = ["pico-api-coop-nostd=+128"]
+reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out, and the size judge's pdef image, no case of the ledger, grew by 48 B as well"
 
 [[step]]
 id = "GKN-1"
@@ -2391,12 +2391,13 @@ owner = "ship-caps-1216"
 [[step]]
 id = "left-doors"
 title = "the doors area's rows no step reaches, read again and counted by body"
-design = "docs/size/steps/step-choice.md"
-section = "3"
+design = "docs/c-abi-migration/doors-l4.md"
+section = "11"
 status = "not-started"
 families = ["doors"]
 cases = ["*"]
 owner = "unowned"
+measured = ["pico-api-coop-nostd=-5465", "pico-client-coop-nostd=-464"]
 
 [[step]]
 id = "left-advanced"
@@ -2440,6 +2441,19 @@ families = ["text", "scouting", "interfaces"]
 cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
 owner = "a27f"
 measured = ["pico-client-coop-nostd=-16", "pico-api-coop-nostd=-1680"]
+
+[[step]]
+id = "text-2"
+title = "one question of the interface walk, and names and metadata only where a link has them"
+design = "docs/size/steps/step-choice.md"
+section = "4"
+status = "branch"
+branch = "size-scout-iface-1214"
+change = "Ib32d5ee60f7c47cfec5c4745e29fe3fcf455e444"
+families = ["text", "scouting", "interfaces"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "a27f"
+measured = ["pico-client-coop-nostd=-352", "pico-api-coop-nostd=-4184"]
 
 [[step]]
 id = "left-scouting"
