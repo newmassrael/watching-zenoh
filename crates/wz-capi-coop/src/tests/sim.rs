@@ -4216,6 +4216,24 @@ impl TeamSession {
     pub(super) fn owners_made(&self) -> usize {
         self.owners.borrow().len()
     }
+
+    /// How long past `now_us` the latest bound of a wait an owner of the team that has not ended
+    /// is in: what a driver that waits on its set would wait at most, its set left quiet. `None`
+    /// where no owner waits.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn owners_wait_us(&self, now_us: u64) -> Option<u64> {
+        self.owners
+            .borrow()
+            .iter()
+            .filter(|at| !at.ended && at.set.is_some())
+            .map(|at| at.due_us.saturating_sub(now_us))
+            .max()
+    }
 }
 
 #[cfg(all(

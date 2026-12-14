@@ -2758,14 +2758,17 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
     });
 }
 
-/// A face an owner of the read team holds sends its KeepAlives at their due though no other read
-/// waits on it: a listener whose lease is short and whose wait bound is long keeps its client's
-/// link up across eight KeepAlives with the face owned throughout. CONTROL: an owner holds the
-/// face, and none was given back since. Turned red by an owner's wait bounded past its faces' dues
-/// (`Session::owned_wait_ms` leaving `Session::row_due_us` out), whose KeepAlive is then late
-/// past the lease the client holds the listener to. Run under each seed of `SEEDS`, the
-/// listener's read driven as a team the world turns (`Sim::hand_team`), an owner turned only once
-/// its set is ready or its wait's bound past on the world's clock, moved 10 ms a turn.
+/// A face an owner of the read team holds sends its KeepAlives at their due: a listener whose
+/// lease is short and whose wait bound is long keeps its client's link up across eight
+/// KeepAlives with the face owned throughout, and no owner's wait is bounded past the lease
+/// though the session's idle bound is ten times it. CONTROL: an owner holds the face, and none
+/// was given back since. Turned red by an owner's wait bounded past its faces' dues
+/// (`Session::owned_wait_ms` leaving `Session::row_due_us` out), whose bound is then the idle
+/// one: here the client's own KeepAlives, sent at the same third of the lease, end each such wait
+/// early, so the bound is read where a quiet peer would leave the KeepAlive late. Run under each
+/// seed of `SEEDS`, the listener's read driven as a team the world turns (`Sim::hand_team`),
+/// each of its owners and its seat turned only once its wait ends on the world's clock, moved
+/// 10 ms a turn.
 #[cfg(all(
     wz_owners,
     wz_face_joins,
@@ -2777,6 +2780,7 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
 fn an_owned_faces_keep_alives_are_sent_at_their_due() {
     use wz_session_core::policy::ConcurrentReads;
 
+    const LEASE_MS: u32 = 1_000;
     let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
     let owned = |session: &IpEngine| {
         session.takes.faces_owned.load(Ordering::SeqCst)
@@ -2788,8 +2792,8 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
             &sim,
             SESSION_HOST,
             |config| {
-                config.idle_wait_ms = 10_000;
-                config.lease_ms = 1_000;
+                config.idle_wait_ms = 10 * LEASE_MS;
+                config.lease_ms = LEASE_MS.into();
             },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
@@ -2815,7 +2819,12 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
             keep_alives(&listener),
             listener.takes.owned_given_back.load(Ordering::SeqCst),
         );
+        let clock = sim.clock();
+        let longest_us = core::cell::Cell::new(0u64);
         sim.turns_with_time(10, "eight KeepAlives, or a face lost", || {
+            if let Some(wait_us) = listener.owners_wait_us(clock.now_us()) {
+                longest_us.set(longest_us.get().max(wait_us));
+            }
             keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || client.faces_up() != 1
         });
         assert_eq!(
@@ -2827,6 +2836,11 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
             listener.takes.owned_given_back.load(Ordering::SeqCst),
             back,
             "CONTROL: the face stayed owned"
+        );
+        assert!(
+            longest_us.get() <= u64::from(LEASE_MS) * 1_000,
+            "an owner's wait was bounded {} us out, past the lease",
+            longest_us.get()
         );
     });
 }
