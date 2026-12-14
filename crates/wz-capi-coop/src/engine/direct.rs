@@ -4851,47 +4851,102 @@ struct RowPlacing<'a, 'p, L: CoopLinks + 'static, C: ClockSource + 'static, Abi:
 
 /// The wake of whichever thread waits on the link of the session's face of row `at`
 /// (`Session::link_reader`): found as it is woken, since an owner of the pool takes the face and
-/// gives it back beside the sends that wake it.
+/// gives it back beside the sends that wake it. It lies in the face's row (`DirectFace::reader`),
+/// so it is laid with the row, at the open where the tables take their memory there, and a link
+/// placed after the open makes its waker with no memory of its own: the waker is the record's
+/// place, cloned and dropped as a pointer is. The session is kept untyped because a row's type
+/// does not name the session's clock bound; the waker's functions (`Session::READER_VTABLE`)
+/// are those of the one session whose rows hold the record.
 #[cfg(wz_owners)]
-struct LinkReader<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
-    session: NonNull<Session<L, C, Abi>>,
+struct LinkReader {
+    /// The session whose rows hold the record, null until its first waker is made: written by
+    /// each making, every time with the one session the row belongs to.
+    session: crate::atomic::AtomicPtr<()>,
     at: usize,
 }
 
-// SAFETY: the session is reached by other threads already, the calls of its program, its read task
-// and the pool's owners, and what a wake reads of it, the marks of its owners and its reader's
-// waker, any of them reads. It lies where it was made until its drop, which lets go of the rows of
-// its faces, and the parts of a face's link alone hold this (`DirectParts`), so none outlives it.
 #[cfg(wz_owners)]
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Send
-    for LinkReader<L, C, Abi>
-{
-}
+impl LinkReader {
+    /// The record of the row `at`, of no session yet.
+    const fn new(at: usize) -> Self {
+        Self {
+            session: crate::atomic::AtomicPtr::new(core::ptr::null_mut()),
+            at,
+        }
+    }
 
-// SAFETY: as for `Send`.
-#[cfg(wz_owners)]
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Sync
-    for LinkReader<L, C, Abi>
-{
+    /// A waker of the record, for `session`, whose rows hold it.
+    fn waker<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+        &self,
+        session: &Session<L, C, Abi>,
+    ) -> core::task::Waker {
+        self.session.store(
+            core::ptr::from_ref(session).cast_mut().cast(),
+            Ordering::Release,
+        );
+        let raw = core::task::RawWaker::new(
+            core::ptr::from_ref(self).cast(),
+            &Session::<L, C, Abi>::READER_VTABLE,
+        );
+        // SAFETY: the word is the record's place, which lies in its row for the engine's life
+        // (`DirectFace::init_at`), and every function of the table reads it as a record shared
+        // across threads, which its atomic and its fixed row make safe: the parts of a face's link
+        // alone hold its wakers (`DirectParts`), and they go before the session does.
+        unsafe { core::task::Waker::from_raw(raw) }
+    }
 }
 
 #[cfg(wz_owners)]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    alloc::task::Wake for LinkReader<L, C, Abi>
+    Session<L, C, Abi>
 {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
+    /// What a waker of a row's record (`LinkReader`) does with its one word, the record's place:
+    /// a clone is the same word, and a drop lets go of nothing, as the record outlives every waker
+    /// of it.
+    const READER_VTABLE: core::task::RawWakerVTable = core::task::RawWakerVTable::new(
+        Self::reader_clone_raw,
+        Self::reader_wake_raw,
+        Self::reader_wake_raw,
+        Self::reader_drop_raw,
+    );
+
+    /// # Safety
+    /// `data` is the place of a record a waker was made of for a session of this type
+    /// (`LinkReader::waker`).
+    unsafe fn reader_clone_raw(data: *const ()) -> core::task::RawWaker {
+        core::task::RawWaker::new(data, &Self::READER_VTABLE)
     }
 
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-        // SAFETY: the session outlives the parts that hold this (the `Send` above).
-        let session = unsafe { self.session.as_ref() };
-        if !session.wake_owner(self.at) {
+    /// Wake the thread that waits on the record's link: the owner of the face where one owns it,
+    /// the session's reader otherwise.
+    ///
+    /// # Safety
+    /// As [`Self::reader_clone_raw`].
+    unsafe fn reader_wake_raw(data: *const ()) {
+        // SAFETY: the caller's: a record's place, which stands while its wakers do.
+        let record = unsafe { &*data.cast::<LinkReader>() };
+        // SAFETY: written by the making of a waker from a session of this type that outlives the
+        // parts that hold the record's wakers (`LinkReader::waker`); the making wrote it before
+        // the waker existed, so it is not null here.
+        let Some(session) = (unsafe {
+            record
+                .session
+                .load(Ordering::Acquire)
+                .cast::<Self>()
+                .as_ref()
+        }) else {
+            return;
+        };
+        if !session.wake_owner(record.at) {
             if let Some(waker) = &session.reader_wake {
                 waker.wake_by_ref();
             }
         }
     }
+
+    /// # Safety
+    /// As [`Self::reader_clone_raw`].
+    unsafe fn reader_drop_raw(_data: *const ()) {}
 }
 
 /// Keep in the place of the face at `at` why `endpoint` came to no link, `why`: what the session
@@ -5174,6 +5229,10 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// which their kernel routes on the joined links.
     #[cfg(wz_face_joins)]
     carried: AtomicBool,
+    /// What wakes the reader of the row's link, which each link placed in the row is given
+    /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
+    #[cfg(wz_owners)]
+    reader: LinkReader,
     /// The number of the first take of a publish that can have found up the link the face's place
     /// holds now: one past the takes drawn when the place was given it (`Session::faces_reached`).
     /// A publish sends its leg to the face only where its own take reached the face and is this
@@ -5860,6 +5919,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*at).joined_taken).write(AtomicBool::new(false));
                 addr_of_mut!((*at).carried).write(AtomicBool::new(false));
             }
+            #[cfg(wz_owners)]
+            addr_of_mut!((*at).reader).write(LinkReader::new(row));
             // The dial role's row holds its face for the table's life; a row past it holds none
             // and rests from its making.
             addr_of_mut!((*at).read).write(ReadHalf {
@@ -8720,7 +8781,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (0..crate::arena::MAX_FACE_SETS)
             .filter(|&at| self.owners.owner_of(at).is_some())
             .filter_map(|at| self.link_reader(at))
-            .map(core::task::Waker::wake)
+            // Each woken through a clone, the reader made dropped first: a send's waker is a clone.
+            .map(|made| {
+                let again = made.clone();
+                drop(made);
+                again.wake();
+            })
             .count()
     }
 
@@ -14444,15 +14510,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What wakes the reader that waits on the link of the face of row `at`, which a send that
     /// leaves the link owing a write wakes (`WireParts::reader`): the session's, or, while a thread
     /// of the read team owns the face, that one. None where the session's stack gives no wake, whose
-    /// reader finds the write at its wait's bound.
+    /// reader finds the write at its wait's bound, and, where the team's threads own faces, for a
+    /// row the table has not made. There the waker is the row's own record (`LinkReader`), so a
+    /// link placed after the open takes no memory for it.
     #[cfg(feature = "threads")]
     fn link_reader(&self, at: usize) -> Option<core::task::Waker> {
         #[cfg(wz_owners)]
         {
-            Some(core::task::Waker::from(alloc::sync::Arc::new(LinkReader {
-                session: NonNull::from(self),
-                at,
-            })))
+            self.direct.get(at).map(|face| face.reader.waker(self))
         }
         #[cfg(not(wz_owners))]
         {
