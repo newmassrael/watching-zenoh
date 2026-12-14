@@ -960,3 +960,195 @@ fn a_build_without_sender_slots_refuses_sender_keying_by_name() {
         }
     }
 }
+
+/// Judge `frame` on `stream` with the expected parts `cell` states: the code and the verdict.
+unsafe fn judge_cell(
+    rx: &zext_owned_e2e_receiver_t,
+    stream: usize,
+    cell: *const zext_e2e_cell_t,
+    frame: &[u8],
+    now: u64,
+) -> (ZResult, zext_e2e_verdict_t) {
+    let mut verdict = zext_e2e_verdict_t {
+        status: 0xEE,
+        ..zext_e2e_verdict_t::default()
+    };
+    let rc = zext_e2e_receiver_judge_cell(
+        zext_e2e_receiver_loan(rx),
+        stream,
+        cell,
+        frame.as_ptr(),
+        frame.len(),
+        now,
+        &mut verdict,
+    );
+    (rc, verdict)
+}
+
+/// A counter the profile does not judge comes through the doors reported and kept: the same frame
+/// twice is `ZEXT_E2E_OK` with a step of 0, the first one too, and a step above the gap is fine;
+/// a rule of a judged counter beside it, and a receiver's own `max_gap` for it, are refusals
+/// with a reason. Turned red by a door that judges such a counter, or takes a gap for it.
+#[test]
+fn a_counter_that_is_not_judged_is_kept_and_never_an_error_through_the_doors() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let judged = r#""counter": {"field": "counter", "max_gap": 2, "timeout_ms": 50}"#;
+        let unjudged = PROFILE.replacen(
+            judged,
+            r#""counter": {"field": "counter", "judge": false}"#,
+            1,
+        );
+        assert_ne!(unjudged, PROFILE);
+        let mut tx = sender(&unjudged, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx =
+            receiver_of(&unjudged, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let (rc, frame, counter, text) = protect(&tx, 0, b"p", 64);
+        assert_eq!((rc, counter), (Z_OK, 0), "{text}");
+        let (rc, v) = judge(&rx, 0, &frame, 0);
+        assert_eq!((rc, v.status, v.counter), (Z_OK, ZEXT_E2E_OK, 0));
+        assert_eq!(
+            v.has & ZEXT_E2E_HAS_STEP,
+            0,
+            "no step before the first counter"
+        );
+        let (_, v) = judge(&rx, 0, &frame, 1);
+        assert_eq!((v.status, v.step), (ZEXT_E2E_OK, 0), "the same frame twice");
+        assert_ne!(v.has & ZEXT_E2E_HAS_STEP, 0);
+        assert_eq!(
+            zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 9),
+            Z_OK
+        );
+        let (_, nine, _, _) = protect(&tx, 0, b"p", 64);
+        let (_, v) = judge(&rx, 0, &nine, 2);
+        assert_eq!((v.status, v.step, v.counter), (ZEXT_E2E_OK, 9, 9));
+
+        let mut options = indexed(1);
+        options.max_gap = 2;
+        let (rc, text) = receiver_of(&unjudged, Some(&values_text(ADDRESS_A)), &options)
+            .err()
+            .expect("refused");
+        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
+        assert!(text.contains("not judged"), "{text}");
+        let both = PROFILE.replacen(
+            judged,
+            r#""counter": {"field": "counter", "judge": false, "max_gap": 2}"#,
+            1,
+        );
+        let (rc, text) = receiver_of(&both, Some(&values_text(ADDRESS_A)), &indexed(1))
+            .err()
+            .expect("refused");
+        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
+        assert!(text.starts_with("profile"), "{text}");
+        assert!(text.contains("/counter/max_gap"), "{text}");
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
+/// A part of the message cell expected of one frame comes through `zext_e2e_receiver_judge_cell`:
+/// the frame of another kind the receiver was made to expect is intact when that kind is stated
+/// for it, the next frame judged without it is judged by the made kind again, the identifier is
+/// judged as made, and a cell the receiver cannot take is a code, the verdict zeroed and nothing
+/// moved. Turned red by a door that does not hand the cell to the judge, reads a value whose
+/// flag is clear, or moves the stream on a refusal.
+#[test]
+fn a_part_expected_of_one_frame_is_judged_through_its_door() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let stated = PROFILE.replacen(
+            r#""judge": {"ident": "ident", "length": true}"#,
+            r#""judge": {"ident": "ident", "length": true, "expect": [{"field": "cell", "parts": ["kind"]}]}"#,
+            1,
+        );
+        assert_ne!(stated, PROFILE);
+        let mut tx = sender(&stated, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx =
+            receiver_of(&stated, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let kind = |value| zext_e2e_cell_t {
+            kind: value,
+            states_kind: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, nine, _, text) = protect_cell(&tx, 0, &kind(9), b"p", 64);
+        assert_eq!(rc, Z_OK, "{text}");
+        let (rc, v) = judge_cell(&rx, 0, &kind(9), &nine, 0);
+        assert_eq!(
+            (rc, v.status, v.failed, v.kind),
+            (Z_OK, ZEXT_E2E_FIRST, 0, 9)
+        );
+        let (_, nine, _, _) = protect_cell(&tx, 0, &kind(9), b"p", 64);
+        let (_, v) = judge(&rx, 0, &nine, 1);
+        assert_eq!(
+            (v.status, v.failed),
+            (ZEXT_E2E_INTEGRITY, ZEXT_E2E_FAILED_FIELD),
+            "the made kind again"
+        );
+        // A clear flag states nothing: the made kind, 5, whatever the value beside it.
+        let unstated = zext_e2e_cell_t {
+            kind: 9,
+            ..zext_e2e_cell_t::default()
+        };
+        let (_, v) = judge_cell(&rx, 0, &unstated, &nine, 2);
+        assert_eq!(v.failed, ZEXT_E2E_FAILED_FIELD);
+        let (_, v) = judge_cell(&rx, 0, &kind(9), &nine, 3);
+        assert_eq!((v.status, v.step), (ZEXT_E2E_OK, 1));
+
+        // The identifier stays judged as the receiver was made.
+        let other = r#"{"ident": {"app": 802, "msg": 99}, "cell": {"kind": 5}, "@address": 1}"#;
+        let mut stranger = sender(&stated, other, None).expect("made");
+        let (_, theirs, _, _) = protect_cell(&stranger, 0, &kind(9), b"p", 64);
+        let (_, v) = judge_cell(&rx, 0, &kind(9), &theirs, 4);
+        assert_eq!(
+            (v.status, v.failed),
+            (ZEXT_E2E_INTEGRITY, ZEXT_E2E_FAILED_IDENT)
+        );
+
+        // Refused, the verdict zeroed: the derived sender part, a kind wider than its four bits,
+        // a null cell, a cell short of its struct, a reserved byte set, and no such stream.
+        let (_, next, _, _) = protect_cell(&tx, 0, &kind(9), b"p", 64);
+        let sender_part = zext_e2e_cell_t {
+            sender: 1,
+            states_sender: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, v) = judge_cell(&rx, 0, &sender_part, &next, 5);
+        assert_eq!((rc, v.status, v.has), (Z_EINVAL, 0, 0));
+        let (rc, v) = judge_cell(&rx, 0, &kind(16), &next, 5);
+        assert_eq!((rc, v.status, v.has), (Z_EINVAL, 0, 0));
+        assert_eq!(judge_cell(&rx, 0, std::ptr::null(), &next, 5).0, Z_ERR_NULL);
+        let mut short = kind(9);
+        short.struct_size -= 1;
+        assert_eq!(judge_cell(&rx, 0, &short, &next, 5).0, Z_EINVAL);
+        let mut reserved = kind(9);
+        reserved.reserved[4] = 1;
+        assert_eq!(
+            judge_cell(&rx, 0, &reserved, &next, 5).0,
+            ZEXT_ERR_UNSUPPORTED
+        );
+        assert_eq!(judge_cell(&rx, 1, &kind(9), &next, 5).0, Z_EINVAL);
+        let (_, v) = judge_cell(&rx, 0, &kind(9), &next, 6);
+        assert_eq!(
+            (v.status, v.step),
+            (ZEXT_E2E_OK, 1),
+            "no refusal moved the stream"
+        );
+        let mut v = zext_e2e_verdict_t::default();
+        assert_eq!(
+            zext_e2e_receiver_judge_cell(
+                std::ptr::null(),
+                0,
+                &kind(9),
+                next.as_ptr(),
+                next.len(),
+                7,
+                &mut v
+            ),
+            Z_ERR_NULL
+        );
+
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut stranger));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
