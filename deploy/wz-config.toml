@@ -11243,7 +11243,9 @@ kept, before the held link's lease could end it. A link this session dialled to
 the node is no link to take over: two that went opposite ways are judged by
 link-admission and crossing-links as before. A node that dials one listener over
 two endpoints with no admission of its own would have each link take the
-other's place; a wz node's dial role yields to a link that holds its node.
+other's place; a wz node's dial role yields to a link that holds its node. A
+behaviour of the cooperative engine, which the pico ABI runs on: the tokio
+engine keeps the held link whatever is named.
 '''
 
 [[policy]]

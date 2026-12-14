@@ -2879,7 +2879,9 @@ config WZ_POLICY_LINK_TAKEOVER
 	  the node is no link to take over: two that went opposite ways are judged by
 	  link-admission and crossing-links as before. A node that dials one listener over
 	  two endpoints with no admission of its own would have each link take the
-	  other's place; a wz node's dial role yields to a link that holds its node.
+	  other's place; a wz node's dial role yields to a link that holds its node. A
+	  behaviour of the cooperative engine, which the pico ABI runs on: the tokio
+	  engine keeps the held link whatever is named.
 	  Upstream: A link taken off a port from a node held already keeps the held one
 	  standing until its lease ends it: zenoh hands it to the transport it holds to
 	  the node (`io/zenoh-transport/src/unicast/manager.rs` @
