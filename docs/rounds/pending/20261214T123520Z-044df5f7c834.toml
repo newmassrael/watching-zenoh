@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The capi-c test helper group_endpoint is gated as its callers are, so the crate's tests build on Windows, where no caller is compiled.
+'''
+changes = '''
+crates/wz-capi-c/src/session/coop_engine.rs: the test helper's cfg matches its callers'.
+'''
+verification = '''
+pc3-win: before it, cargo test -p wz-capi-c --lib refuses to build, error: function group_endpoint is never used; with it the tests build and run (65 ok; 11 fail on the posted read count, a separate defect under diagnosis). Test-only cfg; no image differs.
+'''
+carry = '''
+wz-capi-c Windows: 11 tests fail on the posted read slot count (posted.rs debug_assert, owed below 0); its cause is being diagnosed on pc3-win.
+'''
