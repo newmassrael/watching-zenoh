@@ -7326,6 +7326,45 @@ def selftest() -> int:
            and "configs/" not in preset_notes
            and "- Profile:" not in preset_notes
            and "(what `zext_conformance_digest()` answers)" in preset_notes)
+    # A build of fewer capabilities than the release profiles' (a pinning repository's own profile) is
+    # said to carry what its statement states and nothing else: not end-to-end protection it lacks,
+    # not the name of a profile it was not built from, and not a group batch its config cannot state.
+    lean = built_statement([THREAD_SWITCH, "multicast-transport", "time-base"],
+                           {"PICO_MULTICAST_BATCH_BYTES": 8192})
+    lean_facts = {"name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
+                  "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc",
+                  "profile": "release", "features": ["std"], "statement": lean, "abi_major": 1}
+    lean_notes = release_notes(release_notes_template(True, licensing), lean_facts)
+    expect("the notes of a build without end-to-end protection, supervision, instances, the catalog "
+           "and the replay cache say it carries none of them",
+           all(said not in lean_notes for said in ("end-to-end protection", "supervision of periodic",
+                                                   "message instances", "the message catalog",
+                                                   "replay cache")))
+    expect("the notes name no profile the build was not built from", "host-peer-ext-admin" not in lean_notes)
+    expect("the notes name the library's own capabilities the build lacks",
+           "`e2e-sender`" in lean_notes and "`instance-key`" in lean_notes and "`replay-cache`" in lean_notes)
+    expect("a build without config-limits is not told its config raises the group batch, and is told the "
+           "batch its sessions state and the bound it holds",
+           "ZEXT_CONFIG_LIMITS_KEY" not in lean_notes and "a batch of 2,048 bytes" in lean_notes
+           and "8,192" in lean_notes and "`config-limits`" in lean_notes)
+    limited = built_statement([THREAD_SWITCH, "multicast-transport", "config-limits"],
+                              {"PICO_MULTICAST_BATCH_BYTES": 8192})
+    limited_notes = release_notes(release_notes_template(True, licensing), {**lean_facts, "statement": limited})
+    expect("a build with config-limits is told its config states the group batch up to the build's bound",
+           "up to 8,192" in limited_notes and "ZEXT_CONFIG_LIMITS_KEY" in limited_notes)
+    small = built_statement([THREAD_SWITCH, "multicast-transport"], {"PICO_MULTICAST_BATCH_BYTES": 1024})
+    small_notes = release_notes(release_notes_template(True, licensing), {**lean_facts, "statement": small})
+    expect("a build whose group batch is under zenoh-pico's default is told its own",
+           "a batch of 1,024 bytes" in small_notes and "2,048" not in small_notes)
+    unicast = built_statement([THREAD_SWITCH])
+    expect("a build without the multicast transport is told nothing of a group's batch",
+           "multicast group" not in release_notes(release_notes_template(True, licensing),
+                                                  {**lean_facts, "statement": unicast}))
+    for label, text in (("the usage notes", README.read_text(encoding="utf-8")),
+                        ("the release notes of a lean build", lean_notes),
+                        ("the release notes of a build with config-limits", limited_notes)):
+        expect(f"{label} point at no section of another document",
+               re.search(r"(?:`[^`\s]+\.md`|\bmanual(?:'s)?)[,:]?\s+\"[^\"]+\"", text) is None)
 
     expect("the one library's package says it is built without `std`",
            package_name("0.1.0", "p", "x64", "0123456789abc") == "wz-capi-pico-0.1.0-p-windows-x64-nostd-0123456789")
