@@ -1658,6 +1658,39 @@ z_result_t wz_capi_c_liveliness_declare_subscriber_ext(
     z_liveliness_subscriber_options_t *options,
     const wz_capi_c_entity_ext_t *ext);
 
+#if defined(Z_FEATURE_UNSTABLE_API)
+/* Revision @abi-revision(c-publisher-link-history):
+ * What ze_declare_advanced_publisher states beside its options, sized by
+ * the program: set struct_size to sizeof(wz_capi_c_advanced_publisher_ext_t)
+ * and every other byte to 0, which states nothing.
+ *
+ * link_history_ms above 0 gates each link that comes up after the
+ * declaration on the publisher's cache (the `link-history-gate`
+ * capability, off by default): the link takes none of the publisher's
+ * puts until the cache's queryable has returned from a query that came
+ * over it, or that many milliseconds have passed since it came up. The
+ * links that stand at the declaration are not gated. */
+typedef struct wz_capi_c_advanced_publisher_ext_t {
+  size_t struct_size;
+  uint32_t link_history_ms;
+  uint8_t reserved[4];
+} wz_capi_c_advanced_publisher_ext_t;
+
+/* ze_declare_advanced_publisher with a statement (`ext`, NULL for none).
+ * Every code ze_declare_advanced_publisher answers; Z_EINVAL for an `ext`
+ * whose struct_size is short of the struct, or a gate asked of options
+ * whose cache is not enabled; WZ_CAPI_C_E_UNSUPPORTED for a longer `ext`
+ * with a member this build lacks, a reserved byte set, a gate asked of a
+ * build without `link-history-gate`, or a gate the session's engine does
+ * not keep; Z_EUNAVAILABLE for a gate past the session's table of gated
+ * publishers. A refused declaration leaves
+ * `publisher` in its gravestone state. */
+z_result_t wz_capi_c_declare_advanced_publisher_ext(
+    const z_loaned_session_t *session, ze_owned_advanced_publisher_t *publisher,
+    const z_loaned_keyexpr_t *key_expr, ze_advanced_publisher_options_t *options,
+    const wz_capi_c_advanced_publisher_ext_t *ext);
+#endif
+
 /* ------------------------------------------------------------------ *
  * Revision @abi-revision(rx-callback-offload): A SUBSCRIBER WHOSE CALLBACK
  * RUNS OFF THE RECEIVE PATH (the `rx-callback-offload` capability, off by default).

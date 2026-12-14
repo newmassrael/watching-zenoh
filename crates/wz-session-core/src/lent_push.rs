@@ -816,11 +816,55 @@ impl PutHead {
     where
         CodecError: From<S::Error>,
     {
+        let mut out = [0u8; PUT_ROOM];
+        let front = self.write_front(&mut out, value)?;
+        sink.write_bytes(out.get(..front).unwrap_or(&out))?;
+        sink.write_bytes(value)?;
+        Ok(())
+    }
+
+    /// The Put carrying `value` into `room` from `at`: where it ends. The room of the longest head
+    /// and length is asked once, so each store of them lands where it lies, with no buffer between.
+    ///
+    /// # Errors
+    ///
+    /// `BufferOverflow` for a room that does not hold that much from `at`, or the Put, and
+    /// `LengthOutOfRange` for a payload past the protocol's `u32` length. What was written of
+    /// `room` is then no message.
+    #[cfg(wz_rest_puts)]
+    #[inline(always)]
+    pub(crate) fn lay(
+        &self,
+        room: &mut [u8],
+        at: usize,
+        value: &[u8],
+    ) -> Result<usize, CodecError> {
+        let front = room
+            .get_mut(at..)
+            .and_then(<[u8]>::first_chunk_mut)
+            .ok_or(CodecError::BufferOverflow)?;
+        let payload = at.saturating_add(self.write_front(front, value)?);
+        let end = payload.saturating_add(value.len());
+        room.get_mut(payload..end)
+            .ok_or(CodecError::BufferOverflow)?
+            .copy_from_slice(value);
+        Ok(end)
+    }
+
+    /// What the Put carrying `value` starts with, the head and the payload's length, into the
+    /// first bytes of `out`: how many they are. The bytes of `out` after them are not kept.
+    ///
+    /// # Errors
+    ///
+    /// `LengthOutOfRange`, with nothing written, for a payload past the protocol's `u32` length.
+    #[inline(always)]
+    fn write_front(&self, out: &mut [u8; PUT_ROOM], value: &[u8]) -> Result<usize, CodecError> {
         let length = u32::try_from(value.len()).map_err(|_| CodecError::LengthOutOfRange)?;
         let head_len = usize::from(self.len);
-        let mut out = [0u8; PUT_ROOM];
-        if let (Some(to), Some(from)) = (out.get_mut(..head_len), self.bytes.get(..head_len)) {
-            to.copy_from_slice(from);
+        // All eight bytes are stored, which is one store, and the length lies over those past the
+        // head.
+        if let Some(to) = out.first_chunk_mut() {
+            *to = self.bytes;
         }
         let length_len = out
             .get_mut(head_len..)
@@ -828,12 +872,7 @@ impl PutHead {
             .map_or(0, |rest| {
                 wz_codecs::vle::encode_zint(rest, u64::from(length))
             });
-        sink.write_bytes(
-            out.get(..head_len.saturating_add(length_len))
-                .unwrap_or(&out),
-        )?;
-        sink.write_bytes(value)?;
-        Ok(())
+        Ok(head_len.saturating_add(length_len))
     }
 }
 

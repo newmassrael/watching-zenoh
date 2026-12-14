@@ -2859,6 +2859,12 @@ pub struct SendAs {
     pub priority: Priority,
 }
 
+/// Whether the links of this build take a put at rest in one step
+/// ([`SessionLinkActions::push_in_one_step`]): a build of `rest-puts` whose links each lend their
+/// one ring record.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+pub const PUSHES_AT_REST: bool = cfg!(wz_rest_puts);
+
 /// What a send that does not wait for a slot did
 /// ([`SessionLinkActions::try_send_push_qos`], [`SessionLinkActions::offer_push_qos`]).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -7207,7 +7213,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Mint this handshake's accept cookie into `out`, a buffer of the caller's
     /// (the lend-only InitAck sender gives it a stack array of
-    /// [`crate::accept_cookie::ACCEPT_COOKIE_MAX_BYTES`]), and answer the
+    /// `crate::accept_cookie::LENT_MINT_COOKIE_BYTES`), and answer the
     /// written prefix: [`Self::accept_cookie_state`] and
     /// [`crate::accept_cookie::encode_accept_cookie`] without the vector either
     /// one builds. `None` when the cookie cannot be minted (the zid is outside
@@ -14398,7 +14404,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// from its publisher's head, an express one, one its link's gate or key rewriting reads, one
     /// whose sends are deferred, and one its link is not up for. A put that joins is counted by
     /// the network counters as a send of the same parts is once pushed
-    /// (`Self::count_joined_push`): counting is not a reason to send it otherwise.
+    /// (`Self::count_one_step_push`): counting is not a reason to send it otherwise.
     #[cfg(all(
         feature = "codec-push",
         feature = "alloc",
@@ -14413,15 +14419,145 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if send.express || !self.sends_open() {
             return false;
         }
-        let Some(PushForm::Head(head)) = parts.form(key) else {
+        let Some(head) = self.one_step_head(key, &parts) else {
             return false;
+        };
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, parts.value);
+        let priority = self.conduit_priority(send.priority);
+        let joined = self
+            .route()
+            .join(priority, send.reliable, as_encoder(&write));
+        if joined {
+            self.pushed_in_one_step(key, parts.value, priority, send.reliable);
+        }
+        joined
+    }
+
+    /// The Put `parts` hold, on `key`, sent in one step: whether it was. Inside the window its
+    /// caller opened (`windowed`) it is appended to the frame its conduit holds open, as
+    /// [`Self::join_push_qos`] appends it. Outside one it is sent as one frame on a conduit at rest:
+    /// no frame is open there, no window, and nothing is kept to go first, and the link has room
+    /// now, so the frame is written from its publisher's head into the bytes the link lends and
+    /// leaves in the same call, with none of what a send asks to learn that. `false`, with nothing
+    /// written and no number taken, for every put that is more than that, which
+    /// [`Self::send_push_qos`] or [`Self::probe_push_qos`] then sends as any: one that finds the
+    /// conduit held or not at rest, or its link without room, one past the link's batch, one not
+    /// written from a head, one its link's gate or key rewriting reads, one of the control conduit
+    /// or the lean transport, and one its link is not up for; and in a build that sends no put at
+    /// rest so ([`PUSHES_AT_REST`]), every put outside a window. A put so sent is counted as a send
+    /// of the same parts is once pushed.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
+    pub fn push_in_one_step(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+        windowed: bool,
+    ) -> bool {
+        #[cfg(all(not(wz_rest_puts), feature = "transport-batching"))]
+        {
+            windowed && self.join_push_qos(key, parts, send)
+        }
+        #[cfg(all(not(wz_rest_puts), not(feature = "transport-batching")))]
+        {
+            let _ = (key, parts, send, windowed);
+            false
+        }
+        #[cfg(wz_rest_puts)]
+        {
+            if !self.sends_open() {
+                return false;
+            }
+            let Some(head) = self.one_step_head(key, &parts) else {
+                return false;
+            };
+            let at_rest = if windowed {
+                if send.express {
+                    return false;
+                }
+                None
+            } else {
+                let Some(ask) = self.rest_ask(head.qos(), send) else {
+                    return false;
+                };
+                Some(ask)
+            };
+            let priority = self.conduit_priority(send.priority);
+            let sent =
+                self.route()
+                    .one_step((priority, send.reliable), at_rest, (head, parts.value));
+            if sent {
+                self.pushed_in_one_step(key, parts.value, priority, send.reliable);
+            }
+            sent
+        }
+    }
+
+    /// What a Put of `qos` sent as `send` says asks of its link where it is sent on a conduit at
+    /// rest ([`Self::push_in_one_step`]): the frame's budget and number ring, and the kind of wait
+    /// it would make, which waits for nothing there. `None` for a put no conduit at rest takes: one
+    /// of the control conduit, which fences its link (`Self::dispatch_network_message_in`), one of
+    /// the lean transport, and one sent before the link's limits settled.
+    #[cfg(wz_rest_puts)]
+    #[inline(always)]
+    fn rest_ask(
+        &self,
+        qos: crate::sample::QosLevel,
+        send: SendAs,
+    ) -> Option<((usize, crate::sn::Sn), crate::link::RoomWait)> {
+        if send.priority == Priority::Control {
+            return None;
+        }
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lowlatency() {
+            return None;
+        }
+        let limits = self.negotiated_tx_limits_for(
+            crate::reliability::Reliability::from_reliable_bool(send.reliable),
+        )?;
+        let droppable = crate::transport_tx::Outbound::publication(
+            send.priority,
+            send.reliable,
+            qos,
+            crate::transport_tx::size_hint(|| 0),
+        )
+        .droppable()
+            && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
+        Some((
+            limits,
+            if droppable {
+                crate::link::RoomWait::Drop { wait_us: 0 }
+            } else {
+                crate::link::RoomWait::Block { wait_us: 0 }
+            },
+        ))
+    }
+
+    /// The head the Put `parts` hold on `key` is written from where it may be sent in one step
+    /// ([`Self::join_push_qos`], [`Self::push_in_one_step`]): `None` for a Push not written from
+    /// its publisher's head, and for every Push while the session judges or rewrites what it
+    /// sends, or defers it.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        any(feature = "transport-batching", wz_rest_puts)
+    ))]
+    #[inline(always)]
+    fn one_step_head<'p>(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: &'p PushParts<'_>,
+    ) -> Option<&'p crate::lent_push::PutHead> {
+        let Some(PushForm::Head(head)) = parts.form(key) else {
+            return None;
         };
         #[cfg(wz_egress_gate)]
         if self.judges_egress() {
-            return false;
+            return None;
         }
         if self.rewrites_originated_keys() {
-            return false;
+            return None;
         }
         // A send its owner defers and a block-first message are queued by the session
         // (`Self::dispatch_network_message_in`).
@@ -14429,36 +14565,46 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.deferred_sends.engaged()
             || head.qos().congestion() == crate::qos::CongestionControl::BlockFirst
         {
-            return false;
+            return None;
         }
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, parts.value);
-        let priority = self.conduit_priority(send.priority);
-        let joined = self
-            .route()
-            .join(priority, send.reliable, as_encoder(&write));
-        #[cfg(feature = "tx-expiry-run")]
-        if joined {
-            self.expiry_run_ends();
-        }
-        #[cfg(feature = "transport-stats")]
-        if joined {
-            self.count_joined_push(key, parts.value, priority, send.reliable);
-        }
-        joined
+        Some(head)
     }
 
-    /// The network counters' count of a Put appended to an open frame ([`Self::join_push_qos`]):
-    /// what a send of the same parts counts once it is pushed (`Self::send_push_at`'s class, and
-    /// `Self::dispatch_network_message_in` as it pushes), so a build that counts sends the same
-    /// frames as one that does not. Its payload is observed, and the message counted in the
+    /// What a Put sent in one step settles once its conduit took it, as a send does once pushed: a
+    /// run of expiries ends, and the network counters count it.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        any(feature = "transport-batching", wz_rest_puts)
+    ))]
+    #[inline(always)]
+    fn pushed_in_one_step(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        value: &[u8],
+        priority: Priority,
+        reliable: bool,
+    ) {
+        #[cfg(feature = "tx-expiry-run")]
+        self.expiry_run_ends();
+        #[cfg(feature = "transport-stats")]
+        self.count_one_step_push(key, value, priority, reliable);
+        #[cfg(not(feature = "transport-stats"))]
+        let _ = (key, value, priority, reliable);
+    }
+
+    /// The network counters' count of a Put sent in one step ([`Self::join_push_qos`],
+    /// [`Self::push_in_one_step`]): what a send of the same parts counts once it is pushed
+    /// (`Self::send_push_at`'s class, and `Self::dispatch_network_message_in` as it pushes), so a
+    /// build that counts sends the same frames as one that does not. Its payload is observed, and the message counted in the
     /// session's family and on the link its conduit is routed to.
     #[cfg(all(
         feature = "transport-stats",
         feature = "codec-push",
         feature = "alloc",
-        feature = "transport-batching"
+        any(feature = "transport-batching", wz_rest_puts)
     ))]
-    fn count_joined_push(
+    fn count_one_step_push(
         &self,
         key: crate::named_key::NamedKey<'_>,
         value: &[u8],
@@ -20283,9 +20429,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             };
             // Fixed-memory step S4 — the same InitAck with no heap in it: the
             // peer's zid is copied out of its slot (sixteen bytes and a length),
-            // the cookie is minted into a stack array of the widest cookie
-            // (`ACCEPT_COOKIE_MAX_BYTES`, held under the codec's 128 cap by the
-            // same test), and the message is written into a lent slot or refused
+            // the cookie is minted into a stack array of the widest cookie the
+            // build mints, its multilink member included where it offers one
+            // (`LENT_MINT_COOKIE_BYTES`), and the message is written into a lent slot or refused
             // and counted. A cookie that cannot be minted (no zid, no nonce)
             // leaves as an InitAck with the parameters' own, as the heap form
             // does, and the state below is then not released.
@@ -20293,7 +20439,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             let cookie_carried = {
                 let zid: Option<SessionZid> = a.fact_inbound_peer_zid(|slot| *slot);
                 let peer_zid: Option<&[u8]> = zid.as_deref();
-                let mut cookie_buf = [0u8; crate::accept_cookie::ACCEPT_COOKIE_MAX_BYTES];
+                let mut cookie_buf = [0u8; crate::accept_cookie::LENT_MINT_COOKIE_BYTES];
                 let cookie: Option<&[u8]> = match (peer_zid, nonce) {
                     (Some(zid), Some(n)) => a.mint_accept_cookie_into(zid, n, &mut cookie_buf),
                     _ => None,

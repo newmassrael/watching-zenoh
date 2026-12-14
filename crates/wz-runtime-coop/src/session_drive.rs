@@ -647,7 +647,7 @@ pub trait LinkWaits: Send + Sync {
 
     /// Have every wake of this stack's links wake `waker` as well, from now on: how a wait made
     /// by another stack beside these links ends for their input and room as for its own
-    /// (`crate::either_links::BothWaits`). `true` once it does; `false` for a stack that
+    /// (`crate::either_links::JoinedWaits`). `true` once it does; `false` for a stack that
     /// cannot, the provided form's, whose links a wait beside them looks at between bounded waits.
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         let _ = waker;
@@ -736,6 +736,14 @@ pub enum LinksRefused {
     NoMemory {
         /// The bytes asked for.
         bytes: usize,
+    },
+    /// The system made none of what the stack's waits are made of: on Windows, the session's
+    /// completion port, or the timer of high resolution its waits end at, which Windows 10 1803
+    /// and later make.
+    #[cfg(windows)]
+    NoWait {
+        /// The system's code.
+        code: u32,
     },
 }
 
@@ -1984,8 +1992,7 @@ impl DynLink for dyn SessionDatagramLink {
 }
 
 /// What a session's actions send through, as the owner of its cell, can be sent through behind the
-/// table of [`BoxedLinkDriver`]: what joins the sinks of two stacks into one type sends through
-/// them so (`crate::either_links::EitherLinks`).
+/// table of [`BoxedLinkDriver`], for a holder of sinks of more than one type.
 #[cfg(not(feature = "session-slot"))]
 pub trait DynSink: BoxedLinkDriver + 'static {
     /// `sink`, the one owner of the sink's cell, sent through behind the table of
@@ -2327,7 +2334,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// Where the receive buffers of the multicast groups the stack joins from now on come from,
     /// for the session the groups serve
     /// ([`CountKind::Groups`](crate::link_cells::CountKind::Groups)): a table the session lent, one buffer for each group it may join, which a group joined
-    /// claims and gives back when it is left, a group that finds every one held being
+    /// claims and its table has again as the group's transport is dropped, a group that finds
+    /// every one held being
     /// [`LinkOpenError::Exhausted`]; or the length of each group's buffer of its own, the
     /// session's group batch. The default ignores it, as a stack that joins no group does; a
     /// stack never given one gives a joined group the transport's own buffer.

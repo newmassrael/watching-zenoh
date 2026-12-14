@@ -1533,6 +1533,90 @@ some of its links alone took (ZEXT_SEND_PARTIAL). The mode's zero is the set sen
 it or to none, as before, and ZEXT_SEND_PARTIAL is answered to such a list alone.
 '''
 
+[[revision]]
+revision = 96
+major = 1
+records = ["rest-puts"]
+summary = '''
+A publisher's plain put on a link at rest written into the bytes the link lends and handed over in
+one step (the rest-puts capability), under its face's own send place, and a plain put to one face,
+in the program's batch window too, sent with no walk of the session's faces. What reaches the peer
+is the same either way. Off, as in the zenoh-pico preset, each such put is sent as any send is and the
+library links none of the step's bodies. No door and no layout changes; the host-peer-all and
+host-peer-raweth profiles turn it on, and so do the extension profiles and both libraries of the
+release, for what a put costs. The capability has no policy: there is no difference in what a
+session sends or answers for one to choose.
+'''
+
+[[revision]]
+revision = 97
+major = 1
+records = ["advanced-lent-storage"]
+summary = '''
+The doors that lend an advanced publisher's cache or an advanced subscriber's held samples bytes of
+the program's own are the capability `advanced-lent-storage`, off by default and implied by
+`link-history-gate`: `zext_declare_advanced_publisher`, `zext_declare_advanced_subscriber`,
+`zext_history_storage_size`, `zext_advanced_subscriber_storage_size`, their options' defaults, the
+lent storage's types and its overflow values. The doors, their types and what they answer are what
+they were. The release build carries it; a build of `advanced` alone keeps both histories in the
+session's memory, as `ze_declare_advanced_publisher` and `ze_declare_advanced_subscriber` do, and
+no longer declares or exports those doors. `zext_advanced_subscriber_get_losses` and
+`zext_session_set_history_clock` stay with `advanced`.
+A break, approved by the owner's delegate, 2026-12-14: the twin arms take zenoh-pico's form, and the release arms every door: zenoh-pico has no door that lends a history bytes, so a twin of advanced alone has none
+'''
+
+[[revision]]
+revision = 98
+major = 1
+records = ["e2e-expected-per-frame"]
+summary = '''
+The end-to-end receiver took two statements a profile or a program could not make:
+`zext_e2e_receiver_judge_cell`, the judge of a frame of which a `zext_e2e_cell_t` states the
+kind, the result or the sender identity of the profile's message cell expected, each in place of
+the receiver's expected value for that frame alone, in the field of the profile's `judge.expect`
+that judges it, the identifier and the length judged as the receiver was made, a door of the new
+capability `e2e-cell-expect`; and a profile's
+`"counter": {"judge": false}`, a counter read, reported and kept as the stream's last one and
+never judged, so every intact frame is `ZEXT_E2E_OK`, with `max_gap`, `timeout_ms`,
+`max_gap_ceiling` and `baseline` refused beside it and a receiver's own `max_gap` refused
+for it. No door or type a program built against the revision before calls changes.
+'''
+
+[[revision]]
+revision = 99
+major = 1
+records = ["prepared-session-writes"]
+summary = '''
+A put, a delete, a publisher's put or delete and a get of any kind (a querier's and a liveliness
+get too) made on a session zext_open left prepared
+(ZEXT_OPEN_START_LATER) before zext_session_start are refused ZEXT_ERR_SESSION_NOT_STARTED, with
+nothing taken or sent; after the start they are taken as before. A put or a delete made once the
+session's close has begun answers as one on a closed session, read once at its door. The words of
+zext/errors.h (ZEXT_ERR_SESSION_NOT_STARTED) and zext/session.h (zext_open) say so; no signature,
+value or layout changes.
+A change of meaning, approved by the owner's delegate, 2026-12-14: A write on a prepared session answered Z_OK with nothing sent, as if a link had taken it, so a
+program could not tell a write its session never sent from one it sent.
+'''
+
+[[revision]]
+revision = 100
+major = 1
+records = ["session-counts", "session-state"]
+summary = '''
+What a session counted since it opened (the session-counts capability): zext_session_get_counts
+writes the bytes and network messages its links sent and received, the messages they dropped and
+lost, the frames they did not write and the links it lost, over every link it held and every join
+of a group, read with no callback. Off, as in the zenoh-pico preset, the door is not in the
+library.
+
+Where a session is in its life (the session-state capability): zext_session_get_state writes its
+phase, prepared, starting, open, closing or closed, and whether it still owes its program a get's
+end or a query's Final, read with no callback; zext_close's ZEXT_CLOSE_STAY_CLOSING marks the
+session closing before its first step and leaves it so when a step fails or something is still
+owed, refusing a declaration or a get while what it declared is served, for a later call to
+close. Off, as in the zenoh-pico preset, neither is in the library.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3016,3 +3100,28 @@ since = 94
 id = 158
 name = "publication-reached-targets"
 since = 95
+
+[[capability]]
+id = 159
+name = "rest-puts"
+since = 96
+
+[[capability]]
+id = 160
+name = "advanced-lent-storage"
+since = 97
+
+[[capability]]
+id = 161
+name = "e2e-cell-expect"
+since = 98
+
+[[capability]]
+id = 162
+name = "session-counts"
+since = 100
+
+[[capability]]
+id = 163
+name = "session-state"
+since = 100

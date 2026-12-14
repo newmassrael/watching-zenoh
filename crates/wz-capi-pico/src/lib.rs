@@ -437,8 +437,8 @@ mod advanced_refusals;
     feature = "time-base"
 ))]
 mod vacated_entities;
-// The history doors: an advanced publisher's cache in bytes the program lends, and a clock one
-// session's history stamps are read from (`zext.h`).
+// The history doors: an advanced publisher's cache in bytes the program lends
+// (`advanced-lent-storage`), and a clock one session's history stamps are read from (`zext.h`).
 #[cfg(feature = "advanced")]
 pub mod history_storage;
 // A transport the program supplies, in place of the system's sockets: wz doors (`zext.h`) of the
@@ -622,6 +622,14 @@ pub mod handlers;
 // that includes them (`_z_pending_query_cancellation_data_clear`).
 #[cfg(feature = "unstable-api")]
 pub mod header_internals;
+// The hello and the hello closure a program owns, in every build: zenoh-pico defines both families
+// whatever `Z_FEATURE_SCOUTING` is.
+pub mod hello;
+// The loaned query, the query closure and the readers of a query, and the loaned reply, the reply
+// closure and the owned error, in every build: zenoh-pico defines them whatever `Z_FEATURE_QUERY`
+// and `Z_FEATURE_QUERYABLE` are.
+pub mod lent_query;
+pub mod lent_reply;
 // The instance of a message a sample is, read from fields of its payload: wz doors (`zext.h`)
 // of the unstable surface.
 #[cfg(feature = "instance-key")]
@@ -645,7 +653,7 @@ mod last_timestamp;
 #[cfg(any(
     feature = "advanced",
     feature = "memory-provider",
-    feature = "object-pool",
+    feature = "object-pool-region",
     feature = "placed-channels",
     feature = "scout",
     feature = "scout-mcu",
@@ -665,6 +673,14 @@ pub mod link_cause;
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
 pub mod link_facts;
+// What a session counted since it opened, read with no callback: a wz door (`zext.h`) of the
+// unstable surface.
+#[cfg(feature = "session-counts")]
+pub mod session_counts;
+// Where a session is in its life, read with no callback: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "session-state")]
+pub mod session_state;
 // The library's own log handed to a sink the program sets: wz doors (`zext.h`) of the unstable
 // surface, the one sink the process installs under the session core's diagnostics.
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
@@ -807,9 +823,14 @@ pub mod replay_publisher;
 #[cfg(feature = "replay-cache")]
 #[cfg(not(wz_additional_apart))]
 pub mod replay_subscriber;
-#[cfg(any(feature = "query", feature = "queryable"))]
+// What a get states of its query beside its key, in every build: zenoh-pico defines the
+// constructors of each value whatever `Z_FEATURE_QUERY` is.
+pub mod query_values;
 pub mod reply_keyexpr;
 pub mod result;
+// The miss an advanced subscriber tells of and the miss closure, in every build: zenoh-pico defines
+// the closure whatever `Z_FEATURE_ADVANCED_SUBSCRIPTION` is.
+pub mod sample_miss;
 #[cfg(any(feature = "scout", feature = "scout-mcu"))]
 pub mod scout;
 #[cfg(test)]
@@ -947,7 +968,7 @@ mod sized;
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
-    feature = "advanced",
+    feature = "advanced-lent-storage",
     feature = "placed-channels",
     feature = "link-settings",
     feature = "session-groups",
@@ -1052,7 +1073,6 @@ pub use qos::*;
 pub use querier::*;
 #[cfg(feature = "queryable")]
 pub use query::*;
-#[cfg(any(feature = "query", feature = "queryable"))]
 pub use reply_keyexpr::*;
 pub use result::{ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 pub use serde::*;

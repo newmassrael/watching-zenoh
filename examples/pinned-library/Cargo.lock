@@ -1040,6 +1040,7 @@ version = "0.1.0"
 dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
+ "wz-admin",
  "wz-capi-port",
  "wz-host-sync",
  "wz-link-quic",

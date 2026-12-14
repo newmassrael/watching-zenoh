@@ -32,7 +32,7 @@
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
-    feature = "advanced",
+    feature = "advanced-lent-storage",
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",

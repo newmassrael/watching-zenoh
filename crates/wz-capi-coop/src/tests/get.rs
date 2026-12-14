@@ -73,7 +73,7 @@ pub(super) fn remote_get() -> QueryOptions {
 
 /// What a get's report noted of one send: its link's slot, its peer, and what became of it.
 #[cfg(feature = "link-report")]
-pub(super) type Noted = (
+pub(crate) type Noted = (
     Option<wz_session_core::link_restriction::LinkSlot>,
     Option<wz_session_core::session_zid::SessionZid>,
     wz_session_core::link_report::LinkOutcome,
@@ -83,7 +83,7 @@ pub(super) type Noted = (
 /// array would be, and the count of the sends past that room.
 #[cfg(feature = "link-report")]
 #[derive(Debug)]
-pub(super) struct Reported {
+pub(crate) struct Reported {
     room: usize,
     noted: Mutex<(Vec<Noted>, usize)>,
     reasons: Mutex<Vec<(usize, wz_session_core::link_report::LinkReason)>>,
@@ -91,7 +91,7 @@ pub(super) struct Reported {
 
 #[cfg(feature = "link-report")]
 impl Reported {
-    pub(super) fn with_room(room: usize) -> Self {
+    pub(crate) fn with_room(room: usize) -> Self {
         Self {
             room,
             noted: Mutex::new((Vec::new(), 0)),
@@ -105,7 +105,7 @@ impl Reported {
     }
 
     /// The entries noted, in the order they were.
-    pub(super) fn entries(&self) -> Vec<Noted> {
+    pub(crate) fn entries(&self) -> Vec<Noted> {
         self.noted.lock().unwrap().0.clone()
     }
 
@@ -425,6 +425,31 @@ fn a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room() {
         sim.reads_until(&engine, "CONTROL: the second get to end", || ended(&leg));
         assert!(full.entries().is_empty(), "nothing noted past the room");
         assert_eq!(full.past_room(), 1, "the send past the room is counted");
+    });
+}
+
+/// A leg is noted before it is sent, by the peer of the face it is of, as a send its link has not
+/// taken: dropped while the link is up, and at a place that holds no face as a send with no route,
+/// named by no slot and no peer. Turned red by a leg noted as sent before it is, or by a place of
+/// no link noted as one that may take it (`FaceWires::note_leg`).
+#[cfg(feature = "link-report")]
+#[test]
+fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
+    use wz_session_core::link_report::LinkOutcome;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let reported = Reported::with_room(2);
+        engine.note_legs_by_place(&reported);
+        let entries = reported.entries();
+        assert_eq!(entries.len(), 2, "the one face, then no face: {entries:?}");
+        assert_eq!(
+            (entries[0].1, entries[0].2),
+            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Dropped),
+            "the face's link is up and was handed nothing"
+        );
+        assert_eq!(entries[1], (None, None, LinkOutcome::NoRoute));
+        assert_eq!(reported.past_room(), 0);
     });
 }
 
@@ -1466,6 +1491,63 @@ fn a_close_that_waits_for_the_gets_closes_once_none_stands() {
         );
         assert_eq!(engine.close_if_settled(), Ok(()));
         assert!(SessionDrive::is_closed(&*engine), "closed once settled");
+    });
+}
+
+/// A close begun with nothing closed leaves the session closing: a get asked from then on is
+/// refused as on a closed session, the get asked before it stands on and is still owed, and a
+/// close that waits for the gets closes once none stands. The CONTROL is the phase before the
+/// mark, open. Turned red by a mark that ends the standing get or closes the session
+/// (`Session::begin_closing`), or a phase that reads a closing session open (`Session::phase`).
+#[cfg(feature = "session-state")]
+#[test]
+fn a_close_begun_refuses_new_gets_and_lets_the_standing_one_end() {
+    use crate::SessionPhase;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        assert_eq!(
+            engine.phase(),
+            SessionPhase::Open,
+            "CONTROL: seed {seed:#x}: open"
+        );
+        assert_eq!(ask_of(&engine, "demo/g/drained", owner, 1), Ok(1));
+        engine.begin_closing();
+        assert_eq!(engine.phase(), SessionPhase::Closing, "seed {seed:#x}");
+        assert_eq!(
+            ask_of(&engine, "demo/g/late", owner, 2),
+            Err(Refusal::Closed),
+            "a get after the mark is refused"
+        );
+        assert!(!engine.is_settled(), "the get asked before stands, owed");
+        assert!(
+            !owner.ended.lock().unwrap().contains(&1),
+            "and is not ended"
+        );
+        assert_eq!(engine.close_if_settled(), Err(CloseUnsettled));
+        assert_eq!(
+            engine.phase(),
+            SessionPhase::Closing,
+            "a refused close leaves it closing"
+        );
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        let ends = |tag| {
+            owner
+                .ended
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|t| **t == tag)
+                .count()
+        };
+        assert_eq!(ends(1), 1, "it ended once");
+        assert_eq!(engine.close_if_settled(), Ok(()));
+        assert_eq!(engine.phase(), SessionPhase::Closed, "seed {seed:#x}");
     });
 }
 

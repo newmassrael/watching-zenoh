@@ -32,6 +32,7 @@ decided, and what it stands on moves an epoch the hit reads.
 | P2 | a prepared put whose faces each hold a frame open in the caller's window is appended to it: head, payload length, payload, under the conduit's lock, before a room, a deadline or a frame is thought of; in each form whose faces are sent after the take, each face's own place (`face-send-places`) or the session's send lock of the zenoh-pico preset, by one step on each face (`Session::joined_window`) | 890 | 1,060 |
 | P3 | the prepared put is asked for first, before the put's way, answer and passes are laid out; in the form of each face's own place, and under the send lock where the build names `window-joins` | 150 | 910 |
 | P5 | outside a window: the frame's header and the head written into the slot in one walk (`push_whole` with the head), no encoder called through a pointer | 450 of an unbatched put's 2,780 | |
+| P6 | outside a window, on a link at rest, in the form of each face's own place over links that lend their one ring record (the C library's with `face-send-places`): one step asks the link's room, writes the frame from the head into what the link lends and commits it (`SessionLinkActions::push_in_one_step`) | 1,386 of an unbatched put's 3,354: it takes 1,968 where zenoh-pico takes 2,548, and a put of the batch window to one face 1,183 where zenoh-pico takes 1,820 (callgrind, the release library's profile) | |
 
 P2 is safe because an open frame is the general path's own answer to every question it skips: the
 link was up, the limits settled, the room there. What can move since, the send gate, a congestion
@@ -39,6 +40,12 @@ close, declarations owed to the face, a blocking sender waiting for the face's r
 sends and a Control frame left open, is read (one load each). A frame that cannot take the message
 whole leaves it to the general path. Under the send lock a face still owed declarations is not
 joined at all: the general path writes them first.
+
+P6 is safe because a conduit at rest leaves the general path one thing to do. Nothing is written,
+claimed or kept there, no window is open, and the link has room now, so the message is the next
+frame whole. What P2 reads is read here too, and a frame that is refused its room, or does not fit,
+gives the record back and takes no number, so the general path that follows finds the conduit as it
+was and waits, drops or cuts the message as it does any.
 
 ## Receive
 
@@ -128,11 +135,11 @@ carries them, and the profiles that measure time turn them on.
 ## Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
-images (`size_verdict`) says. P1 is the common code's and is weighed there. P2 and R1 and R2 are
+images (`size_verdict`) says. P1 is the common code's and is weighed there. P2, P6, R1 and R2 are
 each a capability of their own, off in the zenoh-pico preset and on in the host's performance
-profiles (`host-peer-all`): P2 is `window-joins` (`wz_window_joins`), R1 and R2 are `push-runs`
-(`wz_push_runs`), so an image that names neither links none of their bodies, whatever form its
-sends take. P3 is the form's whose faces each keep a place to send under, and the send lock's
+profiles (`host-peer-all`): P2 is `window-joins` (`wz_window_joins`), P6 is `rest-puts`
+(`wz_rest_puts`), R1 and R2 are `push-runs` (`wz_push_runs`), so an image that names none links
+none of their bodies, whatever form its sends take. P3 is the form's whose faces each keep a place to send under, and the send lock's
 with `window-joins`: its early answer is a second way out of the put's body. The receive's plans
 are every form's but the static policy's, in a build that carries them: their code is beside the
 matcher's walk, which every message that names no plan still takes, and their memory is the

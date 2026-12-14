@@ -291,14 +291,6 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.holds_datagram()
     }
 
-    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
-        self.0.lend_rejoined(message);
-    }
-
-    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
-        self.0.end_rejoined(message);
-    }
-
     fn reads_on(&self) -> bool {
         self.0.reads_on()
     }

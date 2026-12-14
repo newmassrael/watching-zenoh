@@ -418,6 +418,12 @@ resource-snapshot = ["dep:wz-session-core", "wz-session-core/resource-snapshot"]
 # the count it keeps, with no lend of the place (`faces::FaceAt::counted_by`). Without it no face
 # says, and a handle keeps no count for it.
 link-loss-count = []
+# What each link of a session counted over its life, kept past it (`faces::LinkTotals`): its loss
+# (`link-loss-count`) and its transport counters (`wz-session-core`'s `transport-stats`), read
+# through the count its record keeps and retired into the supervisor's totals when the link is let
+# go of, so a session reads what its links counted since it began. Off by default: a session that
+# keeps no such totals carries none of it.
+lifetime-counts = ["link-loss-count", "dep:wz-session-core", "wz-session-core/transport-stats"]
 
 # A session that reassembles stages its fragments into the slots of a
 # `reassembly_pool_mcu` table of its own (`reassembly_rx::InPlaceReassembly`), a

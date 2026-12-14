@@ -16,7 +16,11 @@ use wz_session_core::tx_deadline::PushDeadline;
 
 /// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
-#[cfg(all(wz_send_legs, wz_send_waits, not(wz_one_link)))]
+#[cfg(all(
+    any(wz_send_legs, all(wz_plans, feature = "queryable")),
+    wz_send_waits,
+    not(wz_one_link)
+))]
 const NAMED_SENDER: u64 = 1 << 63;
 
 /// The one name of every send of a session its program drives (`Session::program_sender`):
@@ -772,6 +776,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What the link of a face kept of a send's chain before the pass that sends to it, `again`
+    /// what the passes before it found and `kept` the link's answer, asked on no first pass: no
+    /// link has kept a chain under the send's name (`Self::chain_sender`) then but the program's
+    /// own, which waits for no room and so reads none of it.
+    #[cfg(all(
+        wz_send_waits,
+        any(all(wz_send_legs, wz_send_lock), all(feature = "push", wz_face_places))
+    ))]
+    #[inline(always)]
+    pub(super) fn kept_before(
+        &self,
+        again: Option<&Again>,
+        kept: impl FnOnce() -> Option<usize>,
+    ) -> Option<usize> {
+        again?;
+        #[cfg(test)]
+        self.takes
+            .chain_reads
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        kept()
+    }
+
     /// Whether the session's reader owes the link of the face at place `at` answers it had no room
     /// for (`Self::face_owes`): a reply it held and a Final left in its query's row, which no send
     /// that waits for room goes before (`Self::passes_over`). Its read of that link stops until
@@ -848,7 +874,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// below it (`Self::write_leg_on`). The session's reader, which waits for no room and does not
     /// come back, names none; a session its program drives names every send alike
     /// (`Self::program_sender`).
-    #[cfg(all(wz_send_legs, wz_send_waits, not(wz_one_link)))]
+    #[cfg(all(
+        any(wz_send_legs, all(wz_plans, feature = "queryable")),
+        wz_send_waits,
+        not(wz_one_link)
+    ))]
     pub(super) fn chain_sender(&self) -> u64 {
         if let Some(program) = self.program_sender() {
             return program;

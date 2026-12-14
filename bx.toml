@@ -567,15 +567,17 @@ needed_by = ["pico_upstream_windows_run.py"]
 # so does the commit a Windows run builds from: bx sends that machine the files and no `.git`, so the
 # caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
 # `WZ_WIN_TEST` is the crate and the tests of windows-crate-test (windows_crate_test.py), and
-# `WZ_FUZZ_PROFILE` and `WZ_FUZZ_SECONDS` are the library and the length of pico-fuzz-windows.
+# `WZ_FUZZ_PROFILE` and `WZ_FUZZ_SECONDS` are the library and the length of pico-fuzz-windows, and
+# `WZ_PICO_PROFILE_FILE` the profile kept outside this tree a run that builds the release package builds it of.
 [env]
-pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS", "WZ_WIN_TEST"]
+pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_PICO_ARCH", "WZ_PICO_PROFILE_FILE", "WZ_PICO_PROGRAMS", "WZ_WIN_TEST"]
 
 # A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
 # RFC 0011): the file the repository that ships the library keeps, put in this checkout by
 # `python3 scripts/lib/profile_input.py --carry PATH`, git-ignored, and sent by its content to a run
 # that names it and to no other:
-# `bx --untracked-inputs profile-file -- <command> --profile-file profile-input/<ID>.conf`. What the
+# `bx --untracked-inputs profile-file -- <command> --profile-file profile-input/<ID>.conf`, or a Windows
+# command that builds the release package, by `WZ_PICO_PROFILE_FILE=profile-input/<ID>.conf`. What the
 # run builds records the digest of the file's bytes (`profile_input.py`, whose selftest holds the name
 # and the place here to its own). A repository that pins this one and keeps the profile in its own
 # tree sends it with that tree and needs none of this.
@@ -597,6 +599,7 @@ paths = ["profile-input/*.conf"]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run build/pico-upstream-windows"
 artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows/report"]
+untracked_inputs = ["profile-file"]
 network = "allow"
 keep = false
 # What it holds at its peak is the build of the package, an optimised build of one rustc for each core: 4.2 GB in
@@ -615,6 +618,7 @@ memory = { floor_mb = 5120, want_mb = 6144 }
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --build-into build/pico-upstream-windows-programs"
 artifacts = ["build/pico-upstream-windows-programs/programs-*.zip", "build/pico-upstream-windows-programs/report"]
+untracked_inputs = ["profile-file"]
 network = "allow"
 keep = false
 memory = { floor_mb = 5120, want_mb = 6144 }
@@ -681,8 +685,12 @@ keep = false
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-split build/pico-split-windows"
 artifacts = ["build/pico-split-windows/package", "build/pico-split-windows/report"]
+untracked_inputs = ["profile-file"]
 network = "allow"
 keep = false
+# One library in two DLLs, linked one after the other: the optimised build of pico-upstream-windows,
+# which took 4.2 GB there.
+memory = { floor_mb = 8192, want_mb = 8192 }
 
 # THE RELEASE DLL FUZZED ON WINDOWS, as the Fuzz workflow's `fuzz-windows` job fuzzes it: a registered
 # profile's library built under AddressSanitizer with a fuzzer's coverage, and a peer's bytes handed to it.
@@ -696,6 +704,9 @@ run = "python -I scripts/lib/pico_upstream_windows_run.py --run-fuzz build/pico-
 artifacts = ["build/pico-fuzz-windows/report"]
 network = "allow"
 keep = false
+# One library and the standard library beside it, whatever profile and seconds it is given: a whole run
+# of host-peer-ext-admin held 5,468 MiB.
+memory = { floor_mb = 6144, want_mb = 8192 }
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"

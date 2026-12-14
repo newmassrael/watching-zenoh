@@ -505,10 +505,13 @@ pub use engine::ProgramTaskRefused;
 /// Why the process's runtime variable refused an open ([`OpenError::RuntimeVariable`]).
 #[cfg(wz_owners)]
 pub use engine::RuntimeVariableRefused;
+/// Where a session is in its life, as a program reads it.
+#[cfg(feature = "session-state")]
+pub use engine::SessionPhase;
 pub use engine::{
     AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
     CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
-    HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead,
+    HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life,
     LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
     OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session, SessionCompression,
     SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion,

@@ -1491,14 +1491,6 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
     fn holds_datagram(&self) -> bool {
         self.sink.holds_datagram()
     }
-
-    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
-        self.sink.lend_rejoined(message)
-    }
-
-    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
-        self.sink.end_rejoined(message)
-    }
 }
 
 // A table that does not grow holds no grown row and no index: both are empty types, so nothing a

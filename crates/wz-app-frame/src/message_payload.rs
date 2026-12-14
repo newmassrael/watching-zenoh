@@ -703,25 +703,38 @@ impl Step<'_> {
     }
 }
 
+/// The first part of `rest`, the parts of a path joined by dots, and the parts after its dot.
+fn part_of(rest: &str) -> (&str, Option<&str>) {
+    match rest.bytes().position(|b| b == b'.') {
+        Some(dot) => (
+            rest.get(..dot).unwrap_or_default(),
+            Some(rest.get(dot + 1..).unwrap_or_default()),
+        ),
+        None => (rest, None),
+    }
+}
+
 /// A part of a path: a name, and an index when it has one.
 fn segment(part: &str) -> Option<(&str, Option<usize>)> {
-    let (name, index) = match part.find('[') {
-        None => (part, None),
-        Some(open) => {
-            let digits = part.get(open + 1..)?.strip_suffix(']')?;
-            let plain = !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && (digits.len() == 1 || !digits.starts_with('0'));
-            if !plain {
-                return None;
-            }
-            (&part[..open], Some(digits.parse::<usize>().ok()?))
-        }
-    };
-    let first = name.bytes().next()?;
-    let word =
-        !first.is_ascii_digit() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    word.then_some((name, index))
+    let end = part
+        .bytes()
+        .position(|b| !b.is_ascii_alphanumeric() && b != b'_')
+        .unwrap_or(part.len());
+    let (name, index) = (part.get(..end)?, part.get(end..)?);
+    if name.bytes().next()?.is_ascii_digit() {
+        return None;
+    }
+    if index.is_empty() {
+        return Some((name, None));
+    }
+    let digits = index.strip_prefix('[')?.strip_suffix(']')?;
+    let plain = digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits.len() == 1 || !digits.starts_with('0'));
+    if !plain {
+        return None;
+    }
+    // No digits are no number.
+    Some((name, Some(digits.parse::<usize>().ok()?)))
 }
 
 /// The steps a path takes from a message, judged whole when it is made ([`route`]) and walked
@@ -743,7 +756,7 @@ impl<'s, 'p> Route<'s, 'p> {
         Inner {
             schema: self.schema,
             holder: self.root,
-            parts: self.path.split('.'),
+            rest: Some(self.path),
             end: 0,
             first: true,
             left: self.parts.saturating_sub(1),
@@ -756,7 +769,7 @@ impl<'s, 'p> Route<'s, 'p> {
 struct Inner<'s, 'p> {
     schema: &'s SchemaSet,
     holder: &'s Msg,
-    parts: core::str::Split<'p, char>,
+    rest: Option<&'p str>,
     end: usize,
     first: bool,
     left: usize,
@@ -770,7 +783,8 @@ impl<'s> Iterator for Inner<'s, '_> {
             return None;
         }
         self.left -= 1;
-        let part = self.parts.next()?;
+        let (part, rest) = part_of(self.rest?);
+        self.rest = rest;
         self.end += part.len() + usize::from(!self.first);
         self.first = false;
         let (name, index) = segment(part)?;
@@ -799,17 +813,25 @@ fn route<'s, 'p>(
         path: String::from(path),
         reason,
     };
-    let parts = path.split('.').count();
-    if parts > MAX_DECODE_DEPTH {
-        return Err(refused(format!(
-            "it goes {parts} names deep, past the {MAX_DECODE_DEPTH} a payload is read to"
-        )));
+    // A path that goes past the bound has a dot for each name it has past the first.
+    if path.len() >= MAX_DECODE_DEPTH {
+        let parts = path.split('.').count();
+        if parts > MAX_DECODE_DEPTH {
+            return Err(refused(format!(
+                "it goes {parts} names deep, past the {MAX_DECODE_DEPTH} a payload is read to"
+            )));
+        }
     }
     let mut holder = root;
     let mut last = None;
     let mut end = 0usize;
-    for (at, part) in path.split('.').enumerate() {
-        end += part.len() + usize::from(at > 0);
+    let mut parts = 0usize;
+    let mut rest = Some(path);
+    while let Some(text) = rest {
+        let (part, after) = part_of(text);
+        rest = after;
+        end += part.len() + usize::from(parts > 0);
+        parts += 1;
         let Some((name, index)) = segment(part) else {
             return Err(refused(format!(
                 "`{part}` is not a field name, or a field name and an index in brackets"
@@ -846,7 +868,7 @@ fn route<'s, 'p>(
             index,
             end,
         });
-        if at + 1 == parts {
+        if rest.is_none() {
             break;
         }
         if repeated && index.is_none() {
@@ -865,7 +887,7 @@ fn route<'s, 'p>(
         };
         holder = inner;
     }
-    // `split` yields at least one part, and an empty one is refused above.
+    // A path has at least one part, and an empty one is refused above.
     let Some(last) = last else {
         return Err(refused(String::from("the path is empty")));
     };

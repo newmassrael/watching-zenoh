@@ -25,7 +25,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, EngineHold};
+use crate::{AfterStart, CoopConfig, EngineHold, OpenUntil, StartRefused};
 
 /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
 struct Dropped(Arc<AtomicUsize>);
@@ -183,6 +183,95 @@ fn a_peer_keeps_its_transport_past_the_loss_of_its_only_link() {
             "seed {seed:#x}: only the write before the link came up is counted"
         );
         SessionDrive::close(&*driven);
+    });
+}
+
+/// A start the program's close overtook, the close begun but its session not yet marked closed, is
+/// refused as one on a closed session, so the program reads its own close and not a session that
+/// was never prepared, and the start takes nothing of the hold. The CONTROL is the same start on a
+/// session whose close has not begun, taken. Turned red by a start that reads the close's end
+/// alone (`Session::is_closed`), which takes the hold of a session whose close began and dials.
+#[test]
+fn a_start_the_close_overtook_is_refused_as_closed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let control = sim.assembled(sim.config());
+        control.hold_links_to_start(AfterStart::Open(OpenUntil::DialBegun));
+        assert_eq!(
+            control.start_held_links(),
+            Ok(()),
+            "CONTROL: seed {seed:#x}: a start with no close begun"
+        );
+        SessionDrive::close(&*control);
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.assembled(sim.config());
+        engine.hold_links_to_start(AfterStart::Open(OpenUntil::DialBegun));
+        engine.mark_closing();
+        assert_eq!(
+            engine.start_held_links(),
+            Err(StartRefused::Closed),
+            "seed {seed:#x}: a start once the close began"
+        );
+        assert_eq!(
+            engine.start_held_links(),
+            Err(StartRefused::Closed),
+            "seed {seed:#x}: and again, nothing taken by the first"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Where a session stands in its life, as a write's door reads it once (`Session::life`): a
+/// prepared session waits for its start until the start takes it, a client its link's end ended
+/// reads closed before its close, and so does a session whose close has begun. The CONTROL is the
+/// open session, neither. Turned red by a reading that leaves out the end of the links
+/// (`Session::is_closed`) or the close begun (`Session::is_closing`), which a door reads as an
+/// open session.
+#[test]
+fn a_door_reads_the_start_the_end_and_the_close_in_one_reading() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        let open = client.life();
+        assert!(
+            !open.is_closed(),
+            "CONTROL: seed {seed:#x}: the open session"
+        );
+        assert!(
+            !open.waits_for_start(),
+            "CONTROL: seed {seed:#x}: the started session"
+        );
+        end_by_a_step(&sim, router, &client);
+        assert!(
+            client.life().is_closed(),
+            "seed {seed:#x}: the client its link's end ended"
+        );
+        SessionDrive::close(&*client);
+        assert!(client.life().is_closed(), "seed {seed:#x}: closed");
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.assembled(sim.config());
+        engine.hold_links_to_start(AfterStart::Open(OpenUntil::DialBegun));
+        let prepared = engine.life();
+        assert!(
+            prepared.waits_for_start() && !prepared.is_closed(),
+            "seed {seed:#x}: the prepared session"
+        );
+        assert_eq!(engine.start_held_links(), Ok(()));
+        assert!(
+            !engine.life().waits_for_start(),
+            "seed {seed:#x}: the started session"
+        );
+        engine.mark_closing();
+        assert!(
+            engine.life().is_closed(),
+            "seed {seed:#x}: the session whose close began"
+        );
+        SessionDrive::close(&*engine);
     });
 }
 

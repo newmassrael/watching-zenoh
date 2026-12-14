@@ -931,10 +931,11 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
 }
 
 /// Two Interests of a peer, each in a frame of its own and both in the stream when the link has no
-/// room, are each answered whole once it has: the second waits in the stream until nothing of the
-/// first one's answer is owed. CONTROL: neither answer ended while the link had no room. Turned
-/// red by a read that goes on to the next frame with the rest of an answer owed
-/// (`DirectSink::reads_on`), whose Interest then takes the place the rest was kept in.
+/// room, are each answered whole once it has: the second, read while the rest of the first one's
+/// answer is owed, is kept owed in the rows of the peer's side and answered once nothing of the
+/// first is. CONTROL: neither answer ended while the link had no room. Turned red by a read that
+/// answers the second while the first's is owed (`Engine::read_link_interest`), which takes the
+/// place the rest was kept in.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn two_interests_in_two_frames_on_a_full_link_are_each_answered_whole() {
@@ -1119,16 +1120,21 @@ const AGGREGATE: u64 = 52;
 /// The key the aggregate Interest asks, under which its declaration is told.
 #[cfg(all(feature = "listen", feature = "interest-answer"))]
 const AGGREGATED: &str = "demo/agg/**";
+/// The key of the plain Interests whose answers fill the link before the aggregate one is read.
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+const FILLED: &str = "demo/fill/**";
 
 /// A session holding one subscriber the AGGREGATE Interest [`AGGREGATE`] of a client meets, whose
 /// answer stopped for room: the link is full of what a plain FUTURE Interest of the client asks
-/// before the aggregate one is read. Room is given back and nothing more is stepped. The CONTROL
-/// is the answer's Final, not told while the link had no room. The stand-in, the session and the
-/// subscriber's row.
+/// before the aggregate one is read. With `behind`, a CURRENT Interest of that id on the plain
+/// Interest's key is read first, whose answer stops for room, so the aggregate one is kept owed
+/// behind it. Room is given back and nothing more is stepped. The CONTROL is the answers' Finals,
+/// not told while the link had no room. The stand-in, the session and the subscriber's row.
 #[cfg(all(feature = "listen", feature = "interest-answer"))]
 fn aggregate_stopped_for_room(
     sim: &Sim,
     seed: u64,
+    behind: Option<u64>,
 ) -> (
     super::sim::StandIn,
     EngineHold<IpEngine>,
@@ -1173,12 +1179,21 @@ fn aggregate_stopped_for_room(
         future: true,
         aggregate,
     };
-    peer.send(Command::Ask(FILLING, ask(false), "demo/fill/**"));
+    peer.send(Command::Ask(FILLING, ask(false), FILLED));
     sim.rest(&session);
     sim.withhold_room(STAND_IN_AT);
     let long = "k".repeat(200);
     for n in 0..FILL {
         let _ = silent_subscriber(&session, &format!("demo/fill/{n:02}/{long}"));
+    }
+    if let Some(head) = behind {
+        let current = InterestAsk {
+            kinds: InterestKinds::SUBSCRIBERS,
+            current: true,
+            future: false,
+            aggregate: false,
+        };
+        peer.send(Command::Ask(head, current, FILLED));
     }
     peer.send(Command::Ask(AGGREGATE, ask(true), AGGREGATED));
     let mut steps = 0;
@@ -1190,6 +1205,12 @@ fn aggregate_stopped_for_room(
         !aggregate_ended(&peer),
         "CONTROL: the aggregate's answer stopped for room (seed {seed:#x})"
     );
+    if let Some(head) = behind {
+        assert!(
+            !ended(&peer, head),
+            "CONTROL: the answer the aggregate waits behind stopped for room (seed {seed:#x})"
+        );
+    }
     sim.give_room(STAND_IN_AT);
     (peer, session, met)
 }
@@ -1197,7 +1218,13 @@ fn aggregate_stopped_for_room(
 /// Whether `peer` was told the Final of [`AGGREGATE`].
 #[cfg(all(feature = "listen", feature = "interest-answer"))]
 fn aggregate_ended(peer: &super::sim::StandIn) -> bool {
-    peer.seen(|seen| seen.interest_finals.contains(&AGGREGATE))
+    ended(peer, AGGREGATE)
+}
+
+/// Whether `peer` was told the Final of Interest `id`.
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+fn ended(peer: &super::sim::StandIn, id: u64) -> bool {
+    peer.seen(|seen| seen.interest_finals.contains(&id))
 }
 
 /// How many times `peer` was told the declaration of [`AGGREGATED`].
@@ -1221,7 +1248,7 @@ fn aggregates_told(peer: &super::sim::StandIn) -> usize {
 fn an_aggregate_told_while_its_answer_waits_for_room_is_told_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (peer, session, _met) = aggregate_stopped_for_room(&sim, seed);
+        let (peer, session, _met) = aggregate_stopped_for_room(&sim, seed, None);
         let _late = silent_subscriber(&session, "demo/agg/b");
         sim.rest(&session);
         assert!(
@@ -1246,7 +1273,7 @@ fn an_aggregate_told_while_its_answer_waits_for_room_is_told_once() {
 fn an_aggregate_whose_subscribers_went_while_its_answer_waits_is_not_told() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (peer, session, met) = aggregate_stopped_for_room(&sim, seed);
+        let (peer, session, met) = aggregate_stopped_for_room(&sim, seed, None);
         let _ = session.undeclare_entity(met);
         sim.rest(&session);
         assert!(
@@ -1257,6 +1284,40 @@ fn an_aggregate_whose_subscribers_went_while_its_answer_waits_is_not_told() {
             aggregates_told(&peer),
             0,
             "no aggregate stands for a subscriber gone (seed {seed:#x})"
+        );
+        assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    });
+}
+
+/// An AGGREGATE Interest kept owed behind another answer that stopped for room is told its
+/// declaration once, when a subscriber it meets is declared before its answer is written: the
+/// declaration tells the aggregate by the Interest's kept row, and the answer, written once the
+/// one it waited behind ends, does not tell it again, though its walk meets the subscriber held
+/// when it was read. CONTROL: the answer it waited behind ends. Turned red by an Interest taken
+/// from the rows that keep it owed answered off what its walk meets alone, not what its kept row
+/// holds as told (`InterestSide::answer_owed` handing its answer no word of the row's).
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+#[test]
+fn an_aggregate_kept_owed_and_told_meanwhile_is_told_once() {
+    /// The CURRENT Interest whose answer the aggregate one waits behind.
+    const HEAD: u64 = 53;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, session, _met) = aggregate_stopped_for_room(&sim, seed, Some(HEAD));
+        let _late = silent_subscriber(&session, "demo/agg/b");
+        sim.rest(&session);
+        assert!(
+            ended(&peer, HEAD),
+            "CONTROL: the answer the aggregate waited behind ends (seed {seed:#x})"
+        );
+        assert!(
+            aggregate_ended(&peer),
+            "the aggregate's answer ends with its Final (seed {seed:#x})"
+        );
+        assert_eq!(
+            aggregates_told(&peer),
+            1,
+            "the aggregate is told once, by the declaration or by the answer (seed {seed:#x})"
         );
         assert!(!SessionDrive::is_closed(&*session), "the session is kept");
     });

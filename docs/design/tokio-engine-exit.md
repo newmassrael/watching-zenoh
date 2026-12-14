@@ -326,7 +326,9 @@ runtime (`drive_read_team`, `owner_turns`), turned on its readiness set's descri
 an owner of its own, as each link's receive task is upstream: the callbacks run on the runtime's
 workers (2 unless `ZENOH_RUNTIME` names them, whatever the host's CPUs), any two links' at once.
 On Windows the owners are the pool's threads, max(CPUs, 2) of them. A read armed for a program's own
-driver gives no face to the pool: the program's driver reads the whole session.
+driver gives no face to the pool: the program's driver reads the whole session. A session that
+holds the program's transport makes no readiness set (`JoinedWaits`), so its faces stay with the
+reader's seat as well.
 
 The door for a driver of the program's own (`program-driver`, a wz-only door of `wz-zenoh`, off by
 default; it names the cooperative engine, so it turns `engine-coop` on) hands the same run to the

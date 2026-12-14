@@ -223,13 +223,18 @@ refused (`begin_initiator_as`); the udp ports that take whoever sends first are 
   build that lays out no region for a shape over both is refused when it is compiled, as it is for
   each stack. Nothing is allocated past what the plan states, and the `no_std` paths stay
   `no_std`.
-- **One wait for either stack** (`BothWaits`). The wait parks on the system's waits, with the
-  system's wake beside its entries; the program's transport wakes that wake at every wake of its
-  own links (`LinkWaits::wake_beside`), so the program's input and room end the wait as the
-  sockets' do. Before it parks, the program's links are asked without waiting
-  (`LinkWaits::any_ready`), each that has nothing keeping the transport's waker, so nothing that
-  came before the park is missed. A stack that cannot wake the system's wake makes the wait a look
-  bounded at a millisecond, as a wait on a handle a stack cannot name is.
+- **One wait for either stack** (`JoinedWaits`, the one body of every session's waits). The
+  wait parks on the system's waits, with the system's wake beside its entries; the program's
+  transport wakes that wake at every wake of its own links (`LinkWaits::wake_beside`), so the
+  program's input and room end the wait as the sockets' do. Before it parks, the program's links
+  are asked without waiting (`LinkWaits::any_ready`), each that has nothing keeping the
+  transport's waker, so nothing that came before the park is missed; a test plays every order of a
+  link's input and the wait. The park is one wait of the system's: a set that does not name the
+  wake lends it the place of a program link's entry and takes the place back among what the wait
+  found. A stack that cannot wake the system's wake makes the wait a look bounded at a
+  millisecond, as a wait on a handle a stack cannot name is. A session over the system's sockets
+  alone waits on them as they are, after one look at the program's side it does not hold; one over
+  the program's transport alone parks the same way on system waits that hold no socket.
 
 **The tokio engine** refuses every statement (section 2.1).
 

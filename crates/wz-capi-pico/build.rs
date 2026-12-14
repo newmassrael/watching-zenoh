@@ -15,7 +15,7 @@ const QUIC_DATAGRAM: &str = "DEP_WZ_SESSION_CORE_QUIC_DATAGRAM";
 /// `read_in`). `publish-retry` is not one: the write doors it opens judge their options and read
 /// them in one body of their own, over the two halves of the same rule.
 const READS_SIZED: [&str; 20] = [
-    "ADVANCED",
+    "ADVANCED_LENT_STORAGE",
     "APP_TRANSPORT",
     "PUBLICATION_OPTIONS",
     "PUBLISHER_SETTINGS",
@@ -55,6 +55,9 @@ fn main() {
     // carries (`wz-capi-pico-ext`): set by the build of that form on this crate's own compile
     // (`cargo rustc -- --cfg wz_additional_apart`), never by a feature, since it takes doors out.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_apart)");
+    // The library of the additional doors (`wz-capi-pico-ext`), which compiles this crate's door
+    // files under that same `cfg` and states itself by this one; never set for this crate.
+    println!("cargo:rustc-check-cfg=cfg(wz_additional_library)");
     // Whether the cooperative engine of this build keeps the process's table of engines, through
     // which a holder's `downgrade` reaches its engine: stated by that crate's build script
     // (`links = "wz_capi_coop"`), since Cargo unifies its `engine-rows` across the graph and no

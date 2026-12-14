@@ -491,6 +491,18 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "`EgressVerdict` and statements of the sends that apply it, which the census "
             "re-derives every run"
         ),
+        # A Put written from its publisher's head sent in one step on a link at rest. Its condition
+        # is stated once in the build script, as the build cfg `wz_rest_puts` (`build.rs`), so no
+        # `#[cfg]` in the package names the feature: what that cfg gates is crate-private items of
+        # the step (`send_place::RestFrame`, `TxRoute::one_step`), statements in the body of the
+        # public `push_in_one_step`, and the `cfg!` of `session_actions::PUSHES_AT_REST`, a
+        # constant every build has.
+        "rest-puts": (
+            "no `#[cfg]` in this package names this feature; its condition is the build cfg "
+            "`wz_rest_puts` (`build.rs`), which gates crate-private items of a put's one step and "
+            "statements of public bodies, and the `cfg!` of a constant every build has, which the "
+            "census re-derives every run"
+        ),
     } | {
         # The carriers of a capability a policy turns on (`carries-<capability>`): each is read
         # only as `cfg!(feature = ..)` in the generated domain of its policy
@@ -518,7 +530,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-dial-in-flight",
             "carries-dial-address-reader",
             "carries-interest-future",
-            "carries-interest-answer",
+            # `carries-interest-answer` LEFT this list for `DEFERRED` as `compound-cfg`: what a
+            # link's read keeps owed of its peer's Interests while an answer is under way exists
+            # only where the policy can turn a link's answer on, and the methods the engine keeps
+            # them through (`TableViewMut::owe_link_interest` and those beside it, `pubsub.rs`)
+            # are behind an `all(..)` with it.
             "carries-query-replies-with-final",
             "carries-multicast-send-hold",
             "carries-link-admission",
@@ -979,6 +995,12 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # at the transport profile under a bare `#[cfg(feature = ..)]`, so
                 # both features now gate public items a probe reads.
                 "codec-scout",
+                # MOVED HERE from `NO_PUBLIC_PATH` (see the note there): its public sites, the
+                # methods of the peer's side that keep a link's owed Interests
+                # (`TableViewMut::owe_link_interest`, `answer_owed_link_interest`,
+                # `link_interests_full`, `pubsub.rs`), are all behind an `all(..)`. They are
+                # public only where the policy domain this feature carries holds a link's answer.
+                "carries-interest-answer",
                 # MOVED HERE from `NO_PUBLIC_PATH`: the word a link's promises of room are
                 # counted in, owned by the row that holds the link, is `pub mod promise_word`
                 # (`lib.rs`), and the link is lent it by `BoxedLinkDriver::lend_promises`

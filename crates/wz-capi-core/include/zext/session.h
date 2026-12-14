@@ -386,6 +386,11 @@ typedef struct zext_open_options_t {
 typedef uint32_t zext_close_failure_t;
 #define ZEXT_CLOSE_CONTINUE ((zext_close_failure_t)0)  /* every step, then the close */
 #define ZEXT_CLOSE_KEEP_OPEN ((zext_close_failure_t)1) /* stop, the session open */
+#if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
+/* closing first; stop, the session left closing. Since revision
+   @abi-revision(session-state) */
+#define ZEXT_CLOSE_STAY_CLOSING ((zext_close_failure_t)2)
+#endif
 
 /* What zext_close does with a get or a query the session still owes its
  * program (zext_close_options_t's pending). */
@@ -435,8 +440,10 @@ zext_close_options_default(zext_close_options_t *options);
  * byte set. With ZEXT_OPEN_START_LATER the session is prepared: made, its
  * memory taken and its array declared, with no link opened, no socket bound
  * and no read task started; every declare function works on it, nothing is
- * sent, and zext_session_start starts it. A close of a prepared session
- * closes it with nothing sent.
+ * sent, and zext_session_start starts it. A put, a delete, a publisher's put
+ * or delete and a get on it before its start are refused
+ * ZEXT_ERR_SESSION_NOT_STARTED with nothing taken. A close of a prepared
+ * session closes it with nothing sent.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
                                         z_moved_config_t *config,
@@ -466,7 +473,14 @@ zext_session_start(const z_loaned_session_t *session);
  * was not Z_OK. With ZEXT_CLOSE_KEEP_OPEN the first such step stops the
  * close: the elements before it stay declared, the session stays open, and
  * the answer is that step's; a later call with the same array passes over the
- * entities left null and goes on. With ZEXT_CLOSE_PENDING_REFUSE a session
+ * entities left null and goes on. With ZEXT_CLOSE_STAY_CLOSING
+ * (session-state) the session is marked closing (ZEXT_SESSION_CLOSING) once
+ * the array is read, before anything else, and a failed step, or what
+ * ZEXT_CLOSE_PENDING_REFUSE finds still owed, stops the close as under
+ * ZEXT_CLOSE_KEEP_OPEN with the session left closing: a declaration or a get
+ * on it is refused as on a closed session, what it declared is served and
+ * what it asked goes on, so a later call closes it. With
+ * ZEXT_CLOSE_PENDING_REFUSE a session
  * that still has a get waiting for its end, or a query waiting for its Final
  * (held by the program or not yet sent), is not closed and the answer is
  * ZEXT_ERR_CLOSE_PENDING: read before the first step, nothing undone; and
@@ -482,6 +496,52 @@ zext_session_start(const z_loaned_session_t *session);
 ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const z_close_options_t *options,
                                          const zext_close_options_t *ext);
+#endif
+
+/* ================================================ where a session is in its life
+ *
+ * Upstream reads only whether a session is closed (z_session_is_closed).
+ * These read the phase before the open of a session zext_open left prepared,
+ * the closing one of a close zext_close stopped, and whether the session
+ * still owes its program a get's end or a query's Final. */
+typedef uint8_t zext_session_phase_t;
+#define ZEXT_SESSION_PREPARED ((zext_session_phase_t)1) /* made by zext_open
+                                                           under
+                                                           ZEXT_OPEN_START_LATER,
+                                                           not started */
+#define ZEXT_SESSION_STARTING ((zext_session_phase_t)2) /* started, its links
+                                                           not opened yet */
+#define ZEXT_SESSION_OPEN ((zext_session_phase_t)3)
+#define ZEXT_SESSION_CLOSING ((zext_session_phase_t)4) /* a close begun: a
+                                                          declaration or a get
+                                                          refused, the rest
+                                                          served */
+#define ZEXT_SESSION_CLOSED ((zext_session_phase_t)5)
+
+/* Where a session is in its life, sized by the program, struct_size first:
+ * 16 bytes on every target. busy is 1 while the session owes its program a
+ * get's end or a query's Final (what ZEXT_CLOSE_PENDING_REFUSE waits for),
+ * 0 otherwise and for a closed session. */
+typedef struct zext_session_state_t {
+  size_t struct_size;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  zext_session_phase_t phase; /* ZEXT_SESSION_* */
+  uint8_t busy;
+  uint8_t reserved[6]; /* zero */
+} zext_session_state_t;
+
+#if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
+/* Where session is in its life, written to out no further than its
+ * struct_size, with no callback. Z_OK, a closed session read as
+ * ZEXT_SESSION_CLOSED; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for
+ * a struct_size short of the struct. out is written only with Z_OK.
+ * Since revision @abi-revision(session-state).
+ * Requires: session-state. Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_get_state(const z_loaned_session_t *session,
+                       zext_session_state_t *out);
 #endif
 
 /* ================================================ pointer types of the functions */
@@ -515,6 +575,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_close_t)(
     const zext_close_options_t *ext);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_start_t)(
     const z_loaned_session_t *session);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_state_t)(
+    const z_loaned_session_t *session, zext_session_state_t *out);
 
 #ifdef __cplusplus
 }

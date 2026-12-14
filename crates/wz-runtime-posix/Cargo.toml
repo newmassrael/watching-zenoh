@@ -67,7 +67,8 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, featu
 # `System_IO` because `WSASend` and `WSAIoctl` name its overlapped structure and it holds the
 # completion port's calls, `Storage_FileSystem` for the call that skips a completion in place and
 # `System_WindowsProgramming` for its modes, `System_Threading` for the process id a duplicated
-# socket is made for, `Wdk_Storage_FileSystem` for the call that moves a socket to another port,
+# socket is made for and the timer of high resolution a completion port's dequeue ends at,
+# `Wdk_Storage_FileSystem` for the call that moves a socket to another port,
 # compiled only with `owner-ports`, `System_Console` for the process's standard streams
 # `console` writes). Already in this workspace's graph at this
 # version (the pico C ABI's Windows host layer takes it), so this adds no new third-party crate.

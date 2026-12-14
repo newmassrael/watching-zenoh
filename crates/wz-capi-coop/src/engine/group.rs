@@ -150,7 +150,9 @@ type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
 /// ([`MemberRejoin`]), as each of zenoh-pico's member entries holds its own.
 type MemberColumns = wz_runtime_coop::reassembly_rx::SessionMemberRow<
     Cell<u64>,
-    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
+    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
+        crate::arena::LinkCellFlag,
+    >>::Chains,
 >;
 
 /// Where a group's member table lies for as long as the session does: in the group's row of the
@@ -171,7 +173,9 @@ pub(super) type MemberKeys = <crate::PeerGrowth as TableGrowth>::IndexKeys;
 /// chain buffers, and how many of them this group holds. It lies in the group's row of the
 /// session's table of groups beside its member table, across the group's joins.
 type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
-    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
+    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
+        crate::arena::LinkCellFlag,
+    >>::Chains,
 >;
 
 /// The most chain buffers one group claims of the session's pool at once, `None` where that grows:
@@ -260,9 +264,9 @@ impl<
             );
             core::ptr::addr_of_mut!((*at).rejoin).write(core::cell::UnsafeCell::new(
                 MemberRejoin::new(
-                    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::chains(
-                        chains,
-                    ),
+                    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
+                        crate::arena::LinkCellFlag,
+                    >>::chains(chains),
                 ),
             ));
         }
@@ -1688,7 +1692,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 // A link's, which a group's records never owe: the group's is in its row's
                 // cells (`RowCells::owed`).
                 #[cfg(feature = "interest-answer")]
-                owed_answer: None,
+                owed_answer: Default::default(),
             },
         };
         let send = GroupTx {
@@ -1933,6 +1937,37 @@ impl<
     #[cfg(feature = "resource-snapshot")]
     pub(super) fn ended_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
         self.cells().meter().reading()
+    }
+
+    /// What this join of the group counted so far (`session-counts`), as
+    /// [`Self::ended_totals`] reads it, and nothing once its end was read, when the session
+    /// retired it.
+    #[cfg(feature = "session-counts")]
+    pub(super) fn totals(&self) -> wz_runtime_coop::faces::LinkTotals {
+        if self.finished().is_none() {
+            return wz_runtime_coop::faces::LinkTotals::default();
+        }
+        self.ended_totals()
+    }
+
+    /// What this join of the group counted, whatever its state: its transport counters with the
+    /// messages its queue dropped charged to the transport's dropped, as the session's transport
+    /// counters charge them (`Session::transport_stats`), and the messages its link lost in the
+    /// join's life. A group's link writes through no transmit half of the session's links, so it
+    /// counts no frame lost. Read as its end is read, for the session to retire, before a join of
+    /// the group again places fresh counters in the group's row.
+    #[cfg(feature = "session-counts")]
+    pub(super) fn ended_totals(&self) -> wz_runtime_coop::faces::LinkTotals {
+        let mut stats = self.stats_report();
+        stats.tx.n_dropped = stats
+            .tx
+            .n_dropped
+            .saturating_add(usize::try_from(self.drops_total()).unwrap_or(usize::MAX));
+        wz_runtime_coop::faces::LinkTotals {
+            lost_frames: 0,
+            lost_messages: u64::from(self.counts().messages_lost_this_life()),
+            stats,
+        }
     }
 
     /// Whether a Final left in its query's row is still this join's to send:
@@ -6247,7 +6282,7 @@ mod place_tests {
                 unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
             wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
-                    .lend_byte_cells(16, 1)
+                    .lend_byte_cells_of::<crate::arena::LinkCellFlag>(16, 1)
                     .expect("the arena holds the chain table"),
                 1,
             )
@@ -6309,8 +6344,9 @@ mod place_tests {
             table: core::ptr::NonNull::from(members),
             ..seed(&wire, &shared)
         };
-        let mut chains =
-            MemberRejoin::new(<crate::ChainPolicy as ChainStore>::chains(&one_chain()));
+        let mut chains = MemberRejoin::new(<crate::ChainPolicy as ChainStore<
+            crate::arena::LinkCellFlag,
+        >>::chains(&one_chain()));
         let mut place = GroupPlace::empty();
 
         build(&mut place, over_members());
@@ -6540,7 +6576,7 @@ mod place_tests {
             #[cfg(not(feature = "grow-with-peers"))]
             let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
-                    .lend_byte_cells(16, 1)
+                    .lend_byte_cells_of::<crate::arena::LinkCellFlag>(16, 1)
                     .expect("the arena holds the chain table"),
                 1,
             );
@@ -6627,7 +6663,7 @@ mod place_tests {
         let mut lend = Placer::over(&mut arena);
         let rows = Table::lent_rows(&mut lend, 2);
         #[cfg(not(feature = "grow-with-peers"))]
-        let cells = lend.byte_cells(16, 1);
+        let cells = lend.byte_cells_of::<crate::arena::LinkCellFlag>(16, 1);
         assert!(
             lend.whole().is_err(),
             "an arena of no bytes holds no group's row"

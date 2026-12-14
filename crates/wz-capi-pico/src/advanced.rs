@@ -58,13 +58,14 @@ use wz_ext_pubsub::advanced_subscriber::{
     HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
     SubscriberCore, SubscriberDetection,
 };
-use wz_session_core::bounded::{left_empty, ZeroOption};
+use wz_session_core::bounded::left_empty;
+#[cfg(feature = "advanced-lent-storage")]
+use wz_session_core::bounded::ZeroOption;
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::WhatAmI;
 
 use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
-use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_on, DeclaredKeyexpr};
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
@@ -82,142 +83,8 @@ use crate::write_filter::PicoSession;
 // tokio engine is a trait object, whose methods need no import.
 use wz_capi_port::SessionApi as _;
 
-// ---------------------------------------------------------------------------
-// the miss closure + ze_miss_t
-// ---------------------------------------------------------------------------
-
-/// pico `ze_miss_t` (`api/types.h:568-570`), 24 B / align 4 measured.
-#[repr(C)]
-pub struct ze_miss_t {
-    pub source: z_entity_global_id_t,
-    pub nb: u32,
-}
-
-/// pico `ze_closure_miss_callback_t`: `void call(const ze_miss_t*, void*)`.
-pub type ze_closure_miss_callback_t = Option<unsafe extern "C" fn(*const ze_miss_t, *mut c_void)>;
-
-/// Owned miss closure (pico `ze_owned_closure_miss_t`, 24 B — the same
-/// `{ context, call, drop }` shape every closure family in this crate uses).
-#[repr(C)]
-pub struct ze_owned_closure_miss_t {
-    pub(crate) context: *mut c_void,
-    pub(crate) call: ze_closure_miss_callback_t,
-    pub(crate) drop: z_closure_drop_callback_t,
-}
-
-/// Loaned miss closure, same layout.
-#[repr(C)]
-pub struct ze_loaned_closure_miss_t {
-    pub(crate) context: *mut c_void,
-    pub(crate) call: ze_closure_miss_callback_t,
-    pub(crate) drop: z_closure_drop_callback_t,
-}
-
-/// Moved miss closure (pico `ze_moved_closure_miss_t`).
-#[repr(C)]
-pub struct ze_moved_closure_miss_t {
-    pub(crate) _this: ze_owned_closure_miss_t,
-}
-
-impl ze_owned_closure_miss_t {
-    #[inline]
-    pub(crate) fn null_value() -> Self {
-        Self {
-            context: core::ptr::null_mut(),
-            call: None,
-            drop: None,
-        }
-    }
-}
-
-/// Zero an owned miss closure (pico `ze_internal_closure_miss_null`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_internal_closure_miss_null(closure: *mut ze_owned_closure_miss_t) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// `true` iff the owned miss closure carries a callback (pico
-/// `ze_internal_closure_miss_check`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_internal_closure_miss_check(
-    closure: *const ze_owned_closure_miss_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Build an owned miss closure (pico `ze_closure_miss`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_closure_miss(
-    closure: *mut ze_owned_closure_miss_t,
-    call: ze_closure_miss_callback_t,
-    drop: z_closure_drop_callback_t,
-    context: *mut c_void,
-) -> ZResult {
-    guarded(|| {
-        if closure.is_null() {
-            return Z_ERR_NULL;
-        }
-        *closure = ze_owned_closure_miss_t {
-            context,
-            call,
-            drop,
-        };
-        Z_OK
-    })
-}
-
-/// Borrow a miss closure (pico `ze_closure_miss_loan`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_closure_miss_loan(
-    closure: *const ze_owned_closure_miss_t,
-) -> *const ze_loaned_closure_miss_t {
-    closure as *const ze_loaned_closure_miss_t
-}
-
-/// Move-cast a miss closure (pico `ze_closure_miss_move`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_closure_miss_move(
-    closure: *mut ze_owned_closure_miss_t,
-) -> *mut ze_moved_closure_miss_t {
-    closure as *mut ze_moved_closure_miss_t
-}
-
-/// Take a moved miss closure (pico `ze_closure_miss_take`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_closure_miss_take(
-    dst: *mut ze_owned_closure_miss_t,
-    src: *mut ze_moved_closure_miss_t,
-) {
-    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
-}
-
-/// Drop a moved miss closure (pico `ze_closure_miss_drop`), running its C
-/// `drop(context)` exactly once.
-#[no_mangle]
-pub unsafe extern "C" fn ze_closure_miss_drop(closure: *mut ze_moved_closure_miss_t) {
-    let _ = crate::abi::closure_drop(closure.cast());
-}
-
-/// Invoke a miss closure directly (pico `ze_closure_miss_call`).
-#[no_mangle]
-pub unsafe extern "C" fn ze_closure_miss_call(
-    closure: *const ze_loaned_closure_miss_t,
-    miss: *const ze_miss_t,
-) {
-    let _ = guarded(|| {
-        if closure.is_null() {
-            return Z_OK;
-        }
-        if let Some(call) = (*closure).call {
-            call(miss, (*closure).context);
-        }
-        Z_OK
-    });
-}
-
-// The miss closure's null, check, take and drop are every closure's bodies, which read its words
-// where the block lays them.
-crate::abi::closure_shares_the_block!(ze_owned_closure_miss_t);
+// The miss and its closure are in every build; an advanced subscriber's are these.
+pub use crate::sample_miss::*;
 
 // ---------------------------------------------------------------------------
 // advanced publisher
@@ -591,10 +458,15 @@ pub(crate) unsafe fn declare_advanced_in(
     declared: crate::pubsub::PublisherQos,
     options: &BlockOptions<'_>,
     clocks: crate::advanced_block::SessionClocks,
-    storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "advanced-lent-storage")] storage: Option<
+        crate::history_storage::HistoryStorage,
+    >,
 ) -> Result<*mut AdvPubState, ZResult> {
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
-    let mut cache = crate::advanced_block::PendingCache::of(storage);
+    let mut cache = crate::advanced_block::PendingCache::of(
+        #[cfg(feature = "advanced-lent-storage")]
+        storage,
+    );
     // SAFETY: the slot hands a place valid for writes of an `AdvPubPlace`, holding none. What it
     // keeps past the state is written first, so the cache is declared in the memory it stays in;
     // refused, that part is ended and nothing else was written. The two writers below write the
@@ -610,6 +482,7 @@ pub(crate) unsafe fn declare_advanced_in(
                 options,
                 &mut cache,
                 &mut adv_keyexpr,
+                #[cfg(feature = "advanced-lent-storage")]
                 &mut *core::ptr::addr_of_mut!((*kept).lent),
             );
             let publisher = match begun {
@@ -670,6 +543,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             pub_,
             keyexpr,
             options,
+            #[cfg(feature = "advanced-lent-storage")]
             None,
             #[cfg(feature = "link-history-gate")]
             None,
@@ -688,7 +562,9 @@ pub(crate) unsafe fn declare_advanced_publisher(
     pub_: *mut ze_owned_advanced_publisher_t,
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
-    storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "advanced-lent-storage")] storage: Option<
+        crate::history_storage::HistoryStorage,
+    >,
     #[cfg(feature = "link-history-gate")] link_history: Option<core::num::NonZeroU32>,
 ) -> ZResult {
     {
@@ -765,6 +641,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
                 clock: handle.ext.clock.clone(),
                 time: handle.ext.time.clone(),
             },
+            #[cfg(feature = "advanced-lent-storage")]
             storage,
         ) {
             Ok(state) => {
@@ -1217,6 +1094,7 @@ pub(crate) struct AdvSubKept {
     /// What gives back the bytes the program lent the part to hold samples back in
     /// (`zext_declare_advanced_subscriber`), run as the part's place goes back, before its hold
     /// ([`give_back_core`]); none for a part that holds them in its own span.
+    #[cfg(feature = "advanced-lent-storage")]
     storage: ZeroOption<crate::lent::GiveBack>,
     /// The samples the subscriber lost that no miss listener could be told of, which its part
     /// counts here and `zext_advanced_subscriber_get_losses` reads: kept with the place, so it is read
@@ -1243,6 +1121,7 @@ impl AdvSubKept {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
             left_empty(core::ptr::addr_of_mut!((*at).core));
             left_empty(core::ptr::addr_of_mut!((*at).core_hold));
+            #[cfg(feature = "advanced-lent-storage")]
             left_empty(core::ptr::addr_of_mut!((*at).storage));
             left_empty(core::ptr::addr_of_mut!((*at).losses));
             left_empty(core::ptr::addr_of_mut!((*at).miss_row));
@@ -1253,7 +1132,8 @@ impl AdvSubKept {
                 sample: _,
                 core: _,
                 core_hold: _,
-                storage: _,
+                #[cfg(feature = "advanced-lent-storage")]
+                    storage: _,
                 losses: _,
                 miss_row: _,
             } = kept;
@@ -1565,6 +1445,7 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
             keyexpr,
             callback,
             options,
+            #[cfg(feature = "advanced-lent-storage")]
             None,
             #[cfg(feature = "link-history-gate")]
             false,
@@ -1589,7 +1470,9 @@ pub(crate) unsafe fn declare_advanced_subscriber(
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
-    storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "advanced-lent-storage")] storage: Option<
+        crate::history_storage::HistoryStorage,
+    >,
     #[cfg(feature = "link-history-gate")] link_history: bool,
 ) -> ZResult {
     if subscriber.is_null() || callback.is_null() {
@@ -1602,6 +1485,7 @@ pub(crate) unsafe fn declare_advanced_subscriber(
         callback,
         options,
         false,
+        #[cfg(feature = "advanced-lent-storage")]
         storage,
         #[cfg(feature = "link-history-gate")]
         link_history,
@@ -1676,13 +1560,16 @@ unsafe fn declare_subscriber_state(
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
     background: bool,
-    storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "advanced-lent-storage")] storage: Option<
+        crate::history_storage::HistoryStorage,
+    >,
     #[cfg(feature = "link-history-gate")] link_history: bool,
 ) -> Result<*mut AdvSubState, ZResult> {
     // Consume the moved closure FIRST (consume-on-all-paths).
     let closure = take_sample_closure(callback);
     // The lent bytes are checked before anything is taken; a refusal drops their give-back, which
     // releases them.
+    #[cfg(feature = "advanced-lent-storage")]
     let lent = match storage {
         Some(storage) => {
             // SAFETY: the caller's: the bytes are the library's until their release, which runs
@@ -1697,17 +1584,14 @@ unsafe fn declare_subscriber_state(
     let (handle, ke) =
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     let engine = engine_held(handle);
-    // Bytes the program lent go back with the part's place, before its hold (`give_back_core`); a
-    // subscriber lent none holds samples back in a share of its session's cache memory, refused as
-    // a spent one's is where the session keeps none.
+    // Bytes the program lent go back with the part's place, before its hold (`give_back_core`).
+    #[cfg(feature = "advanced-lent-storage")]
     let (hold_back, lent_back) = match lent {
         Some((hold_back, back)) => (hold_back, Some(back)),
-        None => {
-            let memory = EngineHold::as_ref(engine)
-                .with_places((), crate::session_places::PicoPlaces::cache_memory);
-            (HoldBack::share_of(memory), None)
-        }
+        None => (shared_hold_back(engine), None),
     };
+    #[cfg(not(feature = "advanced-lent-storage"))]
+    let hold_back = shared_hold_back(engine);
     let slot = crate::object_slot::Slot::<AdvSubPlace>::take_entity(
         engine,
         crate::object_slot::Kind::AdvancedSubscriber,
@@ -1759,6 +1643,7 @@ unsafe fn declare_subscriber_state(
             .core_hold
             .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state).hold());
         // The place is zero, so nothing held before is dropped here.
+        #[cfg(feature = "advanced-lent-storage")]
         core::ptr::addr_of_mut!((*kept).storage).write(lent_back.into());
         LentCore::new(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
@@ -1821,6 +1706,14 @@ unsafe fn declare_subscriber_state(
     }
 }
 
+/// Where a subscriber lent no bytes holds samples back: a share of its session's cache memory on
+/// `engine`, refused as a spent one's is where the session keeps none.
+fn shared_hold_back(engine: &EngineHold) -> HoldBack {
+    let memory =
+        EngineHold::as_ref(engine).with_places((), crate::session_places::PicoPlaces::cache_memory);
+    HoldBack::share_of(memory)
+}
+
 /// The place of an advanced subscriber's part given back: the bytes the program lent it to hold
 /// samples back in released, as nothing reads them once the part is gone, and then the hold of the
 /// place its declaration took for the part let go of, which gives the place back when it is the
@@ -1834,6 +1727,7 @@ unsafe fn give_back_core(context: *mut c_void) {
     // SAFETY: the caller's: the release runs before the hold goes, which may give back the place
     // the give-back lies in; the hold is read out once and dropped.
     unsafe {
+        #[cfg(feature = "advanced-lent-storage")]
         drop((*kept).storage.take());
         drop((*kept).core_hold.assume_init_read());
     }
@@ -2630,6 +2524,7 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
             callback,
             options,
             true,
+            #[cfg(feature = "advanced-lent-storage")]
             None,
             #[cfg(feature = "link-history-gate")]
             false,
@@ -3506,6 +3401,7 @@ mod tests {
     }
 
     /// Counts the releases of lent bytes whose context is an `AtomicUsize`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     unsafe extern "C" fn count_release(_bytes: *mut c_void, context: *mut c_void) {
         // SAFETY: the context is the `AtomicUsize` the test keeps alive past every release.
@@ -3515,6 +3411,7 @@ mod tests {
 
     /// A storage bundle lending `words` to a history whose full cache handles a new sample by
     /// `overflow`, its release counted in `released`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     fn lent_storage(
         words: &mut [u64],
@@ -3532,6 +3429,7 @@ mod tests {
     }
 
     /// The publisher options that lend `storage`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     fn lending_publisher(
         storage: crate::history_storage::zext_history_storage_t,
@@ -3543,6 +3441,7 @@ mod tests {
     }
 
     /// The subscriber options that lend `storage`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     fn lending_subscriber(
         storage: crate::history_storage::zext_history_storage_t,
@@ -3558,6 +3457,7 @@ mod tests {
     /// records, and its undeclare gives the bytes back once, before it returns. Turned red by a
     /// lent publisher whose cache lies in the session's cache memory, or an undeclare that does not
     /// release the bytes.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -3646,6 +3546,7 @@ mod tests {
     /// named lends nothing and is refused unreleased; null options declare as pico's door does,
     /// releasing nothing. Turned red by a refusal path that returns with the program's bytes still
     /// the library's, or a release called for bytes never lent.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -3757,6 +3658,7 @@ mod tests {
     /// program lent, gives the bytes back once and its place with them: on a closed session, whose
     /// declaration answers so. Turned red by a refusal that leaves the cache made before it, or by
     /// the bytes released twice.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -3835,6 +3737,7 @@ mod tests {
     /// memory and the bytes a program lent come back, and once a queryable is free the same
     /// declaration stands. Turned red by a refusal that leaves the cache no queryable stands for,
     /// or the keep parted for that queryable.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -5013,54 +4916,6 @@ mod tests {
         }
     }
 
-    /// The miss closure's family runs on every closure's bodies: take moves all three words and
-    /// leaves the source null, drop runs the program's `drop(context)` once and a second drop
-    /// nothing, and null forgets a closure without running it. Turned red by a take or a null over
-    /// facts short of the three words, which would leave the `drop` word behind.
-    #[test]
-    fn the_miss_closures_family_runs_on_the_closure_bodies() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        unsafe extern "C" fn no_call(_miss: *const ze_miss_t, _context: *mut c_void) {}
-        unsafe extern "C" fn count_drop(context: *mut c_void) {
-            // SAFETY: the context is the counter below, which outlives every closure over it.
-            let count = unsafe { &*context.cast::<AtomicUsize>() };
-            count.fetch_add(1, Ordering::SeqCst);
-        }
-
-        let drops = AtomicUsize::new(0);
-        let context = core::ptr::from_ref(&drops).cast_mut().cast::<c_void>();
-        let closure = || ze_owned_closure_miss_t {
-            context,
-            call: Some(no_call),
-            drop: Some(count_drop),
-        };
-        let mut src = closure();
-        let mut dst = ze_owned_closure_miss_t::null_value();
-        // SAFETY: owned closures of this crate's layout over a counter that outlives them.
-        unsafe {
-            assert!(ze_internal_closure_miss_check(&src));
-            ze_closure_miss_take(&mut dst, ze_closure_miss_move(&mut src));
-            assert!(!ze_internal_closure_miss_check(&src));
-            assert!(src.context.is_null() && src.drop.is_none());
-            assert!(dst.drop.is_some() && dst.context == context);
-            ze_closure_miss_drop(ze_closure_miss_move(&mut dst));
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert!(!ze_internal_closure_miss_check(&dst));
-            ze_closure_miss_drop(ze_closure_miss_move(&mut dst));
-            assert_eq!(
-                drops.load(Ordering::SeqCst),
-                1,
-                "a second drop runs nothing"
-            );
-
-            let mut forgotten = closure();
-            ze_internal_closure_miss_null(&mut forgotten);
-            assert!(forgotten.context.is_null() && forgotten.drop.is_none());
-            assert_eq!(drops.load(Ordering::SeqCst), 1, "null runs nothing");
-        }
-    }
-
     /// Both detection doors run the one body, which consumes the moved closure before any refusal:
     /// a null callback is refused with `Z_ERR_NULL` and nothing run, and a null subscriber (both
     /// forms, `Z_ERR_ENTITY_UNKNOWN`) or a null handle to write (the owned form, `Z_ERR_NULL`) is
@@ -5156,6 +5011,7 @@ mod tests {
     /// A storage bundle lending `words` to a subscriber's hold-back whose full ring handles a new
     /// sample by `overflow`, sized for `samples` samples of 64 bytes, its release counted in
     /// `released`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     fn lent_hold_back(
         words: &mut alloc::vec::Vec<u64>,
@@ -5178,6 +5034,7 @@ mod tests {
     /// first lent one, keeps their give-back in its place while declared, and gives them back once
     /// at its undeclare, with its closure. Turned red by a declaration that leaves the hold-back in
     /// the place's own span, or an undeclare that does not release the bytes.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -5280,6 +5137,7 @@ mod tests {
     /// caller's; options the size rule refuses, and a storage of null bytes with a release named,
     /// are not released. Turned red by a refusal that returns with the program's bytes still the
     /// library's, a release called for bytes never lent, or a closure not consumed.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -5577,6 +5435,7 @@ mod tests {
     /// The size the subscriber's door answers is a ring of the samples and the queues it stages
     /// beside it, and refused past the address space. Turned red by a size that is not the
     /// hold-back's own.
+    #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn the_subscriber_storage_size_is_its_ring_and_its_queues() {
         use crate::history_storage::zext_advanced_subscriber_storage_size;
