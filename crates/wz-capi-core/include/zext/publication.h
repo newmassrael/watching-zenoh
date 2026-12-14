@@ -361,7 +361,10 @@ typedef struct zext_qos_t {
  * of the session took it, and ZEXT_ERR_BUSY where none did, the session and
  * its links as they were. Every value of each member is taken: attempts of
  * zero states no retry, and the passes of a delay_us of zero follow one
- * another with the processor given up once between them.
+ * another with the processor given up once between them. Any other delay_us is
+ * the least a wait lasts: it ends as late as the host's timer does, on Linux
+ * by the calling thread's timer slack, 50 us unless the program set another
+ * (PR_SET_TIMERSLACK).
  *
  * A put that would leave as a chain of fragments longer than a link's queue
  * is one no send that does not wait begins, so a retry could reach that link

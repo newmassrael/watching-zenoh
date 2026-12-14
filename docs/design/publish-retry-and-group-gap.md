@@ -43,6 +43,23 @@ typedef struct zext_retry_t {
   `Sleep` counts milliseconds; a platform whose own sleep counts milliseconds rounds up. A delay
   of none gives the processor up once and offers the frame again at once. No bound is made of the
   count and the delay together: the program that states both states how long its put may take.
+- **A wait ends as late as the host's timer does.** Linux adds the calling thread's timer slack,
+  50 us unless the program set another (`prctl(2)` @ `PR_SET_TIMERSLACK`; none for a thread of a
+  real-time class), and the thread's wake. The thread is the program's, so the library leaves its
+  slack as it finds it: a program that wants a shorter wait sets it on the threads it publishes
+  from. 101 pauses each on one Linux host at the default slack
+  (`wz-host-sync`'s test `a_pause_is_as_long_as_it_asks`, which prints them):
+
+  | Asked | Shortest | Median |
+  |---|---|---|
+  | 0 us (a yield) | | 0.15 us |
+  | 1 us | 10.97 us | 52.5 us |
+  | 100 us | 109 us | 151 us |
+  | 999 us | 1,003 us | 1,051 us |
+  | 1,000 us | 1,005 us | 1,052 us |
+
+  Windows is not measured: that its wait below a millisecond is the timer's and not `Sleep`'s is
+  read from the code alone, and the same test prints the reading there once it runs on a host.
 - **The doors** are `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
   in a build with publish-retry or publication-options (and switch-doors for `zext_put`); a
   retry stated in a build without publish-retry is `ZEXT_ERR_UNSUPPORTED`, nothing sent.

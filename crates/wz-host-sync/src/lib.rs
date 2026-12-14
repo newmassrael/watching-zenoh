@@ -1265,7 +1265,9 @@ pub fn sleep_us(us: u64) {
 
 /// Pause the calling thread `us` microseconds before it tries again what another may make room
 /// for: zero lets another thread run ([`yield_now`]) and sleeps not at all, and a part of a
-/// millisecond is slept as one on Windows too, where [`sleep_us`] sleeps a whole one.
+/// millisecond is slept as one on Windows too, where [`sleep_us`] sleeps a whole one. It ends as
+/// late as the host's timer does: on Linux by the thread's timer slack, 50 us by default, which is
+/// left as its program set it.
 #[cfg(any(unix, windows))]
 pub fn pause_us(us: u32) {
     if us == 0 {
