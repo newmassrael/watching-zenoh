@@ -10,12 +10,14 @@
  *
  * What the functions of the additional features (end-to-end protection,
  * reception supervision, instance keys, the replay cache, the message
- * catalog) ask of the library beyond the drop-in API: those functions reach a
- * session through the drop-in API and these functions only, so a library of
- * those features built apart from this one calls the same. Requires: any of
- * those capabilities; zext_interface_session_facts also the query plane,
- * which every function that reads it has, and
- * zext_interface_declare_history_queryable the replay cache.
+ * catalog, transfer endpoints) ask of the library beyond the drop-in API:
+ * those functions reach a session through the drop-in API and these functions
+ * only, so a library of those features built apart from this one calls the
+ * same. Requires: any of those capabilities, without which the library has
+ * none of these functions; zext_interface_session_facts also what reads it,
+ * the query plane or a transfer endpoint's binding to a session,
+ * zext_interface_declare_history_queryable the replay cache, and the
+ * zext_interface_time_base_* functions the time base.
  *
  * Each struct is sized (zext.h, SIZED STRUCTS): the caller sets struct_size
  * to the size of the struct it was compiled with; the library refuses a
@@ -149,7 +151,8 @@ typedef struct zext_runtime_facts_t {
     ZEXT_FEATURE_E2E_SUPERVISION == 1) || (defined(ZEXT_FEATURE_INSTANCE_KEY) && \
     ZEXT_FEATURE_INSTANCE_KEY == 1) || (defined(ZEXT_FEATURE_MESSAGE_CATALOG) && \
     ZEXT_FEATURE_MESSAGE_CATALOG == 1) || (defined(ZEXT_FEATURE_REPLAY_CACHE) && \
-    ZEXT_FEATURE_REPLAY_CACHE == 1)
+    ZEXT_FEATURE_REPLAY_CACHE == 1) || (defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && \
+    ZEXT_FEATURE_TRANSFER_ENDPOINT == 1)
 /* The version of the interface this library's core answers. Z_OK;
  * ZEXT_ERR_NULL for a NULL out; Z_EINVAL as above. */
 ZEXT_API z_result_t ZEXT_CALL
@@ -203,19 +206,17 @@ ZEXT_API uint16_t ZEXT_CALL zext_interface_major_1(void);
  * for a struct_size smaller than the struct, nothing written. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_additional_interface(zext_interface_version_t *out);
-#endif
 
 /* What the library says of a session. Z_OK; ZEXT_ERR_NULL for a NULL out, a
  * NULL session or the gravestone; Z_EINVAL for a struct_size short of
  * replay_depth_max's end, nothing written. */
-#if ((defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1) || \
-    (defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1) || \
-    (defined(ZEXT_FEATURE_E2E_SUPERVISION) && \
-    ZEXT_FEATURE_E2E_SUPERVISION == 1) || (defined(ZEXT_FEATURE_INSTANCE_KEY) && \
-    ZEXT_FEATURE_INSTANCE_KEY == 1) || (defined(ZEXT_FEATURE_MESSAGE_CATALOG) && \
-    ZEXT_FEATURE_MESSAGE_CATALOG == 1) || (defined(ZEXT_FEATURE_REPLAY_CACHE) && \
-    ZEXT_FEATURE_REPLAY_CACHE == 1)) && defined(Z_FEATURE_QUERY) && \
-    Z_FEATURE_QUERY == 1
+#if (defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1) || \
+    (defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && \
+    ZEXT_FEATURE_TRANSFER_ENDPOINT == 1 && \
+    defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
+    ZEXT_FEATURE_PUBLICATION_OPTIONS == 1 && defined(ZEXT_FEATURE_LINK_PEER) && \
+    ZEXT_FEATURE_LINK_PEER == 1 && defined(Z_FEATURE_CONNECTIVITY) && \
+    Z_FEATURE_CONNECTIVITY == 1)
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_session_facts(const z_loaned_session_t *session,
                              zext_session_facts_t *out);
@@ -270,6 +271,7 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_interface_time_base_now_ms64(const zext_loaned_time_base_t *time_base,
                                   uint64_t *out);
 #endif
+#endif /* a capability of the additional features */
 
 /* ================================================ function types
  *
