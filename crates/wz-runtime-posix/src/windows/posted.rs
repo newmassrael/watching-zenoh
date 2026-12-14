@@ -343,7 +343,8 @@ struct Slot {
     /// [`HELD`], [`READY`], [`MARKED`], [`UNSKIPPED`] and [`LANDED`], with the port's lock held.
     bits: AtomicU8,
     /// Whether the port skips a completion in place: set where the port associated the socket with
-    /// the skip (`InPlace::Skipped`). Where it did not, such a completion queues its packet all the
+    /// the skip (`InPlace::Skipped`), and again by each move of the socket to another port, which
+    /// takes the skip off and gives it again where the system allows. Where it did not, such a completion queues its packet all the
     /// same, and an operation is done only once that packet is dequeued ([`LANDED`]).
     skips: AtomicBool,
     /// Whether a cancelled operation did not complete within [`SETTLE_MS`]: it may still write
@@ -1647,24 +1648,33 @@ fn move_socket(slot: &'static Slot, to: Option<&'static Port>, leaving: Option<&
         _ => return false,
     }
     let socket = slot.socket.load(Ordering::Relaxed);
-    if target
+    let was = if slot.skips.load(Ordering::Relaxed) {
+        InPlace::Skipped
+    } else {
+        InPlace::Queued
+    };
+    let Ok(in_place) = target
         .port
-        .take_over(socket, slot.key.load(Ordering::Relaxed))
-        .is_err()
-    {
+        .take_over(socket, slot.key.load(Ordering::Relaxed), was)
+    else {
         // What stood was ended: the next wait on the port it stays on looks at it again.
         from.mark(slot);
         return false;
-    }
+    };
+    // Nothing stands on the socket, so no receive is posted before the slot reads the skip the
+    // move left on it.
+    let skips = in_place == InPlace::Skipped;
+    slot.skips.store(skips, Ordering::Relaxed);
     let away = match to {
         None => ptr::null_mut(),
         Some(_) => ptr::from_ref(target).cast_mut(),
     };
-    // What the slot knows of its port (held, landed, the skip) goes with it. Moved with the lock of
-    // the port it leaves held, which a dequeue of that port marks its slots under, so none of it
-    // marks the socket once moved.
+    // What the slot knows of its port (held, landed) goes with it, the skip as the move left it.
+    // Moved with the lock of the port it leaves held, which a dequeue of that port marks its slots
+    // under, so none of it marks the socket once moved.
     from.with_state(|_| {
         slot.set(READY, false);
+        slot.set(UNSKIPPED, !skips);
         slot.away.store(away, Ordering::Release);
     });
     // Its first read on the new port is made at once, which posts what stands there next.
@@ -2520,13 +2530,13 @@ mod tests {
         close(socket);
     }
 
-    /// A receive done in the call on a socket moved to an owner's port is paid once: the skip of a
-    /// completion in place, which the slot reads as given, goes with the socket to the port it is
-    /// moved to, so the receive queues no packet there, and once both ports are dequeued nothing
-    /// is owed. CONTROL: the set holds the socket, and the datagram is queued before the read.
-    /// Turned red by a move that takes the skip off the socket (`CompletionPort::take_over`) while
-    /// the slot still reads it as given (`Slot::skips`), so the receive is paid at the call and
-    /// again at its dequeue, which wraps the count below zero.
+    /// A receive done in the call on a socket moved to an owner's port is paid once: the move gives
+    /// the socket the skip of a completion in place again, and the slot reads what the move left,
+    /// so a receive done in the call is paid once whichever it is, and once both ports are
+    /// dequeued nothing is owed. CONTROL: the set holds the socket, and the datagram is queued before the read.
+    /// Turned red by a move that leaves the skip off the socket (`CompletionPort::take_over` not
+    /// giving it again) while the slot still reads it as given (`Slot::skips`), so the receive is
+    /// paid at the call and again at its dequeue, which wraps the count below zero.
     #[cfg(feature = "owner-ports")]
     #[test]
     fn a_receive_done_in_the_call_after_a_move_is_paid_once() {
