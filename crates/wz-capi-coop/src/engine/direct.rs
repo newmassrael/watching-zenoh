@@ -1678,26 +1678,27 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         #[cfg(feature = "threads")]
         self.let_go();
-        let owed = core::mem::take(self.records.owed_answer);
-        self.answer_under_place(move |sink, held, held_off| {
-            sink.engine
-                .read_link_interest(held, &sink.records, record, owed, held_off)
-        });
+        self.answer_under_place(Some(record));
         AfterRecord::NOTHING
     }
 
-    /// Write what a peer's Interest is answered with, by `write`, under the holds every send on
-    /// the face takes: the face's send place, tried, then the session's lock. A place another
-    /// send holds is not waited for: `write` is told so and keeps the answer owed from where it
-    /// stands, and the place's holder wakes this read as it lets go
-    /// (`FaceSite::tell_reader_or_next`), the face stepped each pass meanwhile
-    /// (`DirectFace::tell_facts`). A face whose place holds no link has no such writer and is
-    /// written as it is. A closed session writes nothing and keeps nothing owed.
+    /// Write what a peer's Interests are answered with under the holds every send on the face
+    /// takes: the face's send place, tried, then the session's lock. `asked` is an Interest as it
+    /// came in, read beside what the face owes; with none, what is left of the answer owed
+    /// (`FaceRecords::owed_answer`) goes on from where it stopped. A place another send holds is
+    /// not waited for: the answer is kept owed from where it stands, nothing written, and the
+    /// place's holder wakes this read as it lets go (`FaceSite::tell_reader_or_next`), the face
+    /// stepped each pass meanwhile (`DirectFace::tell_facts`). A face whose place holds no link
+    /// has no such writer and is written as it is. A closed session writes nothing and keeps
+    /// nothing owed.
+    // One body for an Interest and for the rest of an answer: the holds are made in one place.
     #[cfg(feature = "interest-answer")]
+    #[inline(never)]
     fn answer_under_place(
         &mut self,
-        write: impl FnOnce(&Self, &mut LiveCore<'_, L, C, Abi>, bool) -> super::replay::OwedAnswers,
+        #[cfg(all(wz_plans, wz_face_places))] asked: Option<&InPlaceRecord<'_, '_>>,
     ) {
+        let owed = core::mem::take(self.records.owed_answer);
         let engine = self.engine;
         #[cfg(all(wz_plans, wz_face_places))]
         let face = engine.direct.get(self.records.face.at());
@@ -1709,11 +1710,40 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
         #[cfg(all(wz_plans, wz_face_places))]
         let held_off = matches!(place, Lend::Held);
-        #[cfg(not(all(wz_plans, wz_face_places)))]
-        let held_off = false;
         let owed = engine
             .live()
-            .map(|mut held| write(self, &mut held, held_off))
+            .map(|mut held| {
+                #[cfg(all(wz_plans, wz_face_places))]
+                if let Some(record) = asked {
+                    return engine.read_link_interest(
+                        &mut held,
+                        &self.records,
+                        record,
+                        owed,
+                        held_off,
+                    );
+                }
+                let Some(head) = owed.head else {
+                    return super::replay::OwedAnswers::default();
+                };
+                #[cfg(all(wz_plans, wz_face_places))]
+                let head = head.waiting_place(held_off);
+                #[cfg(all(wz_plans, wz_face_places))]
+                let left = if held_off {
+                    Some(head)
+                } else {
+                    engine.resume_link_answer(&mut held, &self.records, head)
+                };
+                #[cfg(not(all(wz_plans, wz_face_places)))]
+                let left = engine.resume_link_answer(&mut held, &self.records, head);
+                engine.owed_after(
+                    &mut held,
+                    &self.records,
+                    left,
+                    #[cfg(all(wz_plans, wz_face_places))]
+                    held_off,
+                )
+            })
             .unwrap_or_default();
         *self.records.owed_answer = owed;
         #[cfg(all(wz_plans, wz_face_places))]
@@ -1744,33 +1774,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// its first part was written under (`Self::answer_under_place`). What is left again stays for
     /// the next walk; a closed session lets it go.
     #[cfg(feature = "interest-answer")]
-    #[inline(never)]
     fn resume_answer(&mut self) {
-        let Some(owed) = core::mem::take(self.records.owed_answer).head else {
+        if !self.records.owed_answer.owes() {
             return;
-        };
-        self.answer_under_place(|sink, held, held_off| {
+        }
+        self.answer_under_place(
             #[cfg(all(wz_plans, wz_face_places))]
-            let owed = owed.waiting_place(held_off);
-            #[cfg(all(wz_plans, wz_face_places))]
-            let left = if held_off {
-                Some(owed)
-            } else {
-                sink.engine.resume_link_answer(held, &sink.records, owed)
-            };
-            #[cfg(not(all(wz_plans, wz_face_places)))]
-            let left = {
-                let _ = held_off;
-                sink.engine.resume_link_answer(held, &sink.records, owed)
-            };
-            sink.engine.owed_after(
-                held,
-                &sink.records,
-                left,
-                #[cfg(all(wz_plans, wz_face_places))]
-                held_off,
-            )
-        });
+            None,
+        );
     }
 
     /// Hand `record` where it is a Push and the step is made under a hold of the session's lock,
