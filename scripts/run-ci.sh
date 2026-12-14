@@ -5202,6 +5202,9 @@ layer_c0_test_discipline() {
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.
     _runci_leg capi_manual.selftest -- python3 scripts/lib/capi_manual.py --selftest >/dev/null
     _runci_leg capi_manual --after capi_manual.selftest -- python3 scripts/lib/capi_manual.py --check
+    # The commit hook asks it, and the package's check of its shipped texts, of the tree of the index
+    # (.githooks/pre-commit Check 16) through scripts/lib/tree_run.py: a gate run over a tree written out.
+    _runci_leg tree_run.selftest -- python3 scripts/lib/tree_run.py --selftest
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
