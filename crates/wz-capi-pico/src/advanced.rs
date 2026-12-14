@@ -593,7 +593,7 @@ pub(crate) unsafe fn declare_advanced_in(
     storage: Option<crate::history_storage::HistoryStorage>,
 ) -> Result<*mut AdvPubState, ZResult> {
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
-    let mut made = None;
+    let mut cache = crate::advanced_block::PendingCache::of(storage);
     // SAFETY: the slot hands a place valid for writes of an `AdvPubPlace`, holding none. What it
     // keeps past the state is written first, so the cache is declared in the memory it stays in;
     // refused, that part is ended and nothing else was written. The two writers below write the
@@ -605,18 +605,16 @@ pub(crate) unsafe fn declare_advanced_in(
             let begun = Block::begin(
                 session,
                 keyexpr,
-                declared,
+                &declared,
                 options,
-                storage,
+                &mut cache,
                 &mut adv_keyexpr,
                 &mut *core::ptr::addr_of_mut!((*kept).lent),
             );
             let publisher = match begun {
-                Ok((publisher, cache)) => {
-                    made = cache;
-                    publisher
-                }
+                Ok(publisher) => publisher,
                 Err(code) => {
+                    cache.let_go();
                     crate::advanced_block::end_kept(kept);
                     return Err(code);
                 }
@@ -642,12 +640,14 @@ pub(crate) unsafe fn declare_advanced_in(
             session,
             &*core::ptr::addr_of!((*state).publisher),
             adv_keyexpr.prefix(),
-            made,
+            &mut cache,
             options,
             state,
         )
     };
     if let Err(code) = rest {
+        // A cache no queryable stands for is the block's no more than the publisher's.
+        cache.let_go();
         // SAFETY: the state is live, and let go of once, here.
         unsafe { free_advanced_publisher(state) };
         return Err(code);
@@ -1757,7 +1757,8 @@ unsafe fn declare_subscriber_state(
         (*kept)
             .core_hold
             .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state).hold());
-        (*kept).storage.set(lent_back);
+        // The place is zero, so nothing held before is dropped here.
+        core::ptr::addr_of_mut!((*kept).storage).write(lent_back.into());
         LentCore::new(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
             give_back_core,
@@ -3738,6 +3739,83 @@ mod tests {
         assert_eq!(released.load(Ordering::SeqCst), 3);
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A publisher refused as its plain publisher is declared, its cache made over the bytes the
+    /// program lent, gives the bytes back once and its place with them: on a closed session, whose
+    /// declaration answers so. Turned red by a refusal that leaves the cache made before it, or by
+    /// the bytes released twice.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_publisher_a_closed_session_refuses_gives_back_its_lent_bytes_and_its_place() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{zext_declare_advanced_publisher, ZEXT_HISTORY_EVICT_OLDEST};
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let free = || {
+            let claimed: alloc::vec::Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedPublisher))
+                    .collect();
+            claimed.len()
+        };
+        // SAFETY: the session is live and owned by this frame.
+        let code = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
+        assert_eq!(code, Z_OK);
+        let places = free();
+        assert!(places > 0, "a closed session keeps its places");
+
+        let released = AtomicUsize::new(0);
+        let mut words = vec![u64::MAX; 128];
+        let ext = lending_publisher(lent_storage(
+            &mut words,
+            ZEXT_HISTORY_EVICT_OLDEST,
+            &released,
+        ));
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/closed".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        let mut cached = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        cached.cache.is_enabled = true;
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live, the session a closed one.
+        let code = unsafe {
+            zext_declare_advanced_publisher(
+                z_session_loan(&session),
+                &mut publisher,
+                crate::keyexpr::z_view_keyexpr_loan(&view),
+                &cached,
+                &ext,
+            )
+        };
+        assert_eq!(code, crate::result::Z_ERR_SESSION_CLOSED);
+        assert!(
+            publisher.handle.is_null(),
+            "a refused publisher hands nothing back"
+        );
+        assert!(
+            words.iter().any(|word| *word != u64::MAX),
+            "CONTROL: the cache was made in the lent bytes before the refusal"
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 1, "released once");
+        assert_eq!(free(), places, "the refused publisher's place came back");
+        drop(engine);
+        // SAFETY: the session is owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 

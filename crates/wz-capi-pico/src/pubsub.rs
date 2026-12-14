@@ -625,8 +625,15 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-        ]
-        .map(RunRef::of);
+        ];
+        let [key, payload, attachment, schema, zid] = lent;
+        let lent = [
+            RunRef::of(key),
+            RunRef::of(payload),
+            RunRef::of(attachment),
+            RunRef::of(schema),
+            RunRef::of(zid),
+        ];
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at] = starts;
@@ -2361,16 +2368,20 @@ impl PlainPublisher {
 
     /// A key of its own made of the publisher's, holding the declaration the filter's row holds on
     /// `engine`, the publisher's session, as a copy of the publisher's loan is
-    /// ([`DeclaredKeyexpr::of_record`]).
+    /// ([`DeclaredKeyexpr::of_record`]), or with `text_alone` the text and no declaration.
+    // Out of line: an advanced publisher's cache asks for both.
     #[cfg(feature = "advanced")]
+    #[inline(never)]
     pub(crate) fn key_copy(
         &self,
         engine: &crate::session::EngineHold,
+        text_alone: bool,
     ) -> Result<DeclaredKeyexpr, ZResult> {
         let key = self.key(engine);
         // SAFETY: as `Self::keyexpr`'s.
         let text = unsafe { text_of(&key) };
-        DeclaredKeyexpr::of_record(engine, key.own, text, text)
+        let own = key.own.filter(|_| !text_alone);
+        DeclaredKeyexpr::of_record(engine, own, text, text)
     }
 
     /// The loan of the publisher's key, in the words of the filter's row, written as it was
