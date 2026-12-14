@@ -2048,13 +2048,16 @@ mod tests {
         }
     }
 
-    /// A pause is about as long as it asks, under a millisecond too on every host, and one of zero
-    /// sleeps not at all. What each was is printed, which `--nocapture` shows. The bounds are on
-    /// the shortest of the pauses, as any one may be held off the processor. Turned red by a pause
-    /// rounded up to the host's millisecond, one that ends at once, or a sleep for zero.
+    /// A pause is about as long as it asks, under a millisecond and past one on every host, and
+    /// one of zero sleeps not at all; a pause of a millisecond is about as long as one a
+    /// microsecond shorter. What each was is printed, which `--nocapture` shows. The bounds are on
+    /// the shortest of the pauses, as any one may be held off the processor, and the step between
+    /// two on their medians. Turned red by a pause rounded up to the host's millisecond or its
+    /// timer's tick, one that ends at once, or a sleep for zero.
     #[test]
     fn a_pause_is_as_long_as_it_asks() {
-        for us in [0u32, 1, 100, 999, 1_000] {
+        let mut medians = [Duration::ZERO; 6];
+        for (at, us) in [0u32, 1, 100, 999, 1_000, 2_000].into_iter().enumerate() {
             let mut slept = [Duration::ZERO; 101];
             for one in &mut slept {
                 let started = Instant::now();
@@ -2063,26 +2066,77 @@ mod tests {
             }
             slept.sort_unstable();
             let [shortest, .., longest] = slept;
+            medians[at] = slept[slept.len() / 2];
             std::println!(
                 "pause of {us} us: shortest {shortest:?}, median {:?}, longest {longest:?}",
-                slept[slept.len() / 2]
+                medians[at]
             );
             let asked = Duration::from_micros(u64::from(us));
             assert!(
                 shortest >= asked * 9 / 10,
                 "{us} us ended after {shortest:?}"
             );
-            // A timer's tick and a thread's wake beside what was asked; a sleep of the host's
-            // shortest for zero would be past it on POSIX, and one of a millisecond on Windows.
-            let beside = match us {
-                0 => Duration::from_micros(20),
-                1_000 => Duration::from_millis(20),
-                _ => Duration::from_micros(900),
+            // A thread's wake beside what was asked; a sleep of the host's shortest for zero would
+            // be past it on POSIX.
+            let beside = if us == 0 {
+                Duration::from_micros(20)
+            } else {
+                Duration::from_micros(900)
             };
             assert!(
                 shortest <= asked + beside,
                 "{us} us ended after {shortest:?}"
             );
+        }
+        let [.., under, whole, _] = medians;
+        assert!(
+            whole.saturating_sub(under) < Duration::from_millis(1),
+            "a pause of 1,000 us took {whole:?} where one of 999 us took {under:?}"
+        );
+    }
+
+    /// A timed wait that nothing ends, on a parker and on a condition variable, ends about when it
+    /// asked, under a millisecond and over one, not at a tick of the host's timer. What each took is
+    /// printed. Turned red by a timed wait that rounds its time up to a millisecond the host's
+    /// timer counts in ticks (Windows' wait on an address).
+    #[test]
+    fn a_timed_wait_under_a_tick_ends_at_its_time() {
+        let parker = Parker::new();
+        let shared = (Mutex::new(()), Condvar::new());
+        for us in [300u64, 2_000] {
+            let asked = Duration::from_micros(us);
+            let mut parked = [Duration::ZERO; 9];
+            let mut waited = [Duration::ZERO; 9];
+            for (park, wait) in parked.iter_mut().zip(&mut waited) {
+                let started = Instant::now();
+                assert!(!parker.park_timeout_ns(us * 1_000), "nothing woke it");
+                *park = started.elapsed();
+                let started = Instant::now();
+                let (guard, timed_out) =
+                    shared
+                        .1
+                        .wait_timeout_while(shared.0.lock(), asked, |_| true);
+                drop(guard);
+                assert!(timed_out, "nothing notified it");
+                *wait = started.elapsed();
+            }
+            for (what, took) in [("park", &mut parked), ("condvar wait", &mut waited)] {
+                took.sort_unstable();
+                let median = took[took.len() / 2];
+                std::println!(
+                    "{what} of {us} us: shortest {:?}, median {median:?}",
+                    took[0]
+                );
+                assert!(
+                    took[0] >= asked,
+                    "a {what} of {us} us ended after {:?}",
+                    took[0]
+                );
+                assert!(
+                    median < asked + Duration::from_millis(3),
+                    "a {what} of {us} us took {median:?} at its median"
+                );
+            }
         }
     }
 
