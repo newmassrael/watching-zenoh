@@ -565,47 +565,32 @@ impl RestFrame {
     }
 
     /// The frame carrying the Put of `head` and `value`, into `room`, the bytes a link lent: how
-    /// many it is, the bytes a push of the Put writes.
-    ///
-    /// The room of all that comes before the payload is asked once, for the longest there is, so
-    /// each store of it lands in the link's bytes with no copy and no length read again.
+    /// many it is, the bytes a push of the Put writes, each stored where it lies.
     ///
     /// # Errors
     ///
-    /// `BufferOverflow` for a room the frame or the longest of what comes before a payload does not
-    /// fit, and `LengthOutOfRange` for a payload past the protocol's length. What was written of
-    /// `room` is then no frame.
+    /// `BufferOverflow` for a room shorter than the longest header of a frame, or as
+    /// [`PutHead::lay`] answers one; its refusals are the Put's.
+    ///
+    /// [`PutHead::lay`]: crate::lent_push::PutHead::lay
     #[inline(always)]
     pub(crate) fn write(
         &self,
         room: &mut [u8],
         (head, value): (&crate::lent_push::PutHead, &[u8]),
     ) -> Result<usize, CodecError> {
-        let front: &mut [u8; REST_FRONT] =
+        use crate::frame_encode::frame_head::{lay_frame_head, FRAME_HEAD_ROOM};
+        let header: &mut [u8; FRAME_HEAD_ROOM] =
             room.first_chunk_mut().ok_or(CodecError::BufferOverflow)?;
-        let at = crate::frame_encode::frame_head::lay_frame_head(
-            front,
+        let at = lay_frame_head(
+            header,
             crate::sn::to_wire(self.sn),
             frame_flags(self.lane.reliable),
             ext_qos(self.lane.priority),
         )?;
-        let put = front
-            .get_mut(at..)
-            .and_then(<[u8]>::first_chunk_mut)
-            .ok_or(CodecError::BufferOverflow)?;
-        let payload = at.saturating_add(head.write_front(put, value)?);
-        let end = payload.saturating_add(value.len());
-        room.get_mut(payload..end)
-            .ok_or(CodecError::BufferOverflow)?
-            .copy_from_slice(value);
-        Ok(end)
+        head.lay(room, at, value)
     }
 }
-
-/// The most bytes a [`RestFrame`] writes before its payload.
-#[cfg(wz_rest_puts)]
-pub(crate) const REST_FRONT: usize =
-    crate::frame_encode::frame_head::FRAME_HEAD_ROOM + crate::lent_push::PUT_ROOM;
 
 /// The lane of a frame or fragment the batch holds, and its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1718,6 +1703,30 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         io.keeps_open() && state.append(as_body(&mut io), lane, body)
     }
 
+    /// [`Self::join`] of the Put of a publisher's head and its payload, written straight into the
+    /// batch. `false`, too, near the batch's end, where less is left than the longest head and
+    /// length take: the push that follows fits it as any.
+    #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
+    #[inline(always)]
+    pub(crate) fn join_put<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        priority: Priority,
+        reliable: bool,
+        put: (&crate::lent_push::PutHead, &[u8]),
+    ) -> bool
+    where
+        L: BatchLend<W>,
+    {
+        let Self { lend, state, .. } = self;
+        let mut io = IoOf { lend, wire };
+        let lane = Lane {
+            priority: state.limits.conduit_of(priority),
+            reliable,
+        };
+        io.keeps_open() && state.append_put(as_body(&mut io), lane, put)
+    }
+
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
     /// within `deadline`: no frame carries it and no message joins it, as upstream's lean link
     /// writes each message as one unit (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
@@ -2168,6 +2177,29 @@ impl PlaceState {
             return false;
         };
         self.len = at.saturating_add(written);
+        self.messages = self.messages.saturating_add(1);
+        true
+    }
+
+    /// [`Self::append`] of the Put of `head` and `value` ([`SendPlace::join_put`]).
+    #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
+    #[inline(always)]
+    fn append_put<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        lane: Lane,
+        (head, value): (&crate::lent_push::PutHead, &[u8]),
+    ) -> bool {
+        if !self.joins(lane, true) || !self.claim_holds(io) {
+            return false;
+        }
+        let Some(Ok(written)) = self
+            .batch_from(io, self.len)
+            .map(|room| head.lay(room, 0, value))
+        else {
+            return false;
+        };
+        self.len = self.len.saturating_add(written);
         self.messages = self.messages.saturating_add(1);
         true
     }

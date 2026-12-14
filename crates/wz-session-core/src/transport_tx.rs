@@ -2028,13 +2028,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                         self.send_at_rest(&mut batch.place, lane, limits, ask, put)
                     }
                     #[cfg(feature = "transport-batching")]
-                    None => {
-                        let (head, value) = put;
-                        let body = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, value);
-                        batch
-                            .place
-                            .join(&LinkWire::new(self), lane.0, lane.1, &body)
-                    }
+                    None => batch
+                        .place
+                        .join_put(&LinkWire::new(self), lane.0, lane.1, put),
                     #[cfg(not(feature = "transport-batching"))]
                     None => false,
                 }

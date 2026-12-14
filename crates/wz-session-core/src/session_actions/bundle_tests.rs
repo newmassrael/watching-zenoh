@@ -14709,15 +14709,18 @@ mod ring_lend {
 
     /// The frame a put at rest writes in its link's bytes is the Frame header of its number and
     /// channel and the Put its head writes, at each length of the number's and of the payload
-    /// length's encoding, and a room one byte short of the frame, or of the longest front a frame
-    /// has, is refused. Turned red by a front laid at another place than the bytes before it end,
+    /// length's encoding, and a room one byte short of the frame, or of what its longest front
+    /// takes, is refused. Turned red by a front laid at another place than the bytes before it end,
     /// or by a frame written past its room.
     #[cfg(wz_rest_puts)]
     #[test]
     fn a_frame_at_rest_is_its_header_and_the_put_at_every_length() {
+        use crate::frame_encode::frame_head::FRAME_HEAD_ROOM;
         use crate::frame_encode::{frame_flags, write_frame_head};
-        use crate::send_place::{RestFrame, REST_FRONT};
+        use crate::send_place::RestFrame;
         use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink};
+        // The longest head and the longest encoding of a length.
+        const FRONT: usize = 8 + wz_codecs::vle::VLE_LEN;
         let put = head();
         for sn in [0, 0x7F, 0x80, 0x3FFF, 0x4000, 0x0FFF_FFFF] {
             for (reliable, len) in [
@@ -14743,7 +14746,8 @@ mod ring_lend {
                 let mut room = [0xEEu8; 400];
                 assert_eq!(frame.write(&mut room, (&put, &value)), Ok(wanted.len()));
                 assert_eq!(&room[..wanted.len()], wanted.as_slice(), "{sn:#x}, {len}");
-                let least = wanted.len().max(REST_FRONT);
+                let header = wanted.len() - put.len_with(&value);
+                let least = wanted.len().max(header + FRONT).max(FRAME_HEAD_ROOM);
                 for (room_len, fits) in [(least, true), (least - 1, false)] {
                     let written = frame.write(&mut room[..room_len], (&put, &value));
                     assert_eq!(written.is_ok(), fits, "{sn:#x}, {len}, in {room_len}");

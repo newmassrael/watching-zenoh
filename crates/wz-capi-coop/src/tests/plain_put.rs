@@ -1231,6 +1231,56 @@ fn a_put_on_a_link_at_rest_is_sent_in_one_step() {
     });
 }
 
+/// A prepared put to one face that its link takes in one step, at rest or in the frame a window
+/// holds open, makes no pass of the put's faces, and every put reaches the router; the put that
+/// opens a window's frame, which no frame holds yet, is sent by a pass. CONTROL: the puts are
+/// prepared ones. Turned red by a put to one face that is walked as a put to many is
+/// (`Session::on_one_face`), or by one counted so and not sent.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_prepared_put_to_one_face_is_sent_before_any_pass() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let put = || {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        };
+        // The first plans the way and the second is sent by the take that prepares those after it.
+        put();
+        put();
+        let counts = || {
+            (
+                engine.takes.prepared.load(Ordering::SeqCst),
+                engine.takes.unpassed.load(Ordering::SeqCst),
+            )
+        };
+        let sends = |count: usize, unpassed: usize, what: &str| {
+            let before = counts();
+            for _ in 0..count {
+                put();
+            }
+            let after = counts();
+            assert_eq!(after.0 - before.0, count, "CONTROL: prepared, {what}");
+            assert_eq!(after.1 - before.1, unpassed, "{what}");
+        };
+        let at_rest = cfg!(wz_rest_puts) && wz_session_core::session_actions::PUSHES_AT_REST;
+        let joins = cfg!(all(wz_rest_puts, wz_window_joins));
+        sends(3, if at_rest { 3 } else { 0 }, "at rest");
+        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
+        sends(1, 0, "the put that opens the window's frame");
+        sends(4, if joins { 4 } else { 0 }, "in the window");
+        assert_eq!(engine.batch_all(BatchStep::Stop), 1);
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 10
+        });
+    });
+}
+
 /// The puts of a batch window that state a report each settle it as sent: the first, which opens
 /// the frame, by its send, and the one after it, which the open frame takes with nothing asked of
 /// the link, as it is joined. CONTROL: the second put is joined to the first's frame. Turned red

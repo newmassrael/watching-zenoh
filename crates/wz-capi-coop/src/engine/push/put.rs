@@ -547,7 +547,8 @@ impl LinkLeg<'_> {
     /// a link at rest takes it as a frame of its own, written from its publisher's head and handed
     /// over in the same call. `false`, with nothing sent, for every put that is more than that, a
     /// put of shared memory among them, which is the send's after this.
-    // Out of line where a pass tries it at two points (`Session::legs_unheld`).
+    // Out of line where a put tries it at several points (`Session::send_prepared`,
+    // `Session::legs_unheld`).
     #[cfg(any(wz_window_joins, wz_rest_puts))]
     #[cfg_attr(wz_rest_puts, inline(never))]
     pub(in crate::engine) fn in_one_step<C: ClockSource + 'static, D: ?Sized + DynSink>(
@@ -2170,6 +2171,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
     ) -> Result<usize, FanoutError> {
+        // The one step of a put to one face is tried before the put's wait and passes are made.
+        #[cfg(wz_rest_puts)]
+        {
+            #[cfg(wz_window_joins)]
+            let windowed = self.batching.load(Ordering::Relaxed);
+            #[cfg(not(wz_window_joins))]
+            let windowed = false;
+            if self.on_one_face(reached, |wire| leg.in_one_step(&wire.actions, windowed)) {
+                #[cfg(test)]
+                {
+                    self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+                    self.takes.planned.fetch_add(1, Ordering::Relaxed);
+                    self.takes.unpassed.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(wz_window_joins)]
+                    if windowed {
+                        self.takes.joined.fetch_add(1, Ordering::Relaxed);
+                        return Ok(0);
+                    }
+                    self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
+                }
+                return Ok(0);
+            }
+        }
         let drops = self.drops_for_room()
             && face_send::droppable(
                 leg.put.send.reliable,

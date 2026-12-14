@@ -714,7 +714,7 @@ const PUT_HEAD_ROOM: usize = 8;
 /// The room a [`PutHead`] and the length of a payload take together: the head's eight bytes and
 /// the room an integer is encoded in, which a `u32`'s five bytes fill only in part.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-pub(crate) const PUT_ROOM: usize = PUT_HEAD_ROOM + wz_codecs::vle::VLE_LEN;
+const PUT_ROOM: usize = PUT_HEAD_ROOM + wz_codecs::vle::VLE_LEN;
 
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 impl PutHead {
@@ -823,6 +823,34 @@ impl PutHead {
         Ok(())
     }
 
+    /// The Put carrying `value` into `room` from `at`: where it ends. The room of the longest head
+    /// and length is asked once, so each store of them lands where it lies, with no buffer between.
+    ///
+    /// # Errors
+    ///
+    /// `BufferOverflow` for a room that does not hold that much from `at`, or the Put, and
+    /// `LengthOutOfRange` for a payload past the protocol's `u32` length. What was written of
+    /// `room` is then no message.
+    #[cfg(wz_rest_puts)]
+    #[inline(always)]
+    pub(crate) fn lay(
+        &self,
+        room: &mut [u8],
+        at: usize,
+        value: &[u8],
+    ) -> Result<usize, CodecError> {
+        let front = room
+            .get_mut(at..)
+            .and_then(<[u8]>::first_chunk_mut)
+            .ok_or(CodecError::BufferOverflow)?;
+        let payload = at.saturating_add(self.write_front(front, value)?);
+        let end = payload.saturating_add(value.len());
+        room.get_mut(payload..end)
+            .ok_or(CodecError::BufferOverflow)?
+            .copy_from_slice(value);
+        Ok(end)
+    }
+
     /// What the Put carrying `value` starts with, the head and the payload's length, into the
     /// first bytes of `out`: how many they are. The bytes of `out` after them are not kept.
     ///
@@ -830,11 +858,7 @@ impl PutHead {
     ///
     /// `LengthOutOfRange`, with nothing written, for a payload past the protocol's `u32` length.
     #[inline(always)]
-    pub(crate) fn write_front(
-        &self,
-        out: &mut [u8; PUT_ROOM],
-        value: &[u8],
-    ) -> Result<usize, CodecError> {
+    fn write_front(&self, out: &mut [u8; PUT_ROOM], value: &[u8]) -> Result<usize, CodecError> {
         let length = u32::try_from(value.len()).map_err(|_| CodecError::LengthOutOfRange)?;
         let head_len = usize::from(self.len);
         // All eight bytes are stored, which is one store, and the length lies over those past the
