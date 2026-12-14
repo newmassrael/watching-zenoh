@@ -509,7 +509,7 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
     // reference libraries differ here), goes out as the session's
     // `retraction-naming` gives it, as every other retraction does.
     let form = session.actions().declare_form();
-    let handed = names_the_key.then(|| (declared_on.0, declared_on.1.as_str()));
+    let handed = names_the_key.then_some((declared_on.0, declared_on.1.as_str()));
     let mut whole = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
     let named = session.actions().retraction_names(
         wz_session_core::declare_form::DeclaredKind::Token,
