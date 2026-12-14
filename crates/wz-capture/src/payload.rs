@@ -3244,7 +3244,7 @@ pub mod formats {
                 "{}{}{}",
                 self.protocol.name(),
                 crate::e2e_rule::SCHEMA_MARK,
-                self.protocol.channels()[self.channel].name()
+                self.protocol.channel_name(self.channel)
             )
         }
     }
@@ -4465,10 +4465,9 @@ pub mod formats {
             };
             let protocol = &self.transfer_protocols[protocol_at].protocol;
             let Some(channel) = protocol.channel(channel) else {
-                let channels: Vec<String> = protocol
-                    .channels()
-                    .iter()
-                    .map(|c| alloc::format!("{name}{}{}", crate::e2e_rule::SCHEMA_MARK, c.name()))
+                let channels: Vec<String> = (0..protocol.channels().len())
+                    .map(|at| protocol.channel_name(at))
+                    .map(|called| alloc::format!("{name}{}{called}", crate::e2e_rule::SCHEMA_MARK))
                     .collect();
                 return Err(alloc::format!(
                     "a key is bound to one of the protocol's channels: {}",
