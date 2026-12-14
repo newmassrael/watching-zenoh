@@ -18,10 +18,10 @@ use crate::e2e_frame::{body, build, expect, open, BuildError, OpenError, Values}
 use crate::e2e_judge::{CounterWidthError, Judge};
 use crate::e2e_profile::{DocError, FrameSpec, Profile};
 #[cfg(feature = "e2e-cell-expect")]
-use crate::e2e_receiver::CellRefused;
+use crate::e2e_receiver::{CellRefused, FAILED_IDENT, FAILED_LENGTH};
 use crate::e2e_receiver::{
-    Keying, NewError, ReceiveError, Receiver, Status, FAILED_CRC, FAILED_FIELD, FAILED_IDENT,
-    FAILED_LENGTH, FAILED_SHORT, FAILED_SIZE,
+    Keying, NewError, ReceiveError, Receiver, Status, FAILED_CRC, FAILED_FIELD, FAILED_SHORT,
+    FAILED_SIZE,
 };
 use crate::e2e_stream_sender::{CellValues, SendError, SenderOptions, StreamSender};
 
