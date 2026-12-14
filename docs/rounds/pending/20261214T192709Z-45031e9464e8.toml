@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A refused second link is told as link-refusal says: refuse_link reads the existing policy, whose zenoh citation is the very place zenoh refuses a second link with MAX_LINKS (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), so no new policy; fin (the pico default) writes nothing and ends the link, close-with-reason writes Close(MAX_LINKS). zenoh-pico 1.10.2 has no second-link refusal and its other refusals write nothing before closing. Residual stated: under fin the initiator refused at OpenSyn reads only the end, as with pico.
+'''
+changes = '''
+wz-session-core session_actions.rs refuse_link; deploy/wz-config.toml help of link-refusal, link-admission, establishment-failure and generated files; wz-capi-coop tests/listen.rs.
+'''
+verification = '''
+coop listen test with admission on and a held client's zid by raw InitSyn, InitAck, OpenSyn with the cookie returned: close-with-reason [2,0,3,4], fin []; fin red before the fix ([2,0,3,4]), green at 45031e9464 (the group 21); pico release mutual_dial and three_peers lib 5, it 3; clippy session-core two forms, coop F1. Size against 0f0c255833: all four +0.
+'''
+carry = '''
+none
+'''
