@@ -21,19 +21,18 @@
 //! port's own timer of high resolution, which queues a packet to the port when it rings: the
 //! system's wait alone ends at a tick of its timer (15.625 ms unless a process asks for less),
 //! which would make every wait of a millisecond one of a tick. Win32 has no call that ties an object
-//! to a port, so the packet is the I/O manager's (`NtAssociateWaitCompletionPacket`), and a
-//! system without it or without the timer (before Windows 10 1803) makes no port.
+//! to a port, so the packet is the I/O manager's (`NtAssociateWaitCompletionPacket`), imported from
+//! `ntdll`, and a system without the timer (before Windows 10 1803) makes no port.
 
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_PROC_NOT_FOUND, GENERIC_ALL, HANDLE, INVALID_HANDLE_VALUE,
-    NTSTATUS, STATUS_CANCELLED, STATUS_SUCCESS,
+    CloseHandle, GetLastError, GENERIC_ALL, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+    STATUS_CANCELLED, STATUS_SUCCESS,
 };
 use windows_sys::Win32::Networking::WinSock as ws;
 use windows_sys::Win32::Storage::FileSystem::SetFileCompletionNotificationModes;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
     CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
     TIMER_ALL_ACCESS,
@@ -68,66 +67,44 @@ const TIMER_REACH_NS: u64 = 500_000;
 /// What [`CompletionPort::armed_for`] holds while the timer is armed for no instant.
 const UNARMED: u64 = 0;
 
-/// `ntdll`'s `NtCreateWaitCompletionPacket`: a packet object an object's signal queues to a port.
-type CreatePacket = unsafe extern "system" fn(*mut HANDLE, u32, *const c_void) -> NTSTATUS;
-/// `ntdll`'s `NtAssociateWaitCompletionPacket`: queue the packet to a port, under a key, once an
-/// object is signalled; whether it already was is written to the last argument.
-type AssociatePacket = unsafe extern "system" fn(
-    HANDLE,
-    HANDLE,
-    HANDLE,
-    *mut c_void,
-    *mut c_void,
-    NTSTATUS,
-    usize,
-    *mut u8,
-) -> NTSTATUS;
-/// `ntdll`'s `NtCancelWaitCompletionPacket`: end the packet's association, and take its packet
-/// off the port where it is queued and the second argument asks so.
-type CancelPacket = unsafe extern "system" fn(HANDLE, u8) -> NTSTATUS;
-
-/// The I/O manager's calls a port's timer is tied to the port with.
-#[derive(Clone, Copy)]
-struct WaitPackets {
-    create: CreatePacket,
-    associate: AssociatePacket,
-    cancel: CancelPacket,
-}
-
-/// [`WaitPackets`], found once a process, at its first port; `None` where `ntdll` has one of
-/// them not.
-static WAIT_PACKETS: wz_host_sync::OnceLock<Option<WaitPackets>> = wz_host_sync::OnceLock::new();
-
-/// The calls of [`WaitPackets`], or `None` where the system has them not.
-fn wait_packets() -> Option<&'static WaitPackets> {
-    WAIT_PACKETS.get_or_init(find_wait_packets).as_ref()
-}
-
-/// Look the calls of [`WaitPackets`] up in `ntdll`.
-fn find_wait_packets() -> Option<WaitPackets> {
-    // SAFETY: a module every process has loaded, named by a live string; no reference is taken.
-    let ntdll = unsafe { GetModuleHandleW(windows_sys::w!("ntdll.dll")) };
-    if ntdll.is_null() {
-        return None;
-    }
-    // SAFETY: each name is a live string of a call of `ntdll`, and each address found is that
-    // call's, whose signature is the one it is read as.
-    unsafe {
-        let create = GetProcAddress(ntdll, windows_sys::s!("NtCreateWaitCompletionPacket"))?;
-        let associate = GetProcAddress(ntdll, windows_sys::s!("NtAssociateWaitCompletionPacket"))?;
-        let cancel = GetProcAddress(ntdll, windows_sys::s!("NtCancelWaitCompletionPacket"))?;
-        Some(WaitPackets {
-            create: core::mem::transmute::<unsafe extern "system" fn() -> isize, CreatePacket>(
-                create,
-            ),
-            associate: core::mem::transmute::<unsafe extern "system" fn() -> isize, AssociatePacket>(
-                associate,
-            ),
-            cancel: core::mem::transmute::<unsafe extern "system" fn() -> isize, CancelPacket>(
-                cancel,
-            ),
-        })
-    }
+// The I/O manager's calls that tie a port's timer to the port, which Win32 has no form of, imported
+// from `ntdll` by name as `windows-sys` imports its own (`NtSetInformationFile`): every Windows the
+// toolchain builds for has them (Windows 8 and later), and a lookup at run time would import a
+// resolver of functions by name, which the library's package refuses.
+#[cfg_attr(
+    target_arch = "x86",
+    link(
+        name = "ntdll.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim",
+        import_name_type = "undecorated"
+    )
+)]
+#[cfg_attr(
+    not(target_arch = "x86"),
+    link(name = "ntdll.dll", kind = "raw-dylib", modifiers = "+verbatim")
+)]
+unsafe extern "system" {
+    /// `NtCreateWaitCompletionPacket`: a packet object an object's signal queues to a port.
+    #[link_name = "NtCreateWaitCompletionPacket"]
+    fn create_wait_packet(packet: *mut HANDLE, access: u32, attributes: *const c_void) -> NTSTATUS;
+    /// `NtAssociateWaitCompletionPacket`: queue the packet to a port, under a key, once an object
+    /// is signalled; whether it already was is written to the last argument.
+    #[link_name = "NtAssociateWaitCompletionPacket"]
+    fn associate_wait_packet(
+        packet: HANDLE,
+        port: HANDLE,
+        object: HANDLE,
+        key: *mut c_void,
+        context: *mut c_void,
+        status: NTSTATUS,
+        information: usize,
+        signalled: *mut u8,
+    ) -> NTSTATUS;
+    /// `NtCancelWaitCompletionPacket`: end the packet's association, and take its packet off the
+    /// port where it is queued and the second argument asks so.
+    #[link_name = "NtCancelWaitCompletionPacket"]
+    fn cancel_wait_packet(packet: HANDLE, remove_queued: u8) -> NTSTATUS;
 }
 
 /// The modes an associated socket is given where its providers allow: a completion in place
@@ -157,7 +134,6 @@ pub struct CompletionPort {
     timer: HANDLE,
     /// The packet the timer's ring queues to the port while it is associated.
     packet: HANDLE,
-    calls: &'static WaitPackets,
     /// The instant on the host's monotonic clock the timer is armed for, [`UNARMED`] for none:
     /// read and written by the one thread that dequeues at a time.
     armed_for: AtomicU64,
@@ -181,9 +157,8 @@ const RUNNING_THREADS: u32 = u32::MAX;
 impl CompletionPort {
     /// A port of its own, whose dequeue no running thread holds back ([`RUNNING_THREADS`]), with
     /// its timer: the system's code when it makes none, a Win32 error, or the I/O manager's status
-    /// where it made no packet (`ERROR_PROC_NOT_FOUND` where `ntdll` has none of the calls).
+    /// where it made no packet.
     pub fn new() -> Result<Self, u32> {
-        let calls = wait_packets().ok_or(ERROR_PROC_NOT_FOUND)?;
         // SAFETY: no file and no port are named; the call makes a port.
         let port = unsafe {
             CreateIoCompletionPort(
@@ -197,8 +172,16 @@ impl CompletionPort {
             // SAFETY: reads the calling thread's own error slot.
             return Err(unsafe { GetLastError() });
         }
+        // Whatever is made from here on is closed by the drop of what is returned or refused, a
+        // handle not made being null.
+        let mut made = Self {
+            port,
+            timer: core::ptr::null_mut(),
+            packet: core::ptr::null_mut(),
+            armed_for: AtomicU64::new(UNARMED),
+        };
         // SAFETY: no attributes and no name; a refusal is a null handle.
-        let timer = unsafe {
+        made.timer = unsafe {
             CreateWaitableTimerExW(
                 core::ptr::null(),
                 core::ptr::null(),
@@ -206,33 +189,17 @@ impl CompletionPort {
                 TIMER_ALL_ACCESS,
             )
         };
-        if timer.is_null() {
-            // SAFETY: reads the calling thread's own error slot, then closes the port made above,
-            // once.
-            return Err(unsafe {
-                let code = GetLastError();
-                CloseHandle(port);
-                code
-            });
+        if made.timer.is_null() {
+            // SAFETY: reads the calling thread's own error slot, before the drop closes the port.
+            return Err(unsafe { GetLastError() });
         }
-        let mut packet: HANDLE = core::ptr::null_mut();
         // SAFETY: `packet` is a live handle the call writes; no attributes are named.
-        let made = unsafe { (calls.create)(&mut packet, GENERIC_ALL, core::ptr::null()) };
-        if made < 0 {
-            // SAFETY: the two handles made above, each closed once.
-            unsafe {
-                CloseHandle(timer);
-                CloseHandle(port);
-            }
-            return Err(made as u32);
+        let status =
+            unsafe { create_wait_packet(&mut made.packet, GENERIC_ALL, core::ptr::null()) };
+        if status < 0 {
+            return Err(status as u32);
         }
-        Ok(Self {
-            port,
-            timer,
-            packet,
-            calls,
-            armed_for: AtomicU64::new(UNARMED),
-        })
+        Ok(made)
     }
 
     /// Associate `socket`, of `protocol` (`IPPROTO_TCP` or `IPPROTO_UDP`), with the port: every
@@ -388,7 +355,7 @@ impl CompletionPort {
         self.armed_for.store(UNARMED, Ordering::Relaxed);
         // SAFETY: the port's own packet; a packet queued for an association before is taken off
         // the port with it.
-        let cancelled = unsafe { (self.calls.cancel)(self.packet, 1) };
+        let cancelled = unsafe { cancel_wait_packet(self.packet, 1) };
         if cancelled != STATUS_SUCCESS && cancelled != STATUS_CANCELLED {
             return false;
         }
@@ -405,7 +372,7 @@ impl CompletionPort {
         // SAFETY: the port's own packet, port and timer, all live while the port is; `rang` is a
         // live local the call writes.
         let associated = unsafe {
-            (self.calls.associate)(
+            associate_wait_packet(
                 self.packet,
                 self.port,
                 self.timer,
@@ -429,12 +396,16 @@ impl CompletionPort {
 
 impl Drop for CompletionPort {
     fn drop(&mut self) {
-        // SAFETY: the port's own packet, timer and port, the association ended first and each
-        // handle closed once.
+        // SAFETY: the port's own packet, timer and port, those of them made (a handle not made is
+        // null and is not closed), the association ended first and each handle closed once.
         unsafe {
-            (self.calls.cancel)(self.packet, 1);
-            CloseHandle(self.packet);
-            CloseHandle(self.timer);
+            if !self.packet.is_null() {
+                cancel_wait_packet(self.packet, 1);
+                CloseHandle(self.packet);
+            }
+            if !self.timer.is_null() {
+                CloseHandle(self.timer);
+            }
             CloseHandle(self.port);
         }
     }
