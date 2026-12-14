@@ -16721,7 +16721,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What an entity's retraction names beside its id on this link: the one reading of the
-    /// session's `retraction-naming` ([`Self::retraction_naming`]), which every retraction of a
+    /// session's `retraction-naming` (`Self::retraction_naming`), which every retraction of a
     /// subscriber, a queryable or a token asks before it is written. `named` is the key as the
     /// declaring API names the entity's own key (a declaration of the session's and the rest of the
     /// key past it, or `0` and the whole key), `None` for an entity that API retracts by its id
@@ -16730,7 +16730,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `declared` names `named`, under `on-use` as the link was told
     /// it (`Self::retraction_key`); `whole` names the whole key, composed in `whole` from the
     /// declaration's text and the rest. A key that cannot be composed goes by the id alone, which
-    /// the peer retracts by as well.
+    /// the peer retracts by as well. A runtime that writes a retraction on a handle of its own
+    /// asks it too, so no retraction leaves the session in a form its policy does not give.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -16742,7 +16743,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Inlined so a build whose domain holds one value folds the reading to that value's arm, and
     // keeps no buffer for a form it never writes.
     #[inline(always)]
-    fn retraction_names<'k>(
+    pub fn retraction_names<'k>(
         &self,
         kind: DeclaredKind,
         named: Option<(crate::wire_id::ExprId, &'k str)>,

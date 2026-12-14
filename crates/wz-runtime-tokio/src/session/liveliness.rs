@@ -42,7 +42,7 @@ pub struct LivelinessOptions {
 }
 
 impl LivelinessOptions {
-    /// Default options — the retraction is id-only.
+    /// Default options — no key handed to the retraction.
     pub fn new() -> Self {
         Self::default()
     }
@@ -60,16 +60,18 @@ impl LivelinessOptions {
         self.links
     }
 
-    /// Make the token's `UndeclareToken` carry the key it was declared on, in
-    /// the wire form it was declared with, beside its id.
+    /// Hand the token's `UndeclareToken` the key it was declared on, in the
+    /// wire form it was declared with, to name beside its id as the session's
+    /// `retraction-naming` gives it: not at all under `none`, this form under
+    /// `declared`, the whole key under `whole`.
     ///
     /// Off by default because zenoh's session retracts by id alone
     /// (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`);
     /// zenoh-pico attaches the key
     /// (`vendor/zenoh-pico/src/net/liveliness.c` @
     /// `_z_declaration_t declaration = _z_make_undecl_token(id, &wireexpr);`).
-    /// The two reference libraries disagree, so it is a declaring ABI's choice
-    /// and not this session's.
+    /// Which key there is to name is a declaring ABI's; how a retraction names
+    /// it is the session's policy.
     pub fn with_retraction_naming_the_key(mut self, on: bool) -> Self {
         self.retraction_names_the_key = on;
         self
@@ -502,16 +504,26 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
     declared_on: &(wz_session_core::wire_id::ExprId, String),
     names_the_key: bool,
 ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
-    // Id-only unless the declaring ABI asked for the key too — see
-    // `LivelinessOptions::with_retraction_naming_the_key` for why
-    // the two reference libraries differ here.
+    // The key the declaring ABI hands, where it asks for one (see
+    // `LivelinessOptions::with_retraction_naming_the_key` for why the two
+    // reference libraries differ here), goes out as the session's
+    // `retraction-naming` gives it, as every other retraction does.
     let form = session.actions().declare_form();
-    let declare = if names_the_key {
-        let (mapping_id, suffix) = declared_on;
-        wz_session_core::declare_build::build_undeclare_token_on_wire(form, id, *mapping_id, suffix)
+    let handed = names_the_key.then(|| (declared_on.0, declared_on.1.as_str()));
+    let mut whole = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+    let named = session.actions().retraction_names(
+        wz_session_core::declare_form::DeclaredKind::Token,
+        handed,
+        &mut whole,
+    );
+    let declare = match named {
+        Some((mapping_id, suffix)) => {
+            wz_session_core::declare_build::build_undeclare_token_on_wire(
+                form, id, mapping_id, suffix,
+            )
             .expect("the ext body rides the alloc carrier, which is unbounded")
-    } else {
-        wz_session_core::declare_build::build_undeclare_token(form, id)
+        }
+        None => wz_session_core::declare_build::build_undeclare_token(form, id),
     };
     // R2544b — through the UPGRADED handle, not the holder's weak one. Upgrading once in the
     // teardown and reusing it here is what keeps the emit and the prune on the SAME session:
@@ -525,7 +537,7 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
     // nothing is sent and `Ok(())` is what happened.
     session
         .actions()
-        .retract_token_recorded(id, names_the_key, || {
+        .retract_token_recorded(id, named.is_some(), || {
             session.send_network_message(
                 wz_session_core::network_message::NetworkMessage::Declare(Box::new(declare)),
                 /*reliable=*/ true,

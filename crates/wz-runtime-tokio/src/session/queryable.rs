@@ -197,13 +197,14 @@ impl QueryableOptions {
     }
 
     /// Default options — `allowed_origin = Locality::Any`, `complete = false`,
-    /// id-only retraction.
+    /// no key handed to the retraction.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Make the queryable's `UndeclareQueryable` carry `key` beside its id —
-    /// the query-plane twin of [`SubscribeOptions::with_retraction_naming`],
+    /// Hand the queryable's `UndeclareQueryable` `key` to name beside its id
+    /// as the session's `retraction-naming` gives it — the query-plane twin of
+    /// [`SubscribeOptions::with_retraction_naming`],
     /// for the same reason: zenoh-pico does in every mode but client
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `_z_wireexpr_t expr = _z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(&q)->_key, zn);`).

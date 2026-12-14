@@ -81,7 +81,8 @@ impl SubscribeOptions {
         self.links
     }
 
-    /// Default options — `allowed_origin = Locality::Any`, id-only retraction.
+    /// Default options — `allowed_origin = Locality::Any`, no key handed to the
+    /// retraction.
     pub fn new() -> Self {
         Self::default()
     }
@@ -92,15 +93,18 @@ impl SubscribeOptions {
         self
     }
 
-    /// Make the subscriber's `UndeclareSubscriber` carry `key` beside its id.
+    /// Hand the subscriber's `UndeclareSubscriber` `key` to name beside its id
+    /// as the session's `retraction-naming` gives it: not at all under `none`
+    /// (beside an empty key, as zenoh's session writes it), `key` under
+    /// `declared`, the whole key under `whole`.
     ///
     /// Off by default because zenoh's session retracts by id alone; zenoh-pico
     /// attaches the key in every mode but client
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `_z_wireexpr_t expr = _z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(&s)->_key, zn);`).
-    /// The two reference libraries disagree, so it is a declaring ABI's choice
-    /// and not this session's — and the key is the ABI's too, since pico names
-    /// the subscription's own key where it announced the caller's.
+    /// Which key there is to name is a declaring ABI's, since pico names the
+    /// subscription's own key where it announced the caller's; how a
+    /// retraction names it is the session's policy.
     pub fn with_retraction_naming(mut self, key: Option<RetractionName>) -> Self {
         self.retraction_key = key;
         self

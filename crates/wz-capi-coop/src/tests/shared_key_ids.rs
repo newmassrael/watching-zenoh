@@ -1016,6 +1016,10 @@ fn a_write_filters_interest_on_a_shared_link_names_the_dictionary_id() {
     });
 }
 
+/// The id of the session's declaration a subscriber was made by, and how its declaration (`true`)
+/// and its retraction (`false`) named its key on the wire, in the order they arrived.
+type SubscriberWire = (ExprId, Vec<(bool, ExprId, Option<String>)>);
+
 /// How a subscriber's declaration (`true`) and its retraction (`false`) name its key on the wire,
 /// in the order they arrived, from a session opened under `form` (holding `ids`) that declares
 /// it on [`ASKED`] by its own declaration of that key, as a pico ABI does, and then retracts it,
@@ -1025,7 +1029,7 @@ fn subscriber_named_under(
     sim: &Sim,
     ids: Option<SharedKeyIds>,
     form: KeyWireForm,
-) -> Option<(ExprId, Vec<(bool, ExprId, Option<String>)>)> {
+) -> Option<SubscriberWire> {
     subscriber_named_by(sim, ids, form, RetractionNaming::Declared)
 }
 
@@ -1039,7 +1043,7 @@ fn subscriber_named_by(
     ids: Option<SharedKeyIds>,
     form: KeyWireForm,
     naming: RetractionNaming,
-) -> Option<(ExprId, Vec<(bool, ExprId, Option<String>)>)> {
+) -> Option<SubscriberWire> {
     let mut policy = policy_of(form);
     let selected = policy.select_retraction_naming(naming);
     if !<RetractionNaming as PolicyValue>::DOMAIN.contains(naming) {
