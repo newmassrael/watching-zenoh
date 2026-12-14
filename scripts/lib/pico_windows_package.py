@@ -4305,7 +4305,13 @@ def check() -> int:
         print(f"  pico-package check: {finding}", file=sys.stderr)
     print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases on MSVC {MSVC_COMPILER} "
           f"and CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
-    return 1 if found or off_pin else 0
+    upstream = upstream_disagreement_findings(PICO_TREE)
+    for finding in upstream:
+        print(f"  pico-package check: {finding}", file=sys.stderr)
+    print(f"  pico-package check: zenoh-pico's {len(UPSTREAM_UNDEFINED) + len(UPSTREAM_UNDECLARED)} doors its "
+          f"headers and its library disagree on, and its programs' {len(PROGRAM_HEADERS)} headers past its own, "
+          f"at the pinned tree: {'FAIL' if upstream else 'OK'}")
+    return 1 if found or off_pin or upstream else 0
 
 
 def rust_notice(stage: pathlib.Path, release: str) -> dict:
@@ -5810,10 +5816,74 @@ POINTER_DECLARATOR_RE = re.compile(r"\(\*[A-Za-z_]\w*\)")
 C_CLOSERS = {"(": ")", "[": "]", "{": "}"}
 
 
+# The headers past `zenoh-pico.h` that zenoh-pico's own programs include for a function they call,
+# which the package ships and a DLL of it exports for them: its throughput example sizes its payload
+# by the codec's `_z_zint_len` (`vendor/zenoh-pico/examples/unix/c11/z_pub_thr.c` @
+# `#include "zenoh-pico/protocol/codec.h"`; `crates/wz-capi-pico/src/codec.rs`).
+PROGRAM_HEADERS = ("zenoh-pico/protocol/codec.h",)
+# Where zenoh-pico's headers and its library disagree at the pinned version. The package's headers
+# are zenoh-pico's installed tree and its library answers zenoh-pico's, so it disagrees where
+# upstream does: a door upstream's headers declare and no build of upstream defines, which a
+# program links with neither, and one upstream defines and exports that no header of it declares,
+# which a program declares itself. Each row is (the file and the text that declares the door, the
+# file and the text that defines its family or the door), held to the pinned tree by `--check`
+# (`upstream_disagreement_findings`), so a row upstream no longer bears out is found.
+UPSTREAM_UNDEFINED = {
+    name: (("include/zenoh-pico/api/liveliness.h", "_Z_OWNED_FUNCTIONS_DEF(liveliness_token)"),
+           ("src/api/liveliness.c", "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL(_z_liveliness_token_t, liveliness_token"))
+    for name in ("z_liveliness_token_clone", "z_liveliness_token_take_from_loaned")
+} | {
+    "z_cancellation_token_take_from_loaned": (
+        ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_DEF(cancellation_token)"),
+        ("src/api/api.c", "_Z_OWNED_FUNCTIONS_RC_IMPL(cancellation_token)")),
+}
+UPSTREAM_UNDECLARED = {
+    "z_close_options_default": ("src/api/api.c", "void z_close_options_default(z_close_options_t *options)"),
+}
+
+
 def header_probe(ext_header: str) -> str:
     """The C file whose preprocessing is every declaration a program of a package reads: the headers
-    `CHECK_PROGRAM` includes, in its order, wz's own under the name `ext_header` the package gives it."""
-    return f'#include <zenoh-pico.h>\n#include "{ext_header}"\n#include "{SPI_HEADER.name}"\n'
+    `CHECK_PROGRAM` includes, in its order, wz's own under the name `ext_header` the package gives it,
+    and after zenoh-pico's own those its programs include besides (`PROGRAM_HEADERS`)."""
+    return ("#include <zenoh-pico.h>\n" + "".join(f"#include <{header}>\n" for header in PROGRAM_HEADERS)
+            + f'#include "{ext_header}"\n#include "{SPI_HEADER.name}"\n')
+
+
+def upstream_disagreement_findings(tree: pathlib.Path) -> list[str]:
+    """Each row of `UPSTREAM_UNDEFINED` and `UPSTREAM_UNDECLARED` that the zenoh-pico tree `tree` does
+    not bear out, and each header of `PROGRAM_HEADERS` that none of its programs includes: a door
+    upstream declares is still declared by its text and named by no source of its library, a door
+    upstream defines is still defined by its text and named by no header."""
+    def text(rel: str) -> str:
+        path = tree / rel
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+    def named_under(rel: str, name: str) -> bool:
+        word = re.compile(rf"\b{re.escape(name)}\b")
+        return any(word.search(path.read_text(encoding="utf-8", errors="replace"))
+                   for path in sorted((tree / rel).rglob("*")) if path.suffix in (".c", ".h") and path.is_file())
+
+    if not (tree / "include").is_dir():
+        return [f"{tree} holds no zenoh-pico tree to hold upstream's disagreements to"]
+    findings = []
+    for name, ((header, declares), (source, defines)) in sorted(UPSTREAM_UNDEFINED.items()):
+        if declares not in text(header):
+            findings.append(f"{header} no longer declares {name} by `{declares}`")
+        if defines not in text(source):
+            findings.append(f"{source} no longer defines the family of {name} by `{defines}`")
+        if named_under("src", name):
+            findings.append(f"a source of zenoh-pico names {name}, which upstream defined nowhere")
+    for name, (source, defines) in sorted(UPSTREAM_UNDECLARED.items()):
+        if defines not in text(source):
+            findings.append(f"{source} no longer defines {name} by `{defines}`")
+        if named_under("include", name):
+            findings.append(f"a header of zenoh-pico names {name}, which upstream declared nowhere")
+    for header in PROGRAM_HEADERS:
+        if not any(f'#include "{header}"' in path.read_text(encoding="utf-8", errors="replace")
+                   for path in sorted((tree / "examples").rglob("*.c"))):
+            findings.append(f"no program of zenoh-pico includes {header} any more")
+    return findings
 
 
 def path_spelling(path: str) -> str:
@@ -5954,8 +6024,10 @@ def header_export_findings(declared: set[str], defined: set[str], exports: dict[
     by its path in the package): a function of its own API (`HEADER_DOOR_PREFIXES`) the headers
     declare that no DLL exports, which a program that calls it fails to link, and a name a DLL
     exports that no header declares or defines, which no program is told of. The DLLs of a build are
-    one library, so a door either exports is the build's. No declaration at all is a finding: a
-    reader that stopped matching reads as headers that ask nothing."""
+    one library, so a door either exports is the build's. Where upstream's own headers and library
+    disagree (`UPSTREAM_UNDEFINED`, `UPSTREAM_UNDECLARED`) the package agrees with upstream and that is
+    no finding. No declaration at all is a finding: a reader that stopped matching reads as headers
+    that ask nothing."""
     if not declared:
         return ["its headers declare no function, so their reader no longer reads them"]
     exported: dict[str, str] = {}
@@ -5963,9 +6035,11 @@ def header_export_findings(declared: set[str], defined: set[str], exports: dict[
         for name in names:
             exported.setdefault(name, dll)
     findings = [f"its headers declare {name}, which no DLL of it exports: a program that calls it does not link"
-                for name in sorted(declared - defined - exported.keys()) if name.startswith(HEADER_DOOR_PREFIXES)]
+                for name in sorted(declared - defined - exported.keys() - UPSTREAM_UNDEFINED.keys())
+                if name.startswith(HEADER_DOOR_PREFIXES)]
     findings += [f"{dll} exports {name}, which no header of it declares"
-                 for name, dll in sorted(exported.items()) if name not in declared | defined]
+                 for name, dll in sorted(exported.items())
+                 if name not in declared | defined | UPSTREAM_UNDECLARED.keys()]
     return findings
 
 
@@ -8626,11 +8700,43 @@ def selftest() -> int:
            == ["release/bin/l.dll exports z_whatami_to_view_string, which no header of it declares"])
     expect("headers read as declaring nothing are a finding, whatever the DLLs export",
            header_export_findings(set(), defined, exports) != [])
-    expect("the probe includes what the check program includes, wz's header by the package's name",
+    expect("the probe includes what the check program includes, wz's header by the package's name, and "
+           "the headers zenoh-pico's programs include past its own",
            header_probe("checked_ext.h")
-           == '#include <zenoh-pico.h>\n#include "checked_ext.h"\n#include "zext_spi.h"\n'
+           == ('#include <zenoh-pico.h>\n#include <zenoh-pico/protocol/codec.h>\n#include "checked_ext.h"\n'
+               '#include "zext_spi.h"\n')
            and all(f"#include {name}" in CHECK_PROGRAM.read_text(encoding="utf-8")
                    for name in ("<zenoh-pico.h>", '"zext.h"', '"zext_spi.h"')))
+    expect("a door upstream declares and defines nowhere, and one it exports and declares nowhere, are "
+           "upstream's own and no finding; a door of wz's is",
+           header_export_findings(declared | {"z_liveliness_token_clone", "zext_unexported"}, defined, {
+               "release/bin/l.dll": [*exports["release/bin/l.dll"], "z_close_options_default", "_z_unheard"],
+               "release/bin/e.dll": ["z_hello_drop"]})
+           == ["its headers declare zext_unexported, which no DLL of it exports: a program that calls it does not link",
+               "release/bin/l.dll exports _z_unheard, which no header of it declares"])
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        rows = {**UPSTREAM_UNDEFINED, **{name: (None, row) for name, row in UPSTREAM_UNDECLARED.items()}}
+        for name, (declares, defines) in rows.items():
+            for rel, written in filter(None, (declares, defines)):
+                (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+                with (tree / rel).open("a", encoding="utf-8") as sink:
+                    sink.write(written + "\n")
+        (tree / "examples").mkdir()
+        (tree / "examples" / "thr.c").write_text('#include "zenoh-pico/protocol/codec.h"\n', encoding="utf-8")
+        expect("a zenoh-pico tree that bears out every disagreement and program header is no finding",
+               upstream_disagreement_findings(tree) == [])
+        (tree / "include" / "zenoh-pico" / "api" / "close.h").write_text(
+            "void z_close_options_default(z_close_options_t *options);\n", encoding="utf-8")
+        (tree / "src" / "api" / "clone.c").write_text("z_result_t z_liveliness_token_clone(void);\n", encoding="utf-8")
+        (tree / "examples" / "thr.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+        expect("a door upstream came to declare or define, and a program header no program includes, are findings",
+               upstream_disagreement_findings(tree) == [
+                   "a source of zenoh-pico names z_liveliness_token_clone, which upstream defined nowhere",
+                   "a header of zenoh-pico names z_close_options_default, which upstream declared nowhere",
+                   "no program of zenoh-pico includes zenoh-pico/protocol/codec.h any more"])
+        expect("a directory with no zenoh-pico tree is a finding, not a pass",
+               upstream_disagreement_findings(tree / "absent") != [])
 
     def pe_exported(*names: str) -> list[str]:
         """The exports of a DLL that exports `names`, as `pe_exports` reads them back."""
