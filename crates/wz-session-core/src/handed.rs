@@ -161,6 +161,27 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
             .checked_add(word.ilog2() as usize)
     }
 
+    /// The one place the set names, `None` where it names none, more than one or every face: what
+    /// a send to one face reads in place of a walk of the set.
+    pub fn only(&self) -> Option<usize> {
+        if self.every {
+            return None;
+        }
+        let mut only = None;
+        for (at, word) in self.held().iter().enumerate() {
+            if *word == 0 {
+                continue;
+            }
+            if only.is_some() || !word.is_power_of_two() {
+                return None;
+            }
+            only = at
+                .checked_mul(u64::BITS as usize)?
+                .checked_add(word.trailing_zeros() as usize);
+        }
+        only
+    }
+
     /// The lowest place of the set at or after `from`, `None` past [`Self::last`]: the step of a
     /// walk of its places in order, which reads the words written and none past them. A set of
     /// every face ([`Self::is_every`]) is walked up to that place.
@@ -678,6 +699,32 @@ mod tests {
             .expect("the arena holds the places");
         let legs = arena.lend(places).expect("the arena holds the rows");
         HandedLegs::over(cells, legs)
+    }
+
+    /// A set of one place names it as its only one, in any word, and a set of none, of two in one
+    /// word or in two, or of every face names none. Turned red by a set of two read as one, whose
+    /// second face a send to the one would miss.
+    #[test]
+    fn a_set_names_its_only_place_and_none_where_it_holds_more() {
+        let of = |places: &[usize]| {
+            let mut set = FaceSlots::<WORDS>::none(0);
+            for at in places {
+                set.insert(*at);
+            }
+            set
+        };
+        for at in [0, 5, 63, 64, 127] {
+            assert_eq!(of(&[at]).only(), Some(at));
+            let read_back = FaceSlots::<WORDS>::of_words(0, false, of(&[at]).to_words());
+            assert_eq!(
+                read_back.only(),
+                Some(at),
+                "the words past the highest are none's"
+            );
+        }
+        for places in [&[][..], &[3, 4], &[3, 64], &[WORDS * 64]] {
+            assert_eq!(of(places).only(), None, "{places:?}");
+        }
     }
 
     /// A kept publish is read back as it was made, its attachment and the faces it was dropped on

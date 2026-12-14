@@ -14742,6 +14742,186 @@ mod ring_lend {
         assert!(lend.bytes().is_empty(), "nothing claimed");
     }
 
+    /// The head of a plain Put on declaration 5.
+    #[cfg(wz_rest_puts)]
+    fn head() -> crate::lent_push::PutHead {
+        crate::lent_push::PutHead::new(5, crate::sample::QosLevel::DEFAULT)
+            .expect("a declaration's head")
+    }
+
+    /// The Put of [`head`] carrying `value`, sent in one step on `reliable`'s channel.
+    #[cfg(wz_rest_puts)]
+    fn at_rest(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
+        group.route().one_step(
+            (Priority::DEFAULT, reliable),
+            Some((
+                (1024, crate::sn::mask_from_res(2)),
+                RoomWait::Drop { wait_us: 0 },
+            )),
+            (&head(), value),
+        )
+    }
+
+    /// The same Put, pushed as any message is.
+    #[cfg(wz_rest_puts)]
+    fn pushed(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
+        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        let put = head();
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| put.write(sink, value);
+        let pushed = group.route().push(
+            ConduitTake::Wait,
+            PushOn {
+                priority: Priority::DEFAULT,
+                held: false,
+                reserved: false,
+                #[cfg(feature = "transport-lowlatency")]
+                lean: false,
+            },
+            FrameEmit {
+                reliable,
+                mtu: 1024,
+                sn_mask: crate::sn::mask_from_res(2),
+                max_reassembly_bytes: usize::MAX,
+                deadline: PushDeadline::new(false, &tx_queue()),
+            },
+            &write,
+        );
+        matches!(
+            pushed,
+            Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Pushed))
+        )
+    }
+
+    /// The frames of puts sent in one step on a conduit at rest are the frames a push of the same
+    /// puts writes, byte for byte, on each channel, and each takes the channel's next number, so
+    /// the two ways follow each other on one conduit in either order. Each is counted as a frame
+    /// written in its link's record, and its record is neither kept on the link nor given back.
+    /// Turned red by a frame of another header, number or body, by a number not taken once the
+    /// frame was handed over, or by a frame the counts miss.
+    #[cfg(wz_rest_puts)]
+    #[test]
+    fn a_put_sent_at_rest_is_the_frame_a_push_of_it_writes() {
+        let values: [(bool, &[u8]); 4] = [
+            (true, b"first"),
+            (false, b"other"),
+            (true, b""),
+            (true, b"longest of them"),
+        ];
+        let frames = |ways: [bool; 4]| {
+            let link = Ring::new(LinkRoom::Free);
+            let group = group(&link);
+            for ((reliable, value), one_step) in values.into_iter().zip(ways) {
+                let sent = if one_step {
+                    at_rest(&group, reliable, value)
+                } else {
+                    pushed(&group, reliable, value)
+                };
+                assert!(sent, "the put of {value:?}, in one step {one_step}");
+            }
+            let route = group.route();
+            assert!(!route.own.batch_slots[0].holds(TxSlot(3)), "none is kept");
+            assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
+            let counted = route.tx.conduits.with_conduit(Priority::DEFAULT, |batch| {
+                batch.place.lend().frame_counts().slot_frames
+            });
+            assert_eq!(counted, 4, "each frame is counted");
+            link.committed()
+        };
+        let pushes = frames([false; 4]);
+        assert_eq!(pushes.len(), 4, "CONTROL: each push is a frame of its own");
+        assert_eq!(frames([true; 4]), pushes, "every put in one step");
+        assert_eq!(frames([true, false, false, true]), pushes);
+        assert_eq!(frames([false, true, true, false]), pushes);
+    }
+
+    /// The frame a put at rest writes in its link's bytes is the Frame header of its number and
+    /// channel and the Put its head writes, at each length of the number's and of the payload
+    /// length's encoding, and a room one byte short of the frame, or of what its longest front
+    /// takes, is refused. Turned red by a front laid at another place than the bytes before it end,
+    /// or by a frame written past its room.
+    #[cfg(wz_rest_puts)]
+    #[test]
+    fn a_frame_at_rest_is_its_header_and_the_put_at_every_length() {
+        use crate::frame_encode::frame_head::FRAME_HEAD_ROOM;
+        use crate::frame_encode::{frame_flags, write_frame_head};
+        use crate::send_place::RestFrame;
+        use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink};
+        // The longest head and the longest encoding of a length.
+        const FRONT: usize = 8 + wz_codecs::vle::VLE_LEN;
+        let put = head();
+        for sn in [0, 0x7F, 0x80, 0x3FFF, 0x4000, 0x0FFF_FFFF] {
+            for (reliable, len) in [
+                (true, 0),
+                (false, 8),
+                (true, 127),
+                (false, 128),
+                (true, 300),
+            ] {
+                let value = std::vec![0xA5u8; len];
+                let mut wanted = [0u8; 400];
+                let mut wanted = SliceTxBuf::new(&mut wanted);
+                let mut sink = TxSink::over(&mut wanted);
+                write_frame_head(
+                    &mut sink,
+                    crate::sn::to_wire(sn),
+                    frame_flags(reliable),
+                    None,
+                )
+                .expect("a header");
+                put.write(&mut sink, &value).expect("a put");
+                let frame = RestFrame::numbered(sn, reliable);
+                let mut room = [0xEEu8; 400];
+                assert_eq!(frame.write(&mut room, (&put, &value)), Ok(wanted.len()));
+                assert_eq!(&room[..wanted.len()], wanted.as_slice(), "{sn:#x}, {len}");
+                let header = wanted.len() - put.len_with(&value);
+                let least = wanted.len().max(header + FRONT).max(FRAME_HEAD_ROOM);
+                for (room_len, fits) in [(least, true), (least - 1, false)] {
+                    let written = frame.write(&mut room[..room_len], (&put, &value));
+                    assert_eq!(written.is_ok(), fits, "{sn:#x}, {len}, in {room_len}");
+                }
+            }
+        }
+    }
+
+    /// A put that finds its link without room, its conduit held, or its frame past the link's
+    /// record is not sent in one step: nothing reaches the link, what it lent is given back, and
+    /// no number is taken, so the next frame is the channel's first. Turned red by a put that
+    /// waits for a held conduit, that keeps or sends a record it has no room for, or that takes
+    /// its number before its frame is handed over.
+    #[cfg(wz_rest_puts)]
+    #[test]
+    fn a_put_with_no_room_at_rest_takes_no_number_and_holds_nothing() {
+        let link = Ring::new(LinkRoom::Congested);
+        let group = group(&link);
+        assert!(!at_rest(&group, true, b"v"), "a link with no room");
+        *link.room.lock().expect("the room") = LinkRoom::Free;
+        assert!(
+            !at_rest(&group, true, &[7; 30]),
+            "a frame past the thirty bytes of the record"
+        );
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            2,
+            "each record lent is given back"
+        );
+        let held = group
+            .route()
+            .tx
+            .conduits
+            .with_conduit(Priority::DEFAULT, |_| at_rest(&group, true, b"v"));
+        assert!(!held, "a conduit another sender holds");
+        assert!(link.committed().is_empty(), "nothing was sent");
+        assert!(at_rest(&group, true, b"v"), "CONTROL: at rest, with room");
+
+        let first = Ring::new(LinkRoom::Free);
+        assert!(pushed(&self::group(&first), true, b"v"));
+        assert_eq!(
+            link.committed(),
+            first.committed(),
+            "it is the channel's first frame"
+        );
+    }
+
     /// A batch whose record its link no longer holds is lost, counted once, and offers nothing;
     /// a link that leaves takes the record back and the batch is lost with it. Turned red by a
     /// lender that writes or commits a record its link let go, or a move off a link that leaves

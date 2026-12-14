@@ -2680,6 +2680,18 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
+# A put on a link at rest written and handed over in one step (`PUSHES_AT_REST`), which only links
+# that lend their one ring record take: `tx-lend-only` where each face has its own send place, as
+# the C library ships it, its puts counted by the network's counters too (`transport-stats`).
+"wz-capi-coop:tests::plain_put:::1473579a" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::1473579a connectivity" = ""
+"wz-capi-coop:tests::plain_put:::1473579a listen" = ""
+"wz-capi-coop:tests::plain_put:::1473579a liveliness" = ""
+"wz-capi-coop:tests::plain_put:::1473579a query" = ""
+"wz-capi-coop:tests::plain_put:::1473579a queryable" = ""
+"wz-capi-coop:tests::plain_put:::1473579a transport-stats" = ""
+"wz-capi-coop:tests::plain_put:::1473579a tx-lend-only" = ""
+
 # What a plain put through a publisher's write filter costs in the send-lock form (`wz_send_lock`:
 # `listen` and `threads` without the default `face-send-places`), the zenoh-pico preset's
 # library's, which joins no put to a window's open frame (no `window-joins`).
@@ -3464,6 +3476,7 @@
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
+"wz-capi-pico:*:24b1f6a5 rest-puts" = ""
 "wz-capi-pico:*:24b1f6a5 rx-key-plans" = ""
 "wz-capi-pico:*:24b1f6a5 scout-group-socket" = ""
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
@@ -3643,6 +3656,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
+"wz-capi-pico:--test-target=it:80ccec16 rest-puts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 rx-key-plans" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
@@ -8454,6 +8468,24 @@
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 codec-response" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 reply-egress-gate" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 session-unicast" = ""
+
+# A Put sent in one step on a conduit at rest (`rest-puts`, the cfg `wz_rest_puts`), over links that
+# each lend their one ring record: its frame is the one a push of it writes, and a refused one takes
+# no number.
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941" = "wz-session-core|hook|session_actions::bundle_tests::ring_lend::|"
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 -default" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 alloc" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 rest-puts" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast-accept" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast-open" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 storage-profile" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-stats" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 tx-lend-only" = ""
 
 # A frame sent whole through one call of a link's lender, where the build lends every frame and each
 # link keeps more than one record (the cfg `wz_whole_frames`, here by `transport-qos` over the
