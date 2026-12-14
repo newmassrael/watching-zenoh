@@ -217,8 +217,33 @@ unsafe fn open(
     zid: &str,
     retry_ms: Option<&CStr>,
 ) -> z_owned_session_t {
+    open_under(listen, connect, zid, retry_ms, &[])
+}
+
+/// [`open`], the session's config stating each of `policies` at its value.
+unsafe fn open_under(
+    listen: u16,
+    connect: &[u16],
+    zid: &str,
+    retry_ms: Option<&CStr>,
+    policies: &[(&CStr, &CStr)],
+) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
+    #[cfg(feature = "config-policy")]
+    for (policy, value) in policies {
+        assert_eq!(
+            crate::config_policy::zext_config_set_policy(
+                z_config_loan_mut(&mut cfg),
+                policy.as_ptr(),
+                value.as_ptr()
+            ),
+            Z_OK,
+            "the build's domain of {policy:?} holds {value:?}"
+        );
+    }
+    #[cfg(not(feature = "config-policy"))]
+    assert!(policies.is_empty(), "a build that states no policy");
     if let Some(retry_ms) = retry_ms {
         assert_eq!(
             zp_config_insert(
@@ -653,4 +678,106 @@ fn a_peer_whose_dials_are_answered_and_cut_at_held_nodes_dials_each_once() {
         [1, 1],
         "the second's and the third's connections to the first before it closed"
     );
+}
+
+/// The policies a node is run under: the build's, and with its links admitted where the build
+/// carries the admission and a config that states it.
+fn admissions() -> Vec<&'static [(&'static CStr, &'static CStr)]> {
+    vec![
+        &[],
+        #[cfg(all(feature = "link-admission", feature = "config-policy"))]
+        &[(c"link-admission", c"on")],
+    ]
+}
+
+/// The first node opens while the other two do not listen yet and dials the third's endpoint, then
+/// the second's, again while its retry lasts; the two open, dial it and are held by it, and only
+/// then listen where it dials, so its dials reach nodes it holds. All run for [`RUN`] under
+/// `policies`; then the third closes while the first two run on for [`AFTER_CLOSE`]. How many
+/// connections the first made to the second and to the third when the third closed, and how many
+/// once the two had run on.
+fn third_closes(policies: &'static [(&'static CStr, &'static CStr)]) -> [[usize; 2]; 2] {
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let relayed = [free_port(), free_port()];
+    let (ran, closed) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(4)));
+    let (watched, counted) = (Arc::new(Barrier::new(3)), Arc::new(Barrier::new(3)));
+    let node = |at: usize, connect: Vec<u16>, retry: Option<&'static CStr>| {
+        let listen = ports[at];
+        let (ran, closed) = (ran.clone(), closed.clone());
+        let (watched, counted) = (watched.clone(), counted.clone());
+        std::thread::spawn(move || unsafe {
+            let mut session = open_under(listen, &connect, ZIDS[at], retry, policies);
+            let until = Instant::now() + RUN;
+            while Instant::now() < until {
+                put(&session);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            ran.wait();
+            if at == 2 {
+                z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                z_session_drop(z_session_move(&mut session));
+                closed.wait();
+                return;
+            }
+            closed.wait();
+            let until = Instant::now() + AFTER_CLOSE;
+            while Instant::now() < until {
+                put(&session);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            watched.wait();
+            counted.wait();
+            z_close(z_session_loan_mut(&mut session), std::ptr::null());
+            z_session_drop(z_session_move(&mut session));
+        })
+    };
+    // The first dials the third's endpoint first, as the program this stands for lists them.
+    let first = node(0, vec![relayed[1], relayed[0]], Some(RETRY_MS));
+    std::thread::sleep(Duration::from_millis(200));
+    // Their dials pass relays too, as every connection of the program this stands for does.
+    let back = [Relay::to(ports[0]), Relay::to(ports[0])];
+    let second = node(1, vec![back[0].port], None);
+    let third = node(2, vec![back[1].port], None);
+    std::thread::sleep(Duration::from_millis(500));
+    let relays = [0, 1].map(|at| Relay::on(relayed[at], ports[at + 1], Upstream::Waits));
+    let made = || {
+        relays
+            .each_ref()
+            .map(|relay| relay.carried.lock().unwrap().len())
+    };
+    ran.wait();
+    closed.wait();
+    let before = made();
+    watched.wait();
+    let after = made();
+    counted.wait();
+    for node in [first, second, third] {
+        node.join().expect("a node's thread");
+    }
+    for relay in back.into_iter().chain(relays) {
+        relay.stop();
+    }
+    [before, after]
+}
+
+/// A node that holds the two others over the links they dialled to it, its own dials of them
+/// answered, loses the third as it closes: it dials the third's endpoint again, a node it lost,
+/// and not the second's, whose session stands, as zenoh's runtime dials again only the endpoints
+/// of the session that closed (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `peers.retain(|p| endpoints.contains(p));`). Turned red by a dial woken by the loss that walks
+/// on to the endpoint of a node the session holds.
+#[test]
+fn a_peer_that_loses_one_peer_dials_no_node_it_holds() {
+    for policies in admissions() {
+        let [before, after] = third_closes(policies);
+        assert_eq!(
+            after[0], before[0],
+            "{policies:?}: the first node's connections to the second and the third when the \
+             third closed and after: {before:?}, {after:?}"
+        );
+        assert!(
+            after[1] > before[1],
+            "{policies:?}: the third, lost, is dialled again: {before:?}, {after:?}"
+        );
+    }
 }
