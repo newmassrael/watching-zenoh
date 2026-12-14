@@ -2973,7 +2973,7 @@ fn write_push_form(
     form: PushForm<'_>,
 ) -> Result<(), sce_forge_runtime::codec::CodecError> {
     match form {
-        PushForm::Head(head) => head.write(sink, value),
+        PushForm::Head(head) => head.write_to(sink, value),
         PushForm::Plain => crate::lent_push::write_plain_put(sink, mapping_id, suffix, value, qos),
         #[cfg(feature = "transport-tx-lend")]
         PushForm::Publication(kind, meta) => {
@@ -14459,7 +14459,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let Some(head) = self.one_step_head(key, &parts) else {
             return false;
         };
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, &parts.value);
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write_to(sink, &parts.value);
         let priority = self.conduit_priority(send.priority);
         let joined = self
             .route()
