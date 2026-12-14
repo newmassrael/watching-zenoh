@@ -100,9 +100,11 @@ unsafe fn token_order(
 /// `_z_declaration_t declaration = _z_make_undecl_token(id, &wireexpr);`). The session's record of
 /// the token holds that declaration until the token is retracted; the door keeps no copy of the
 /// key, and no door asks a token for it.
+/// Under upstream's `entity-key-declaration` the token declares nothing and is announced on the
+/// caller's key ([`crate::door::own_key`]).
 pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
-    own: wz_capi_port::OwnPrefix::Whole,
-    on_callers_key: false,
+    own: crate::door::own_key(crate::door::KeyedKind::Token).own,
+    on_callers_key: crate::door::own_key(crate::door::KeyedKind::Token).on_callers_key,
     retraction: crate::door::Retraction::NamingKey,
     lends_key: false,
     door: Door::Token,
@@ -349,10 +351,13 @@ unsafe fn liveliness_subscriber_order(
 /// and the `_z_make_interest(&wireexpr, ...)` on `sp_s->_key` below it); the key it is announced on
 /// holds that declaration for as long as the engine's entry stands, and its Interest ends by its id
 /// alone.
+/// Under upstream's `entity-key-declaration` it declares nothing and its Interest names the
+/// caller's key ([`crate::door::own_key`]).
 pub(crate) static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts =
     crate::door::EntityFacts {
-        own: wz_capi_port::OwnPrefix::Whole,
-        on_callers_key: false,
+        own: crate::door::own_key(crate::door::KeyedKind::LivelinessSubscriber).own,
+        on_callers_key: crate::door::own_key(crate::door::KeyedKind::LivelinessSubscriber)
+            .on_callers_key,
         retraction: crate::door::Retraction::ById,
         lends_key: true,
         door: Door::Entity,
