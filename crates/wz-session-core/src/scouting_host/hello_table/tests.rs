@@ -444,7 +444,8 @@ fn read_first(record: &mut FirstHello, arriving: &[&[u8]]) -> usize {
     let _ = window.open();
     window.sent(0, true);
     let mut read = 0;
-    let (mark, bytes) = record.reading();
+    let mut table = record.table();
+    let (mark, bytes) = table.reading();
     let room = bytes.get_mut(mark.read_from()..).unwrap_or_default();
     for datagram in arriving {
         let Some(head) = room.get_mut(..datagram.len()) else {

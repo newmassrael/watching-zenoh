@@ -1275,6 +1275,20 @@ pub fn sleep_us(us: u64) {
     sys::sleep_us(us);
 }
 
+/// Pause the calling thread `us` microseconds before it tries again what another may make room
+/// for: zero lets another thread run ([`yield_now`]) and sleeps not at all, and a part of a
+/// millisecond is slept as one on Windows too, where [`sleep_us`] sleeps a whole one. It ends as
+/// late as the host's timer does: on Linux by the thread's timer slack, 50 us by default, which is
+/// left as its program set it.
+#[cfg(any(unix, windows))]
+pub fn pause_us(us: u32) {
+    if us == 0 {
+        sys::yield_now();
+    } else {
+        sys::sleep_fine_us(us);
+    }
+}
+
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
@@ -2030,6 +2044,44 @@ mod tests {
             assert!(
                 started.elapsed() >= Duration::from_micros(us),
                 "slept {us} us"
+            );
+        }
+    }
+
+    /// A pause is about as long as it asks, under a millisecond too on every host, and one of zero
+    /// sleeps not at all. What each was is printed, which `--nocapture` shows. The bounds are on
+    /// the shortest of the pauses, as any one may be held off the processor. Turned red by a pause
+    /// rounded up to the host's millisecond, one that ends at once, or a sleep for zero.
+    #[test]
+    fn a_pause_is_as_long_as_it_asks() {
+        for us in [0u32, 1, 100, 999, 1_000] {
+            let mut slept = [Duration::ZERO; 101];
+            for one in &mut slept {
+                let started = Instant::now();
+                pause_us(us);
+                *one = started.elapsed();
+            }
+            slept.sort_unstable();
+            let [shortest, .., longest] = slept;
+            std::println!(
+                "pause of {us} us: shortest {shortest:?}, median {:?}, longest {longest:?}",
+                slept[slept.len() / 2]
+            );
+            let asked = Duration::from_micros(u64::from(us));
+            assert!(
+                shortest >= asked * 9 / 10,
+                "{us} us ended after {shortest:?}"
+            );
+            // A timer's tick and a thread's wake beside what was asked; a sleep of the host's
+            // shortest for zero would be past it on POSIX, and one of a millisecond on Windows.
+            let beside = match us {
+                0 => Duration::from_micros(20),
+                1_000 => Duration::from_millis(20),
+                _ => Duration::from_micros(900),
+            };
+            assert!(
+                shortest <= asked + beside,
+                "{us} us ended after {shortest:?}"
             );
         }
     }

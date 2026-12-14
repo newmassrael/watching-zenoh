@@ -455,11 +455,11 @@ pub(crate) struct QueryMarshal {
     loaned_payload: z_loaned_bytes_t,
     loaned_attachment: z_loaned_bytes_t,
     loaned_encoding: crate::encoding::z_loaned_encoding_t,
-    /// The request id this query answers — the correlator a DEFERRED reply and
-    /// the terminator both need, and the one piece of the query that is not
-    /// reachable through any accessor.
-    rid: wz_session_core::wire_id::RequestId,
-    /// R2594 — the query's QoS, which a DEFERRED reply inherits. Like `rid` it
+    /// The id of the request the query came in; none for a query the session asked of itself
+    /// ([`Self::request_id`]). A reply names its query by the hold it goes through, not by this.
+    #[cfg(feature = "query-request-id")]
+    request_id: Option<wz_session_core::wire_id::RequestId>,
+    /// R2594 — the query's QoS, which a DEFERRED reply inherits. It
     /// has no pico accessor; it is carried only so the escaped responder can
     /// seed its replies from it.
     qos: wz_session_core::sample::QosLevel,
@@ -479,9 +479,6 @@ pub(crate) struct QueryMarshal {
     /// queryable's row, which keeps it weakly ([`queryable_sink`]), as an escape keeps it
     /// ([`Deferred`]).
     session: Option<NonNull<EngineHandle>>,
-    /// R2953 — whether the session asked this query of itself: the half of
-    /// the query's route the rid alone does not name.
-    is_local: bool,
     /// The node at the far end of the link the query came over, when its engine named one
     /// ([`zext_query_get_link_peer`](crate::link_peer::zext_query_get_link_peer)).
     #[cfg(feature = "link-peer")]
@@ -551,11 +548,11 @@ impl QueryMarshal {
                 _pad: [core::ptr::null_mut(); 3],
             },
             loaned_encoding: crate::encoding::z_loaned_encoding_t::unbound(),
-            rid: view.rid,
+            #[cfg(feature = "query-request-id")]
+            request_id: (!view.is_local).then_some(view.rid),
             qos: view.qos,
             call: None,
             session: None,
-            is_local: view.is_local,
             #[cfg(feature = "link-peer")]
             link_peer: view.link_peer,
             deferred: None,
@@ -588,7 +585,7 @@ impl QueryMarshal {
     /// session asked of itself, which came in none. An escaped copy keeps both.
     #[cfg(feature = "query-request-id")]
     pub(crate) fn request_id(&self) -> Option<wz_session_core::wire_id::RequestId> {
-        (!self.is_local).then_some(self.rid)
+        self.request_id
     }
 
     /// Lend how the query is answered and kept while the callback runs, so this marshal can answer
@@ -670,9 +667,8 @@ impl QueryMarshal {
     }
 
     /// An INDEPENDENT copy answered by its keep, as `z_query_take_from_loaned` hands it back,
-    /// written at `at`, where it stays, so no frame moves it there: each field written once in
-    /// place. It reads what it shows in the block of `parts` ([`Self::escaped_parts`]), which it
-    /// holds; its views stay UNBOUND until [`Self::bind`] runs, and it holds nothing the dispatch
+    /// written at `at`, where it stays, so no frame moves it there. It reads what it shows in the block of `parts` ([`Self::escaped_parts`]), which it
+    /// holds; its views are not its own until [`Self::bind`] runs, and it holds nothing the dispatch
     /// lent, its replies going through `held`.
     ///
     /// # Safety
@@ -706,39 +702,26 @@ impl QueryMarshal {
             // SAFETY: as the payload's.
             unsafe { crate::encoding::EncodingState::lent(view.packed_id, schema) }
         });
-        // SAFETY: the caller's: each field is written once through a pointer to it.
+        // SAFETY: the caller's: the copy's bytes are this marshal's first, which brings what it only
+        // reads (its QoS, its source, its request's id and link, the verdict of the key whose bytes it
+        // holds the same of), and each field that holds or lends is written over before anything
+        // reads it, with nothing dropped: the copy takes no hold of this one's. The views of the
+        // key, the payload and the attachment are [`Self::bind`]'s.
         unsafe {
+            core::ptr::copy_nonoverlapping(self, at, 1);
             core::ptr::addr_of_mut!((*at).keyexpr).write(keyexpr);
             core::ptr::addr_of_mut!((*at).parameters).write(parameters);
             core::ptr::addr_of_mut!((*at).encoding).write(encoding);
-            core::ptr::addr_of_mut!((*at).source_info).write(self.source_info);
             core::ptr::addr_of_mut!((*at).payload).write(payload);
             core::ptr::addr_of_mut!((*at).attachment).write(attachment);
-            core::ptr::addr_of_mut!((*at).loaned_keyexpr)
-                .write(z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0));
-            core::ptr::addr_of_mut!((*at).loaned_payload).write(z_loaned_bytes_t {
-                handle: core::ptr::null_mut(),
-                _pad: [core::ptr::null_mut(); 3],
-            });
-            core::ptr::addr_of_mut!((*at).loaned_attachment).write(z_loaned_bytes_t {
-                handle: core::ptr::null_mut(),
-                _pad: [core::ptr::null_mut(); 3],
-            });
             core::ptr::addr_of_mut!((*at).loaned_encoding)
                 .write(crate::encoding::z_loaned_encoding_t::unbound());
-            core::ptr::addr_of_mut!((*at).rid).write(self.rid);
-            core::ptr::addr_of_mut!((*at).qos).write(self.qos);
             // The COPY carries the held query, which its clones count ([`clone_query_marshal`]) and
             // which says whether its session has since been closed; the call was lent for the
             // callback alone.
             core::ptr::addr_of_mut!((*at).call).write(None);
             core::ptr::addr_of_mut!((*at).session).write(None);
-            core::ptr::addr_of_mut!((*at).is_local).write(self.is_local);
-            #[cfg(feature = "link-peer")]
-            core::ptr::addr_of_mut!((*at).link_peer).write(self.link_peer);
             core::ptr::addr_of_mut!((*at).deferred).write(Some(held));
-            // The copy's key holds the bytes this verdict was found of.
-            core::ptr::addr_of_mut!((*at).own_verdict).write(Cell::new(self.own_verdict.get()));
             core::ptr::addr_of_mut!((*at).block).write(Some(block));
         }
     }

@@ -579,6 +579,7 @@ key-set-closed = [
 publish-retry = [
     "unstable-api",
     "wz-session-core/publish-statements",
+    "wz-capi-port/admission-retry",
     "wz-capi-coop?/admission-retry",
 ]
 # `keyexpr-on-links`: `zext_declare_keyexpr` and `zext_keyexpr_get_link_set`, a key expression
@@ -1083,8 +1084,10 @@ unheld-token-retraction = [
 # region, every limit a constant of the build (`wz-session-core/limit-selection`).
 config-limits = ["wz-capi-coop?/runtime-plan", "wz-session-core/limit-selection"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
-# multicast link does not read. Off, each is refused by name when the group's endpoint is read, and
-# a group's sockets keep the host's hop limit and carry no traffic class.
+# multicast link does not read, and an `#iface=` that is an address, a scouting locator's among
+# them, which zenoh-pico compares with the interfaces' names. Off, each of the three is refused by
+# name when the group's endpoint is read, a group's sockets keep the host's hop limit and carry no
+# traffic class, and an address names no interface.
 multicast-locator-keys = [
     "wz-capi-coop?/multicast-locator-keys",
 ]
@@ -1138,8 +1141,8 @@ advanced-source-retention = [
 # that comes up after an advanced subscriber's declaration gated on the history of the node at its
 # far end, whose live samples are dropped until that get ends; and the `link_history_ms` member of
 # `zext_advanced_publisher_options_t`, each link that comes up after an advanced publisher's
-# declaration taking none of its puts until the publisher's cache answered that link's node or the
-# wait passed, which the cooperative engine keeps (`wz-capi-coop/link-history-gate`). Off by
+# declaration taking none of its puts until the publisher's cache answered a query that came over
+# it or the wait passed, which the cooperative engine keeps (`wz-capi-coop/link-history-gate`). Off by
 # default, as zenoh-pico gates no link. The subscriber's gate watches the session's faces and reads
 # the node each sample came over, so it selects the connectivity plane and `link-peer`, and
 # `advanced`, whose entities it gates. The history of a new link is asked of its node alone, which
@@ -2195,6 +2198,7 @@ features = [
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "advanced-cache",
     "limit-selection",
+    "link-end-names",
     "policy-selection",
 ] }
 # The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate

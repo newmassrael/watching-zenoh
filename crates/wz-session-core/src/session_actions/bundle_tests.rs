@@ -13665,13 +13665,15 @@ mod no_unicast_use {
             0x02,
             0x03,
         ];
-        let mut awaited = Vec::from([(&ESTABLISHED[..2], Vec::from(ack), S::GotInitAck)]);
-        #[cfg(feature = "session-unicast-accept")]
-        awaited.push((
-            &[E::InboundStart],
-            Vec::from([T_MID_INIT, 0x09, 0x10, 0xAA, 0xBB]),
-            S::SentInitAck,
-        ));
+        let awaited = [
+            (&ESTABLISHED[..2], Vec::from(ack), S::GotInitAck),
+            #[cfg(feature = "session-unicast-accept")]
+            (
+                &[E::InboundStart][..],
+                Vec::from([T_MID_INIT, 0x09, 0x10, 0xAA, 0xBB]),
+                S::SentInitAck,
+            ),
+        ];
         for (steps, init, next) in awaited {
             for (role, state) in [(0b00, next), (0b01, next), (0b10, next), (0b11, S::Closing)] {
                 let mut init = init.clone();

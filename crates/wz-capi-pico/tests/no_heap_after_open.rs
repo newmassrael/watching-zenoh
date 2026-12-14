@@ -3181,9 +3181,15 @@ impl ScoutGroup {
         socket
             .set_nonblocking(true)
             .expect("the group's socket reads without waiting");
-        // Named by its address, which the scout reads before an interface's name, so the stage
-        // asks by the loopback whatever the host calls it.
-        let locator = std::ffi::CString::new(format!("udp/{SCOUT_GROUP}:{port}#iface=127.0.0.1"))
+        // Named as each host names it: a build without `multicast-locator-keys` reads no address.
+        let loopback = if cfg!(target_os = "macos") {
+            "lo0"
+        } else if cfg!(windows) {
+            "Loopback Pseudo-Interface 1"
+        } else {
+            "lo"
+        };
+        let locator = std::ffi::CString::new(format!("udp/{SCOUT_GROUP}:{port}#iface={loopback}"))
             .expect("a locator");
         Self { socket, locator }
     }
@@ -7258,7 +7264,7 @@ impl Stated {
                 self.put_stated(wz_capi_pico::publication::zext_put_options_t {
                     retry: wz_capi_pico::publication::zext_retry_t {
                         attempts: 1,
-                        delay_ms: 1,
+                        delay_us: 1_000,
                     },
                     ..Default::default()
                 });

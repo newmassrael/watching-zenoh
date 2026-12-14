@@ -231,8 +231,10 @@ pub struct LinkConfig<'a> {
     keys: &'static [&'static str],
     /// The value kept of each of `keys`, in their order.
     values: [Option<&'a str>; LINK_CONFIG_KEYS],
-    /// A pair with no `=` was met before the first unknown key: pico refuses the endpoint.
-    malformed: bool,
+    /// What the reading stopped at before the config's end, `None` where it read all of it:
+    /// `Ok` the first key the link does not know, `Err` a pair with no `=`, for which pico
+    /// refuses the endpoint.
+    stopped: Option<Result<&'a str, &'a str>>,
 }
 
 impl<'a> EndpointView<'a> {
@@ -243,12 +245,15 @@ impl<'a> EndpointView<'a> {
             locator: self.locator,
             keys,
             values: [None; LINK_CONFIG_KEYS],
-            malformed: false,
+            stopped: None,
         };
         for pair in pairs(self.config) {
-            let Ok((key, value)) = pair else {
-                read.malformed = true;
-                break;
+            let (key, value) = match pair {
+                Ok(read) => read,
+                Err(pair) => {
+                    read.stopped = Some(Err(pair));
+                    break;
+                }
             };
             // A key past the room the values have is read as one the link does not know.
             let Some(slot) = keys
@@ -256,6 +261,7 @@ impl<'a> EndpointView<'a> {
                 .position(|known| *known == key)
                 .and_then(|slot| read.values.get_mut(slot))
             else {
+                read.stopped = Some(Ok(key));
                 break;
             };
             *slot = Some(value);
@@ -264,10 +270,36 @@ impl<'a> EndpointView<'a> {
     }
 }
 
-impl LinkConfig<'_> {
+impl<'a> LinkConfig<'a> {
     /// Whether pico refuses the endpoint for a malformed config.
     pub fn is_malformed(&self) -> bool {
-        self.malformed
+        matches!(self.stopped, Some(Err(_)))
+    }
+
+    /// The value kept of the first of the link's keys.
+    #[cfg(all(
+        feature = "scouting-active",
+        feature = "alloc",
+        feature = "codec-scout",
+        feature = "codec-hello",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn first_value(&self) -> Option<&'a str> {
+        let [first, ..] = self.values;
+        first
+    }
+
+    /// What the reading stopped at: the first key the link does not know, or as `Err` a pair
+    /// with no `=`; `None` where the whole config was read.
+    #[cfg(all(
+        feature = "scouting-active",
+        feature = "alloc",
+        feature = "codec-scout",
+        feature = "codec-hello",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn stopped(&self) -> Option<Result<&'a str, &'a str>> {
+        self.stopped
     }
 
     /// The text pico keeps of the endpoint (`vendor/zenoh-pico/src/link/endpoint.c` @

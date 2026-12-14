@@ -1171,7 +1171,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["advanced", "connectivity", "link-peer"]
-help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query of that link's node or the wait has passed."
+help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends, where no other link reaches the node; a second link to it has the history asked again and drops nothing. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query that came over it or the wait has passed, while another link to the same node takes each of them."
 
 # The node clock an advanced publisher stamps its samples from (upstream zenoh's HLC, under the
 # `clock-quality-stamping` policy). Off in a build that names nothing, as in the zenoh-pico preset:
@@ -3165,14 +3165,16 @@ kconfig = "WZ_CAP_MULTICAST_LOCATOR_KEYS"
 default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's multicast link reads
 # iface and join and no other key of a group's endpoint, so it sets no hop limit, binds its send
-# socket to no address it is given and marks no traffic class. A behaviour of a group's sockets
-# (wz-session-core's feature of the same name, read where a group's endpoint is read), not a door;
-# the tokio engine reads the keys whatever is named.
+# socket to no address it is given and marks no traffic class; and it compares iface with the
+# interfaces' names alone, so an address names none. A behaviour of a group's sockets and a
+# scout's (wz-session-core's feature of the same name, read where a group's endpoint is read, and
+# wz-runtime-posix's interface-by-address), not a door; the tokio engine reads the keys whatever is
+# named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends (wz-own). Off, each is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone."
+help = "A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends; and an #iface= that is an address the interface holds, for a group and for a scout (wz-own). Off, each of the three is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone, and iface is an interface's name."
 
 [[capability]]
 id = "query-replies-with-final"

@@ -402,10 +402,10 @@ pub struct DeclaredFiltered {
     pub entity: EntityId,
     /// The entity's key, where the filter's record keeps it ([`Declared::key`]).
     pub key: KeyView,
-    /// The entity's key as every write of it names it on the wire: its own declaration's id, or
-    /// the literal when nothing covers it. It holds nothing: the filter's record holds the
-    /// declaration.
-    pub wire: WireKey,
+    /// The declaration every write of the entity names its whole key by on the wire, with the row
+    /// it lies at; the id `0` when nothing covers the key, which a write then names by its text.
+    /// It holds nothing: the filter's record holds the declaration.
+    pub own: KeyexprRef,
 }
 
 /// A declaration's key step as its request states it, before anything is declared: how much of
@@ -678,7 +678,7 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
                     filter: declared.id,
                     entity,
                     key: declared.key,
-                    wire: own.wire(),
+                    own: own.declaration(),
                 })
                 .map_err(DeclareRefusal::Entity)
         }

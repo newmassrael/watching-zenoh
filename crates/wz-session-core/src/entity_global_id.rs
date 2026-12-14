@@ -47,6 +47,17 @@ impl EntityGlobalId {
         })
     }
 
+    /// The identity of entity `eid` of the session whose zid is the first `len` bytes of `zid`,
+    /// which alone are read; `None` for a length outside `1..=16`, as [`Self::new`]'s.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn of_padded(zid: [u8; 16], len: u8, eid: u32) -> Option<Self> {
+        (1..=16).contains(&len).then_some(Self {
+            zid,
+            zid_len: len,
+            eid,
+        })
+    }
+
     /// The identity of entity `eid` of the session whose zid is `zid`. Cannot be
     /// refused: a [`SessionZid`](crate::session_zid::SessionZid) is already in
     /// the range [`Self::new`] checks.
@@ -60,8 +71,10 @@ impl EntityGlobalId {
 
     /// The entity's session zid — the meaningful prefix only.
     pub fn zid(&self) -> &[u8] {
-        // `zid_len` is 1 to 16, set where the identity was made.
-        self.zid.get(..usize::from(self.zid_len)).unwrap_or(&[])
+        // `zid_len` is 1 to 16, set where the identity was made; read clamped, the lookup has no
+        // other arm to link.
+        let len = usize::from(self.zid_len).min(self.zid.len());
+        self.zid.get(..len).unwrap_or(&[])
     }
 
     /// The entity id within that session.
