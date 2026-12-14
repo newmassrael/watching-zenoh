@@ -72,7 +72,7 @@ use wz_session_core::text_out::{show, PieceOut, Pieces};
 use crate::e2e_frame::{open_view, BuildError, OpenedView, Values};
 use crate::e2e_judge::{CounterReason, CounterWidthError, Judge, JudgeConfig, Judgment};
 use crate::e2e_profile::{CounterErrors, ExpectedField, Profile};
-use crate::e2e_stream_sender::{cell_part_bits, CellValues, PartRefused};
+use crate::e2e_stream_sender::CellValues;
 
 /// The CRC did not match.
 pub const FAILED_CRC: u8 = 1;
@@ -837,41 +837,60 @@ impl Receiver {
     /// What the parts `expected` states put in place of the receiver's expected values, or why
     /// one of them cannot be.
     fn expecting(&self, expected: &CellValues) -> Result<Expecting, CellRefused> {
-        let cell = self.profile.cell();
-        let field = cell.and_then(|cell| self.profile.fields().get(cell.field));
-        let named = cell.map_or([None; 3], |cell| [cell.kind, cell.result, cell.sender]);
-        // A profile lists a field in `judge.expect` once, so one entry judges every part of the
-        // cell, and it is found once rather than for each part.
-        let judging = cell.and_then(|cell| {
-            self.expected_fields
-                .iter()
-                .position(|judged| judged.field == cell.field)
-        });
-        let mask = judging.map_or(0, |entry| self.expected_fields[entry].mask);
+        let named = self
+            .profile
+            .cell()
+            .map_or([None; 3], |cell| [cell.kind, cell.result, cell.sender]);
         let given = [expected.kind, expected.result, expected.sender];
-        let mut stated = Expecting {
-            entry: judging.unwrap_or(Expecting::MADE.entry),
-            ..Expecting::MADE
-        };
+        let mut stated = Expecting::MADE;
         for ((part, value), at) in CELL_PARTS.into_iter().zip(given).zip(named) {
-            let Some(value) = value else {
-                continue;
-            };
-            let Some(field) = field else {
-                return Err(CellRefused::NoPart { part });
-            };
-            let (clear, set) = cell_part_bits(field, at, value).map_err(|why| match why {
-                PartRefused::Unnamed => CellRefused::NoPart { part },
-                PartRefused::Derived => CellRefused::Derived { part },
-                PartRefused::DoesNotFit { max } => CellRefused::DoesNotFit { part, value, max },
-            })?;
-            if mask & clear != clear {
-                return Err(CellRefused::NotJudged { part });
+            if let Some(value) = value {
+                let one = self.part_expecting(part, at, value)?;
+                stated = Expecting {
+                    entry: one.entry,
+                    clear: stated.clear | one.clear,
+                    value: stated.value | one.value,
+                };
             }
-            stated.clear |= clear;
-            stated.value |= set;
         }
         Ok(stated)
+    }
+
+    /// What `value`, stated of the cell's `part` (its index `at` in the cell's field), puts in
+    /// place of the receiver's expected value.
+    fn part_expecting(
+        &self,
+        part: &'static str,
+        at: Option<usize>,
+        value: u64,
+    ) -> Result<Expecting, CellRefused> {
+        let field = self.profile.cell().map(|cell| cell.field);
+        let rule = field
+            .and_then(|field| self.profile.fields().get(field))
+            .and_then(|field| field.parts.get(at?));
+        let (Some(field), Some(rule)) = (field, rule) else {
+            return Err(CellRefused::NoPart { part });
+        };
+        if rule.derive.is_some() {
+            return Err(CellRefused::Derived { part });
+        }
+        let clear = rule.max_value() << rule.lsb;
+        let entry = self
+            .expected_fields
+            .iter()
+            .position(|judged| judged.field == field && judged.mask & clear == clear);
+        let Some(entry) = entry else {
+            return Err(CellRefused::NotJudged { part });
+        };
+        let max = rule.largest();
+        if value > max {
+            return Err(CellRefused::DoesNotFit { part, value, max });
+        }
+        Ok(Expecting {
+            entry,
+            clear,
+            value: value << rule.lsb,
+        })
     }
 
     /// The `FAILED_*` bits of an opened frame, the parts of the message cell `stated` gives
