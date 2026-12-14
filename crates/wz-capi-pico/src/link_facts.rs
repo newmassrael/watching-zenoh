@@ -698,7 +698,6 @@ mod tests {
         counts.count(facts(LinkRole::Dialled, true));
         counts.add_session(SessionLinkCounts {
             links_lost: Some(3),
-            groups_messages_lost_this_life: Some(2),
             ..SessionLinkCounts::default()
         });
         assert_eq!(counts.links_lost, 3, "CONTROL: their own count");
