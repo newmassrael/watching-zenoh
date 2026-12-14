@@ -162,6 +162,7 @@ capabilities! {
     157 "link-times"
     158 "publication-reached-targets"
     159 "rest-puts"
+    160 "advanced-lent-storage"
 }
 
 retired_capabilities! {
