@@ -4343,6 +4343,18 @@
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 app-transport" = ""
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 config-document" = ""
 
+# Each document of the reader's corpus reads, as a config's and as a runtime's, to the digest
+# it had before the table walked `zext`: the one build that compiles the test, with every
+# member the corpus states (`gossip`, `session-groups`, `key-wire-forms`, `entity-link-table`,
+# `config-e2e`) beside the document door.
+"wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff" = "wz-capi-pico|hook|config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext|"
+"wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff config-document" = ""
+"wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff config-e2e" = ""
+"wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff entity-link-table" = ""
+"wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff gossip" = ""
+"wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff key-wire-forms" = ""
+"wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff session-groups" = ""
+
 # The document door reads `zext/e2e` and answers each refusal by its kind (`config-e2e`), and a
 # build without the capability refuses the member.
 "wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_e2e|"
