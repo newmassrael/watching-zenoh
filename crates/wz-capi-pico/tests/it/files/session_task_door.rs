@@ -889,4 +889,82 @@ mod start_later {
             close_and_drop(&mut member);
         }
     }
+
+    /// A put, a delete and a publisher's put on a prepared session are refused
+    /// `ZEXT_ERR_SESSION_NOT_STARTED` before its start, and taken once it started. The CONTROL is
+    /// the same put after the start, `Z_OK`. Turned red by a write that reads no start
+    /// (`Session::write_refused`), which a prepared session answers `Z_OK` with nothing sent.
+    #[test]
+    fn a_write_before_the_start_is_refused() {
+        use wz_capi_pico::{
+            z_declare_publisher, z_delete, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
+            z_publisher_put, z_undeclare_publisher,
+        };
+        let _program = crate::programs::admit();
+        let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+        // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
+        unsafe {
+            let mut listener = open_without_task(Z_CONFIG_LISTEN_KEY, &locator);
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut listener), std::ptr::null()),
+                Z_OK
+            );
+            let mut dialler = prepared_dialler(&locator, true);
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut ke, c"task/a".as_ptr()), Z_OK);
+            let put = |session: &z_owned_session_t| {
+                let mut payload = std::mem::zeroed();
+                assert_eq!(z_bytes_copy_from_str(&mut payload, c"run".as_ptr()), Z_OK);
+                z_put(
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&ke),
+                    wz_capi_pico::z_bytes_move(&mut payload),
+                    std::ptr::null(),
+                )
+            };
+            assert_eq!(
+                put(&dialler),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "a put before the start"
+            );
+            assert_eq!(
+                z_delete(
+                    z_session_loan(&dialler),
+                    z_view_keyexpr_loan(&ke),
+                    std::ptr::null()
+                ),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "a delete before the start"
+            );
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    z_session_loan(&dialler),
+                    &mut publisher,
+                    z_view_keyexpr_loan(&ke),
+                    std::ptr::null(),
+                ),
+                Z_OK,
+                "a prepared session takes a publisher's declaration"
+            );
+            let mut payload = std::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut payload, c"run".as_ptr()), Z_OK);
+            assert_eq!(
+                z_publisher_put(
+                    z_publisher_loan(&publisher),
+                    wz_capi_pico::z_bytes_move(&mut payload),
+                    std::ptr::null()
+                ),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "a publisher's put before the start"
+            );
+
+            assert_eq!(zext_session_start(z_session_loan(&dialler)), Z_OK);
+            assert_eq!(put(&dialler), Z_OK, "CONTROL: a put after the start");
+
+            z_undeclare_publisher(z_publisher_move(&mut publisher));
+            close_and_drop(&mut dialler);
+            close_and_drop(&mut listener);
+        }
+    }
 }
