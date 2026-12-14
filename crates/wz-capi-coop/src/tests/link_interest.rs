@@ -25,6 +25,10 @@ use wz_session_core::policy::SessionPolicy;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::session_actions::InterestAsk;
 use wz_session_core::sink::SampleRef;
+#[cfg(any(
+    feature = "push",
+    all(feature = "interest-answer", feature = "queryable")
+))]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
@@ -49,6 +53,10 @@ const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
 const CLIENT_HOST_COOP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
 
 /// The id zenoh-pico's client gives the first key it declares, in its own space.
+#[cfg(any(
+    feature = "push",
+    all(feature = "interest-answer", feature = "queryable")
+))]
 const FILTER_KEY_ID: ExprId = 1;
 
 /// The key of the client's publisher, which its write filter asks about.
@@ -119,6 +127,10 @@ fn a_client_dials_the_listener(
 /// The client declares `key` as [`FILTER_KEY_ID`] and then asks Interest `interest` for the
 /// declarations of `kinds` on it, each in a batch of its own, as zenoh-pico's client does. The
 /// CONTROL is the client before it asks: nothing has answered the Interest.
+#[cfg(any(
+    feature = "push",
+    all(feature = "interest-answer", feature = "queryable")
+))]
 fn the_client_asks(
     sim: &Sim,
     client: &StandIn,
@@ -369,7 +381,7 @@ fn a_listener_that_answers_no_interest_leaves_a_pico_clients_filter_unanswered()
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`): no
 /// `DeclareFinal` names Interest 2. The CONTROL is the client's put after the Interest, which the
 /// listener hears. Turned red by a token answer that reaches a link that answers none.
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", feature = "push"))]
 #[test]
 fn a_listener_that_answers_no_interest_leaves_a_clients_tokens_interest_unanswered() {
     each_seed(|seed| {

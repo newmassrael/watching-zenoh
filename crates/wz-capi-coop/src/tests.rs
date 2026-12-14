@@ -45,6 +45,11 @@ use wz_session_core::locality::Locality;
     feature = "query",
     all(feature = "listen", feature = "interest-answer")
 ))]
+#[cfg(any(
+    feature = "push",
+    feature = "query",
+    all(feature = "listen", feature = "interest-answer", feature = "queryable")
+))]
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::publish_options::PublishOptions;
@@ -332,7 +337,10 @@ enum Command {
     AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
-    #[cfg(any(feature = "push", all(feature = "listen", feature = "interest-answer")))]
+    #[cfg(any(
+        feature = "push",
+        all(feature = "listen", feature = "interest-answer", feature = "queryable")
+    ))]
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
@@ -491,7 +499,13 @@ enum Command {
     /// aggregated, with the key expressions: the Interest zenoh-pico's client asks the node it
     /// dials for the write filter of a publisher (the subscribers) or of a querier (the
     /// queryables), which names its key by the sender's mapping with no suffix.
-    #[cfg(all(feature = "listen", any(feature = "push", feature = "interest-answer")))]
+    #[cfg(all(
+        feature = "listen",
+        any(
+            feature = "push",
+            all(feature = "interest-answer", feature = "queryable")
+        )
+    ))]
     AskAggregated(
         u64,
         wz_session_core::wire_id::ExprId,
@@ -1584,7 +1598,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .actions
                     .send_interest_subscribers(id, true, true, 0, Some(key));
             }
-            #[cfg(all(feature = "listen", any(feature = "push", feature = "interest-answer")))]
+            #[cfg(all(
+                feature = "listen",
+                any(
+                    feature = "push",
+                    all(feature = "interest-answer", feature = "queryable")
+                )
+            ))]
             Command::AskAggregated(id, key, kinds) => {
                 use wz_session_core::interest_build::InterestKinds;
                 let _ = self.actions.send_interest_kinds(
@@ -1737,7 +1757,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(any(feature = "push", all(feature = "listen", feature = "interest-answer")))]
+            #[cfg(any(
+                feature = "push",
+                all(feature = "listen", feature = "interest-answer", feature = "queryable")
+            ))]
             Command::DeclareKeyexpr(id, key) => {
                 let declare = wz_session_core::declare_build::build_declare_kexpr(
                     wz_session_core::policy::DeclareQosExt::Stamped,
