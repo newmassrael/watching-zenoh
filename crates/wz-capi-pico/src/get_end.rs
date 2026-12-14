@@ -576,12 +576,14 @@ pub unsafe extern "C" fn zext_get(
         let code = told_door(callback, ended, door, |door| {
             crate::get::get_family(
                 crate::get::GetFrom::Session {
-                    zs,
-                    keyexpr,
+                    on: crate::get::OnSession {
+                        zs,
+                        keyexpr,
+                        addressed,
+                        fallback,
+                        links,
+                    },
                     options,
-                    addressed,
-                    fallback,
-                    links,
                 },
                 parameters,
                 len,
@@ -698,10 +700,11 @@ pub unsafe extern "C" fn zext_liveliness_get(
         told_door(callback, ended, GetExt::refusing(refused), |door| {
             crate::get::get_family(
                 crate::get::GetFrom::Liveliness {
-                    zs,
-                    keyexpr,
+                    on: crate::get::OnSession {
+                        links,
+                        ..crate::get::OnSession::of(zs, keyexpr)
+                    },
                     options,
-                    links,
                 },
                 core::ptr::null(),
                 0,

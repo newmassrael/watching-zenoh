@@ -2385,12 +2385,13 @@ owner = "ship-caps-1216"
 [[step]]
 id = "left-doors"
 title = "the doors area's rows no step reaches, read again and counted by body"
-design = "docs/size/steps/step-choice.md"
-section = "3"
+design = "docs/c-abi-migration/doors-l4.md"
+section = "11"
 status = "not-started"
 families = ["doors"]
 cases = ["*"]
 owner = "unowned"
+measured = ["pico-api-coop-nostd=-5465", "pico-client-coop-nostd=-464"]
 
 [[step]]
 id = "left-advanced"
