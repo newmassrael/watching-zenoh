@@ -21613,34 +21613,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Start a prepared session ([`Self::hold_links_to_start`]), once: its links opened on the
     /// calling thread as the open would have opened them, or handed on to the first run of its
     /// read task, as its hold says. [`StartRefused::NotPrepared`] for a session not prepared or
-    /// started already, which changes nothing; [`StartRefused::Closed`] for a closed one. A
-    /// refusal of its links closes the session, as a failed open drops it.
+    /// started already, which changes nothing; [`StartRefused::Closed`] for a closed one or one
+    /// whose close began before the start took it. A refusal of its links closes the session, as a
+    /// failed open drops it.
     pub fn start_held_links(&self) -> Result<(), StartRefused> {
         if Session::is_closed(self) {
             return Err(StartRefused::Closed);
         }
         let hold = self.links_held.load(Ordering::Acquire);
-        let until = match held::after_start(hold) {
+        let (to, until) = match held::after_start(hold) {
             None => return Err(StartRefused::NotPrepared),
-            Some(AfterStart::Open(until)) => until,
+            Some(AfterStart::Open(until)) => (held::STARTING, Some(until)),
             #[cfg(feature = "threads")]
-            Some(AfterStart::FirstRun) => {
-                return self
-                    .links_held
-                    .compare_exchange(hold, held::FIRST_RUN, Ordering::AcqRel, Ordering::Acquire)
-                    .map(|_| ())
-                    .map_err(|_| StartRefused::NotPrepared);
-            }
+            Some(AfterStart::FirstRun) => (held::FIRST_RUN, None),
         };
         // Taken once: a second start finds the hold under way or gone, and a read task asked
         // meanwhile finds it under way and is refused, so no reader meets the links half opened.
         if self
             .links_held
-            .compare_exchange(hold, held::STARTING, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(hold, to, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             return Err(StartRefused::NotPrepared);
         }
+        // Read after the take: a close this read finds began before it, and the start it overtook
+        // opens nothing; a close it misses began after the take and finds the start under way, as
+        // it finds any. The hold goes back, as a prepared session closed keeps it, so each start
+        // asked again is refused alike; a first run that took it meanwhile keeps what it took.
+        if self.is_closing() {
+            let _ = self
+                .links_held
+                .compare_exchange(to, hold, Ordering::AcqRel, Ordering::Acquire);
+            return Err(StartRefused::Closed);
+        }
+        let Some(until) = until else {
+            return Ok(());
+        };
         let opened = self.open_links_until(until);
         self.links_held.store(held::NONE, Ordering::Release);
         opened.map_err(|refused| {
