@@ -101,14 +101,16 @@ impl Default for MulticastLoopback {
 /// and the supervisor of a reconnecting session opens the session again and redoes the
 /// declaration sync. A frame that does not advance the number is dropped as before, and the
 /// best-effort channels are not affected. Only the tokio engine reconnects, so another
-/// engine ends the link and leaves it to the application, and only the tokio engine reports
-/// the end of the peer's declarations, so for another engine `until-declarations-synced` is
-/// `always`. `until-declarations-synced-when-begun` is `until-declarations-synced` on a
-/// link this node dialled; on a link it accepted, a peer that lets
-/// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
-/// interest is taken to have none to send, which settles the sync, while a peer that began
-/// them is held to their end as under `until-declarations-synced`. With that limit at 0
-/// nothing settles an accepted link early.
+/// engine ends the link and leaves it to the application. The tokio and cooperative engines
+/// report the end of the peer's declarations; for any other engine
+/// `until-declarations-synced` is `always`. The end is awaited on a link this node accepted
+/// and on one it dialled to a peer; a link it dialled to a router or a client is settled
+/// from its start, and no jump on it ends it. `until-declarations-synced-when-begun` is
+/// `until-declarations-synced` on a link this node dialled; on a link it accepted, a peer
+/// that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
+/// initial interest is taken to have none to send, which settles the sync, while a peer
+/// that began them is held to their end as under `until-declarations-synced`. With that
+/// limit at 0 nothing settles an accepted link early.
 /// Upstream: Accepts a forward jump of the reliable channel's sequence number without a
 /// word: the frames in between are lost, the session stays open and nothing is repaired, so
 /// a peer's declaration lost that way is never noticed.

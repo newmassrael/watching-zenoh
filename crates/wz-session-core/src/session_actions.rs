@@ -19450,6 +19450,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = event;
     }
 
+    /// [`Self::note_declare_finals_in`]'s note of the peer's final of the initial interest, read
+    /// off the one record `record` and nothing else the read tells: what an engine that hands each
+    /// record by its kind tells the session of its peer's declarations, which the
+    /// `until-declarations-synced` values of `reliable-gap-reconnect` wait for. No session mints
+    /// the initial interest's id for an interest of its own (`crate::extbound::INITIAL_INTEREST_ID`),
+    /// so a final under it is the peer's.
+    #[cfg(feature = "codec-declare")]
+    pub fn note_peer_final_in(&self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+        crate::declaration_sync::finals_in_event(
+            crate::driver_loop::IterationEvent::InPlace(record),
+            |interest_id| {
+                if interest_id == crate::extbound::INITIAL_INTEREST_ID {
+                    self.note_peer_declarations_final();
+                }
+            },
+        );
+    }
+
     /// The progress of the peer's declaration sync that `event` shows: a declaration from the peer
     /// restarts the no-progress watch, and the first event an engine notes arms it, since the
     /// engine that notes events is the one that notes the peer's final too.
@@ -19588,17 +19606,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether the peer's initial declarations are settled: their end arrived, or a quiet window
     /// settled an accepted link's sync as empty (`Self::expire_declaration_watch`, in a build with
-    /// `declaration-sync-watch`). What the `reliable-gap-reconnect` policy and the no-progress
-    /// watch wait for.
+    /// `declaration-sync-watch`), or the link is none whose sync is watched. What the
+    /// `reliable-gap-reconnect` policy and the no-progress watch wait for.
+    ///
+    /// A sync is watched on a link this node accepted, and on one it dialled to a node that said
+    /// it is a peer, whose initial declarations are a peer's to sync. A link this node dialled to a
+    /// router or a client is settled from its start: a jump of its reliable channel never ends it.
+    /// A dialled link whose peer said nothing of its role yet is watched.
     pub fn peer_declarations_settled(&self) -> bool {
         #[cfg(feature = "alloc")]
-        if self
-            .peer_sync_bits
-            .load(core::sync::atomic::Ordering::Acquire)
-            & SYNC_QUIET
-            != 0
         {
-            return true;
+            let bits = self
+                .peer_sync_bits
+                .load(core::sync::atomic::Ordering::Acquire);
+            if bits & SYNC_QUIET != 0 {
+                return true;
+            }
+            let peer = crate::WhatAmI::Peer.to_wire();
+            if bits & SYNC_ACCEPTED == 0
+                && self.peer_whatami_wire().is_some_and(|said| said != peer)
+            {
+                return true;
+            }
         }
         self.peer_declarations_final_seen()
     }

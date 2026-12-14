@@ -503,10 +503,10 @@ pub const fn reacts_to_gap(
 }
 
 /// Whether the build lets a session hold a `reliable-gap-reconnect` that reacts to a gap: where
-/// its domain is `off` alone, no member of a group is let go of for one, and none of what keeps
-/// such a member's return apart is in the image.
-#[cfg(feature = "session-multicast")]
-pub(crate) const GAPS_ARE_REACTED_TO: bool = {
+/// its domain is `off` alone, no link ends for one and no member of a group is let go of for one,
+/// and none of what keeps such a member's return apart, or tells a link's session that its peer's
+/// declarations are settled, is in the image.
+pub const GAPS_ARE_REACTED_TO: bool = {
     use crate::policy::ReliableGapReconnect as Mode;
     let domain = <Mode as crate::policy_binding::PolicyValue>::DOMAIN;
     !(domain.is_singleton() && domain.contains_index(Mode::Off as usize))
