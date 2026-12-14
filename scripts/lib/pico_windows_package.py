@@ -840,7 +840,15 @@ SYSTEM_IMPORTS = frozenset({
 # manager (the driver kit's `ntifs.h`), and the one way to move a socket from one completion port to
 # another (`FileReplaceCompletionInformation`), which Win32 has no form of: a library whose read task is a
 # team of threads moves a face's socket to its owner's port by it (wz-runtime-posix `owner-ports`).
-NAMED_SYSTEM_IMPORTS = {"ntdll.dll": frozenset({"NtSetInformationFile"})}
+# `NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`
+# are the I/O manager's calls that queue a packet to a completion port when an object is signalled,
+# which Win32 has no form of either: each session's port ends its dequeue at its instant by its timer
+# of high resolution through them, where the system's own wait would end at a tick (wz-runtime-posix
+# `windows/completion.rs`).
+NAMED_SYSTEM_IMPORTS = {"ntdll.dll": frozenset({
+    "NtSetInformationFile", "NtCreateWaitCompletionPacket", "NtAssociateWaitCompletionPacket",
+    "NtCancelWaitCompletionPacket",
+})}
 # What each API set of the C runtime among `SYSTEM_IMPORTS` exports, by DLL, and the source the
 # lists are read from (its `source`). The name an x86 import entry holds is not the name the loader
 # is told (wz-capi-pico `src/os/windows.rs` says how a C name becomes it), so a link the compiler
@@ -4120,10 +4128,9 @@ def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pa
     symbol, so a fragment that turns off what an earlier statement needs is refused until it, or a
     later one, withdraws that statement too. Nothing stated is dropped in silence."""
     profile, path = given.id, given.path
-    base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
-    if wz_config.BASE_ABI.get(base) != "pico":
-        raise Refusal(f"profile {profile} is built through the {wz_config.BASE_ABI.get(base)} ABI; "
-                      "this package is the pico ABI's")
+    refused = profile_input.abi_refusal(given, "pico")
+    if refused:
+        raise Refusal(refused)
     for fragment in extra:
         if not fragment.is_file():
             raise Refusal(f"`{fragment}` is no fragment to merge after the profile {profile} (no such file)")
@@ -8935,11 +8942,16 @@ def selftest() -> int:
         found = allocator_import_findings(pe_with_functions(counted_imports + extra, delay))
         expect(f"a DLL that imports {label} is one finding that names it ({found})",
                len(found) == 1 and word in found[0])
-    # The one function of `ntdll.dll` a library whose read task is a team imports, and no other of it.
+    # The functions of `ntdll.dll` a library imports, the one that moves a socket's completion port and
+    # those that tie a port's timer to it, and no other of it.
     for pe32 in (False, True):
         moved = pe_with_functions([("ntdll.dll", ["NtSetInformationFile"])], pe32=pe32)
         expect(f"a DLL that imports the call that moves a socket's completion port is no finding (pe32 {pe32}, "
                f"{library_findings(moved)})", library_findings(moved) == [])
+        timed = pe_with_functions([("ntdll.dll", ["NtCreateWaitCompletionPacket", "NtAssociateWaitCompletionPacket",
+                                                   "NtCancelWaitCompletionPacket"])], pe32=pe32)
+        expect(f"a DLL that imports the calls that tie a port's timer to it is no finding (pe32 {pe32}, "
+               f"{library_findings(timed)})", library_findings(timed) == [])
     for label, early, delay, word in (
             ("another function of it", ["NtSetInformationFile", "NtClose"], [], "NtClose"),
             ("a function of it by ordinal", [9], [], "by ordinal"),

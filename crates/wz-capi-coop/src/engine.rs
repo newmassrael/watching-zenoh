@@ -2470,6 +2470,14 @@ pub enum OpenError {
     /// The heap had no room for a link's shared handle, or, at the open, for the lane of a path's
     /// dispatch task. Nothing of the link, or of the session, stays.
     HeapRefused,
+    /// The host made none of what the session's waits are made of (`LinksRefused::NoWait`): on
+    /// Windows its completion port, or the timer of high resolution its waits end at. The
+    /// system's code. Nothing was bound, joined or dialled.
+    #[cfg(windows)]
+    NoWait {
+        /// The system's code.
+        code: u32,
+    },
     /// The session's node clock could not be built: the bound its configuration or the
     /// environment states is one it does not honour (`CoopConfig::node_clock`). Nothing was
     /// bound, joined or dialled.
@@ -9646,6 +9654,21 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
     }
 }
 
+#[cfg(all(wz_request_after_take, not(wz_send_lock), feature = "query"))]
+impl RequestLeg<'_, '_> {
+    /// Whether the link of the face at place `at`, which took nothing of the request, leaves the
+    /// view for it (`GetSend::excludes`). The face a test has refuse the request keeps its link
+    /// (`Takes::refuse_own_at`), as a plan's write keeps it (`Session::write_leg_on`): its
+    /// refusal is the report's alone to take back.
+    fn excludes(&self, at: usize) -> bool {
+        #[cfg(test)]
+        if self.refuse_at == at.wrapping_add(1) {
+            return false;
+        }
+        self.send.excludes(at)
+    }
+}
+
 /// Note place `at` in the column `column` holds. Nothing runs between the copy out and the copy
 /// back but the note itself, so no other note can be lost under it.
 #[cfg(feature = "query")]
@@ -14803,11 +14826,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the stack's waits keep for each handle the session's links may hold at once, kept
         // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
         // wait.
-        waits.hold_links(planned.handles).map_err(
-            |wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes }| {
-                ArenaRefused::NoMemory { bytes }
-            },
-        )?;
+        waits
+            .hold_links(planned.handles)
+            .map_err(|refused| match refused {
+                wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
+                    OpenError::from(ArenaRefused::NoMemory { bytes })
+                }
+                #[cfg(windows)]
+                wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => {
+                    OpenError::NoWait { code }
+                }
+            })?;
         // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, made with the
         // session's other holds wherever another thread can cause the session work: a get asked
         // from another thread wakes its wait through the ledger, and a clock the program moves
@@ -16720,8 +16749,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Mark the session closing as [`Self::close_if_settled`] marks it under its hold, and close
-    /// nothing: what a test of a get asked between that mark and the close reads.
-    #[cfg(all(test, feature = "std", feature = "query"))]
+    /// nothing: what a test of a get or a start asked between that mark and the close reads.
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn mark_closing(&self) {
         self.closing.store(true, Ordering::Release);
     }
@@ -18326,12 +18355,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                             Some(LegFate::Took) => {}
                             Some(LegFate::TookNothing) => {
-                                // A test's refusal keeps the face its link, as at a plan's write.
-                                #[cfg(test)]
-                                let refused_by_test = leg.refuse_at == at.wrapping_add(1);
-                                #[cfg(not(test))]
-                                let refused_by_test = false;
-                                if !refused_by_test && send.excludes(at) {
+                                if leg.excludes(at) {
                                     self.leg_refused(face, at);
                                 }
                             }
@@ -21613,34 +21637,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Start a prepared session ([`Self::hold_links_to_start`]), once: its links opened on the
     /// calling thread as the open would have opened them, or handed on to the first run of its
     /// read task, as its hold says. [`StartRefused::NotPrepared`] for a session not prepared or
-    /// started already, which changes nothing; [`StartRefused::Closed`] for a closed one. A
-    /// refusal of its links closes the session, as a failed open drops it.
+    /// started already, which changes nothing; [`StartRefused::Closed`] for a closed one or one
+    /// whose close began before the start took it. A refusal of its links closes the session, as a
+    /// failed open drops it.
     pub fn start_held_links(&self) -> Result<(), StartRefused> {
         if Session::is_closed(self) {
             return Err(StartRefused::Closed);
         }
         let hold = self.links_held.load(Ordering::Acquire);
-        let until = match held::after_start(hold) {
+        let (to, until) = match held::after_start(hold) {
             None => return Err(StartRefused::NotPrepared),
-            Some(AfterStart::Open(until)) => until,
+            Some(AfterStart::Open(until)) => (held::STARTING, Some(until)),
             #[cfg(feature = "threads")]
-            Some(AfterStart::FirstRun) => {
-                return self
-                    .links_held
-                    .compare_exchange(hold, held::FIRST_RUN, Ordering::AcqRel, Ordering::Acquire)
-                    .map(|_| ())
-                    .map_err(|_| StartRefused::NotPrepared);
-            }
+            Some(AfterStart::FirstRun) => (held::FIRST_RUN, None),
         };
         // Taken once: a second start finds the hold under way or gone, and a read task asked
         // meanwhile finds it under way and is refused, so no reader meets the links half opened.
         if self
             .links_held
-            .compare_exchange(hold, held::STARTING, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(hold, to, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             return Err(StartRefused::NotPrepared);
         }
+        // Read after the take: a close this read finds began before it, and the start it overtook
+        // opens nothing; a close it misses began after the take and finds the start under way, as
+        // it finds any. The hold goes back, as a prepared session closed keeps it, so each start
+        // asked again is refused alike; a first run that took it meanwhile keeps what it took.
+        if self.is_closing() {
+            let _ = self
+                .links_held
+                .compare_exchange(to, hold, Ordering::AcqRel, Ordering::Acquire);
+            return Err(StartRefused::Closed);
+        }
+        let Some(until) = until else {
+            return Ok(());
+        };
         let opened = self.open_links_until(until);
         self.links_held.store(held::NONE, Ordering::Release);
         opened.map_err(|refused| {
@@ -23917,9 +23949,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .groups
             .placed()
-            .flat_map(|(at, _)| faces.peers_of(at))
-            .map(|(id, facts)| (id.arrival(), facts.zid))
-            .filter(|(key, _)| *key >= from);
+            .filter_map(|(at, _)| faces.peer_from(at, from))
+            .map(|(id, facts)| (id.arrival(), facts.zid));
         members.min_by_key(|(key, _)| *key)
     }
 

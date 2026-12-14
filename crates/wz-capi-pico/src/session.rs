@@ -5952,6 +5952,10 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::NoTask(_)
         | OpenError::NoEngineRow
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // The host made none of what the session's waits are made of: a refusal of the system's
+        // that is no task's and no memory's.
+        #[cfg(windows)]
+        OpenError::NoWait { .. } => crate::result::Z_ERR_SYSTEM_GENERIC,
         // A peer told to fail on a connect locator it did not reach, which opened something else.
         OpenError::PartialConnectivity => crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
         // No address of the node's heads a derived zid: its listener names none (a wildcard, a
@@ -6244,6 +6248,17 @@ mod coop_open_refusal_tests {
         assert_eq!(
             coop_open_refusal(&OpenError::PartialConnectivity),
             crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY
+        );
+    }
+
+    /// Waits the host made none of answer a refusal of the system's. Turned red by the refusal
+    /// left to the arm of every other one, a failed transport.
+    #[cfg(windows)]
+    #[test]
+    fn waits_the_host_made_none_of_are_a_refusal_of_the_system() {
+        assert_eq!(
+            coop_open_refusal(&OpenError::NoWait { code: 1450 }),
+            crate::result::Z_ERR_SYSTEM_GENERIC
         );
     }
 
@@ -6545,9 +6560,10 @@ pub unsafe extern "C" fn zp_start_read_task(
 /// opened on the calling thread as its open would have opened them, or handed on to its read
 /// task's first run under `link-activation` `at-first-run`, and then its read task started where
 /// the open's options asked for it. `Z_OK`; `Z_ERR_NULL` for no session; `Z_EINVAL` for one not
-/// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one;
-/// for links refused, the code `z_open` answers them with, the session closed; for a read task
-/// that did not start, `zp_start_read_task`'s code, the links open.
+/// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one,
+/// or one whose close began before the start took it; for links refused, the code `z_open`
+/// answers them with, the session closed; for a read task that did not start,
+/// `zp_start_read_task`'s code, the links open.
 ///
 /// # Safety
 /// `zs` is null or a loaned session of this library.

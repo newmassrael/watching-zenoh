@@ -737,6 +737,14 @@ pub enum LinksRefused {
         /// The bytes asked for.
         bytes: usize,
     },
+    /// The system made none of what the stack's waits are made of: on Windows, the session's
+    /// completion port, or the timer of high resolution its waits end at, which Windows 10 1803
+    /// and later make.
+    #[cfg(windows)]
+    NoWait {
+        /// The system's code.
+        code: u32,
+    },
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,

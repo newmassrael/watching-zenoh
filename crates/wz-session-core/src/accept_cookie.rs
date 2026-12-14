@@ -88,8 +88,9 @@ const MAX_ZID_BYTES: usize = 16;
 /// zid_len(1)`. Everything after it is the zid, then the extension states.
 const COOKIE_HEAD_BYTES: usize = 13;
 
-/// The extension half's width, taken from the group rather than written
-/// down.
+/// The extension half's widest, taken from the group rather than written
+/// down: the region name is written at its length, so a cookie's extension
+/// half is at most this.
 ///
 /// R2765 — a literal here would be a second copy of a fact the states already
 /// own. R2774 moved the sum into the group itself, whose `WIDTH` adds its
@@ -141,7 +142,7 @@ pub struct AcceptCookieState {
     /// R2783 — the multilink accept state, AFTER the group rather than inside
     /// it at upstream's position (between qos and shm).
     ///
-    /// The group is fixed-width by contract (`AcceptState::WIDTH`), which is
+    /// The group is bounded by contract (`AcceptState::WIDTH`), which is
     /// what lets the no-alloc Inline profile bound the cookie, and this state
     /// cannot be: it holds the initiator's public key, whose encoding is
     /// variable. So it is the cookie's one self-delimiting member, and the
@@ -264,7 +265,7 @@ pub enum CookieError {
 /// Serialise the acceptor's state and authenticate it.
 ///
 /// Layout: `nonce(8) ‖ whatami(1) ‖ sn_res(1) ‖ batch_size(2) ‖
-/// zid_len(1) ‖ zid(zid_len) ‖ extensions(COOKIE_EXT_BYTES) ‖
+/// zid_len(1) ‖ zid(zid_len) ‖ extensions(at most COOKIE_EXT_BYTES) ‖
 /// multilink(1 or 11 + key_len) ‖ tag(16)`.
 /// Little-endian throughout, matching every other wz wire integer.
 ///
@@ -335,6 +336,31 @@ pub struct AcceptCookieView<'a> {
 pub const ACCEPT_COOKIE_MAX_BYTES: usize =
     COOKIE_HEAD_BYTES + MAX_ZID_BYTES + COOKIE_EXT_BYTES + 1 + COOKIE_TAG_BYTES;
 
+/// The buffer a lend-only acceptor mints its cookie into: [`ACCEPT_COOKIE_MAX_BYTES`], and where the
+/// build offers multilink, whose member carries the initiator's key, the build's cookie bound
+/// (`session_init_params::COOKIE_MAX`), the most of a cookie a session of fixed storage keeps: a
+/// longer cookie would be refused by such a peer, and by this acceptor at the echo where its own
+/// storage is fixed, so it is refused at the mint (`None`) instead.
+#[cfg(any(
+    all(test, feature = "transport-multilink"),
+    all(
+        feature = "tx-lend-only",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept"
+    )
+))]
+pub(crate) const LENT_MINT_COOKIE_BYTES: usize = {
+    #[cfg(feature = "transport-multilink")]
+    let bound = crate::session_init_params::COOKIE_MAX;
+    #[cfg(not(feature = "transport-multilink"))]
+    let bound = ACCEPT_COOKIE_MAX_BYTES;
+    if bound > ACCEPT_COOKIE_MAX_BYTES {
+        bound
+    } else {
+        ACCEPT_COOKIE_MAX_BYTES
+    }
+};
+
 /// The payload of the cookie, written to any sink: `None` when `peer_zid` is
 /// outside the protocol's 1..=16, when a state refuses its own encoding, or when
 /// the sink does.
@@ -358,8 +384,7 @@ where
 
 /// `encode_accept_cookie` into a buffer the caller owns: the cookie is
 /// written to the front of `out` and the written prefix is returned, so a
-/// fixed-memory acceptor mints one into a stack array of
-/// [`ACCEPT_COOKIE_MAX_BYTES`] and allocates nothing.
+/// fixed-memory acceptor mints one into a stack array and allocates nothing.
 ///
 /// `None` when `encode_accept_cookie` would answer `None`, and when the
 /// cookie does not fit `out`. Nothing of a refused cookie is meaningful in
@@ -422,22 +447,17 @@ pub fn decode_accept_cookie(
         return Err(CookieError::Malformed);
     };
     // R2783 — the multilink member makes the tail variable: the extension
-    // states are a fixed width, and the member's own decode holds the rest to
-    // exactly what it wrote (an empty tail is refused there).
-    let (Some(exts), Some(tail)) = (rest.get(..COOKIE_EXT_BYTES), rest.get(COOKIE_EXT_BYTES..))
-    else {
-        return Err(CookieError::Malformed);
-    };
-    let mut cursor = SceCursor::new(exts);
+    // states delimit themselves, the region name by its length, and the
+    // member's own decode holds the rest to exactly what it wrote (an empty
+    // tail is refused there).
+    let mut cursor = SceCursor::new(rest);
     let negotiated =
         NegotiatedExtensions::decode(&mut cursor).map_err(|_| CookieError::Malformed)?;
-    // The slice above already fixes the extension region's size, so this can
-    // only fire when a state's `WIDTH` disagrees with what its `decode`
-    // consumes — the one direction the round trip cannot see, because both
-    // sides would then be wrong by the same number.
-    if cursor.remaining() != 0 {
-        return Err(CookieError::Malformed);
-    }
+    let read = rest
+        .len()
+        .checked_sub(cursor.remaining())
+        .ok_or(CookieError::Malformed)?;
+    let tail = rest.get(read..).ok_or(CookieError::Malformed)?;
     let multilink = MultilinkAcceptState::decode(tail)?;
     Ok(AcceptCookieState {
         // The tag verified, so these are bytes this node wrote from a zid; a
@@ -582,6 +602,9 @@ mod tests {
         let mut s = state();
         s.peer_zid = SessionZid::from([0xFF; MAX_ZID_BYTES]);
         s.multilink = MultilinkAcceptState(None);
+        let longest = "z".repeat(crate::extregion::MAX_REGION_NAME_LEN);
+        s.negotiated.region =
+            RegionAcceptState::new(Some(&RegionName::new(&longest).expect("a region name")));
         let wire = mint(&k, &s).expect("a 16-byte zid encodes");
         assert_eq!(
             wire.len(),
@@ -656,6 +679,49 @@ mod tests {
             };
             assert!(encode_accept_cookie_into(&k, &view, &mut out).is_none());
         }
+    }
+
+    /// The cookie of an initiator of the widest zid that offers a multilink key of upstream's width
+    /// and announced no region fits the buffer a lend-only acceptor mints into, no more than a
+    /// session of fixed storage keeps of a cookie, and reads back whole; the cookie with the longest
+    /// region name is minted there exactly when it fits. Turned red by a region name padded to its
+    /// longest, which takes every such cookie past that bound, and by a buffer of the cookie
+    /// without its member (`ACCEPT_COOKIE_MAX_BYTES`), which refuses every multilink cookie.
+    #[cfg(feature = "transport-multilink")]
+    #[test]
+    fn a_multilink_cookie_fits_the_buffer_a_lend_only_acceptor_mints_into() {
+        fn into_lent_buffer(k: &SigningKey, s: &AcceptCookieState) -> Option<Vec<u8>> {
+            let mut out = [0u8; LENT_MINT_COOKIE_BYTES];
+            let view = AcceptCookieView {
+                peer_zid: s.peer_zid.as_slice(),
+                peer_whatami: s.peer_whatami,
+                sn_res: s.sn_res,
+                batch_size: s.batch_size,
+                nonce: s.nonce,
+                negotiated: s.negotiated,
+                multilink: s.multilink.0.as_ref().map(|(c, ml)| (*c, ml.as_slice())),
+            };
+            encode_accept_cookie_into(k, &view, &mut out).map(<[u8]>::to_vec)
+        }
+        let k = key();
+        let mut s = state();
+        s.peer_zid = SessionZid::from([0xFF; MAX_ZID_BYTES]);
+        s.negotiated.region = RegionAcceptState::new(None);
+        let wire = into_lent_buffer(&k, &s).expect("the widest zid, the key and no region fit");
+        assert!(
+            wire.len() <= crate::session_init_params::COOKIE_MAX,
+            "a cookie of {} bytes, past what a session of fixed storage keeps",
+            wire.len()
+        );
+        assert_eq!(decode_accept_cookie(&k, &wire), Ok(s.clone()));
+        let longest = "z".repeat(crate::extregion::MAX_REGION_NAME_LEN);
+        s.negotiated.region =
+            RegionAcceptState::new(Some(&RegionName::new(&longest).expect("a region name")));
+        let whole = mint(&k, &s).expect("the widest cookie fits the test's buffer");
+        assert_eq!(
+            into_lent_buffer(&k, &s).is_some(),
+            whole.len() <= LENT_MINT_COOKIE_BYTES
+        );
     }
 
     /// A payload whose zid bytes are all zero is refused at decode, as a zid

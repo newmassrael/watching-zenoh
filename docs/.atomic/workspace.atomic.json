@@ -11524,6 +11524,81 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5894": {
+      "decision_summary": "A face dialled from a program's thread is asked at once: the dial rings the read's wake, so a short lease is not lost to an idle wait; a multilink cookie and a cookie's region name are written into buffers that hold them. Defect fixes; the wake costs pdef +32 B and api +16 B (dial_face), ship -912 B.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: the dial rings the read's wake; tests read short leases and keep-alives on the world's clock. crates/wz-session-core: the multilink cookie is minted into a buffer that holds it, and a cookie's region name is written at its length."
+      ],
+      "verification_bullets": [
+        "Size verdict 14ecd52900 against bfa2e5beed: nostd +0, pdef +32, api +16, ship -912; the growth is the dial_face closure's wake ring, the fix itself. Merge 64ae201fb6 resolves engine.rs keeping RequestLeg::excludes, which holds main's test-only refusal check, so no image code differs from the measured tip; wz-capi-coop check, 12 named tests and clippy pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5895": {
+      "decision_summary": "A profile without udp/ listen makes the DLL refuse a udp/ listen with -102, as pico does; the example's udp pair now runs only where the build listens on udp/, and a carried profile its build would refuse is refused where it is carried. WZ_PICO_PROFILE_FILE lets the Windows program run take one carried profile.",
+      "changes_bullets": [
+        "crates/wz-capi-pico examples transports.c gated on the udp listen capability; scripts/lib profile_input.abi_refusal, the one header and ABI check that carry, the Windows program run and the package resolve call; pico_upstream_windows_run takes WZ_PICO_PROFILE_FILE."
+      ],
+      "verification_bullets": [
+        "pc3-win, package-multi profile: before the gate (ae86e0f9ad) transports.c FAIL at line 158, udp listener rc -102; after it (abf43fefcd) 8 checks 0 failures, release and debug. profile_input selftest 0 failures, pico_upstream_windows_run selftest 93/93, pico_windows_package selftest and check OK. No Rust changed; no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5896": {
+      "decision_summary": "A Windows timed wait under a tick ends at its time: the completion port's wait is bounded by a high-resolution wait packet, imported at link time from ntdll, so a 1 ms look no longer rounds to the 15.6 ms system tick. The residue is the timer itself (its handles, arm and drop): ship +1200 B, the other images 0.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix windows completion port with a wait packet timer and raw-dylib ntdll imports; scripts/lib pico_windows_package names the three imports with their reason."
+      ],
+      "verification_bullets": [
+        "pc3-win: red 0acdbaf3c3 FAIL; green 7a1b74e73a five posix tests PASS, a 300 us wait medians about 0.53 ms, the pico test PASS. e6e246e2f3 Windows check and clippy clean, package selftest and check OK. Size against 0000017cd9: nostd 0, pdef 0, api 0, ship +1200."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5897": {
+      "decision_summary": "A start the close overtook is refused as closed: zext_session_start takes the hold, then reads whether the close began and, if it did, gives the hold back and answers Closed. The read after the take is what the fix needs; ship +32 B, the other images 0.",
+      "changes_bullets": [
+        "crates/wz-capi-pico session start_held_links reads the close after its hold is taken; test a_start_the_close_overtook_is_refused_as_closed."
+      ],
+      "verification_bullets": [
+        "Red 82d9f785c8: the test FAILED, Ok against Err(Closed). Green fa99385260: wz-capi-coop 2 ran, wz-capi-pico session_task_door 5 ran, clippy clean. Size against 570e7db7cb: nostd 0, pdef 0, api 0, ship +32 (the one read and branch the fix adds)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5898": {
+      "decision_summary": "The host ceiling's owed rows move to the doors the pair of PDBs show they belong to, and a group's next member is read one row a face, so the walk no longer copies the table. Images: nostd 0, pdef -352, api -352, ship -816.",
+      "changes_bullets": [
+        "docs/size/steps size-steps 7.5 names the run its door pair was read from; the WR rows move owed bytes to door_bytes; crates/wz-session-core face_table reads a group's next member one row a face; a test reads the members in the order they came."
+      ],
+      "verification_bullets": [
+        "Red: with >= changed to > the new test fails (ran=1). Green: wz-session-core face_table a_faces_ ran=5, wz-capi-coop every_reader_reads_the_members_in_the_order_they_came ran=1; clippy clean on both crates. Size 1d58d20b52 against 36516d8279: nostd 0, pdef -352, api -352, ship -816."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows code size of next_group_member is read from the release PDB of the hosted run after this lands; WR-3 moves down by what it shrank."
+      ]
     }
   },
   "inventory_entries": {
@@ -12542,6 +12617,11 @@
     "debt-peer-redial-behind-a-router-feature": {
       "status": "deprecated",
       "reason": "CLOSED (c7 integration round): re-dialling a configured connect list is base behaviour of routing-peer (loop_peers, PeerRetryDue, the peers machine), not of router-connect-reconcile, which keeps only the reconcile channel; the rendered cadence (connect_retry) is the one every peer loop runs. Witness: a_configured_endpoint_is_dialled_again_until_its_listener_comes_up without router-connect-reconcile."
+    },
+    "debt-perf-reserve-cell-drops-its-map": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-14): the reserve cell of the performance matrix drops the mapping lines its probe prints. Under PERF_RESERVE_MAP=1 scripts/host-bench/perf_probe.c prints the listener's and the first dialler's map at open, but Matrix.reserve in scripts/host-bench/perf_matrix.py keeps only reserve_figures and puts no reserve_map_* in the cell, and there is no link-time step for the listener. The message cells carry reserve_map_client/server since 3370709cce, which rewrote 728ec968ee for them and left the reserve cell out. Closed by a round that decides whether the reserve cell keeps the map (listener as server, first dialler as client) and, if it does, prints the map after the open figures are read so reading the map does not enter vsz_kib_open/commit_kib_open."
     },
     "debt-pf-5": {
       "status": "deprecated",
