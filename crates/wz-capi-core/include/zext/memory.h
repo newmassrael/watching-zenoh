@@ -755,9 +755,10 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * bytes of its own for them instead, sized for that subscriber, with the same
  * choice of what full bytes do with a new sample. Part of the unstable
  * surface, in a library built with the advanced capability; the functions
- * that take lent bytes and the types they read are present only in a build
- * with the advanced-lent-storage capability too, off by default as
- * zenoh-pico has no such function.
+ * that take lent bytes are present only in a build with the
+ * advanced-lent-storage capability too, off by default as zenoh-pico has no
+ * such function. Their types stand in every build, so every arm's program
+ * compiles by one layout.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
@@ -782,8 +783,6 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * sample it holds: a put or delete it could keep only by letting one go
  * (max_samples kept, or its bytes full) is refused before anything is sent
  * or numbered, with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
-#if defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
-    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
 typedef uint8_t zext_history_overflow_t;
 #define ZEXT_HISTORY_EVICT_OLDEST ((zext_history_overflow_t)0) /* a full cache
                                                          lets its oldest go */
@@ -841,7 +840,6 @@ typedef struct zext_advanced_subscriber_options_t {
                         @abi-revision(subscriber-link-history). */
   uint8_t reserved_link_history[7]; /* zero */
 } zext_advanced_subscriber_options_t;
-#endif /* ZEXT_FEATURE_ADVANCED_LENT_STORAGE */
 
 /* What an advanced subscriber lost that no miss listener could be told of,
  * as zext_advanced_subscriber_get_losses writes it. */
@@ -1250,8 +1248,6 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_memory_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_memory_row_t)(
     const z_loaned_session_t *session, size_t index,
     zext_session_memory_row_t *out);
-#if defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
-    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
 typedef z_result_t (ZEXT_CALL *zext_pfn_history_storage_size_t)(
     size_t samples, size_t sample_bytes, size_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_advanced_subscriber_storage_size_t)(
@@ -1260,7 +1256,6 @@ typedef void (ZEXT_CALL *zext_pfn_advanced_publisher_options_default_t)(
     zext_advanced_publisher_options_t *options);
 typedef void (ZEXT_CALL *zext_pfn_advanced_subscriber_options_default_t)(
     zext_advanced_subscriber_options_t *options);
-#endif /* ZEXT_FEATURE_ADVANCED_LENT_STORAGE */
 typedef z_result_t (ZEXT_CALL *zext_pfn_advanced_subscriber_get_losses_t)(
     const ze_loaned_advanced_subscriber_t *sub,
     zext_advanced_subscriber_losses_t *out);
@@ -1283,12 +1278,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_scout_in_t)(
     const z_scout_options_t *options, void *storage, size_t len);
 #endif
 
-/* The functions that name zenoh-pico's advanced publication types and the
- * lent history's options. */
+/* The functions that name zenoh-pico's advanced publication types. */
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
-    Z_FEATURE_ADVANCED_PUBLICATION == 1 && \
-    defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
-    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
+    Z_FEATURE_ADVANCED_PUBLICATION == 1
 typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_publisher_t)(
     const z_loaned_session_t *session,
     ze_owned_advanced_publisher_t *publisher,
@@ -1297,12 +1289,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_publisher_t)(
     const zext_advanced_publisher_options_t *ext);
 #endif
 
-/* The functions that name zenoh-pico's advanced subscription types and the
- * lent history's options. */
+/* The functions that name zenoh-pico's advanced subscription types. */
 #if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
-    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1 && \
-    defined(ZEXT_FEATURE_ADVANCED_LENT_STORAGE) && \
-    ZEXT_FEATURE_ADVANCED_LENT_STORAGE == 1
+    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
 typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_subscriber_t)(
     const z_loaned_session_t *session,
     ze_owned_advanced_subscriber_t *subscriber,
