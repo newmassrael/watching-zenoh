@@ -343,6 +343,15 @@ on a finding.
   so neither the Linux library nor its symbol table shows it; the Windows link refuses every
   name its loaded objects leave unresolved, kept or not. Layer C1st runs it on the build of the
   package's profile and configuration it makes for the host.
+* The DLL takes part in Control Flow Guard as a DLL Visual Studio links with `/guard:cf` does: every
+  crate of it is compiled with the guard's checks (`-C control-flow-guard`, `crates/.cargo/capi-nostd.toml`),
+  which has the compiler hand the linker `/guard:cf` and the linker write the table of the functions
+  a call through a pointer may reach, and the C it links follows that flag
+  (`wz_cdylib_build::target_c_control_flow_guard`). The load configuration directory Visual Studio's
+  C runtime would define, which points the loader at that table, the guard's check and dispatch
+  pointers and the security cookie, is `wz-msvc-runtime`'s (`_load_config_used`). Every DLL of each
+  build, and every DLL `--dll-check-release` links, is read back (`guard_findings`): one without
+  GUARD_CF, without that directory or without the table refuses the package.
 * The DLL is linked with `/Brepro` (no clock reading in the image) and `/PDBALTPATH:%_PDB%` (the
   symbols are named by file name, not by the build machine's path), and every crate of it is
   compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
@@ -884,12 +893,14 @@ NAMED_SYSTEM_IMPORTS = {"ntdll.dll": frozenset({
 APISET_EXPORTS = pathlib.Path(__file__).resolve().parent / "ucrt_apiset_exports.json"
 # The C runtime's names the library defines for itself and must not export: the memory functions
 # (`wcslen` among them), the heap, the string searches, the floating remainder, the stack probe, the floating-point marker,
-# the entry, the frame handler, the buffer security check's runtime and x86's 64-bit helpers.
+# the entry, the frame handler, the buffer security check's runtime, the load configuration and
+# Control Flow Guard's pointers, and x86's 64-bit helpers.
 RUNTIME_SYMBOLS = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "strlen", "wcslen", "strchr", "strstr", "malloc", "free",
     "realloc", "fmod", "fmodf",
     "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3",
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
+    "_load_config_used", "__guard_check_icall_fptr", "__guard_dispatch_icall_fptr",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
 })
 # The source of the C runtime the DLL links in Visual Studio's place (`wz-msvc-runtime`), each of its
