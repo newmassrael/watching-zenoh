@@ -587,7 +587,9 @@ impl<'t> TransferPlan<'t> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AbortReason, Cell, Class, OfferResult, Role, Roles};
+    #[cfg(feature = "alloc")]
+    use super::{AbortReason, Class, OfferResult};
+    use super::{Cell, Role, Roles};
 
     /// The words a reader looks for are those each thing is called, in the order of its list.
     /// Turned red by a word of a `WORDS` written otherwise, left out, or out of its place.
