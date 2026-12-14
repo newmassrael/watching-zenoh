@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A merged write's sends are counted and noted in one place; a stated write goes through one body and a fallback write's groups are judged in one walk.
+'''
+changes = '''
+- A merged write's sends are counted and noted in one place; a stated write goes through one body and a fallback write's groups are judged in one walk.
+'''
+verification = '''
+size-verdict --base bfa2e5beed: ship -2,920; nostd/pdef/api 0. The lane's per-crate check, named tests and clippy.
+'''
+carry = '''
+None.
+'''
