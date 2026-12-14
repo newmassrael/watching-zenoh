@@ -261,11 +261,47 @@
     },
     "pico-release-st-windows-x64": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 5.2234,
+      "reading": {
+        "date": "2026-12-13",
+        "wz_text": 2123105,
+        "pico_text": 406462,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
+        "build_digest": "sha256:018fd60c757c13e2db8c3d13c6fe1cacf0ac88365036813fbccea116d1bbba6d"
+      },
+      "landing": {
+        "commit": "e79d4bd392",
+        "why": "the single-threaded library's first reading on Windows, its row unfilled until then: Platform run 49127693343 at e79d4bd392, wz text 2123105 against zenoh-pico 406462 built in that arm; its symbols carry the bodies WR-1 to WR-4 name, at the multi-threaded library's sizes within the arm's difference"
+      },
+      "owes": [
+        "WR-1",
+        "WR-2",
+        "WR-3",
+        "WR-4"
+      ]
     },
     "pico-release-st-windows-x86": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 6.1804,
+      "reading": {
+        "date": "2026-12-13",
+        "wz_text": 1951880,
+        "pico_text": 315819,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
+        "build_digest": "sha256:018fd60c757c13e2db8c3d13c6fe1cacf0ac88365036813fbccea116d1bbba6d"
+      },
+      "landing": {
+        "commit": "e79d4bd392",
+        "why": "the single-threaded library's first reading on Windows, its row unfilled until then: Platform run 49127693343 at e79d4bd392, wz text 1951880 against zenoh-pico 315819 built in that arm; the same build as its x64 row, whose symbols carry the bodies WR-1 to WR-4 name"
+      },
+      "owes": [
+        "WR-1",
+        "WR-2",
+        "WR-3",
+        "WR-4"
+      ]
     },
     "pico-api-windows-x64": {
       "ratio_at_most": 1.5808,
