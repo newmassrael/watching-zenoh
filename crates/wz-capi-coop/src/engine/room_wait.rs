@@ -134,14 +134,14 @@ impl SendWait {
     #[cfg(feature = "link-settings")]
     fn waits_by_link(&self) -> bool {
         #[cfg(wz_promises)]
-        if self.to_end.get() {
-            return false;
-        }
+        let to_end = self.to_end.get();
+        #[cfg(not(wz_promises))]
+        let to_end = false;
         #[cfg(feature = "push")]
-        if self.droppable {
-            return false;
-        }
-        true
+        let droppable = self.droppable;
+        #[cfg(not(feature = "push"))]
+        let droppable = false;
+        !(to_end || droppable)
     }
 
     /// Whether the links whose own wait is spent end the wait of every other.
