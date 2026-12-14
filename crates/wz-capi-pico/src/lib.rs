@@ -791,7 +791,10 @@ pub mod query;
 // doors (`zext.h`) of the unstable surface, over the models of `wz-session-core`.
 #[cfg(test)]
 mod heap_refusal_tests;
+// Host TCP dials of three peers that dial one another, counted where they cross the network.
 mod refusal;
+#[cfg(all(test, feature = "link-tcp", feature = "peer", feature = "multi-thread"))]
+mod three_peers_dial_once_tests;
 // The slot a wz door writes the reason of its refusal in. The segment sender's in the core alone,
 // and the doors' too where they are linked in.
 #[cfg(any(

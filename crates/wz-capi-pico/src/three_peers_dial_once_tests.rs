@@ -15,9 +15,6 @@
 //! (`vendor/zenoh-pico/src/transport/manager.c` @ `peer->_state = _Z_PENDING_PEER_STATE_DONE;`).
 //! So each node makes one connection to each other node, however the dials cross.
 
-#![cfg(feature = "link-tcp")]
-#![cfg(all(feature = "peer", feature = "multi-thread"))]
-
 use std::ffi::{CStr, CString};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -26,7 +23,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use wz_capi_pico::{
+use crate::{
     z_bytes_copy_from_str, z_bytes_move, z_close, z_config_default, z_config_loan_mut,
     z_config_move, z_open, z_owned_config_t, z_owned_session_t, z_put, z_session_drop,
     z_session_loan, z_session_loan_mut, z_session_move, z_view_keyexpr_from_str,
@@ -305,7 +302,6 @@ fn three_peers() -> Vec<Vec<Vec<Carried>>> {
 /// stands, or after a link to its node came up another way.
 #[test]
 fn three_peers_that_dial_each_other_at_once_dial_each_node_once() {
-    let _program = crate::programs::admit();
     let carried = three_peers();
     assert!(
         carried
@@ -375,7 +371,6 @@ fn first_dials_refused() -> [Vec<Carried>; 2] {
 /// behind it held.
 #[test]
 fn a_peer_whose_first_dials_were_refused_dials_each_endpoint_once_answered() {
-    let _program = crate::programs::admit();
     let carried = first_dials_refused();
     assert!(
         carried.iter().all(|links| links.len() == 1),
