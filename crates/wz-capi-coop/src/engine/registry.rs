@@ -2338,7 +2338,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         sink: &S,
         #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
     ) -> super::replay::OwedAnswers {
-        use super::replay::{answer_link_from, AnswerProgress, OwedAnswers};
+        use super::replay::{AnswerProgress, OwedAnswer, OwedAnswers};
         #[cfg(not(all(wz_plans, wz_face_places)))]
         let held_off = false;
         let SessionState {
@@ -2359,12 +2359,15 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let link = super::link_sets::face_link(set);
         // Nothing of the link is touched without its place, the burst's window among it.
         let burst = (!held_off).then(|| sink.begin_burst());
-        // What is left of an answer written through an Interest's own arm, which hands back only
-        // whether it told the aggregated subscribers.
-        let left = core::cell::Cell::new(None);
-        let mut head = match read {
+        // An Interest taken from the peer's side is kept, its key copied, before a word of its
+        // answer is written, so the one walk below writes every answer, the read's own and those
+        // kept owed alike. A key the session resolved fits the buffer it is kept in.
+        let taken = core::cell::Cell::new(None);
+        // The answer to go on with, and whether it is to be written now: one under way that a
+        // read of another record or of an Interest kept owed behind it leaves where it stands.
+        let (mut head, mut writes) = match read {
             Some(record) => match (record.interest(), owed) {
-                (None, owed) => owed,
+                (None, owed) => (owed, false),
                 (Some(interest), Some(owed)) if interest.interest_id != owed.id() => {
                     let made_from = app.tables.next_entity_id();
                     set.peer.subscribers_mut().owe_link_interest(
@@ -2374,7 +2377,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
                         keeps,
                         made_from,
                     );
-                    Some(owed)
+                    (Some(owed), false)
                 }
                 (Some(interest), _) => {
                     set.peer.subscribers_mut().take_link_interest(
@@ -2383,68 +2386,55 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
                         record.sender(),
                         keeps,
                         &mut |tables, asked| {
-                            let (told_kept, stopped) = answer_link_from(
-                                tables,
-                                asked,
-                                AnswerProgress::start(tables),
-                                link,
-                                sink,
-                                #[cfg(all(wz_plans, wz_face_places))]
-                                held_off,
-                            );
-                            left.set(stopped);
-                            told_kept
+                            taken.set(OwedAnswer::of(asked, AnswerProgress::start(tables)));
+                            false
                         },
                     );
-                    left.take()
+                    (taken.take(), true)
                 }
             },
-            None => owed.and_then(|owed| {
+            None => (owed, true),
+        };
+        loop {
+            if let Some(owed) = head.take_if(|_| writes) {
                 #[cfg(all(wz_plans, wz_face_places))]
                 let owed = owed.waiting_place(held_off);
-                if held_off {
-                    return Some(owed);
-                }
-                let asked = owed.asked();
-                let id = asked.id;
-                // What the kept row holds of the aggregated subscribers now decides whether the end
-                // tells them: a subscriber declared meanwhile told them by the row's id, and one
-                // gone meanwhile may have left none for them to stand for.
-                let progress = match set
+                head = if held_off {
+                    Some(owed)
+                } else {
+                    let asked = owed.asked();
+                    let id = asked.id;
+                    // What the kept row holds of the aggregated subscribers now decides whether
+                    // the end tells them: a subscriber declared after the Interest was read told
+                    // them by the row's id, and one gone since may have left none for them to
+                    // stand for.
+                    let progress = match set
+                        .peer
+                        .subscribers_mut()
+                        .link_interest_untold(&app.tables, id)
+                    {
+                        Some(tell) => owed.progress().aggregated_subscribers(tell),
+                        None => owed.progress(),
+                    };
+                    let (told_kept, stopped) =
+                        super::replay::answer_link(&app.tables, &asked, progress, link, sink);
+                    if told_kept {
+                        set.peer.subscribers_mut().hold_link_interest_told(id);
+                    }
+                    stopped.map(|progress| owed.went(progress))
+                };
+            }
+            if head.is_some()
+                || !set
                     .peer
                     .subscribers_mut()
-                    .link_interest_untold(&app.tables, id)
-                {
-                    Some(tell) => owed.progress().aggregated_subscribers(tell),
-                    None => owed.progress(),
-                };
-                let (told_kept, stopped) =
-                    super::replay::answer_link(&app.tables, &asked, progress, link, sink);
-                if told_kept {
-                    set.peer.subscribers_mut().hold_link_interest_told(id);
-                }
-                stopped.map(|progress| owed.went(progress))
-            }),
-        };
-        while head.is_none()
-            && set.peer.subscribers_mut().answer_owed_link_interest(
-                &app.tables,
-                &mut |tables, asked, made_from| {
-                    let (told_kept, stopped) = answer_link_from(
-                        tables,
-                        asked,
-                        AnswerProgress::made_from(made_from),
-                        link,
-                        sink,
-                        #[cfg(all(wz_plans, wz_face_places))]
-                        held_off,
-                    );
-                    left.set(stopped);
-                    told_kept
-                },
-            )
-        {
-            head = left.take();
+                    .take_owed_link_interest(&mut |asked, made_from| {
+                        taken.set(OwedAnswer::of(asked, AnswerProgress::made_from(made_from)));
+                    })
+            {
+                break;
+            }
+            (head, writes) = (taken.take(), true);
         }
         if let Some(burst) = burst {
             sink.end_burst(burst);

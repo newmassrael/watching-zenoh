@@ -3610,7 +3610,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// [`Self::take_link_interest`] while the answer to an earlier Interest of the peer is under
     /// way: its end and its FUTURE half are taken as there, and its CURRENT half is kept owed from
     /// `made_from` on, the entity id from which a declaration is made after it was read, for
-    /// [`Self::answer_owed_link_interest`] to hand once that answer is written. Nothing is
+    /// [`Self::take_owed_link_interest`] to hand once that answer is written. Nothing is
     /// answered. One asked again under the id of one owed takes its place.
     #[cfg(all(
         feature = "storage-profile",
@@ -3638,11 +3638,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         );
     }
 
-    /// Hand `answer` the first Interest of the peer whose CURRENT half is kept owed
+    /// Hand `take` the first Interest of the peer whose CURRENT half is kept owed
     /// ([`Self::owe_link_interest`]), as [`Self::take_link_interest`] hands one it reads, with
     /// the entity id from which a declaration was made after it was read, and let go of what was
-    /// kept of it. `answer` says whether it told the peer the declaration of the aggregated
-    /// subscribers by the kept row's id, which the row then holds as told. Whether one was owed.
+    /// kept of it: its answer is the taker's to write, which holds the aggregated subscribers as
+    /// told through [`Self::hold_link_interest_told`] as an answer that went on does. Whether one
+    /// was owed.
     #[cfg(all(
         feature = "storage-profile",
         feature = "declare-subscriber",
@@ -3650,13 +3651,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         feature = "declare-undeclare",
         feature = "carries-interest-answer"
     ))]
-    pub fn answer_owed_link_interest<L: LocalSubscribers + ?Sized>(
+    pub fn take_owed_link_interest(
         &mut self,
-        subs: &L,
-        answer: &mut dyn FnMut(&L, &LinkInterest<'_>, Option<crate::wire_id::EntityId>) -> bool,
+        take: &mut dyn FnMut(&LinkInterest<'_>, Option<crate::wire_id::EntityId>),
     ) -> bool {
         let (table, keys) = self.parts();
-        table.interests.answer_owed(keys, subs, answer)
+        table.interests.take_owed(keys, take)
     }
 
     /// Whether the peer's side holds as many Interests as its quota admits, so that one read now
@@ -5451,16 +5451,13 @@ impl<P: Storage> InterestSide<P> {
             .admits_in::<P>(self.rows_ref(keys).len().saturating_add(1))
     }
 
-    /// Hand `answer` the first Interest a row keeps owed (`Self::owe`), with the entity id from
+    /// Hand `take` the first Interest a row keeps owed (`Self::owe`), with the entity id from
     /// which a declaration was made after it was read, and let go of what the row kept of it: the
-    /// row itself where it kept nothing else. `answer` says whether it told the peer the
-    /// declaration of the aggregated subscribers by the row's id, which the row then holds as
-    /// told. Whether one was owed.
-    fn answer_owed<L: LocalSubscribers + ?Sized>(
+    /// row itself where it kept nothing else. Whether one was owed.
+    fn take_owed(
         &mut self,
         keys: &P::Keys,
-        subs: &L,
-        answer: &mut dyn FnMut(&L, &LinkInterest<'_>, Option<crate::wire_id::EntityId>) -> bool,
+        take: &mut dyn FnMut(&LinkInterest<'_>, Option<crate::wire_id::EntityId>),
     ) -> bool {
         let mut rows = Self::rows_mut(&mut self.rows, keys);
         let Some(row) = rows.iter_mut().find(|row| row.owed.asks(OwedCurrent::OWES)) else {
@@ -5483,10 +5480,7 @@ impl<P: Storage> InterestSide<P> {
             },
             kept: future.then_some(row.aggregate_decl_id),
         };
-        let told = answer(subs, &read, owed.made_from.map(core::num::NonZeroU32::get));
-        if told && row.aggregate {
-            row.announced = true;
-        }
+        take(&read, owed.made_from.map(core::num::NonZeroU32::get));
         if !future {
             rows.retain(|row| row.keeps_future() || row.interest_id != id);
         }
