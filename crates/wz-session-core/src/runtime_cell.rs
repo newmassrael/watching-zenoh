@@ -310,10 +310,13 @@ mod modelled {
     impl CellFlag for AtomicBool {
         type Count = AtomicUsize;
         type Word = AtomicU64;
+        #[cfg(feature = "alloc")]
+        type Own = core::convert::Infallible;
 
+        // As the core's: one exchange, its `Acquire` ordering the claim after the last holder's
+        // `Release`; a flag already taken is written the value it holds.
         fn take(&self) -> bool {
-            self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
+            !self.swap(true, Ordering::Acquire)
         }
     }
 
@@ -459,6 +462,12 @@ pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
     /// it, an atomic where any thread may.
     type Word: WordCell;
 
+    /// What a kept chain of this form may hold of the allocator's
+    /// ([`KeptBytes`](crate::byte_cells::KeptBytes)): the heap table's buffer, whose count is
+    /// one task's, in the form of one task; nothing in a form whose holders let go on any thread.
+    #[cfg(feature = "alloc")]
+    type Own: crate::byte_cells::KeptOwn;
+
     /// Take the flag when it is free: `true` when this call took it, `false` when it was taken.
     fn take(&self) -> bool;
 }
@@ -466,6 +475,8 @@ pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
 impl CellFlag for Cell<bool> {
     type Count = Cell<usize>;
     type Word = Cell<u64>;
+    #[cfg(feature = "alloc")]
+    type Own = crate::byte_cells::OwnBuf;
 
     #[inline]
     fn take(&self) -> bool {
@@ -481,11 +492,15 @@ impl CellFlag for Cell<bool> {
 impl CellFlag for AtomicBool {
     type Count = AtomicUsize;
     type Word = AtomicWord;
+    #[cfg(feature = "alloc")]
+    type Own = core::convert::Infallible;
 
     #[inline]
+    // One exchange, which takes a free flag and writes a taken one the value it holds: a claim
+    // shorter than a compare-and-swap, its `Acquire` ordering the claim after the `Release` of
+    // the holder that gave the flag back.
     fn take(&self) -> bool {
-        self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        !self.swap(true, Ordering::Acquire)
     }
 }
 

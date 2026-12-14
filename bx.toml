@@ -688,6 +688,9 @@ artifacts = ["build/pico-split-windows/package", "build/pico-split-windows/repor
 untracked_inputs = ["profile-file"]
 network = "allow"
 keep = false
+# One library in two DLLs, linked one after the other: the optimised build of pico-upstream-windows,
+# which took 4.2 GB there.
+memory = { floor_mb = 8192, want_mb = 8192 }
 
 # THE RELEASE DLL FUZZED ON WINDOWS, as the Fuzz workflow's `fuzz-windows` job fuzzes it: a registered
 # profile's library built under AddressSanitizer with a fuzzer's coverage, and a peer's bytes handed to it.
@@ -701,6 +704,9 @@ run = "python -I scripts/lib/pico_upstream_windows_run.py --run-fuzz build/pico-
 artifacts = ["build/pico-fuzz-windows/report"]
 network = "allow"
 keep = false
+# One library and the standard library beside it, whatever profile and seconds it is given: a whole run
+# of host-peer-ext-admin held 5,468 MiB.
+memory = { floor_mb = 6144, want_mb = 8192 }
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"

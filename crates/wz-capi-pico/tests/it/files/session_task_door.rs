@@ -642,6 +642,12 @@ mod start_later {
     /// A peer dialling `locator` opened prepared, its read task asked to start with the open
     /// where `with_task` says.
     unsafe fn prepared_dialler(locator: &CStr, with_task: bool) -> z_owned_session_t {
+        prepared(Z_CONFIG_CONNECT_KEY, locator, with_task)
+    }
+
+    /// A peer of `locator` under `key` opened prepared, its read task asked to start with the
+    /// open where `with_task` says.
+    unsafe fn prepared(key: u8, locator: &CStr, with_task: bool) -> z_owned_session_t {
         let mut options: z_open_options_t = std::mem::zeroed();
         z_open_options_default(&mut options);
         options.auto_start_read_task = with_task;
@@ -653,7 +659,7 @@ mod start_later {
             reserved_start: 0,
         };
         let mut session: z_owned_session_t = std::mem::zeroed();
-        let cfg = &mut peer_config(Z_CONFIG_CONNECT_KEY, locator);
+        let cfg = &mut peer_config(key, locator);
         assert_eq!(
             zext_open(&mut session, z_config_move(cfg), &options, &ext),
             Z_OK,
@@ -823,6 +829,167 @@ mod start_later {
             assert_eq!(runner.join().expect("the runner returned"), Z_OK);
             wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
             z_session_drop(z_session_move(&mut dialler));
+            close_and_drop(&mut listener);
+        }
+    }
+
+    /// A prepared session that listens binds no port before its start, and its start binds it.
+    /// The CONTROL is the bind made after the start, refused while the session holds the port.
+    /// Turned red by an open that binds the ports of a prepared session (`core.open_ports` run
+    /// before `Session::start_held_links`).
+    #[test]
+    fn a_prepared_listener_binds_no_port_until_its_start() {
+        let _program = crate::programs::admit();
+        let port = free_port();
+        let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+        // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
+        unsafe {
+            let mut listener = prepared(Z_CONFIG_LISTEN_KEY, &locator, false);
+            let before = std::net::TcpListener::bind(("127.0.0.1", port));
+            assert!(
+                before.is_ok(),
+                "the prepared session bound its port before its start: {before:?}"
+            );
+            drop(before);
+            assert_eq!(zext_session_start(z_session_loan(&listener)), Z_OK);
+            assert!(
+                std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+                "CONTROL: the start bound the session's port"
+            );
+            close_and_drop(&mut listener);
+        }
+    }
+
+    /// A prepared session in a multicast group joins nothing before its start: the group's port
+    /// is free until the start binds it. The group is on the loopback interface, which needs a
+    /// multicast route on the host, as every group test of the host's sockets does. The CONTROL
+    /// is the bind made after the start, refused while the session holds the group's port.
+    /// Turned red by an open that joins the groups of a prepared session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_prepared_group_member_joins_no_group_until_its_start() {
+        use std::net::{Ipv4Addr, UdpSocket};
+        let _program = crate::programs::admit();
+        let port = free_port();
+        let locator = std::ffi::CString::new(format!("udp/224.0.0.123:{port}#iface=lo")).unwrap();
+        // SAFETY: as above.
+        unsafe {
+            let mut member = prepared(Z_CONFIG_LISTEN_KEY, &locator, false);
+            let before = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port));
+            assert!(
+                before.is_ok(),
+                "the prepared session took its group's port before its start: {before:?}"
+            );
+            drop(before);
+            assert_eq!(zext_session_start(z_session_loan(&member)), Z_OK);
+            assert!(
+                UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_err(),
+                "CONTROL: the start joined the group on its port"
+            );
+            close_and_drop(&mut member);
+        }
+    }
+
+    /// A put, a delete, a publisher's put and a get on a prepared session are refused
+    /// `ZEXT_ERR_SESSION_NOT_STARTED` before its start, and a put is taken once it started. The
+    /// CONTROL is the same put after the start, `Z_OK`. Turned red by a door that reads no start
+    /// (`life_refusal`), where a prepared session answers a write `Z_OK` with nothing sent.
+    #[test]
+    fn a_write_before_the_start_is_refused() {
+        use wz_capi_pico::{
+            z_declare_publisher, z_delete, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
+            z_publisher_put, z_undeclare_publisher,
+        };
+        let _program = crate::programs::admit();
+        let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+        // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
+        unsafe {
+            let mut listener = open_without_task(Z_CONFIG_LISTEN_KEY, &locator);
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut listener), std::ptr::null()),
+                Z_OK
+            );
+            let mut dialler = prepared_dialler(&locator, true);
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut ke, c"task/a".as_ptr()), Z_OK);
+            let put = |session: &z_owned_session_t| {
+                let mut payload = std::mem::zeroed();
+                assert_eq!(z_bytes_copy_from_str(&mut payload, c"run".as_ptr()), Z_OK);
+                z_put(
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&ke),
+                    wz_capi_pico::z_bytes_move(&mut payload),
+                    std::ptr::null(),
+                )
+            };
+            assert_eq!(
+                put(&dialler),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "a put before the start"
+            );
+            assert_eq!(
+                z_delete(
+                    z_session_loan(&dialler),
+                    z_view_keyexpr_loan(&ke),
+                    std::ptr::null()
+                ),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "a delete before the start"
+            );
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    z_session_loan(&dialler),
+                    &mut publisher,
+                    z_view_keyexpr_loan(&ke),
+                    std::ptr::null(),
+                ),
+                Z_OK,
+                "a prepared session takes a publisher's declaration"
+            );
+            let mut payload = std::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut payload, c"run".as_ptr()), Z_OK);
+            assert_eq!(
+                z_publisher_put(
+                    z_publisher_loan(&publisher),
+                    wz_capi_pico::z_bytes_move(&mut payload),
+                    std::ptr::null()
+                ),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "a publisher's put before the start"
+            );
+            #[cfg(feature = "query")]
+            {
+                use wz_capi_pico::{
+                    z_closure_reply, z_closure_reply_move, z_get, z_get_options_default,
+                    z_get_options_t, z_loaned_reply_t,
+                };
+                unsafe extern "C" fn no_reply(_: *mut z_loaned_reply_t, _: *mut c_void) {}
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_reply(&mut closure, Some(no_reply), None, std::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut options: z_get_options_t = std::mem::zeroed();
+                z_get_options_default(&mut options);
+                assert_eq!(
+                    z_get(
+                        z_session_loan(&dialler),
+                        z_view_keyexpr_loan(&ke),
+                        std::ptr::null(),
+                        z_closure_reply_move(&mut closure),
+                        &mut options,
+                    ),
+                    ZEXT_ERR_SESSION_NOT_STARTED,
+                    "a get before the start"
+                );
+            }
+
+            assert_eq!(zext_session_start(z_session_loan(&dialler)), Z_OK);
+            assert_eq!(put(&dialler), Z_OK, "CONTROL: a put after the start");
+
+            z_undeclare_publisher(z_publisher_move(&mut publisher));
+            close_and_drop(&mut dialler);
             close_and_drop(&mut listener);
         }
     }

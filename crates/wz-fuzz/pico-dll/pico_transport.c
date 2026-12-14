@@ -241,6 +241,38 @@ static int peer_read(const int *field) {
     return value;
 }
 
+/* The DLL's coverage: the bounds of its counters and of the table of their addresses, exported by
+ * the instrumented link alone (BOUNDS of scripts/lib/pico_windows_fuzz.py). Each start is a 64-bit
+ * word before the first entry. */
+__declspec(dllimport) extern const uint64_t wz_fuzz_counters_start;
+__declspec(dllimport) extern const uint64_t wz_fuzz_counters_stop;
+__declspec(dllimport) extern const uint64_t wz_fuzz_pcs_start;
+__declspec(dllimport) extern const uint64_t wz_fuzz_pcs_stop;
+
+/* The fuzzer's own, by which an image's constructor hands it that coverage. */
+void __sanitizer_cov_8bit_counters_init(uint8_t *start, uint8_t *stop);
+void __sanitizer_cov_pcs_init(const uintptr_t *start, const uintptr_t *stop);
+
+/* Hands the fuzzer the DLL's coverage, before it reads what it was given: the DLL's constructors ran
+ * before this program's start, when the sanitizer's runtime did not yet pass their calls on. */
+int LLVMFuzzerInitialize(int *argc, char ***argv) {
+    (void)argc;
+    (void)argv;
+    uintptr_t counters = (uintptr_t)(&wz_fuzz_counters_start + 1);
+    uintptr_t counters_end = (uintptr_t)&wz_fuzz_counters_stop;
+    uintptr_t pcs = (uintptr_t)(&wz_fuzz_pcs_start + 1);
+    uintptr_t pcs_end = (uintptr_t)&wz_fuzz_pcs_stop;
+    /* A counter is a byte; its entry in the table is its address and its flags. */
+    if (counters_end <= counters || pcs_end <= pcs ||
+        counters_end - counters != (pcs_end - pcs) / (2 * sizeof(uintptr_t))) {
+        FAIL("the DLL's coverage is not whole: %llu bytes of counters, %llu bytes of their addresses",
+             (unsigned long long)(counters_end - counters), (unsigned long long)(pcs_end - pcs));
+    }
+    __sanitizer_cov_8bit_counters_init((uint8_t *)counters, (uint8_t *)counters_end);
+    __sanitizer_cov_pcs_init((const uintptr_t *)pcs, (const uintptr_t *)pcs_end);
+    return 0;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     uint8_t args = size > 0 ? data[0] : 0;
     const uint8_t *input = size > 0 ? data + 1 : data;

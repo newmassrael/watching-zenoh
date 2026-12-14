@@ -255,7 +255,7 @@ mod tests {
             let write = WindowsUdpSocket::bind(loopback).expect("a sending socket");
             let member = WindowsUdpSocket::bind(loopback).expect("a member's socket");
             let to = read.local();
-            let rx = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
+            let rx = GroupRx::<alloc::vec::Vec<u8>>::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
             let GroupHalves {
                 transport: mut group,
                 receive: mut half,

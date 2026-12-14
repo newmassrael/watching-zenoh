@@ -224,6 +224,57 @@ fn a_start_the_close_overtook_is_refused_as_closed() {
     });
 }
 
+/// Where a session stands in its life, as a write's door reads it once (`Session::life`): a
+/// prepared session waits for its start until the start takes it, a client its link's end ended
+/// reads closed before its close, and so does a session whose close has begun. The CONTROL is the
+/// open session, neither. Turned red by a reading that leaves out the end of the links
+/// (`Session::is_closed`) or the close begun (`Session::is_closing`), which a door reads as an
+/// open session.
+#[test]
+fn a_door_reads_the_start_the_end_and_the_close_in_one_reading() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        let open = client.life();
+        assert!(
+            !open.is_closed(),
+            "CONTROL: seed {seed:#x}: the open session"
+        );
+        assert!(
+            !open.waits_for_start(),
+            "CONTROL: seed {seed:#x}: the started session"
+        );
+        end_by_a_step(&sim, router, &client);
+        assert!(
+            client.life().is_closed(),
+            "seed {seed:#x}: the client its link's end ended"
+        );
+        SessionDrive::close(&*client);
+        assert!(client.life().is_closed(), "seed {seed:#x}: closed");
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.assembled(sim.config());
+        engine.hold_links_to_start(AfterStart::Open(OpenUntil::DialBegun));
+        let prepared = engine.life();
+        assert!(
+            prepared.waits_for_start() && !prepared.is_closed(),
+            "seed {seed:#x}: the prepared session"
+        );
+        assert_eq!(engine.start_held_links(), Ok(()));
+        assert!(
+            !engine.life().waits_for_start(),
+            "seed {seed:#x}: the started session"
+        );
+        engine.mark_closing();
+        assert!(
+            engine.life().is_closed(),
+            "seed {seed:#x}: the session whose close began"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// Declare the entity `order` makes on `key` of `engine`.
 fn declare(engine: &SimEngine, key: &str, order: EntityOrder) -> EntityRow {
     engine
