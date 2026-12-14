@@ -1494,33 +1494,25 @@ fn read_slot(
 fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Refused> {
     let path = Pointer::text("/counter");
     let entries = path.object(value)?;
-    path.check_keys(
-        entries,
-        "field, judge, max_gap, timeout_ms, max_gap_ceiling, baseline",
-    )?;
-
-    let field_at = path.key("field");
-    let field_name = field_at.read_string(path.required(entries, "field")?)?;
-    let field = field_called(&fields, field_name, &field_at)?;
-    plain(&fields[field], "counter", &field_at)?;
-
     let judged = match optional(entries, "judge") {
         Some(v) => path.key("judge").read_bool(v)?,
         None => true,
     };
     // A rule stated beside a counter nobody judges would be read as in force: refused, not
     // ignored. With none of them stated, the two optional ones read as absent below.
-    let rules = ["max_gap", "timeout_ms", "max_gap_ceiling", "baseline"];
-    if let Some(key) = rules
-        .into_iter()
-        .find(|key| !judged && optional(entries, key).is_some())
-    {
-        return Err(path.key(key).refuse_named(
-            "`",
-            key,
-            "` is a rule of a judged counter, and this counter's `judge` is false",
-        ));
-    }
+    path.check_keys(
+        entries,
+        if judged {
+            "field, judge, max_gap, timeout_ms, max_gap_ceiling, baseline"
+        } else {
+            "field, judge"
+        },
+    )?;
+
+    let field_at = path.key("field");
+    let field_name = field_at.read_string(path.required(entries, "field")?)?;
+    let field = field_called(&fields, field_name, &field_at)?;
+    plain(&fields[field], "counter", &field_at)?;
 
     let gap_at = path.key("max_gap");
     // A counter that is not judged takes every step its field makes.

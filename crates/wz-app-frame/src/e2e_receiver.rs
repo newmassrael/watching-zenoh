@@ -599,7 +599,7 @@ impl Receiver {
             return None;
         }
         let opened = open_view(&self.profile, frame).ok()?;
-        if self.integrity(&opened, Expecting::MADE) != 0 {
+        if self.integrity(&opened, &Expecting::MADE) != 0 {
             return None;
         }
         let slot = if self.by_sender {
@@ -687,7 +687,7 @@ impl Receiver {
         frame: &[u8],
         now_ms: u64,
     ) -> Result<Verdict, ReceiveError> {
-        self.receive_expecting(stream, &CellValues::default(), frame, now_ms)
+        self.judge_frame(stream, &Expecting::MADE, frame, now_ms)
     }
 
     /// [`Self::receive`] with each part of the message cell `expected` states expected of this
@@ -707,12 +707,21 @@ impl Receiver {
         frame: &[u8],
         now_ms: u64,
     ) -> Result<Verdict, ReceiveError> {
-        // The judge of every frame passes no part, and pays no call for the parts.
-        let stated = if *expected == CellValues::default() {
-            Expecting::MADE
-        } else {
-            self.expecting(expected).map_err(ReceiveError::Cell)?
-        };
+        let stated = self.expecting(expected).map_err(ReceiveError::Cell)?;
+        self.judge_frame(stream, &stated, frame, now_ms)
+    }
+
+    /// The judgment of [`Self::receive`] and [`Self::receive_expecting`], with the parts of the
+    /// message cell `stated` puts in place of the receiver's expected values.
+    // Out of line: the two doors share one body rather than each holding a copy of it.
+    #[inline(never)]
+    fn judge_frame(
+        &mut self,
+        stream: usize,
+        stated: &Expecting,
+        frame: &[u8],
+        now_ms: u64,
+    ) -> Result<Verdict, ReceiveError> {
         let addressable = if self.by_sender {
             1
         } else {
@@ -827,8 +836,6 @@ impl Receiver {
 
     /// What the parts `expected` states put in place of the receiver's expected values, or why
     /// one of them cannot be.
-    // Out of line: only a caller that states a part reaches it.
-    #[inline(never)]
     fn expecting(&self, expected: &CellValues) -> Result<Expecting, CellRefused> {
         let named = self
             .profile
@@ -851,7 +858,6 @@ impl Receiver {
 
     /// What `value`, stated of the cell's `part` (its index `at` in the cell's field), puts in
     /// place of the receiver's expected value.
-    #[inline(never)]
     fn part_expecting(
         &self,
         part: &'static str,
@@ -889,7 +895,7 @@ impl Receiver {
 
     /// The `FAILED_*` bits of an opened frame, the parts of the message cell `stated` gives
     /// expected in place of the receiver's own.
-    fn integrity(&self, opened: &OpenedView<'_>, stated: Expecting) -> u8 {
+    fn integrity(&self, opened: &OpenedView<'_>, stated: &Expecting) -> u8 {
         let rules = self.profile.rules();
         let mut failed = 0;
         if !opened.crc_ok {

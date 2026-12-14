@@ -480,7 +480,7 @@ fn a_counter_that_is_not_judged_takes_no_rule_of_a_judged_one() {
         assert_refused(
             &text,
             &alloc::format!("/counter/{key}"),
-            "this counter's `judge` is false",
+            &alloc::format!("unknown key `{key}` (allowed here: field, judge)"),
         );
     }
     assert_refused(
