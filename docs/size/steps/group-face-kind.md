@@ -243,6 +243,11 @@ at the branch's finished tip, by the coordinator's measurement, against the main
   at `bfa2e5beed`, less the group's instance of the link's transmit).
 - GKN-5: the named dispatcher bodies, `let_go_of_member`, `join_patch` and the open's store of the
   groups' rows gone; `pico-api-coop-nostd` -1,200 to -2,400 B (2,447 B named at `bfa2e5beed`).
+  Built as (a) alone (2026-12-14, coordinator): (b) is not built, since a row whose zero is empty
+  asks every `Option` of the row (the join, the plan, the run, four of the row's cells) for a flag
+  and a `MaybeUninit`, and the members' staging and keys out of the row, for at most
+  `group_table`'s 295 B. `find_by_src` (each datagram's lookup), `depart` (the one departure) and
+  `session_duties` (the machine's row, until U5-7) stay; the JOIN's bodies are `meet_join`.
 - both: `pico-client-coop-nostd` not above its base (it builds no group; GKN-4 changes the shared
   transmit, so it is read), the MCU multicast images no larger, and the multicast receive Ir
   (`PICO_CMP_TRANSPORT=multicast bash scripts/pico-compare.sh subprofile`) not above its base.
