@@ -4106,6 +4106,18 @@
 "wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba" = "wz-capi-pico|hook|connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told|"
 "wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba connectivity" = ""
 "wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba link-facts" = ""
+
+# A session that joins a group and does not scout, as a package that finds its peers from its
+# config builds: the host's group socket is named for either.
+"wz-capi-pico:coop_host::tests:::0c347e57" = "wz-capi-pico|hook|coop_host::tests::|"
+"wz-capi-pico:coop_host::tests:::0c347e57 -default" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 link-tcp" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 link-udp" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 multicast-transport" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 os-host" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 peer" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 query" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 queryable" = ""
 "wz-capi-pico:device_requires:::ee3ced12" = "wz-capi-pico|lane|device_requires::|"
 "wz-capi-pico:device_requires:::ee3ced12 -default" = ""
 "wz-capi-pico:device_requires:::ee3ced12 advanced" = ""
