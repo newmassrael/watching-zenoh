@@ -73,7 +73,8 @@ use crate::pubsub::{
     z_owned_subscriber_t, CClosure,
 };
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 use crate::write_filter::PicoSession;
@@ -841,7 +842,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
         else {
-            return Z_ERR_NULL;
+            return crate::abi::vacant_code(pub_, Z_ERR_SESSION_CLOSED);
         };
         // A live loaned publisher names a live state in its place, whose lender holds the engine.
         let engine = crate::object_slot::entity_engine(state);
@@ -1942,11 +1943,33 @@ fn name_of(word: *mut c_void) -> ListenerName {
 
 /// Install a sample-miss listener (pico
 /// `ze_advanced_subscriber_declare_sample_miss_listener`). Consumes the moved
-/// closure on every path.
+/// closure on every path. A null subscriber and one undeclared or dropped are refused with
+/// `Z_ERR_ENTITY_UNKNOWN`, pico's one code for both
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `if (subscriber == NULL || _Z_RC_IS_NULL(&subscriber->_state)) {`), as they are by its
+/// background form and by the detection of publishers.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
     subscriber: *const ze_loaned_advanced_subscriber_t,
     listener: *mut ze_owned_sample_miss_listener_t,
+    callback: *mut ze_moved_closure_miss_t,
+) -> ZResult {
+    declare_miss_listener_on(subscriber, Some(listener), callback)
+}
+
+/// What both miss listener doors declare, the form as data: `out` is the handle the owned form
+/// writes, which it refuses null; the background form has none, and its listener leaves with the
+/// subscriber, whose undeclare retracts every row it owns and waits for a call still running one.
+/// Consumes the moved closure on every path.
+///
+/// # Safety
+/// As the doors': `subscriber` null or a live loaned advanced subscriber, `callback` null or a valid
+/// moved miss closure, `out`'s handle null or writable.
+// Out of line: each door would inline the closure's checks and the row's declaration.
+#[inline(never)]
+unsafe fn declare_miss_listener_on(
+    subscriber: *const ze_loaned_advanced_subscriber_t,
+    out: Option<*mut ze_owned_sample_miss_listener_t>,
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
     guarded(|| {
@@ -1957,26 +1980,31 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
         // in nothing.
         let parts = take_miss_listener(callback);
 
-        if listener.is_null() {
-            return Z_ERR_NULL;
+        if let Some(listener) = out {
+            if listener.is_null() {
+                return Z_ERR_NULL;
+            }
+            *listener = ze_owned_sample_miss_listener_t::null_value();
         }
-        *listener = ze_owned_sample_miss_listener_t::null_value();
         // The state as its place was filled, as the row and the keep are read past it.
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
         else {
-            return Z_ERR_NULL;
+            return Z_ERR_ENTITY_UNKNOWN;
         };
         let name = match declare_miss_row(state, parts) {
             Ok(name) => name,
             Err(code) => return code,
         };
-        // The handle keeps the subscriber's place, whose kept part holds the subscription's row,
-        // in its one word, its name in the next; the subscriber's undeclare does not wait for it.
-        (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
-            .into_place()
-            .as_ptr();
-        (*listener)._pad = [name_word(name), core::ptr::null_mut()];
+        if let Some(listener) = out {
+            // The handle keeps the subscriber's place, whose kept part holds the subscription's row,
+            // in its one word, its name in the next; the subscriber's undeclare does not wait for
+            // it.
+            (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
+                .into_place()
+                .as_ptr();
+            (*listener)._pad = [name_word(name), core::ptr::null_mut()];
+        }
         Z_OK
     })
 }
@@ -2279,7 +2307,7 @@ unsafe fn detect_publishers_on(
         }
         let Some(state) = handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
         else {
-            return Z_ERR_NULL;
+            return Z_ERR_ENTITY_UNKNOWN;
         };
         if out.is_none() && state.subscriber().engine().is_closed() {
             return crate::result::Z_ERR_SESSION_CLOSED;
@@ -2385,7 +2413,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
         else {
-            return Z_ERR_NULL;
+            return crate::abi::vacant_code(pub_, Z_ERR_SESSION_CLOSED);
         };
         let engine = crate::object_slot::entity_engine(state);
         let state = &*state;
@@ -2431,6 +2459,8 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
 /// `publisher` must be null or a live loaned advanced publisher; `listener`
 /// must be valid and writable; `callback` must be a valid moved closure, which
 /// is consumed on every path.
+// Out of line: the background door is a jump to it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
     publisher: *const ze_loaned_advanced_publisher_t,
@@ -2438,7 +2468,12 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
     callback: *mut crate::matching::z_moved_closure_matching_status_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        crate::matching::declare_on_filter(advanced_publisher_filter(publisher), listener, callback)
+        crate::matching::declare_on_filter(
+            advanced_publisher_filter(publisher),
+            publisher.cast(),
+            listener,
+            callback,
+        )
     })
 }
 
@@ -2483,15 +2518,9 @@ unsafe fn advanced_publisher_filter<'a>(
 ///
 /// The BACKGROUND form: the same closure joins the same set as the owned
 /// form's, and there is no handle to retract it with, so it leaves when the
-/// subscriber's own state does.
-///
-/// R2814 — this used to DELEGATE to the owned form with a null listener, and
-/// the owned form refuses a null listener with `Z_ERR_NULL` after consuming the
-/// closure: every background listener was dropped on arrival and the call
-/// reported failure. Nothing called it with a check on the result. Sharing the
-/// closure-taking step is what keeps the two forms from drifting; sharing the
-/// entry point was the wrong seam, because the one thing the two forms differ
-/// in — whether there is a handle — is exactly what the owned form validates.
+/// subscriber's own state does. It is not the owned door with a null listener,
+/// which that door refuses: the two share the body that is told which form it
+/// declares.
 ///
 /// # Safety
 /// `subscriber` must be null or a live loaned advanced subscriber; `callback`
@@ -2501,25 +2530,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
     subscriber: *const ze_loaned_advanced_subscriber_t,
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        let parts = take_miss_listener(callback);
-        // The state as its place was filled, as the row is read past it.
-        let Some(state) =
-            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
-        else {
-            return Z_ERR_NULL;
-        };
-        // No handle exists to retract it, which is what "background" means: the subscriber's
-        // undeclare retracts every row it owns and waits for a call still running one, so the
-        // closure is counted in nothing.
-        match declare_miss_row(state, parts) {
-            Ok(_) => Z_OK,
-            Err(code) => code,
-        }
-    })
+    declare_miss_listener_on(subscriber, None, callback)
 }
 
 /// The `(zid, eid)` identity behind a loaned advanced publisher, for
@@ -4837,10 +4848,10 @@ mod tests {
 
     /// Both detection doors run the one body, which consumes the moved closure before any refusal:
     /// a null callback is refused with `Z_ERR_NULL` and nothing run, and a null subscriber (both
-    /// forms) or a null handle to write (the owned form) is refused with `Z_ERR_NULL` after the
-    /// closure's `drop(context)` ran once and the moved closure was left null. Turned red by a
-    /// refusal in `detect_publishers_on` moved above the closure's consumption, which leaves the
-    /// closure undropped.
+    /// forms, `Z_ERR_ENTITY_UNKNOWN`) or a null handle to write (the owned form, `Z_ERR_NULL`) is
+    /// refused after the closure's `drop(context)` ran once and the moved closure was left null.
+    /// Turned red by a refusal in `detect_publishers_on` moved above the closure's consumption,
+    /// which leaves the closure undropped.
     #[test]
     fn a_refused_detection_consumes_its_closure_once() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -4893,7 +4904,7 @@ mod tests {
                     &mut callback,
                     core::ptr::null_mut(),
                 ),
-                Z_ERR_NULL
+                Z_ERR_ENTITY_UNKNOWN
             );
             assert_eq!(drops.load(Ordering::SeqCst), 1);
             assert!(
@@ -4920,7 +4931,7 @@ mod tests {
                     &mut callback,
                     core::ptr::null_mut(),
                 ),
-                Z_ERR_NULL
+                Z_ERR_ENTITY_UNKNOWN
             );
             assert_eq!(drops.load(Ordering::SeqCst), 3);
             assert!(handle.handle.is_null(), "no refusal writes the handle");

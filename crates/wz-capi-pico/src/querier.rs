@@ -61,7 +61,7 @@ use crate::matching::{
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::field_at;
 use crate::reply_keyexpr::z_reply_keyexpr_t;
-use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
+use crate::result::{ZResult, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
 use crate::write_filter::{FilterOn, WriteFilter};
 
@@ -584,9 +584,10 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
 /// run, whatever the querier does meanwhile.
 ///
 /// pico checks the session first, then the write filter, and on either refusal runs the closure's
-/// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
-/// `_Z_ERR_SESSION_CLOSED`, and R2962 — a write filter that says no queryable matches SENDS
-/// NOTHING and the call still answers `Z_OK` (`vendor/zenoh-pico/src/api/api.c` @
+/// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session and a querier
+/// undeclared or dropped answer `_Z_ERR_SESSION_CLOSED`, and R2962 — a write filter that says no
+/// queryable matches SENDS NOTHING and the call still answers `Z_OK`
+/// (`vendor/zenoh-pico/src/api/api.c` @
 /// `} else if (closure.drop != NULL) {`), which this answers as the code of the refusal. A
 /// session on a multicast transport proceeds whatever the filter says.
 ///
@@ -598,7 +599,8 @@ pub(crate) unsafe fn get_through(
     get: &mut crate::get::Getting<'_>,
 ) -> Result<ZResult, ZResult> {
     // SAFETY: the caller's.
-    let handle = unsafe { querier_at(querier.cast()) }.ok_or(Z_ERR_NULL)?;
+    let handle = unsafe { querier_at(querier.cast()) }
+        .ok_or_else(|| crate::abi::vacant_code(querier, Z_ERR_SESSION_CLOSED))?;
     let engine = &handle.engine;
     if engine.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
@@ -651,13 +653,15 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
 
 /// Declare a querier matching listener, handing back a handle (pico
 /// `z_querier_declare_matching_listener`).
+// Out of line: the background door is a jump to it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_declare_matching_listener(
     querier: *const z_loaned_querier_t,
     listener: *mut z_owned_matching_listener_t,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    guarded(|| declare_on_filter(querier_filter(querier), listener, callback))
+    guarded(|| declare_on_filter(querier_filter(querier), querier.cast(), listener, callback))
 }
 
 /// Declare a session-lifetime querier matching listener with no handle (pico
@@ -852,6 +856,7 @@ mod tests {
 #[cfg(all(test, feature = "peer"))]
 mod handle_tests {
     use super::*;
+    use crate::result::Z_ERR_NULL;
     use crate::session::z_querier_keyexpr;
     #[cfg(feature = "link-tcp")]
     use crate::session::{
@@ -1092,6 +1097,7 @@ mod declare_row_tests {
         z_declare_publisher, z_owned_publisher_t, z_publisher_options_default,
         z_publisher_options_t,
     };
+    use crate::result::Z_ERR_NULL;
 
     const STALE: *mut c_void = 0xAA as *mut c_void;
 

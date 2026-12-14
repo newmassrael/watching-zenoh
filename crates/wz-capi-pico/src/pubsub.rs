@@ -5015,7 +5015,9 @@ unsafe fn send_on_session<'a>(
 /// carry nothing (`carried` false) are not sent: the put goes the plain way the publisher's filter
 /// keeps ([`PlainPublisher::publish_stated`]). A retry the publisher's session does not let a
 /// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which a put
-/// then sends even where they carry nothing else.
+/// then sends even where they carry nothing else. A publisher undeclared or dropped is
+/// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
+/// null pointer `Z_ERR_NULL`.
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher.
@@ -5030,7 +5032,7 @@ unsafe fn send_on_publisher<'a>(
     stated: &'a WriteStatements,
 ) -> ZResult {
     let Some(handle) = publisher_at::<'a>(publisher.cast()) else {
-        return Z_ERR_NULL;
+        return crate::abi::vacant_code(publisher, Z_ERR_SESSION_CLOSED);
     };
     #[cfg(feature = "publish-retry")]
     if let Some(retry) = retry {

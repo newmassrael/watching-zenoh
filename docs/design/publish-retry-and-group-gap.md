@@ -52,8 +52,8 @@ typedef struct zext_retry_t {
   does not turn a drop into an error.
 - **A declared publisher** states a retry per put, as a session's put does, in the options of
   its own two doors: the publisher in the session's place in the order above (`Z_ERR_NULL` for a NULL
-  publisher). Its block holds the engine and not the session, so the publisher keeps, from its
-  declaration, whether its session's `publisher-admission-retry` is on: one bit of the word it
+  publisher, `Z_ERR_SESSION_CLOSED` for one undeclared or dropped, as zenoh-pico's own put).
+  Its block holds the engine and not the session, so the publisher keeps, from its declaration, whether its session's `publisher-admission-retry` is on: one bit of the word it
   keeps its QoS and its encoding in (`PublisherBits`, the encoding's id narrowed from 22 bits
   to 21, past the 17 an encoding and its schema's mark take). The policy stands for the
   session's life, so the bit is the policy, read with no lock and by either engine. A retry
