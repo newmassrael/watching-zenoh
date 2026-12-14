@@ -647,7 +647,7 @@ pub trait LinkWaits: Send + Sync {
 
     /// Have every wake of this stack's links wake `waker` as well, from now on: how a wait made
     /// by another stack beside these links ends for their input and room as for its own
-    /// (`crate::either_links::BothWaits`). `true` once it does; `false` for a stack that
+    /// (`crate::either_links::JoinedWaits`). `true` once it does; `false` for a stack that
     /// cannot, the provided form's, whose links a wait beside them looks at between bounded waits.
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         let _ = waker;
