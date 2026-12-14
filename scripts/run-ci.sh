@@ -5190,6 +5190,11 @@ layer_c0_test_discipline() {
     # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
     # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
+    # Every C header wz writes is ASCII (scripts/lib/c_header_ascii_gate.py): cl reads a header that
+    # does not open with the UTF-8 byte order mark in its host's code page, warning C4819 where that
+    # page cannot map a byte and an error under /WX. No compiler.
+    _runci_leg c_header_ascii_gate.selftest -- python3 scripts/lib/c_header_ascii_gate.py --selftest >/dev/null
+    _runci_leg c_header_ascii_gate --after c_header_ascii_gate.selftest -- python3 scripts/lib/c_header_ascii_gate.py --check
     # The size register (deploy/size_register.toml, a file a step under deploy/size-steps/register,
     # a file a case's reading under deploy/size-steps/readings; docs/size/README.md): every losing cell of the
     # size ledger's cases with the steps that take it back, the designs, commits and branches they

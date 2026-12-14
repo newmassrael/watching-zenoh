@@ -190,6 +190,14 @@ where = "bx"
 mem_mb = 128
 where = "local"
 
+[tool."c_header_ascii_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."c_header_ascii_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."cache_prune.py"]
 mem_mb = 512
 where = "local"
