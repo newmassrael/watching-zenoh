@@ -1395,6 +1395,16 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// This record as the Declare it is ([`LentDeclare`]); `None` when it is of another kind.
+    #[cfg(feature = "codec-declare")]
+    #[inline(always)]
+    pub fn lent_declare(&self) -> Option<LentDeclare<'_, 'a, 'f>> {
+        Some(LentDeclare {
+            declare: self.declare()?,
+            record: self,
+        })
+    }
+
     /// The Declare, as it is decoded, its keyexpr, extensions and inner body
     /// ranges of the frame. `None` when the record is of another kind.
     ///
@@ -1627,16 +1637,15 @@ pub trait EventSink {
     /// Whether the host takes another record now. A host whose delivery has no room left for
     /// what one more record can hand it answers `false`, and the walk of a datagram the link
     /// keeps ([`Self::holds_datagram`]) stops before the next record, to go on from it on a later
-    /// step. Asked only after a record was handed, so it alone never keeps a step from moving on
-    /// ([`Self::leaves_request`] may). Defaults to `true`.
+    /// step. Asked only of what follows a record it was handed, before that is read, so it alone
+    /// never keeps a step from moving on ([`Self::leaves_request`] may). Defaults to `true`.
     fn takes_another(&mut self) -> bool {
         true
     }
 
     /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
-    /// a datagram the link keeps ([`Self::holds_datagram`]): of each Request as the walk is about
-    /// to hand it, before it is counted, admitted or recorded; and before the last fragment of a
-    /// message is taken, whatever the message is, its kind being known only once it is rejoined.
+    /// a datagram the link keeps ([`Self::holds_datagram`]): of each Request the walk comes to,
+    /// before it is read, counted or admitted; and before the last fragment of a message is taken, whatever the message is, its kind being known only once it is rejoined.
     /// The walk of one left stops before it, so a host that leaves one says so of
     /// [`Self::reads_on`] too, or the same Request is read again at once. Defaults to `false`.
     fn leaves_request(&mut self) -> bool {
@@ -1672,6 +1681,22 @@ pub trait EventSink {
     fn reads_on(&self) -> bool {
         true
     }
+
+    /// Whether the take that just handed this sink a unit's records hands it the next whole unit its
+    /// link holds as well (`face_read::FaceRx::take_held`), the session's clock not read between: a
+    /// sink that reads on ([`Self::reads_on`]) and that called nothing of the program with what it
+    /// was handed since it was last asked, so no more time passed than the receive itself spent.
+    /// Asked once a unit. Defaults to `false`: each unit is then a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    /// A take of whole units begins (`begun`) or ended: between the two this sink is handed what
+    /// the link already holds, one unit after another while it runs on ([`Self::runs_on`]), and
+    /// the link is neither read nor waited for. A host that keeps something from one unit to the
+    /// next lets go of it as the take ends. A sink around another that does not pass this on leaves
+    /// its host keeping nothing. Defaults to nothing.
+    fn takes_units(&mut self, _begun: bool) {}
 
     /// Walk the records of a payload lent where it lies (`walk`) into this sink, each handed
     /// before the next is decoded: how far the walk read, and whether it stopped before a record
@@ -1854,6 +1879,7 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
     feature = "codec-frame",
     any(feature = "session-unicast", wz_group_frames)
 ))]
+#[derive(Clone, Copy)]
 pub(crate) struct RecordPlace<'c, 'f> {
     pub(crate) reliable: bool,
     pub(crate) sn: u64,
@@ -1927,8 +1953,9 @@ impl RecordPlace<'_, '_> {
 /// is handed on as it is, shared by the unicast receive path and the multicast one, so a Push is
 /// delivered the same whichever transport it arrived on.
 ///
-/// Where the build keeps a group's members apart, `member` is the column of the member that sent
-/// it (`scope_lent_record`), `None` for a link's record.
+/// Where the build keeps a group's members apart, `member` is the tag of the member that sent it,
+/// which the walk put a Declare's id under as it read it (`multicast_member_scope::scope`), `None`
+/// for a link's record.
 ///
 /// Its callers are the unicast walk (`drive`, which is `session-unicast`) and the walk of a
 /// group's Frame (`multicast_rx`, `wz_group_frames`); a test build that has neither carries
@@ -1937,6 +1964,9 @@ impl RecordPlace<'_, '_> {
     feature = "codec-frame",
     any(feature = "session-unicast", wz_group_frames)
 ))]
+// Inlined where the walk reads a kind of its own, so the sink's hand of that kind is compiled into
+// the body that read it and no kind is asked of the record.
+#[inline(always)]
 pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: RecordPlace<'_, 'f>,
@@ -1986,18 +2016,8 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "codec-close",
             feature = "storage-profile"
         ))]
-        let mut scoped = None;
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
         let record = match member {
-            Some(member) => scope_lent_record(record, member, &mut scoped),
+            Some(member) => record.sent_by(member),
             None => record,
         };
         // A key the sending member named through an alias of its own travels as its literal, which
@@ -2105,22 +2125,106 @@ pub fn lend_batch<S: EventSink + ?Sized>(
     sink.end_records();
     let walked = walked?;
     if !handed {
-        #[cfg(feature = "alloc")]
-        sink.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages: FrameRecords::new(),
-            has_ext: false,
-            priority,
-        }));
-        #[cfg(not(feature = "alloc"))]
-        sink.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
-            reliable,
-            sn,
-            priority,
-        }));
+        tell_empty_frame(
+            &RecordPlace::of_frame(reliable, sn, priority),
+            #[cfg(feature = "alloc")]
+            false,
+            sink,
+        );
     }
     Ok(walked)
+}
+
+/// Report to `sink` a frame that carried no record, `place` being what it says of itself and
+/// `has_ext` whether it carried an extension chain.
+// Out of line: the peers of neither reference implementation write such a frame.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        )
+    )
+))]
+#[cold]
+#[inline(never)]
+fn tell_empty_frame<S: EventSink + ?Sized>(
+    place: &RecordPlace<'_, '_>,
+    #[cfg(feature = "alloc")] has_ext: bool,
+    sink: &mut S,
+) {
+    let RecordPlace {
+        reliable,
+        sn,
+        priority,
+        ..
+    } = *place;
+    #[cfg(feature = "alloc")]
+    sink.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
+        reliable,
+        sn,
+        messages: FrameRecords::new(),
+        has_ext,
+        priority,
+    }));
+    #[cfg(not(feature = "alloc"))]
+    sink.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
+        reliable,
+        sn,
+        priority,
+    }));
+}
+
+/// A record told to be a Declare ([`InPlaceRecord::lent_declare`]): what a dispatch that told the
+/// record's kind hands each plane that reads a Declare, so none of them asks the record again what
+/// it is.
+#[cfg(feature = "codec-declare")]
+#[derive(Clone, Copy, Debug)]
+pub struct LentDeclare<'r, 'a, 'f: 'a> {
+    declare: &'a wz_codecs::declare::DeclareView<'f>,
+    record: &'r InPlaceRecord<'a, 'f>,
+}
+
+#[cfg(feature = "codec-declare")]
+impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
+    /// The Declare, as [`InPlaceRecord::declare`] lends it.
+    #[inline(always)]
+    pub fn view(self) -> &'a wz_codecs::declare::DeclareView<'f> {
+        self.declare
+    }
+
+    /// Who sent it ([`InPlaceRecord::sender`]).
+    #[inline(always)]
+    pub fn sender(self) -> u64 {
+        self.record.sender()
+    }
+
+    /// Whether its declaration names its key by an id of the reader's own space (`M=0`), so a
+    /// dispatch lends that space to resolve it. An undeclaration and a Final name no key of it,
+    /// what an undeclaration carries beside its id being the sender's space alone.
+    #[inline(always)]
+    pub fn names_own_space(self) -> bool {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        use wz_codecs::wireexpr::WireexprViewVariant;
+        let keyexpr = match &self.declare.body {
+            V::CodecZenohDeclKexpr(decl) => &decl.keyexpr,
+            V::CodecZenohDeclSubscriber(decl) => &decl.keyexpr,
+            V::CodecZenohDeclQueryable(decl) => &decl.keyexpr,
+            V::CodecZenohDeclToken(decl) => &decl.keyexpr,
+            _ => return false,
+        };
+        matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
+    }
+
+    /// The record it is, for a reader of every kind.
+    #[inline(always)]
+    pub fn record(self) -> &'r InPlaceRecord<'a, 'f> {
+        self.record
+    }
 }
 
 /// The host's ingress answer for one record of a walk, its facts read (`facts`) only for a host
@@ -2193,10 +2297,9 @@ pub(crate) fn lent_in_place<'r, 'f>(
     }
 }
 
-// The record loop and the end of a walk of a payload lent where it lies, written in place in
-// each walk rather than called: the walk of a host that knows no record by its bytes is then the
-// one body it was before any host did, its frame's facts read where its loop reads them. A macro's
-// own names are its own, so each walk names the ones it binds.
+/// The consumer of a walk of a payload lent where it lies ([`walk_lent_into`]): each record
+/// handed to the walk's sink with what the carrying frame says of it, and the sink asked whether it
+/// takes another before the next is read, and what it knows of a Push by its bytes (`K`).
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -2215,90 +2318,23 @@ pub(crate) fn lent_in_place<'r, 'f>(
         feature = "storage-profile"
     )
 ))]
-macro_rules! read_lent_records {
-    (
-        $rules:ident, $payload:expr, $reliable:ident, $sn:ident, $priority:ident,
-        $may_stop:ident, $lends:ident, $frame:ident, $member:ident, $aliases:ident,
-        $counted:expr, $admit:expr, $reaches:expr, $alone:expr, $dispatched:ident,
-        $on_event:ident
-    ) => {
-        crate::network_message::try_for_each_record_while(
-            $rules,
-            $payload,
-            |one| {
-                use crate::network_message::Handed;
-                // A walk that lends nothing has read the record to step over it.
-                if !$lends {
-                    return Ok(Handed::Next);
-                }
-                // Asked with the record read and nothing of it counted or handed, so one left is
-                // read again whole.
-                #[cfg(feature = "codec-request")]
-                let request = matches!(
-                    one,
-                    crate::network_message::WalkedRecord::Lent(RecordView::Request(_))
-                );
-                #[cfg(not(feature = "codec-request"))]
-                let request = false;
-                if $may_stop && request && $on_event.leaves_request() {
-                    $dispatched = true;
-                    return Ok(Handed::Left);
-                }
-                // One place makes the record and hands it on, whichever column it goes on with.
-                report_lent_record(
-                    one,
-                    RecordPlace {
-                        reliable: $reliable,
-                        sn: $sn,
-                        priority: $priority,
-                        #[cfg(feature = "rx-shared-bytes")]
-                        frame: $frame,
-                        #[cfg(all(
-                            feature = "codec-frame",
-                            feature = "session-multicast",
-                            feature = "alloc",
-                            feature = "codec-declare",
-                            feature = "codec-join",
-                            feature = "codec-close",
-                            feature = "storage-profile"
-                        ))]
-                        member: $member,
-                        #[cfg(all(
-                            feature = "multicast-declarations",
-                            feature = "codec-frame",
-                            feature = "codec-join",
-                            feature = "codec-close",
-                            feature = "storage-profile"
-                        ))]
-                        aliases: $aliases,
-                        _lent: core::marker::PhantomData,
-                    },
-                    &mut *$on_event,
-                );
-                $dispatched = true;
-                // What the member's row keeps is asked of the next record before it is handed.
-                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-                if $reaches {
-                    $on_event.hold();
-                }
-                // A host with no room for another record ends the walk before the next, as a
-                // record read alone does.
-                Ok(if !$alone && (!$may_stop || $on_event.takes_another()) {
-                    Handed::Next
-                } else {
-                    Handed::Last
-                })
-            },
-            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            $counted,
-            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            $admit,
-        )
-    };
+struct LentRecords<'w, 'f, F: ?Sized, K> {
+    on_event: &'w mut F,
+    place: &'w RecordPlace<'f, 'f>,
+    may_stop: bool,
+    /// Whether the walk lends its records ([`LentWalk::lends`]).
+    lends: bool,
+    /// Whether a record is asked of something the sink's lock guards before it is handed: an
+    /// ingress ([`LentWalk::admit`]) or the sending member's aliases.
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    reaches: bool,
+    /// Whether the sink may hand a record itself ([`LentWalk::lends_repeats`]).
+    asks: bool,
+    /// Whether a record was handed, or left.
+    dispatched: bool,
+    _knows: core::marker::PhantomData<K>,
 }
 
-// What a walk owes once it read what it did: the records' end told, and an empty frame where none
-// was handed or left.
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -2317,37 +2353,230 @@ macro_rules! read_lent_records {
         feature = "storage-profile"
     )
 ))]
-macro_rules! end_lent_walk {
-    (
-        $lends:ident, $reliable:ident, $sn:ident, $priority:ident, $has_ext:ident,
-        $walked:ident, $dispatched:ident, $on_event:ident
-    ) => {{
-        // Nothing was handed, so nothing is owed and no frame is told.
-        if !$lends {
-            return $walked;
+impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<'f>
+    for LentRecords<'_, 'f, F, K>
+{
+    #[inline(always)]
+    fn take_record(
+        &mut self,
+        one: crate::network_message::WalkedRecord<'_, 'f>,
+    ) -> Result<(), crate::parse_error::InboundParseError> {
+        // A walk that lends nothing has read the record to step over it.
+        if !self.lends {
+            return Ok(());
         }
-        let on_event = &mut *$on_event;
-        // What the host put off for the records it was handed is owed whatever the walk answers.
-        on_event.end_records();
-        let walked = $walked?;
-        if !$dispatched {
-            #[cfg(feature = "alloc")]
-            on_event.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
-                reliable: $reliable,
-                sn: $sn,
-                messages: FrameRecords::new(),
-                has_ext: $has_ext,
-                priority: $priority,
-            }));
-            #[cfg(not(feature = "alloc"))]
-            on_event.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
-                reliable: $reliable,
-                sn: $sn,
-                priority: $priority,
-            }));
+        // One place makes the record and hands it on, whichever column it goes on with.
+        report_lent_record(one, *self.place, &mut *self.on_event);
+        self.dispatched = true;
+        // What the member's row keeps is asked of the next record before it is handed.
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        if self.reaches {
+            self.on_event.hold();
         }
-        Ok(walked)
-    }};
+        Ok(())
+    }
+
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(always)]
+    fn sender(&self) -> Option<u64> {
+        self.place.member
+    }
+
+    // Asked with nothing of the record read, so one left is neither counted nor handed, and is read
+    // whole by a later walk. A host with no room for another ends the walk before it, and a frame's
+    // last record asks it nothing.
+    fn takes(&mut self, follows: bool, request: bool) -> bool {
+        if !(self.lends && self.may_stop) {
+            return true;
+        }
+        if (follows && !self.on_event.takes_another())
+            || (request && self.on_event.leaves_request())
+        {
+            self.dispatched = true;
+            return false;
+        }
+        true
+    }
+
+    fn take_known(&mut self, rest: &[u8]) -> usize {
+        if !self.asks {
+            return 0;
+        }
+        let place = self.place;
+        let known = K::take(
+            &mut *self.on_event,
+            rest,
+            place.reliable,
+            place.priority,
+            self.may_stop,
+        );
+        self.dispatched |= known != 0;
+        known
+    }
+
+    fn asks_known(&mut self) -> bool {
+        self.asks && K::asks(&mut *self.on_event)
+    }
+
+    fn read_alone(&mut self, wire: &[u8]) {
+        K::read_alone(&mut *self.on_event, wire);
+    }
+}
+
+/// What a walk asks its host of the Pushes the host may know by their bytes
+/// ([`walk_lent_into`]): the questions of a [`RepeatSink`], or none, answered the same for every
+/// host, which the one walk is compiled without.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
+trait Knows<F: ?Sized> {
+    /// [`RepeatSink::take_repeats`].
+    fn take(
+        host: &mut F,
+        rest: &[u8],
+        reliable: bool,
+        priority: crate::qos::Priority,
+        may_stop: bool,
+    ) -> usize;
+
+    /// [`RepeatSink::asks_repeats`].
+    fn asks(host: &mut F) -> bool;
+
+    /// [`RepeatSink::read_alone`].
+    fn read_alone(host: &mut F, wire: &[u8]);
+}
+
+/// A host that knows no record by its bytes ([`walk_lent_payload`]).
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
+struct KnowsNone;
+
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
+impl<F: ?Sized> Knows<F> for KnowsNone {
+    fn take(_: &mut F, _: &[u8], _: bool, _: crate::qos::Priority, _: bool) -> usize {
+        0
+    }
+
+    fn asks(_: &mut F) -> bool {
+        false
+    }
+
+    fn read_alone(_: &mut F, _: &[u8]) {}
+}
+
+/// A host that knows some ([`walk_lent_repeats`]).
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
+struct KnowsRepeats;
+
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
+impl<F: RepeatSink> Knows<F> for KnowsRepeats {
+    fn take(
+        host: &mut F,
+        rest: &[u8],
+        reliable: bool,
+        priority: crate::qos::Priority,
+        may_stop: bool,
+    ) -> usize {
+        host.take_repeats(rest, reliable, priority, may_stop)
+    }
+
+    fn asks(host: &mut F) -> bool {
+        host.asks_repeats()
+    }
+
+    fn read_alone(host: &mut F, wire: &[u8]) {
+        host.read_alone(wire);
+    }
 }
 
 /// Walk a data payload's records where they lie, handing each to `on_event` as
@@ -2358,9 +2587,9 @@ macro_rules! end_lent_walk {
 /// ([`DriverLoopOutcome::EmptyFrame`]), as the unicast walk reports it.
 ///
 /// With `may_stop`, the walk ends before a record once `on_event` takes no other
-/// ([`EventSink::takes_another`]), asked after each record it was handed, as the unicast walk of
-/// a datagram its link keeps asks: answered with how far into `payload` it read and whether it
-/// stopped so, with records still unread, which a later walk reads from there.
+/// ([`EventSink::takes_another`]), asked of each record that follows one it was handed, as the
+/// unicast walk of a datagram its link keeps asks: answered with how far into `payload` it read
+/// and whether it stopped so, with records still unread, which a later walk reads from there.
 ///
 /// An error from a record ends the walk after the records before it were handed over.
 /// The walk takes no session and holds one record at a time, so it allocates nothing
@@ -2376,11 +2605,11 @@ macro_rules! end_lent_walk {
 /// `walk` names the payload and what the carrying frame says of its records; its `member` is the
 /// column of the member that sent the payload, its declarations where the dispatcher keeps its
 /// members apart: each Declare is scoped by the member and every record goes under the member's
-/// tag (`scope_lent_record`). `None` (a link's records) hands each record on as it is.
+/// tag (`report_lent_record`). `None` (a link's records) hands each record on as it is.
 ///
 /// Built where a link's walk lends every record or the group's receive (`multicast_rx`) is; its
-/// callers are [`EventSink::walk_lent`], which both reach it through, and [`walk_lent_repeats`]
-/// for a walk whose records no host is asked of.
+/// caller is [`EventSink::walk_lent`], which both reach it through. A host that knows records by
+/// their bytes is walked into by [`walk_lent_repeats`].
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -2403,24 +2632,42 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     walk: LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    // The record closure reads some of the walk's fields, the walk below is handed others.
-    let (rules, payload) = (walk.rules, walk.payload);
-    let (reliable, sn, priority, may_stop) = (walk.reliable, walk.sn, walk.priority, walk.may_stop);
-    let lends = walk.lends;
-    #[cfg(feature = "alloc")]
-    let has_ext = walk.has_ext;
-    #[cfg(feature = "rx-shared-bytes")]
-    let frame = walk.frame;
-    #[cfg(all(
+    walk_lent_into::<F, KnowsNone>(walk, on_event)
+}
+
+/// The one walk of [`walk_lent_payload`] and [`walk_lent_repeats`], which differ in what their
+/// host is asked of a Push (`K`).
+#[cfg(any(
+    all(
         feature = "codec-frame",
         feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
         feature = "codec-join",
         feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
         feature = "storage-profile"
-    ))]
-    let member = walk.member;
+    )
+))]
+#[inline]
+fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
+    walk: LentWalk<'_>,
+    on_event: &mut F,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    let asks = walk.lends_repeats();
+    // An ingress that keeps every record as it was sent is asked of none.
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    let admit = walk.admit.filter(|admit| !admit.keeps_all());
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    let asks = asks && admit.is_none();
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    let reaches = admit.is_some();
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -2428,23 +2675,44 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let aliases = walk.aliases;
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-    let counted = walk.counted;
-    // A walk the session names no namespace for is admitted by `()`, which keeps every record.
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    let (reaches, mut admit_all) = (walk.admit.is_some(), ());
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    let admit: &mut dyn crate::lent_ingress::LentIngress = match walk.admit {
-        Some(admit) => admit,
-        None => &mut admit_all,
+    let reaches = reaches || walk.place.aliases.is_some();
+    let mut records = LentRecords::<F, K> {
+        on_event: &mut *on_event,
+        place: &walk.place,
+        may_stop: walk.may_stop,
+        lends: walk.lends,
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        reaches,
+        asks,
+        dispatched: false,
+        _knows: core::marker::PhantomData,
     };
-    let mut dispatched = false;
-    let walked = read_lent_records!(
-        rules, payload, reliable, sn, priority, may_stop, lends, frame, member, aliases, counted,
-        admit, reaches, false, dispatched, on_event
+    let walked = crate::network_message::walk_each_record(
+        walk.rules,
+        walk.payload,
+        &mut records,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        walk.counted,
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        admit,
     );
-    end_lent_walk!(lends, reliable, sn, priority, has_ext, walked, dispatched, on_event)
+    let dispatched = records.dispatched;
+    // Nothing was handed, so nothing is owed and no frame is told.
+    if !walk.lends {
+        return walked;
+    }
+    // What the host put off for the records it was handed is owed whatever the walk answers.
+    on_event.end_records();
+    let walked = walked?;
+    if !dispatched {
+        tell_empty_frame(
+            &walk.place,
+            #[cfg(feature = "alloc")]
+            walk.has_ext,
+            on_event,
+        );
+    }
+    Ok(walked)
 }
 
 /// A host that knows records by their bytes and hands them itself: what [`walk_lent_repeats`] asks
@@ -2492,10 +2760,11 @@ pub trait RepeatSink: EventSink {
 }
 
 /// [`EventSink::walk_lent`] into a host that knows records by their bytes ([`RepeatSink`]): the
-/// records it knows are handed by it and each other one by the walk, which reads it alone and asks
-/// again for as long as the host asks it to. The host is asked only of a link's records that
-/// nothing between the walk and the host reads or counts and that lie in no frame a sample names;
-/// the records of any other walk are each read.
+/// Pushes it knows are handed by it and each other record by the walk, which asks it again of the
+/// Pushes after one for as long as the host asks it to. The host is asked only of a link's records
+/// that nothing between the walk and the host reads or counts and that lie in no frame a sample
+/// names, and of nothing where another kind of record lies; the records of any other walk are each
+/// read.
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -2518,107 +2787,7 @@ pub fn walk_lent_repeats<F: RepeatSink>(
     walk: LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    // A walk whose records the host may not hand itself is read through in one pass of the same
-    // loop, so the records are read by one body in a host that knows some by their bytes.
-    let asks = walk.lends_repeats();
-    let rules = walk.rules;
-    let (payload, reliable, sn, priority, may_stop) = (
-        walk.payload,
-        walk.reliable,
-        walk.sn,
-        walk.priority,
-        walk.may_stop,
-    );
-    let lends = walk.lends;
-    #[cfg(feature = "alloc")]
-    let has_ext = walk.has_ext;
-    #[cfg(feature = "rx-shared-bytes")]
-    let frame = walk.frame;
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    let member = walk.member;
-    #[cfg(all(
-        feature = "multicast-declarations",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    let aliases = walk.aliases;
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-    let counted = walk.counted;
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    let (mut admit_all, mut admit_some) = ((), walk.admit);
-    let mut dispatched = false;
-    let mut at = 0usize;
-    let walked = loop {
-        let mut rest = payload.get(at..).unwrap_or_default();
-        let known = if asks {
-            on_event.take_repeats(rest, reliable, priority, may_stop)
-        } else {
-            0
-        };
-        if known > 0 {
-            dispatched = true;
-            at = at.saturating_add(known);
-            rest = payload.get(at..).unwrap_or_default();
-            // As the walk answers a record past which the host takes no other.
-            let unread = rest
-                .first()
-                .is_some_and(|head| !crate::network_message::is_transport_mid(head & 0x1F));
-            if !unread || (may_stop && !on_event.takes_another()) {
-                break Ok((at, unread));
-            }
-        }
-        let alone = asks && on_event.asks_repeats();
-        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        let admit: &mut dyn crate::lent_ingress::LentIngress = match &mut admit_some {
-            Some(admit) => &mut **admit,
-            None => &mut admit_all,
-        };
-        let read = read_lent_records!(
-            rules,
-            rest,
-            reliable,
-            sn,
-            priority,
-            may_stop,
-            lends,
-            frame,
-            member,
-            aliases,
-            &mut *counted,
-            admit,
-            false,
-            alone,
-            dispatched,
-            on_event
-        );
-        let (read, stopped) = match read {
-            Ok(walked) => walked,
-            Err(refused) => break Err(refused),
-        };
-        at = at.saturating_add(read);
-        if !alone {
-            break Ok((at, stopped));
-        }
-        if read != 0 {
-            on_event.read_alone(rest.get(..read).unwrap_or_default());
-        }
-        // A record left unread where it lay is left there, and nothing after one past which the
-        // host takes no other is asked of it.
-        if !stopped || read == 0 || (may_stop && !on_event.takes_another()) {
-            break Ok((at, stopped));
-        }
-    };
-    end_lent_walk!(lends, reliable, sn, priority, has_ext, walked, dispatched, on_event)
+    walk_lent_into::<F, KnowsRepeats>(walk, on_event)
 }
 
 /// What a walk of a payload lent where it lies is handed ([`EventSink::walk_lent`]): the payload
@@ -2648,46 +2817,20 @@ pub struct LentWalk<'a> {
     /// The rules each record's chains are judged by: the link's ([`crate::session_init_params::LinkRxConf`]).
     pub(crate) rules: crate::ext_admit::ChainRules,
     pub(crate) payload: &'a [u8],
-    pub(crate) reliable: bool,
-    pub(crate) sn: u64,
-    pub(crate) priority: crate::qos::Priority,
+    /// What the carrying frame says of each record, and whose it is.
+    pub(crate) place: RecordPlace<'a, 'a>,
     pub(crate) may_stop: bool,
     /// Whether the walk lends its records: one that does not reads each only to step over it,
     /// tells nothing and answers how far the records went ([`Self::unlent`]).
     pub(crate) lends: bool,
     #[cfg(feature = "alloc")]
     pub(crate) has_ext: bool,
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) member: Option<u64>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     pub(crate) counted: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
     /// The session's namespace, asked of each record before it is lent (`routing-namespace`):
     /// none for a walk of a session with no namespace, which keeps every record.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     pub(crate) admit: Option<&'a mut dyn crate::lent_ingress::LentIngress>,
-    /// The alias table of the group member that sent the payload (`multicast-declarations`), by
-    /// which each record's key it named through an alias of its own is carried as its literal.
-    #[cfg(all(
-        feature = "multicast-declarations",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) aliases:
-        Option<&'a core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
-    /// The frame the payload lies in, which each record lent is handed with
-    /// ([`crate::drive::UnitFrame`]).
-    #[cfg(feature = "rx-shared-bytes")]
-    pub(crate) frame: Option<&'a crate::link::RxBytes>,
 }
 
 #[cfg(any(
@@ -2726,49 +2869,23 @@ impl<'a> LentWalk<'a> {
         Self {
             rules,
             payload,
-            reliable,
-            sn,
-            priority,
+            place: RecordPlace::of_frame(reliable, sn, priority),
             may_stop,
             lends: true,
             #[cfg(feature = "alloc")]
             has_ext: false,
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            member: None,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             admit: None,
-            #[cfg(all(
-                feature = "multicast-declarations",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            aliases: None,
-            #[cfg(feature = "rx-shared-bytes")]
-            frame: None,
         }
     }
 
-    /// Whether the records are a link's that nothing between the walk and the host reads or counts
-    /// and that lie in no frame a sample names, which a host that knows some of them by their
-    /// bytes may hand itself ([`walk_lent_repeats`]). A session's namespace is asked of each
-    /// record; one that names none keeps every record as it was sent (`LentIngress::keeps_all`).
+    /// Whether the records are a link's that nothing between the walk and the host counts and that
+    /// lie in no frame a sample names, which a host that knows some of them by their bytes may
+    /// hand itself ([`walk_lent_repeats`]) where no ingress is asked of each either
+    /// (`LentIngress::keeps_all`).
     fn lends_repeats(&self) -> bool {
-        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        if self.admit.as_ref().is_some_and(|admit| !admit.keeps_all()) {
-            return false;
-        }
         #[cfg(all(
             feature = "codec-frame",
             feature = "session-multicast",
@@ -2778,7 +2895,7 @@ impl<'a> LentWalk<'a> {
             feature = "codec-close",
             feature = "storage-profile"
         ))]
-        if self.member.is_some() {
+        if self.place.member.is_some() {
             return false;
         }
         self.lends
@@ -2800,7 +2917,7 @@ impl<'a> LentWalk<'a> {
         mut self,
         aliases: Option<&'a core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
     ) -> Self {
-        self.aliases = aliases;
+        self.place.aliases = aliases;
         self
     }
 
@@ -2817,8 +2934,9 @@ impl<'a> LentWalk<'a> {
     /// The same walk of a frame that carried an extension chain or not, `has_ext`, which a frame
     /// with no record reports. Only a link's walk is handed the frame's chain (`drive`).
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-    pub(crate) fn with_ext(self, has_ext: bool) -> Self {
-        Self { has_ext, ..self }
+    pub(crate) fn with_ext(mut self, has_ext: bool) -> Self {
+        self.has_ext = has_ext;
+        self
     }
 
     /// The same walk reading each record only to step over it: no record is lent, asked of or
@@ -2827,18 +2945,17 @@ impl<'a> LentWalk<'a> {
     /// `Frame` it dropped ends in its batch, it is read by the one record reader the records it
     /// lends go through, and no second walk of records is built for it.
     #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
-    pub(crate) fn unlent(self) -> Self {
-        Self {
-            lends: false,
-            may_stop: false,
-            ..self
-        }
+    pub(crate) fn unlent(mut self) -> Self {
+        self.lends = false;
+        self.may_stop = false;
+        self
     }
 
     /// The same walk, its payload lying in `frame`, which each record is handed with.
     #[cfg(feature = "rx-shared-bytes")]
-    pub fn with_frame(self, frame: Option<&'a crate::link::RxBytes>) -> Self {
-        Self { frame, ..self }
+    pub fn with_frame(mut self, frame: Option<&'a crate::link::RxBytes>) -> Self {
+        self.place.frame = frame;
+        self
     }
 
     /// The same walk, each record handed under `member`, the tag of the member that sent it.
@@ -2851,43 +2968,9 @@ impl<'a> LentWalk<'a> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn with_member(self, member: Option<u64>) -> Self {
-        Self { member, ..self }
-    }
-}
-
-/// The record a group's walk lent, sent by the member tagged `sender`: a Declare with the id it
-/// names under the tag (`multicast_member_scope::scoped`), put in `scoped` for the record to
-/// borrow, and every record under the tag.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "session-multicast",
-    feature = "alloc",
-    feature = "codec-declare",
-    feature = "codec-join",
-    feature = "codec-close",
-    feature = "storage-profile"
-))]
-fn scope_lent_record<'a, 'f>(
-    record: InPlaceRecord<'a, 'f>,
-    sender: u64,
-    scoped: &'a mut Option<wz_codecs::declare::DeclareView<'f>>,
-) -> InPlaceRecord<'a, 'f> {
-    let declare = record
-        .declare()
-        .and_then(|declare| crate::multicast_member_scope::scoped(sender, declare));
-    match declare {
-        Some(declare) => {
-            let declare: &'a wz_codecs::declare::DeclareView<'f> = scoped.insert(declare);
-            InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Declare(declare),
-                record.reliable(),
-                record.sn(),
-                record.priority(),
-            )
-            .sent_by(sender)
-        }
-        None => record.sent_by(sender),
+    pub(crate) fn with_member(mut self, member: Option<u64>) -> Self {
+        self.place.member = member;
+        self
     }
 }
 
@@ -3556,6 +3639,16 @@ mod record_view_tests {
             crate::qos::Priority::DEFAULT,
         );
         assert_eq!(record.kind(), RecordKind::Declare);
+        let told = record
+            .lent_declare()
+            .expect("a Declare told to be one is lent as one");
+        assert!(core::ptr::eq(told.view(), &view), "the view it is");
+        assert!(core::ptr::eq(told.record(), &record), "the record it is");
+        assert_eq!(told.sender(), record.sender());
+        assert!(
+            !told.names_own_space(),
+            "a key spelt out names no id of the reader's"
+        );
         match record.to_message() {
             Some(crate::network_message::NetworkMessage::Declare(declare)) => {
                 assert_eq!(
@@ -3581,6 +3674,8 @@ mod record_view_tests {
             crate::qos::Priority::DEFAULT,
         );
         assert_eq!(record.kind(), RecordKind::Push);
+        #[cfg(feature = "codec-declare")]
+        assert!(record.lent_declare().is_none(), "a Push is no Declare");
     }
 
     /// As above, for a Request: a sink keyed by kind hands it to the queryables and not to the
@@ -3640,10 +3735,33 @@ mod repeats_tests {
         handed: usize,
         repeated: usize,
         alone: Vec<Vec<u8>>,
+        /// How often it was asked what it knows of the records to come.
+        asked: usize,
+        /// How often it was asked to hold what the walk reaches.
+        held: usize,
+    }
+
+    impl Host {
+        fn new(known: &[u8], asks: usize, room: usize) -> Self {
+            Self {
+                known: known.to_vec(),
+                asks,
+                room,
+                handed: 0,
+                repeated: 0,
+                alone: Vec::new(),
+                asked: 0,
+                held: 0,
+            }
+        }
     }
 
     impl EventSink for Host {
         fn event(&mut self, _: IterationEvent<'_, '_>) {}
+
+        fn hold(&mut self) {
+            self.held += 1;
+        }
 
         fn record(&mut self, _: InPlaceRecord<'_, '_>) {
             self.handed += 1;
@@ -3663,6 +3781,7 @@ mod repeats_tests {
             may_stop: bool,
         ) -> usize {
             assert_eq!((reliable, priority), (true, Priority::DataHigh));
+            self.asked += 1;
             let mut read = 0;
             while rest[read..].starts_with(&self.known) {
                 read += self.known.len();
@@ -3701,14 +3820,7 @@ mod repeats_tests {
         room: usize,
         may_stop: bool,
     ) -> ((usize, bool), Host) {
-        let mut host = Host {
-            known: known.to_vec(),
-            asks,
-            room,
-            handed: 0,
-            repeated: 0,
-            alone: Vec::new(),
-        };
+        let mut host = Host::new(known, asks, room);
         let walk = LentWalk::new(
             crate::ext_admit::ChainRules::BUILD,
             payload,
@@ -3762,7 +3874,8 @@ mod repeats_tests {
     /// hands its host no repeat, so none goes past what is asked; one whose every record is kept
     /// as it was sent (`LentIngress::keeps_all`), as a session that names no namespace keeps it,
     /// hands them as a walk that asks nothing does. Turned red by a walk that hands the repeats
-    /// of either whatever is asked of a record, or of neither.
+    /// of either whatever is asked of a record, or of neither, and by one that asks the next record
+    /// of an ingress with what the ingress reads let go of (`LentRecords::reaches` not set).
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     #[test]
     fn a_walk_asked_of_each_record_hands_no_repeat() {
@@ -3777,15 +3890,8 @@ mod repeats_tests {
             payload: &[u8],
             known: &[u8],
             admit: &mut dyn crate::lent_ingress::LentIngress,
-        ) -> (usize, usize) {
-            let mut host = Host {
-                known: known.to_vec(),
-                asks: 8,
-                room: usize::MAX,
-                handed: 0,
-                repeated: 0,
-                alone: Vec::new(),
-            };
+        ) -> (usize, usize, usize) {
+            let mut host = Host::new(known, 8, usize::MAX);
             let walk = LentWalk::new(
                 crate::ext_admit::ChainRules::BUILD,
                 payload,
@@ -3796,14 +3902,18 @@ mod repeats_tests {
             )
             .with_admission(admit);
             walk_lent_repeats(walk, &mut host).expect("the payload walks");
-            (host.handed, host.repeated)
+            (host.handed, host.repeated, host.held)
         }
         let known = push("demo/known");
         let payload = [known.as_slice(); 3].concat();
         let mut each = EachAsked(0);
-        assert_eq!(counts(&payload, &known, &mut each), (3, 0));
+        assert_eq!(
+            counts(&payload, &known, &mut each),
+            (3, 0, 3),
+            "held again after each record, for the next to be asked of"
+        );
         assert_eq!(each.0, 3, "each record was asked of");
-        assert_eq!(counts(&payload, &known, &mut ()), (0, 3));
+        assert_eq!(counts(&payload, &known, &mut ()), (0, 3, 0));
     }
 
     /// A walk that may stop ends past the record its host takes no other after, whichever handed
@@ -3828,6 +3938,40 @@ mod repeats_tests {
         }
     }
 
+    /// A host is asked what it knows where a Push lies at the front and of no other record, before
+    /// a Push or after one, and is told where no other record lay. Turned red by a walk that asks
+    /// it of each record.
+    #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
+    #[test]
+    fn a_host_is_asked_what_it_knows_of_pushes_alone() {
+        let known = push("demo/known");
+        let declare = wz_codecs::lent::Declare {
+            body: wz_codecs::lent::DeclareVariant::CodecZenohUndeclSubscriber(
+                wz_codecs::lent::UndeclSubscriber {
+                    id: 9,
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let (_, host) = walked(
+            &[declare.as_slice(), &declare].concat(),
+            &known,
+            8,
+            usize::MAX,
+            false,
+        );
+        assert_eq!((host.handed, host.asked), (2, 0));
+        assert!(host.alone.is_empty());
+        let payload = [declare.as_slice(), &known, &known, &declare, &known].concat();
+        let (answer, host) = walked(&payload, &known, 8, usize::MAX, false);
+        assert_eq!(answer, (payload.len(), false));
+        assert_eq!((host.handed, host.repeated), (2, 3));
+        assert_eq!(host.asked, 2, "once for each run of Pushes");
+        assert!(host.alone.is_empty(), "no Push was read by the walk");
+    }
+
     /// A walk whose records the host may not hand itself (one that lends none here) is read
     /// through in one pass of the same loop, the host asked nothing. CONTROL: the same payload
     /// lent is partly the host's. Red on a walk that asks the host of records it may not hand.
@@ -3837,14 +3981,7 @@ mod repeats_tests {
         let payload = [&other, &known, &known].map(Vec::as_slice).concat();
         let (_, host) = walked(&payload, &known, 8, usize::MAX, false);
         assert_eq!(host.repeated, 2, "CONTROL: a lent walk asks the host");
-        let mut host = Host {
-            known: known.clone(),
-            asks: 8,
-            room: usize::MAX,
-            handed: 0,
-            repeated: 0,
-            alone: Vec::new(),
-        };
+        let mut host = Host::new(&known, 8, usize::MAX);
         let walk = LentWalk::new(
             crate::ext_admit::ChainRules::BUILD,
             &payload,

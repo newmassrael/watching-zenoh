@@ -1875,20 +1875,6 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         table.dispatch_record(keys, subs, cx, record, answers)
     }
 
-    /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
-    /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
-    /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
-    /// it resolve through. A record of another kind binds nothing.
-    #[cfg(feature = "storage-profile")]
-    pub fn take_declare_of_record<L: LocalSubscribers>(
-        &mut self,
-        subs: &mut L,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
-    ) {
-        let (table, keys) = self.parts();
-        table.take_declare_of_record(keys, subs, record)
-    }
-
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
     /// subscriber `Interest` answered from this session's own subscriptions, the owned form's rule
     /// over the borrowed view (`SubscriberPeer::respond_to_subscriber_interest_view`). A record of
@@ -1972,7 +1958,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
     /// zenoh-pico's dispatch switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
-    /// through `cx`, a Declare or an Interest taken as [`Self::take_declare_of_record`] and
+    /// through `cx`, a Declare or an Interest taken as `Self::take_declare` and
     /// [`Self::take_interest_of_record`] take each,
     /// and a record of any other kind left to its own plane. Returns one when the record is a Push
     /// no subscription took (one that matched none, one the key gate refused, or one dropped
@@ -1997,7 +1983,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
             crate::driver_loop::RecordKind::Push => self.dispatch_in_place(keys, subs, cx, record),
             crate::driver_loop::RecordKind::Declare => {
-                self.take_declare_of_record(keys, subs, record);
+                #[cfg(feature = "codec-declare")]
+                if let Some(declare) = record.lent_declare() {
+                    self.take_declare(keys, subs, declare);
+                }
                 0
             }
             crate::driver_loop::RecordKind::Interest => {
@@ -2011,25 +2000,24 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
     /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
     /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
-    /// it resolve through. A record of another kind binds nothing.
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn take_declare_of_record<L: LocalSubscribers>(
+    /// it resolve through. Any other declaration binds nothing here, and the session's own key
+    /// space is not read for it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(always)]
+    pub(crate) fn take_declare<L: LocalSubscribers>(
         &mut self,
         keys: &Q::Keys,
         subs: &mut L,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
     ) {
-        #[cfg(feature = "codec-declare")]
-        if let Some(declare) = record.declare() {
-            self.absorb_declare_view(
-                keys,
-                &declare.body,
-                subs.own_space().as_ref(),
-                record.sender(),
-            );
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let body = &declare.view().body;
+        if matches!(
+            body,
+            V::CodecZenohDeclKexpr(_) | V::CodecZenohUndeclKexpr(_)
+        ) {
+            self.absorb_declare_view(keys, body, subs.own_space().as_ref(), declare.sender());
         }
-        // A build without declarations reads none.
-        let _ = (&self, keys, &subs, &record);
     }
 
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
@@ -2874,8 +2862,7 @@ pub(crate) fn past_matcher_depth(keyexpr: &str, facts: KeyFacts) -> bool {
 /// ([`AskedKey`]), from `heard` reaches the subscriber `row`: its locality admits the origin,
 /// its links admit the face a peer's message came in on, and its pattern intersects the key. The
 /// rule of every walk of the subscribers ([`scan_subscribers`]); a plan of the key holds the
-/// part the key decides ([`key_reaches`]) and a pin reads the rest off each row it names
-/// ([`row_hears`]).
+/// part the key decides and a pin reads the rest off each row it names ([`row_hears`]).
 pub(crate) fn row_reaches_asked(
     row: &RowRef<'_>,
     key: &mut AskedKey<'_>,
@@ -2889,7 +2876,7 @@ pub(crate) fn row_reaches_asked(
 
 /// The part of [`row_reaches_asked`] a row decides alone, whatever the key: its locality admits the
 /// origin, and its links admit the face a peer's message came in on. What a delivery plan, which
-/// holds only what the key decides ([`key_reaches`]), asks of each row it names.
+/// holds only what the key decides, asks of each row it names.
 pub(crate) fn row_hears(
     origin: crate::locality::Locality,
     links: RowLinks,
@@ -2899,29 +2886,6 @@ pub(crate) fn row_hears(
         HeardFrom::Peer(face) => origin.allows_remote() && links.hears(face),
         HeardFrom::Session => origin.allows_local(),
     }
-}
-
-/// Whether a message on `keyexpr`, read as `facts`, from `heard` reaches the subscriber `row`:
-/// its locality admits the origin, its links admit the face a peer's message came in on, and its
-/// pattern intersects the key. The rule of every walk of the subscribers ([`scan_subscribers`]
-/// and the walk that pins one row at a time).
-pub(crate) fn row_reaches(
-    row: &RowRef<'_>,
-    keyexpr: &str,
-    facts: KeyFacts,
-    heard: HeardFrom,
-) -> bool {
-    row_reaches_asked(row, &mut AskedKey::with_facts(keyexpr, facts), heard)
-}
-
-/// The part of [`row_reaches_asked`] the key decides: the row's pattern meets `keyexpr`, read as
-/// `facts`. What a delivery plan of the key holds for every row.
-pub(crate) fn key_reaches(row: &RowRef<'_>, keyexpr: &str, facts: KeyFacts) -> bool {
-    keyexpr_intersects_asked(
-        row.pattern,
-        row.facts,
-        &mut AskedKey::with_facts(keyexpr, facts),
-    )
 }
 
 /// The one matcher: every subscriber whose locality admits the origin and whose pattern

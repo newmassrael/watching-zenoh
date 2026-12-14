@@ -8,7 +8,8 @@
 //! The walk is generic over the receive's read of a message and inlined into each receive, so a
 //! build that reads only a link's datagrams compiles the walk and the head read as if written in
 //! its dispatch. Where a build reads both kinds (`wz_group_walk`) the head read is out of line,
-//! one body for both.
+//! one body for both, and a link's receive reads the head of its traffic, a `Frame` that carries no
+//! chain, ahead of it.
 
 use wz_codecs::wire_const;
 
@@ -55,10 +56,10 @@ pub(crate) enum Head {
 /// unit lies: a `Frame`'s, and a `Fragment`'s in a build that reassembles, judged by its own
 /// extension chain under `rules`, as zenoh's decode of either refuses a chain with a mandatory
 /// entry it does not know; every other id is the control arm's.
-// Out of line where a link's receive and a member's both read a head here; where only a link's
-// does, inlined into its read of a unit as if written there.
+// Inlined where one receive reads it, whose arm is then taken from the read itself; a `Fragment`'s
+// is read out of line (`inbound::fragment_head_in_place`).
 #[cfg_attr(wz_group_walk, inline(never))]
-#[cfg_attr(not(wz_group_walk), inline)]
+#[cfg_attr(not(wz_group_walk), inline(always))]
 pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     match unit.first().map(|header| header & 0x1F) {
         Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {
@@ -80,6 +81,18 @@ pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Hea
         }
         _ => Head::Control,
     }
+}
+
+/// [`read_head`] as a link's receive reads it: the head of its traffic where the receive is, and
+/// any other by the one body both receives read by.
+#[cfg(feature = "session-unicast")]
+#[inline(always)]
+pub(crate) fn read_link_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
+    #[cfg(wz_group_walk)]
+    if let Some((head, payload_at)) = crate::inbound::bare_frame_head(rules, unit) {
+        return Head::Frame(head, payload_at);
+    }
+    read_head(rules, unit)
 }
 
 /// Where a walk of a datagram stopped before its end ([`walk_units`]): the message to read next,

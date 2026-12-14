@@ -1,10 +1,10 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 70806ca56775d85798788744150944e5bdd02bb20ff52fe04676ad84438c7669
+// source-hash: 98020fa7adc1210643786cce691b6a0d92ff5101967d64d17b14b2fb62bf9ebe
 // source: keyexpr_relation.scxml
-// SCE-MAP: keyexpr_relation.scxml:45 :: _forge_body
+// SCE-MAP: keyexpr_relation.scxml:53 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
-// Runtime: none
+// Runtime: sce_forge_runtime
 // Do not edit — regenerate from the source SCXML file.
 //
 // RFC §synth-5-A: pure synchronous function with bounded loops. Free
@@ -13,18 +13,41 @@
 
 use super::keyexpr_shape;
 use super::keyexpr_shape_schema;
-use super::keyexpr_range_equal;
 use super::keyexpr_walk;
 use super::keyexpr_relation_dp;
 
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x70806ca56775d857;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x98020fa7adc12106;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_relation(a: &[u8], b: &[u8], relation: u8, wild_single: bool, wild_double: bool, wild_dsl: bool, bounded: bool, chunk_bound: u32) -> bool {
+    let mut at: u32 = 0;
+    while (at as usize) < a.len() && (at as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&a, at) == sce_forge_runtime::algorithm::proven::at(&b, at) && sce_forge_runtime::algorithm::proven::at(&a, at) != 42 {
+        at = sce_forge_runtime::algorithm::proven::add::<u32>(at, 1);
+    }
+    let mut parts: bool = (at as usize) < a.len() || (at as usize) < b.len();
+    if (at as usize) < a.len() {
+        if sce_forge_runtime::algorithm::proven::at(&a, at) == 42 {
+            parts = false;
+        }
+        if (sce_forge_runtime::algorithm::proven::add::<u32>(at, 1) as usize) < a.len() && sce_forge_runtime::algorithm::proven::at(&a, sce_forge_runtime::algorithm::proven::add::<u32>(at, 1)) == 42 {
+            parts = false;
+        }
+    }
+    if (at as usize) < b.len() {
+        if sce_forge_runtime::algorithm::proven::at(&b, at) == 42 {
+            parts = false;
+        }
+        if (sce_forge_runtime::algorithm::proven::add::<u32>(at, 1) as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&b, sce_forge_runtime::algorithm::proven::add::<u32>(at, 1)) == 42 {
+            parts = false;
+        }
+    }
+    if parts {
+        return false;
+    }
     if !bounded {
         let quick: u8 = keyexpr_walk::keyexpr_walk(a, b, relation, wild_single, wild_double, wild_dsl);
         if quick != 2 {
@@ -41,7 +64,7 @@ pub fn keyexpr_relation(a: &[u8], b: &[u8], relation: u8, wild_single: bool, wil
         return false;
     }
     if !sa.star && !sb.star {
-        return keyexpr_range_equal::keyexpr_range_equal(a, 0, a.len() as u32, b, 0, b.len() as u32);
+        return at as usize == a.len() && at as usize == b.len();
     }
     if !bounded {
         if !(wild_double && sa.double_star) {

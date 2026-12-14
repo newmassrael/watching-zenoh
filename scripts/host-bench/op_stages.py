@@ -800,14 +800,15 @@ def cmd_selftest() -> int:
         rargs.messages = 0
         refused("received: no message past the smaller run", lambda: cmd_received(rargs))
 
-        # The declarations a cell received: a run whose reader of a Declare is called once for each
+        # The declarations a cell received: a run whose dispatch of a Declare is called once for each
         # declaration and each Final, the Finals' own reader taken off by the counter; 64 operations
         # past the smaller run, each one declaration and its undeclaration.
         def declare_text(declares: int, finals: int) -> str:
             lines = ["events: Ir", f"summary: {1 + declares + 2 * finals}", "fn=(1) main", "0 1"]
             if declares + finals:
                 read = declares + finals
-                lines += ["cfn=(2) wz_session_core::network_message::read_declare", f"calls={read} 0",
+                lines += ["cfn=(2) <wz_session_core::slot_observer::SlotObserverOf<S>>::dispatch_declare_record::<L>",
+                          f"calls={read} 0",
                           f"0 {read}", "fn=(2)", f"0 {read}"]
             if finals:
                 lines += ["fn=(1)", "cfn=(3) <wz_codecs::decl_final::DeclFinalView>::read_with::<X>",
@@ -821,7 +822,7 @@ def cmd_selftest() -> int:
 
         decl_tsv = run / "declares.tsv"
         dargs = argparse.Namespace(run=str(run), op="declare-recv", arm="W", base=16, count=80, per_op=2,
-                                   fixed=None, add=["*::network_message::read_declare"],
+                                   fixed=None, add=["*SlotObserverOf<*>>::dispatch_declare_record*"],
                                    less=["<wz_codecs::decl_final::DeclFinalView>::read_with::<*>"],
                                    thread="", tsv=str(decl_tsv))
         declare_run("declare-recv", (16, 2 * 16 + 2, 1), (80, 2 * 80 + 2, 3))
@@ -846,7 +847,7 @@ def cmd_selftest() -> int:
                judge_declarations(3, 3, 20, 120, 0, 0)[0], False)
         oargs.add = []
         refused("declares: a counter with no --add pattern", lambda: cmd_declares(oargs))
-        oargs.add, oargs.arm = ["read_declare"], "X"
+        oargs.add, oargs.arm = ["dispatch_declare_record"], "X"
         refused("declares: an arm that is not P or W", lambda: cmd_declares(oargs))
 
     committed = parse_rules(RULES.read_text(encoding="utf-8"), str(RULES))
