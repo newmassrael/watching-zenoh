@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A paced replay can count its initial Final in a turn's room: declaration-sync-final-in-burst, off by default (the Final in the turn of the last declaration, as both upstreams send it right after the declarations, `vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {` and `zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), on (the Final takes one message of the burst, so when the last turn's burst is full it goes alone a turn later). A separate bool, not a third pacing value, because pacing is read by the tokio runtime, the slot client, the coop engine and the conformance vectors while the Final's turn is the coop engine's alone; read once in ReplayPacing::of_snapshot, judged in final_fits and Replay::end_waits_a_turn. The pacing help now says the coop engine paces every link that comes up, the first included. A build whose policy domain holds one value counts nothing. Residual stated: ship +356 (the release keeps both values), nostd, pdef and api +0.
+'''
+changes = '''
+wz-session-core replay_pacing.rs; wz-capi-coop engine/replay.rs and replay/at_once.rs; deploy/wz-config.toml help and generated files; docs/zenoh-logic-as-sce-kinds/files.md test row; tests/declaration_pace.rs.
+'''
+verification = '''
+declaration_pace: the Final-next-turn case red at 88920fa128 (([1,2,3],[4]) against ([1,2,3],[])), green at 84ff2104e7 with listen and std+listen 3/3; session-core replay_pacing 13/13; clippy -D warnings session-core and coop in four forms. Size against 947f587bc8: nostd, pdef, api +0, ship +356.
+'''
+carry = '''
+A router build that speaks for its sessions (quiet_replays) propagates by its hat and does not pace.
+'''
