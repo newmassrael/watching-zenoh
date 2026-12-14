@@ -10,7 +10,7 @@ use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
 use crate::transfer_message::{self, Cut, NoPlace, Numbers};
 use crate::transfer_protocol::{
-    name_of, read, result_called, write, AbortReason, Answered, Class, IdCount, Message, NoMessage,
+    read, result_called, write, AbortReason, Answered, Class, IdCount, Message, NoMessage,
     OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol, MAX_CHANNELS,
 };
 
@@ -63,7 +63,7 @@ fn message<'p>(
     payload: &'p [u8],
 ) -> Result<Message<'p>, NoMessage> {
     let at = protocol.channel(channel).expect(channel);
-    read(protocol, &protocol.channels()[at], payload)
+    read(protocol, at, payload)
 }
 
 fn written(protocol: &TransferProtocol, class: Class, given: &[(Role, u64)]) -> Vec<u8> {
@@ -79,10 +79,9 @@ fn a_protocol_is_read_whole() {
     assert!(!TransferProtocol::is_transfer_protocol(r#"{"name":"x"}"#));
     assert!(!TransferProtocol::is_transfer_protocol("demo"));
     assert_eq!(full.name(), "handover-a");
-    let channels: Vec<_> = full
-        .channels()
-        .iter()
-        .map(|c| (c.name(), c.to(), c.classes().len()))
+    let channels: Vec<_> = (0..)
+        .zip(full.channels())
+        .map(|(at, c)| (full.channel_name(at), c.to(), full.classes(at).count()))
         .collect();
     assert_eq!(
         channels,
@@ -98,7 +97,7 @@ fn a_protocol_is_read_whole() {
     assert_eq!(full.results()[OfferResult::Busy as usize], Some(30));
     assert_eq!(result_called(full.results(), 40), Some("no_room"));
     assert_eq!(result_called(full.results(), 41), None);
-    assert_eq!(name_of(full.reasons(), 3), None);
+    assert_eq!(full.reasons().called(3), None);
     assert_eq!(full.target_keys(), Some("keys-a"));
     assert_eq!(full.total_max(), 65536);
     assert!(full.class(Class::AbortAnswer).is_none());
@@ -306,9 +305,8 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     let piece = plan.class(Class::Piece).expect("a piece");
     assert_eq!((piece.channel, piece.to), (2, To::Node));
     // Turned red by a class its channel does not carry, or is not said to.
-    for (at, channel) in full.channels().iter().enumerate() {
-        let mut carried: Vec<Class> = channel.classes().iter().map(|row| row.class()).collect();
-        carried.sort();
+    for at in 0..full.channels().len() {
+        let carried = full.classes(at).map(|row| row.class());
         assert!(plan.carried_by(at).map(|(class, _)| class).eq(carried));
     }
     assert_eq!(plan.carried_by(MAX_CHANNELS).count(), 0);
@@ -331,8 +329,8 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
         let len = transfer_message::write(&plan, *class, &Numbers::of(&given), &mut out)
             .expect("a message");
         assert_eq!(written(&full, *class, &given), out[..len], "{class:?}");
-        let channel = &full.channels()[usize::from(row.channel)];
-        let by_plan = transfer_message::read(&plan, usize::from(row.channel), &out[..len]);
+        let channel = usize::from(row.channel);
+        let by_plan = transfer_message::read(&plan, channel, &out[..len]);
         assert_eq!(by_plan, read(&full, channel, &out[..len]), "{class:?}");
         assert_eq!(by_plan.map(|message| message.class), Ok(*class));
     }

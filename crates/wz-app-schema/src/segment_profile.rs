@@ -425,7 +425,7 @@ impl SegmentProfile {
     fn read(&mut self, root: &Json5Value) -> Result<(), Refused> {
         let doc = Pointer::text("");
         let members = doc.members(root, "name, segments")?;
-        self.name = read_own_name(&members)?;
+        self.name.push_str(read_own_name(&members)?);
 
         let path = Pointer::text("/segments");
         let body = path.members(
@@ -650,7 +650,7 @@ fn read_fields(body: &Members<'_>, fields: &mut Vec<Field>) -> Result<(), Refuse
         let order = read_order(&field)?;
         let equals = read_equals(&field, bytes)?;
         fields.push(Field {
-            name,
+            name: String::from(name),
             bytes,
             offset,
             order,

@@ -185,7 +185,7 @@ fn what_was_written_is_read_back_and_a_header_read_is_written_as_it_was() {
     for layout in [record(), numbered()] {
         for _ in 0..500 {
             let mut given = Values::default();
-            for (_, cell) in layout.names() {
+            for cell in layout.cells().values() {
                 if !layout.is_fixed(*cell) {
                     // Small values as often as large, so a varint of every length is written.
                     let value = next() >> (next() % 64);
@@ -195,7 +195,7 @@ fn what_was_written_is_read_back_and_a_header_read_is_written_as_it_was() {
             let bytes = written(layout.table(), &given);
             let (read_back, body) = read(layout.table(), &bytes).expect("what was written");
             assert!(body.is_empty());
-            for (name, cell) in layout.names() {
+            for (name, cell) in layout.cells().iter() {
                 if !layout.is_fixed(*cell) {
                     assert_eq!(read_back.get(*cell), given.get(*cell), "{name}");
                 }

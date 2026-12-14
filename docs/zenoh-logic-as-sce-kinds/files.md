@@ -117,6 +117,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
 | `crates/wz-app-schema/src/message_layout.rs` | S11 | |
+| `crates/wz-app-schema/src/named.rs` | S11 | |
 | `crates/wz-app-schema/src/piece_runs.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |

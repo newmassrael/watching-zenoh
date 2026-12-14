@@ -25,17 +25,16 @@
 //!
 //! A field is called by its name and a part of it by `<field>.<part>`.
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_session_core::json5::Json5Value;
-use wz_session_core::sentence;
 use wz_session_core::text_out::Hex;
 
 use crate::crc_table::width_mask;
-use crate::e2e_profile::{read_new_name, read_split, read_width};
+use crate::e2e_profile::{read_new_name, read_split, read_width, Part};
 use crate::json_doc::{Members, Pointer, Refused};
 use crate::layout_table::{Cell, Layout, NumberedField, Order, RecordField, Wire, MAX_FIELDS};
+use crate::named::Named;
 use crate::refusal;
 
 /// The largest field number a protobuf message has.
@@ -91,14 +90,14 @@ impl Form {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageLayout {
     form: Form,
-    names: Vec<(String, Cell)>,
+    cells: Named<Cell>,
 }
 
 impl MessageLayout {
     /// A layout of no field, to be read into.
     pub(crate) const EMPTY: Self = Self {
         form: Form::Protobuf(Vec::new()),
-        names: Vec::new(),
+        cells: Named::NONE,
     };
 
     /// Read the layout `value`, which stands at `path`.
@@ -147,7 +146,7 @@ impl MessageLayout {
     #[inline(never)]
     fn name_cells(
         &mut self,
-        name: String,
+        name: &str,
         index: usize,
         bytes: usize,
         stated: &Members<'_>,
@@ -158,32 +157,29 @@ impl MessageLayout {
             lsb: 0,
             width,
         };
-        let first = self.names.len();
-        self.names.push((name, whole));
+        self.cells.push(&[name], whole);
         let Some(split) = stated.get("split") else {
             return Ok(());
         };
         let split_at = stated.key("split");
         if self.is_fixed(whole) {
             let why = "` holds a fixed value (`equals`), so it has no parts";
-            let name = &self.names[first].0;
             return Err(split_at.refuse_named("the field `", name, why));
         }
-        let parts = read_split(split, &split_at, width, "name, lsb, width")?;
-        for (i, part) in parts.iter().enumerate() {
-            let full = sentence![self.names[first].0, ".", part.name];
-            if self.cell(&full).is_some() {
-                let at = split_at.index(i);
-                return Err(at.refuse_named("two fields are called `", &full, "`"));
-            }
+        let cells = &mut self.cells;
+        let mut call = |at: &Pointer<'_>, part: Part<&str>| {
             let cell = Cell {
                 field,
                 lsb: part.lsb,
                 width: part.width,
             };
-            self.names.push((full, cell));
-        }
-        Ok(())
+            if cells.push(&[name, ".", part.name], cell) {
+                return Ok(());
+            }
+            let called = cells.name(cells.values().len() - 1);
+            Err(at.refuse_named("two fields are called `", called, "`"))
+        };
+        read_split(split, &split_at, width, "name, lsb, width", &mut call)
     }
 
     /// The table a reader and a writer run by.
@@ -202,13 +198,13 @@ impl MessageLayout {
     }
 
     /// What every cell is called, a field before its parts, in the layout's order.
-    pub fn names(&self) -> &[(String, Cell)] {
-        &self.names
+    pub fn cells(&self) -> &Named<Cell> {
+        &self.cells
     }
 
     /// The cell called `name`.
     pub fn cell(&self, name: &str) -> Option<Cell> {
-        self.names.iter().find(|(n, _)| n == name).map(|(_, c)| *c)
+        self.cells.get(name).copied()
     }
 
     /// The cell called by the string `value` at `path`, refused there when there is none.
@@ -235,7 +231,7 @@ impl MessageLayout {
 
     /// Whether a field holds a fixed value, so that not every run of bytes is a message.
     pub fn is_marked(&self) -> bool {
-        self.names.iter().any(|(_, cell)| self.is_fixed(*cell))
+        self.cells.values().iter().any(|cell| self.is_fixed(*cell))
     }
 
     /// Whether the bytes of a message go on after the layout's own.

@@ -17,6 +17,7 @@
 //! | `key_plan` | the fields that say which instance of a message a sample is: their description read against the schema | `alloc` |
 //! | `layout_table` | where the numbers of one kind of message stand in its bytes, as plain data, and a message read and written by it | always |
 //! | `message_layout` | the reader of such a layout | `alloc` |
+//! | `named` | the values a document names, each found by its name | `alloc` |
 //! | `key_table` | the keys an application's messages are put on, by number: its reader | `alloc` |
 //! | `transfer_endpoint` | a node that sends and receives the messages of a transfer, in storage the caller lends, with no allocation | `transfer-endpoint` |
 //! | `transfer_message` | one message of a transfer, read and written by its protocol's plain data, and where a piece stands | always |
@@ -70,6 +71,8 @@ pub mod layout_table;
 pub mod message_catalog_table;
 #[cfg(feature = "alloc")]
 pub mod message_layout;
+#[cfg(feature = "alloc")]
+pub mod named;
 pub mod piece_runs;
 #[cfg(feature = "alloc")]
 pub mod proto_descriptor;

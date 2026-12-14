@@ -3229,10 +3229,10 @@ pub mod formats {
         /// What the protocol calls `value` in `role`: a result or a reason by
         /// its name, a target by its key.
         pub fn called(&self, role: crate::transfer_protocol::Role, value: u64) -> Option<&str> {
-            use crate::transfer_protocol::{name_of, result_called, Role};
+            use crate::transfer_protocol::{result_called, Role};
             match role {
                 Role::Result => result_called(self.protocol.results(), value),
-                Role::Reason => name_of(self.protocol.reasons(), value),
+                Role::Reason => self.protocol.reasons().called(value),
                 Role::Target => self.keys.as_ref()?.key(value),
                 _ => None,
             }
