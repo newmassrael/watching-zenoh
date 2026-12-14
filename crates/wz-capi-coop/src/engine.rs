@@ -22170,7 +22170,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(own) => Some(own),
                 None => {
                     let mut reader = lock(&self.reader);
-                    while reader.as_ref().and_then(ReadTask::program_run) == Some(stopped) {
+                    while reader
+                        .as_ref()
+                        .and_then(ReadTask::program_run)
+                        .is_some_and(|run| stop_ends(run, stopped))
+                    {
                         if by.is_some_and(|by| by.passed()) {
                             ended = false;
                             break;
