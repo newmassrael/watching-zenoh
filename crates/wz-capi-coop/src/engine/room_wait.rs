@@ -137,7 +137,7 @@ impl SendWait {
     /// Whether each link the message waits on is waited on for the wait its statement names
     /// (`SessionLinkActions::stated_send_wait_us`): one that may not be dropped, until every link
     /// promised it room.
-    #[cfg(feature = "link-times")]
+    #[cfg(all(feature = "link-times", wz_send_waits))]
     fn waits_by_link(&self) -> bool {
         #[cfg(wz_promises)]
         let to_end = self.to_end.get();
@@ -151,13 +151,13 @@ impl SendWait {
     }
 
     /// Whether the links whose own wait is spent end the wait of every other.
-    #[cfg(feature = "link-times")]
+    #[cfg(all(feature = "link-times", wz_send_waits))]
     const fn ends_whole(&self) -> bool {
-        #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
+        #[cfg(all(feature = "publish-targets", wz_promises))]
         {
             self.whole
         }
-        #[cfg(not(all(feature = "link-times", feature = "publish-targets", wz_promises)))]
+        #[cfg(not(all(feature = "publish-targets", wz_promises)))]
         false
     }
 
