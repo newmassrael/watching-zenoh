@@ -986,7 +986,8 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # MOVED HERE from `NO_PUBLIC_PATH` (see the note there): its public sites, the
                 # methods of the peer's side that keep a link's owed Interests
                 # (`TableViewMut::owe_link_interest`, `answer_owed_link_interest`,
-                # `link_interests_full`, `pubsub.rs`), are all behind an `all(..)`.
+                # `link_interests_full`, `pubsub.rs`), are all behind an `all(..)`. They are
+                # public only where the policy domain this feature carries holds a link's answer.
                 "carries-interest-answer",
                 # MOVED HERE from `NO_PUBLIC_PATH`: the word a link's promises of room are
                 # counted in, owned by the row that holds the link, is `pub mod promise_word`
