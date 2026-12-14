@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the router interest reader for every test build that reads it.
+'''
+changes = '''
+- fix(capi-coop): Read a router's held interests in every router build.
+'''
+verification = '''
+- The coop tests compile in the two forms that were red, clippy of all targets green in both, and the named test runs and passes.
+'''
+carry = '''
+- The nondefault leg of this form is read by its lane after the landing.
+'''
