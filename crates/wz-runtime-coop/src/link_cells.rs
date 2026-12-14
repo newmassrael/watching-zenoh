@@ -107,9 +107,10 @@ pub trait CountKind: Sized + 'static {
     /// session hands the stack once
     /// ([`SessionLinks::lend_groups`](crate::session_drive::SessionLinks::lend_groups)): a table
     /// a session lent, for a kind whose sessions lend their links tables; the length of a buffer
-    /// of each group's own on the heap, the session's group batch, for [`OnHeap`]'s. Flagged as
-    /// the kind's cells are ([`Self::Flag`]), so a build claims every table it lends by one form.
-    type Groups: crate::group_transport::GroupSource<Self::Flag>;
+    /// of each group's own on the heap, the session's group batch, for [`OnHeap`]'s. A lent
+    /// table is flagged as the kind's cells are ([`Self::Flag`]), so a build claims every table
+    /// it lends by one form.
+    type Groups: crate::group_transport::GroupSource;
 
     /// Whether a link of this kind may be refused for want of memory
     /// ([`LinkOpenError::NoMemory`]): where its cell or its buffers may be taken of the heap.

@@ -34,7 +34,7 @@ use crate::erased_socket::StackSockets;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, StreamSide};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::group_transport::{GroupJoiner, GroupOptions, GroupSource, NoGroups};
+use crate::group_transport::{GroupFlag, GroupJoiner, GroupOptions, GroupSource, NoGroups};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
 use crate::link_body::LinkBody;
@@ -682,7 +682,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner<N::Flag>,
+    G: GroupJoiner<GroupFlag<N>>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -736,7 +736,10 @@ where
 
     /// The same links, which join the multicast groups `groups` joins
     /// ([`SessionLinks::open_group`]).
-    pub fn with_groups<J: GroupJoiner<N::Flag>>(self, groups: J) -> IpLinks<U, D, L, J, N, X, P> {
+    pub fn with_groups<J: GroupJoiner<GroupFlag<N>>>(
+        self,
+        groups: J,
+    ) -> IpLinks<U, D, L, J, N, X, P> {
         IpLinks {
             net: self.net,
             local: self.local,
@@ -920,7 +923,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner<N::Flag>,
+    G: GroupJoiner<GroupFlag<N>>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -1220,7 +1223,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner<N::Flag>,
+    G: GroupJoiner<GroupFlag<N>>,
     X: HeldKind,
     P: PlacedSockets,
 {

@@ -640,22 +640,36 @@ impl<F: CellFlag> GroupRx<alloc::vec::Vec<u8>, F> {
 /// hands the stack once (`SessionLinks::lend_groups`): a table the session lent, for a kind whose
 /// sessions lend their links tables, or the length of the buffer each group takes of its own, for
 /// [`OnHeap`](crate::link_cells::OnHeap)'s. What a stack holds before a session hands it one gives
-/// each group the transport's own buffer, of the largest datagram it reads whole. `F` is the
-/// flag of the table's cells, the flag of the links' kind ([`GroupRx`]).
+/// each group the transport's own buffer, of the largest datagram it reads whole.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-pub trait GroupSource<F: CellFlag>: Copy + Default {
+pub trait GroupSource: Copy + Default {
+    /// The flag of the table a buffer of this source is a cell of ([`GroupRx`]): the source's
+    /// own, so a build whose groups are lent no table names no form of a table for them.
+    type Flag: CellFlag;
+
     /// The buffer of a group joined now: a claim of the table, where a table with none left
     /// refuses the join as [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError)
     /// before the joiner is asked.
-    fn buffer(&self) -> Result<GroupBuffer<F>, wz_session_core::transport_refusal::LinkOpenError>;
+    fn buffer(
+        &self,
+    ) -> Result<GroupBuffer<Self::Flag>, wz_session_core::transport_refusal::LinkOpenError>;
 
     /// The table a group's buffer is claimed of: `None` for a source that lends none.
-    fn table(&self) -> Option<&LentByteCells<F>>;
+    fn table(&self) -> Option<&LentByteCells<Self::Flag>>;
 }
+
+/// The flag of the buffers the groups of links of the kind `N` are lent: their source's
+/// ([`GroupSource::Flag`]), so a joiner joins in the one form the kind's sessions lend.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub type GroupFlag<N> = <<N as crate::link_cells::CountKind>::Groups as GroupSource>::Flag;
 
 /// A table a session lent, while it lent one: each group claims a buffer of it, a group past it
 /// is refused as exhausted, and the buffer goes back as the group is left.
@@ -664,7 +678,9 @@ pub trait GroupSource<F: CellFlag>: Copy + Default {
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-impl<F: CellFlag> GroupSource<F> for Option<LentByteCells<F>> {
+impl<F: CellFlag> GroupSource for Option<LentByteCells<F>> {
+    type Flag = F;
+
     fn buffer(&self) -> Result<GroupBuffer<F>, wz_session_core::transport_refusal::LinkOpenError> {
         match self {
             Some(table) => table
@@ -713,12 +729,18 @@ impl HeapGroups {
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-impl<F: CellFlag> GroupSource<F> for HeapGroups {
-    fn buffer(&self) -> Result<GroupBuffer<F>, wz_session_core::transport_refusal::LinkOpenError> {
+impl GroupSource for HeapGroups {
+    // A group of the heap holds a buffer of its own and is lent no cell, so its flag is the
+    // plainest form, which no table of the build need share.
+    type Flag = Cell<bool>;
+
+    fn buffer(
+        &self,
+    ) -> Result<GroupBuffer<Cell<bool>>, wz_session_core::transport_refusal::LinkOpenError> {
         Ok(self.bytes.map_or(GroupBuffer::Unsized, GroupBuffer::Sized))
     }
 
-    fn table(&self) -> Option<&LentByteCells<F>> {
+    fn table(&self) -> Option<&LentByteCells<Cell<bool>>> {
         None
     }
 }
@@ -1579,12 +1601,12 @@ mod tests {
     #[test]
     fn a_heap_source_hands_each_group_its_sized_length() {
         assert!(matches!(
-            GroupSource::<Cell<bool>>::buffer(&HeapGroups::sized(48)),
+            HeapGroups::sized(48).buffer(),
             Ok(GroupBuffer::Sized(48))
         ));
-        assert!(GroupSource::<Cell<bool>>::table(&HeapGroups::sized(48)).is_none());
+        assert!(HeapGroups::sized(48).table().is_none());
         assert!(matches!(
-            GroupSource::<Cell<bool>>::buffer(&HeapGroups::default()),
+            HeapGroups::default().buffer(),
             Ok(GroupBuffer::Unsized)
         ));
         assert!(matches!(

@@ -205,7 +205,6 @@ use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
 #[cfg(all(feature = "group", wz_face_spans))]
 use crate::engine::FACE_PEER_ROW_BYTES;
-#[cfg(not(wz_on_use))]
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
 use crate::image::ImageTail;
@@ -1700,9 +1699,10 @@ pub struct TransportRows {
 }
 
 /// The flag of a cell of the links' tables: the session's lock kind's
-/// (`wz_runtime_coop::sync::LockKind::Flag`), which the handles placed in it are counted by.
-#[cfg(not(wz_on_use))]
-pub(crate) type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
+/// (`wz_runtime_coop::sync::LockKind::Flag`), which the handles placed in it are counted by. The
+/// one form every table a session's open lends is claimed by, so a build claims a cell by one
+/// body; a table of another form is not one a session's tables take.
+pub type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
 
 /// What the session's links take their parts through: the records the arena lends the transport;
 /// their pipelines' buffers and the cells it lends their drivers; or the heap where the tables
@@ -1874,7 +1874,7 @@ impl TransportRows {
             // ends; the session holds the table for its life.
             #[cfg(not(feature = "grow-with-peers"))]
             reassembly: LentChainTable::over(
-                lend.byte_cells(self.reassembly_bytes, self.reassembly_chains),
+                lend.byte_cells_of::<LinkCellFlag>(self.reassembly_bytes, self.reassembly_chains),
                 self.face_chains,
             ),
             #[cfg(feature = "grow-with-peers")]
@@ -1882,7 +1882,7 @@ impl TransportRows {
             endpoints: EndpointTexts::over(lend.table(dials), lend.table(listens)),
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             handed: HandedTable::over(
-                lend.byte_cells(self.handed_bytes, self.handed_legs),
+                lend.byte_cells_of::<LinkCellFlag>(self.handed_bytes, self.handed_legs),
                 lend.table(self.handed_legs),
             ),
         }
@@ -3944,7 +3944,7 @@ pub(crate) type DroppedOn = wz_session_core::handed::FaceSlots<FACE_SLOT_WORDS>;
 /// session's state (`crate::StatePolicy`): lent from its arena, or taken on use.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 pub(crate) type HandedTable =
-    wz_session_core::handed::HandedLegs<FACE_SLOT_WORDS, crate::StatePolicy>;
+    wz_session_core::handed::HandedLegs<FACE_SLOT_WORDS, crate::StatePolicy, LinkCellFlag>;
 
 /// One publish a session keeps for its other faces, in a row its arena lends.
 #[cfg(all(
@@ -3952,7 +3952,11 @@ pub(crate) type HandedTable =
     any(feature = "listen", feature = "group"),
     not(wz_on_use)
 ))]
-pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
+pub(crate) type Handed = wz_session_core::handed::HandedLeg<
+    FACE_SLOT_WORDS,
+    wz_session_core::bounded::Lent,
+    LinkCellFlag,
+>;
 
 /// The groups a session's plan counts at most: none in a build that joins no group; one, the
 /// session's transport, in a build whose session holds one group or its links, as zenoh-pico's

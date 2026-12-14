@@ -188,8 +188,8 @@ proposed derive nothing, and are recorded here so they are not proposed again.
   image names none of its symbols (the 4,180 read earlier was the absolute symbol
   `CONFIG_WZ_LIMIT_DELIVERY_LANE_BYTES`). The engine already delivers directly
   (`receive-one-reader.md` 8.6: a hand makes the calls a record pinned before it returns), and a
-  rejoined message's buffer goes back when its walk ends (`EventSink::end_rejoined`'s default,
-  which no sink overrides). The pool of chain buffers was laid at the stated `REASSEMBLY_CHAINS`,
+  rejoined message's buffer goes back when its walk ends (`driver_loop.rs` @ `fn walk_rejoined`;
+  no sink keeps it). The pool of chain buffers was laid at the stated `REASSEMBLY_CHAINS`,
   3, whose third buffer is the Router's: it frees its slot for a message it hands kept, so a chain
   that starts meanwhile needs one more. Arm W holds no Router (`reassembly-router` off): a link
   rejoins in its own buffers, one a reliability, and hands the message in that buffer, so no chain

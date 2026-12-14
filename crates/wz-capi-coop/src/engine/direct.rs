@@ -3269,9 +3269,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
             self.place = Some(place);
             ChosenStage::Router(RouterLend::over(place))
         } else {
-            ChosenStage::Own(OwnStage::new(<crate::ChainPolicy as ChainStore>::chains(
-                chains,
-            )))
+            ChosenStage::Own(OwnStage::new(<crate::ChainPolicy as ChainStore<
+                crate::arena::LinkCellFlag,
+            >>::chains(chains)))
         };
         (self.column.link_place(), stage)
     }
@@ -3284,7 +3284,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         &mut self,
         chains: &ChainSource,
     ) -> (&mut MaybeUninit<DirectPump<L, C, Abi>>, LinkStage) {
-        let stage = LinkStage::new(<crate::ChainPolicy as ChainStore>::chains(chains));
+        let stage = LinkStage::new(<crate::ChainPolicy as ChainStore<
+            crate::arena::LinkCellFlag,
+        >>::chains(chains));
         (self.column.link_place(), stage)
     }
 

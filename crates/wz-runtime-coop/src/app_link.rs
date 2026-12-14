@@ -86,7 +86,7 @@ use wz_session_core::text_out::FixedText;
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
 use crate::group_transport::{
-    GroupBuffer, GroupHalves, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
+    GroupBuffer, GroupFlag, GroupHalves, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
     GroupTransport, JoinedPorts, SplitGroup,
 };
 use crate::ip_link::BodyOf;
@@ -1824,7 +1824,7 @@ where
     type Dial = AppDial<N, P>;
 
     // A group the program joins over its transport, held as this engine's own type.
-    type Group = AppGroupTransport<N::Flag>;
+    type Group = AppGroupTransport<GroupFlag<N>>;
 
     // A port the program listens on, held by value in the row the session keeps it in.
     type Listener = AppListener<N, P>;
@@ -1941,7 +1941,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<GroupHalves<AppGroupTransport<N::Flag>>, LinkOpenError> {
+    ) -> Result<GroupHalves<AppGroupTransport<GroupFlag<N>>>, LinkOpenError> {
         let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
         };

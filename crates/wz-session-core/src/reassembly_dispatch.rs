@@ -1413,9 +1413,13 @@ where
         now_ms: u64,
         deliver: F,
     ) -> IngestOutcome {
-        self.ingest_delivering(frag, ring, now_ms, Hand::Borrow, |chain: ChainBytes<'_>| {
-            deliver(chain.as_slice())
-        })
+        self.ingest_delivering(
+            frag,
+            ring,
+            now_ms,
+            Hand::Borrow,
+            |chain: ChainBytes<'_, S::Flag>| deliver(chain.as_slice()),
+        )
     }
 
     /// [`Self::ingest`], delivering the completed chain as [`ChainBytes`]: lent
@@ -1424,7 +1428,7 @@ where
     /// it is made, and borrowed for the call when it cannot. What the receive
     /// loops call; `ingest` stays the borrowed-only form for a reader that
     /// copies what it keeps.
-    pub fn ingest_lending<F: FnOnce(ChainBytes<'_>)>(
+    pub fn ingest_lending<F: FnOnce(ChainBytes<'_, S::Flag>)>(
         &mut self,
         frag: Fragment<'_>,
         sn_mask: crate::sn::Sn,
@@ -1440,7 +1444,7 @@ where
     /// was decoded out of it, and the Router's slot is free for the next chain at once. Borrowed
     /// for the call when the arena cannot. What a host that reads a rejoined message's records
     /// after the call calls.
-    pub fn ingest_keeping<F: FnOnce(ChainBytes<'_>)>(
+    pub fn ingest_keeping<F: FnOnce(ChainBytes<'_, S::Flag>)>(
         &mut self,
         frag: Fragment<'_>,
         sn_mask: crate::sn::Sn,
@@ -1453,7 +1457,7 @@ where
 
     /// [`Self::ingest_keeping`] of a fragment whose [`Self::plan`] the caller took with nothing
     /// ingested since: its walk of the slots is taken instead of a second one.
-    pub fn ingest_keeping_planned<F: FnOnce(ChainBytes<'_>)>(
+    pub fn ingest_keeping_planned<F: FnOnce(ChainBytes<'_, S::Flag>)>(
         &mut self,
         frag: Fragment<'_>,
         plan: IngestPlan,
@@ -1468,7 +1472,7 @@ where
 
     /// The one ingest walk. `hand` is what the arena is asked to hand a
     /// completed chain up as; it is delivered borrowed when the arena cannot.
-    fn ingest_delivering<F: FnOnce(ChainBytes<'_>)>(
+    fn ingest_delivering<F: FnOnce(ChainBytes<'_, S::Flag>)>(
         &mut self,
         frag: Fragment<'_>,
         ring: SnRing,
@@ -1483,7 +1487,7 @@ where
 
     /// The judgement of `frag` and the end of the chain it ends, over the slots `census` read of
     /// it.
-    fn ingest_judged<F: FnOnce(ChainBytes<'_>)>(
+    fn ingest_judged<F: FnOnce(ChainBytes<'_, S::Flag>)>(
         &mut self,
         frag: Fragment<'_>,
         census: SlotCensus,
@@ -1507,7 +1511,7 @@ where
 
     /// Judge `frag` by the marker rules, its admission and its slot's machine, delivering the
     /// chain it completes. A chain the judgement ends is named in the answer, not ended here.
-    fn judge<F: FnOnce(ChainBytes<'_>)>(
+    fn judge<F: FnOnce(ChainBytes<'_, S::Flag>)>(
         &mut self,
         frag: Fragment<'_>,
         census: SlotCensus,
@@ -1544,7 +1548,7 @@ where
     /// still held. Either way the bytes are delivered and then the slot is
     /// released, the one order a borrow allows: the delivery holds the Router
     /// borrowed, so nothing it does can see the slot before its release.
-    fn finish<F: FnOnce(ChainBytes<'_>)>(
+    fn finish<F: FnOnce(ChainBytes<'_, S::Flag>)>(
         &mut self,
         idx: usize,
         hand: Hand,
@@ -1596,7 +1600,7 @@ where
         staging: &mut S,
         chain: <S as ChainStaging<SLOTS, CAP>>::Chain,
         hand: Hand,
-    ) -> Result<ChainBytes<'static>, <S as ChainStaging<SLOTS, CAP>>::Chain> {
+    ) -> Result<ChainBytes<'static, S::Flag>, <S as ChainStaging<SLOTS, CAP>>::Chain> {
         match hand {
             Hand::Keep => staging.keep(chain).map(ChainBytes::Kept),
             #[cfg(feature = "rx-shared-bytes")]
@@ -2036,7 +2040,7 @@ where
     /// The one place a chunk is driven: a first fragment and a continuation differ only in
     /// the duty that stages a payload (`begin_chain`, `append_fragment_payload`) and in
     /// what a machine that answers neither costs.
-    fn drive_open_chain<F: FnOnce(ChainBytes<'_>)>(
+    fn drive_open_chain<F: FnOnce(ChainBytes<'_, S::Flag>)>(
         &mut self,
         idx: usize,
         frag: Fragment<'_>,
@@ -2653,6 +2657,14 @@ mod tests {
     /// A table of `count` buffers of `size` bytes over memory the test process leaks, so it outlives
     /// every buffer claimed from it.
     fn lent_cells(size: usize, count: usize) -> crate::byte_cells::LentByteCells {
+        lent_cells_of(size, count)
+    }
+
+    /// [`lent_cells`] of the hold `F`.
+    fn lent_cells_of<F: crate::byte_cells::CellFlag>(
+        size: usize,
+        count: usize,
+    ) -> crate::byte_cells::LentByteCells<F> {
         use crate::bounded::{Arena, ARENA_ALIGN};
 
         #[derive(Clone, Copy)]
@@ -2667,8 +2679,69 @@ mod tests {
         let mut arena =
             unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
         arena
-            .lend_byte_cells(size, count)
+            .lend_byte_cells_of(size, count)
             .expect("the arena is laid out for the table")
+    }
+
+    /// A staging of the atomic hold keeps each chain's buffer for a reader on another thread, which
+    /// gives it back by dropping it while the staging claims buffers for the next chains: a buffer
+    /// its reader still holds is never claimed, and the reader reads what was staged. Turned red by
+    /// a claim that takes a cell its flag marks held, or a drop that frees the cell before the
+    /// reader is done with it.
+    #[test]
+    fn an_atomic_staging_never_claims_a_buffer_its_reader_on_another_thread_holds() {
+        use crate::byte_cells::KeptBytes;
+        use crate::chain_staging::{ChainStaging, LentStaging};
+        use core::sync::atomic::AtomicBool;
+        use std::collections::BTreeSet;
+        use std::sync::{mpsc, Mutex};
+
+        const CHAINS: u64 = 20_000;
+        let cells = lent_cells_of::<AtomicBool>(8, 2);
+        let mut staging = LentStaging::<4, 64, AtomicBool>::over(&cells, 2);
+        let held = Mutex::new(BTreeSet::new());
+        std::thread::scope(|scope| {
+            let (kept, read) = mpsc::sync_channel::<(KeptBytes<AtomicBool>, [u8; 8])>(4);
+            let held = &held;
+            scope.spawn(move || {
+                for (bytes, stamp) in read {
+                    assert_eq!(
+                        bytes.as_slice(),
+                        &stamp[..],
+                        "the reader reads what was staged"
+                    );
+                    let at = bytes.as_slice().as_ptr() as usize;
+                    assert!(
+                        held.lock().expect("held").remove(&at),
+                        "a buffer it was sent"
+                    );
+                    drop(bytes);
+                }
+            });
+            let mut chain_no = 0u64;
+            while chain_no < CHAINS {
+                let Some(mut chain) = staging.acquire() else {
+                    std::thread::yield_now();
+                    continue;
+                };
+                let stamp = chain_no.to_le_bytes();
+                staging
+                    .append(&mut chain, &stamp)
+                    .expect("a chain of the buffer's length");
+                let Ok(bytes) = staging.keep(chain) else {
+                    panic!("the chain's buffer is kept")
+                };
+                let at = bytes.as_slice().as_ptr() as usize;
+                assert!(
+                    held.lock().expect("held").insert(at),
+                    "a buffer claimed while its reader holds it"
+                );
+                kept.send((bytes, stamp)).expect("the reader takes it");
+                chain_no += 1;
+            }
+        });
+        assert_eq!(cells.in_use(), 0, "every buffer given back");
+        assert!(held.lock().expect("held").is_empty());
     }
 
     /// A Router over chains staged in lent buffers ends a chain at the buffer's length, the

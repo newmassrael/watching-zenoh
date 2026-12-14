@@ -1665,16 +1665,6 @@ pub trait EventSink {
         false
     }
 
-    /// The records handed from here on lie in `message`, a message rejoined from its fragments and
-    /// kept in the buffer its chain was staged into, until [`Self::end_rejoined`]. Defaults to
-    /// nothing.
-    fn lend_rejoined(&mut self, _message: &crate::byte_cells::KeptBytes) {}
-
-    /// The records of `message` are handed. A host that keeps what it was handed past the call
-    /// keeps `message` with it, for as long as it reads them there: no chain is staged into its
-    /// buffer until it drops. Defaults to dropping it, which gives the buffer back at once.
-    fn end_rejoined(&mut self, _message: crate::byte_cells::KeptBytes) {}
-
     /// Whether a walk of a face's read reads another unit of the link's input
     /// (`face_read::FaceRead::walk`): a sink whose session closed reads none past the unit it was
     /// handed. Asked only by a walk, between two units. Defaults to `true`.
@@ -1832,14 +1822,6 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
 
     fn holds_datagram(&self) -> bool {
         self.holds
-    }
-
-    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
-        self.sink.lend_rejoined(message)
-    }
-
-    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
-        self.sink.end_rejoined(message)
     }
 
     // The session's sink walks the records: a read's sink adds nothing the walk reads, so every
@@ -3124,8 +3106,8 @@ impl<'a> ChainFace<'a> {
 /// walk the message's records into `sink` with what `face` says: the one stage of every face's
 /// fragments, a link's and a group member's, whose arms differ only in the gate before it and the
 /// columns they fill. The completed message is read in the buffer its fragments were staged into,
-/// kept when the arena can give the buffer away (a sink that holds the records it is handed holds
-/// the buffer with them, `EventSink::lend_rejoined`) and borrowed for the call when it cannot;
+/// kept for the walk when the arena can give the buffer away, and borrowed for the call when it
+/// cannot;
 /// `record` is the buffer each record is decoded into, made for the chain where the face keeps
 /// none. The chain this fragment ended besides its own, a chain that does not decode where the
 /// face reports it, and a chain the ingest dropped are told to `sink` in that order.
@@ -3176,10 +3158,15 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
     use crate::reassembly_dispatch::ChainBytes;
     let (reliable, sn, priority) = (fragment.reliable, fragment.sn, fragment.priority);
     let mut dropped_by_decode = None;
-    let ingested =
-        reasm.ingest_keeping_planned(fragment, plan, sn_mask, now_ms, |chain: ChainBytes<'_>| {
+    let ingested = reasm.ingest_keeping_planned(
+        fragment,
+        plan,
+        sn_mask,
+        now_ms,
+        |chain: ChainBytes<'_, S::Flag>| {
             dropped_by_decode = walk_rejoined(chain, (reliable, sn, priority), face, &mut *sink);
-        });
+        },
+    );
     if let Some(displaced) = reasm.displaced_by_last_ingest() {
         sink.event(IterationEvent::ReassemblyDropped(
             ReassemblyDropReason::from_displaced(displaced),
@@ -3200,9 +3187,9 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
 /// messages, whichever stage rejoined them (a Router's chain, `rejoin_fragment`, or a face's own
 /// buffer, `crate::face_rejoin`). The message is carried as the fragment that completed it
 /// (`carrier`: its reliability, sequence number and priority). A message kept in its buffer
-/// (`ChainBytes::Kept`) is lent to `sink` for the walk and handed to it after, so a sink that
-/// holds the records it was handed holds the buffer with them. The parse error the message was
-/// dropped for, where `face` reports one.
+/// (`ChainBytes::Kept`) holds the buffer for the walk, which gives it back to its table as it
+/// ends, under the sink's hold. The parse error the message was dropped for, where `face`
+/// reports one.
 #[cfg(all(
     feature = "reassembly",
     any(
@@ -3215,12 +3202,13 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
     )
 ))]
 #[inline(always)]
-pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
-    chain: crate::reassembly_dispatch::ChainBytes<'_>,
+pub(crate) fn walk_rejoined<F: EventSink + ?Sized, K: crate::byte_cells::CellFlag>(
+    chain: crate::reassembly_dispatch::ChainBytes<'_, K>,
     (reliable, sn, priority): (bool, u64, crate::qos::Priority),
     face: ChainFace<'_>,
     sink: &mut F,
 ) -> Option<crate::parse_error::InboundParseError> {
+    #[cfg(feature = "rx-shared-bytes")]
     use crate::reassembly_dispatch::ChainBytes;
     let ChainFace {
         rules,
@@ -3252,9 +3240,6 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
     } = face;
     if let Some(sender) = source {
         sink.event(IterationEvent::MulticastSource(sender));
-    }
-    if let ChainBytes::Kept(kept) = &chain {
-        sink.lend_rejoined(kept);
     }
     // A chain lent as shared storage is the frame its records lie in, so a keeper of what one
     // carries takes a range of it rather than a copy.
@@ -3361,9 +3346,7 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
     );
     // The chain's buffer goes back to its stage, which the sink's lock keeps, as it is let go of.
     sink.hold();
-    if let ChainBytes::Kept(kept) = chain {
-        sink.end_rejoined(kept);
-    }
+    drop(chain);
     walked.err().filter(|_| reports_decode_error)
 }
 

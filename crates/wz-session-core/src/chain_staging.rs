@@ -50,9 +50,10 @@
 //! question asked of the arena, on the same rule as `append`, so the answer
 //! stays the trait's.
 
-use crate::byte_cells::{ByteBuf, KeptBytes, LentByteCells};
+use crate::byte_cells::{ByteBuf, CellFlag, KeptBytes, LentByteCells};
 #[cfg(feature = "alloc")]
 use crate::byte_cells::{HeapByteCells, OwnBuf};
+use core::cell::Cell;
 
 /// A completed chain's bytes, as a staging hands them to their delivery, whatever rejoined them:
 /// a face's Router or a link's own buffers (ARCHITECTURE section 9.3: the event carries the stage
@@ -71,17 +72,17 @@ use crate::byte_cells::{HeapByteCells, OwnBuf};
 ///   handed to the delivery, which holds it for as long as it reads what was
 ///   decoded out of it: no chain stages into it until the delivery drops it.
 ///   An arena answers it when it can ([`ChainStaging::keep`]).
-pub enum ChainBytes<'a> {
+pub enum ChainBytes<'a, F: CellFlag = Cell<bool>> {
     /// Borrowed from the staging for the delivery call only.
     Borrowed(&'a [u8]),
     /// The staging itself, shared; it outlives the call.
     #[cfg(feature = "rx-shared-bytes")]
     Lent(crate::link::RxBytes),
     /// The chain's buffer, the delivery's until it drops it.
-    Kept(crate::byte_cells::KeptBytes),
+    Kept(crate::byte_cells::KeptBytes<F>),
 }
 
-impl ChainBytes<'_> {
+impl<F: CellFlag> ChainBytes<'_, F> {
     /// The chain's bytes.
     pub fn as_slice(&self) -> &[u8] {
         match self {
@@ -117,8 +118,8 @@ pub enum StagingError {
 /// What claims chain buffers of a session's one pool, and the most it holds claimed at once: an
 /// engine that reserves the pool when its session opens sums this over the claimants the session
 /// holds, so the pool lays out no buffer no claimant can take. A claimant that hands a message it
-/// rejoined in the chain's own buffer counts that buffer once: the sink it hands to gives the buffer
-/// back when its walk ends (`EventSink::end_rejoined`'s default, which no sink overrides).
+/// rejoined in the chain's own buffer counts that buffer once: the walk of the message gives the
+/// buffer back as it ends (`driver_loop::walk_rejoined`).
 pub trait ChainClaims {
     /// The most chain buffers held claimed at once, `None` where that grows with what the claimant
     /// is told (a member table that adds rows), whose pool is the one the session states.
@@ -154,6 +155,11 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
     /// IS the reservation, and duplicating it would let two chains write the
     /// same bytes.
     type Chain;
+
+    /// The flag of the table a kept chain's buffer is a cell of ([`KeptBytes`]): the table's
+    /// own for an arena that stages into a table's cells, the plainest form for one that does
+    /// not, whose kept buffers are its own.
+    type Flag: CellFlag;
 
     /// Reserve staging for a chain that is starting. `None` = the arena is
     /// full.
@@ -324,7 +330,7 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
     /// another of the arena's buffers.
     ///
     /// The provided answer is `Err`: the chain is then delivered borrowed for the call.
-    fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes, Self::Chain> {
+    fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes<Self::Flag>, Self::Chain> {
         Err(chain)
     }
 }
@@ -411,6 +417,7 @@ impl<const SLOTS: usize, const CAP: usize> BuildsOwnStorage<SLOTS, CAP>
 
 impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for HeapStaging<SLOTS, CAP> {
     type Chain = HeapChain<CAP>;
+    type Flag = Cell<bool>;
 
     fn acquire(&mut self) -> Option<Self::Chain> {
         if self.outstanding >= SLOTS {
@@ -505,11 +512,11 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for HeapStag
 /// `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`). So [`ChainStaging::available`] is the smaller
 /// of the chains this staging may still open and the buffers its table has free, and the Router's
 /// open chains and it need not sum to `SLOTS`.
-pub struct LentStaging<const SLOTS: usize, const CAP: usize> {
+pub struct LentStaging<const SLOTS: usize, const CAP: usize, F: CellFlag = Cell<bool>> {
     /// The table a chain claims its buffer from; none for a staging that serves no chain.
-    cells: Option<LentByteCells>,
+    cells: Option<LentByteCells<F>>,
     /// The buffer each open chain holds, at the chain's index.
-    bufs: [Option<ByteBuf>; SLOTS],
+    bufs: [Option<ByteBuf<F>>; SLOTS],
     /// The most chains open at once, at most `SLOTS`.
     chains: usize,
     /// The longest chain: a buffer's length, at most `CAP`.
@@ -527,14 +534,14 @@ pub struct LentChain {
     reserved: usize,
 }
 
-impl<const SLOTS: usize, const CAP: usize> LentStaging<SLOTS, CAP> {
+impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, F> {
     /// The longest chain the staging's type stages, `CAP`: what a name of the type reads where
     /// the type is the one place that names the ceiling.
     pub const CHAIN_CAP: usize = CAP;
 
     /// A staging of at most `chains` chains open at once, at most `SLOTS`, each claiming a buffer
     /// of `cells` when it starts. Nothing is claimed now.
-    pub fn over(cells: &LentByteCells, chains: usize) -> Self {
+    pub fn over(cells: &LentByteCells<F>, chains: usize) -> Self {
         Self {
             cells: Some(*cells),
             bufs: core::array::from_fn(|_| None),
@@ -601,7 +608,9 @@ impl<const SLOTS: usize, const CAP: usize> LentStaging<SLOTS, CAP> {
     }
 }
 
-impl<const SLOTS: usize, const CAP: usize> ReclaimsChains<SLOTS, CAP> for LentStaging<SLOTS, CAP> {
+impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ReclaimsChains<SLOTS, CAP>
+    for LentStaging<SLOTS, CAP, F>
+{
     fn reclaim(&mut self) {
         for buf in &mut self.bufs {
             *buf = None;
@@ -609,8 +618,11 @@ impl<const SLOTS: usize, const CAP: usize> ReclaimsChains<SLOTS, CAP> for LentSt
     }
 }
 
-impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for LentStaging<SLOTS, CAP> {
+impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
+    for LentStaging<SLOTS, CAP, F>
+{
     type Chain = LentChain;
+    type Flag = F;
 
     fn acquire(&mut self) -> Option<Self::Chain> {
         let chain = self.claim();
@@ -663,7 +675,7 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for LentStag
     /// The chain's buffer, taken out of the staging with what was staged in it: the chain's place
     /// is free for the next chain at once, and the buffer is its table's again when the keeper
     /// drops it, so a chain started meanwhile claims another buffer of the table.
-    fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes, Self::Chain> {
+    fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes<F>, Self::Chain> {
         match self.bufs.get_mut(chain.at).and_then(Option::take) {
             Some(buf) => Ok(KeptBytes::of(buf, chain.len)),
             None => Err(chain),
@@ -824,6 +836,7 @@ impl<const SLOTS: usize, const CAP: usize> ReclaimsChains<SLOTS, CAP> for OwnSta
 #[cfg(feature = "alloc")]
 impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for OwnStaging<SLOTS, CAP> {
     type Chain = OwnChain;
+    type Flag = Cell<bool>;
 
     fn acquire(&mut self) -> Option<Self::Chain> {
         let chain = self.take();
@@ -965,6 +978,7 @@ impl<const SLOTS: usize, const CAP: usize> BuildsOwnStorage<SLOTS, CAP> for VecS
 #[cfg(feature = "alloc")]
 impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for VecStaging<SLOTS, CAP> {
     type Chain = VecChain<CAP>;
+    type Flag = Cell<bool>;
 
     fn acquire(&mut self) -> Option<Self::Chain> {
         if self.outstanding >= SLOTS {

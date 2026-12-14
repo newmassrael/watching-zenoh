@@ -1214,24 +1214,24 @@ impl<F: CellFlag> Drop for ByteBuf<F> {
 /// allocator's buffers lent, out of its table's count until this drops and given back to the
 /// allocator then. What reads
 /// those bytes where they lie may do so for as long as it holds this. A completed reassembly chain
-/// is handed up as one when its staging can give its buffer away (`ChainStaging::keep`). Not
-/// `Send`, as the claim it may hold is not.
-pub struct KeptBytes {
-    held: Held,
+/// is handed up as one when its staging can give its buffer away (`ChainStaging::keep`), `F` the
+/// flag of the table the buffer is a cell of. Not `Send` where the claim it may hold is not.
+pub struct KeptBytes<F: CellFlag = Cell<bool>> {
+    held: Held<F>,
 }
 
 /// What keeps the bytes of a [`KeptBytes`] where they lie.
-enum Held {
+enum Held<F: CellFlag> {
     /// The first `len` bytes of a table's cell.
-    Cell { buf: ByteBuf, len: usize },
+    Cell { buf: ByteBuf<F>, len: usize },
     /// A buffer of the allocator a table lent, as long as what it keeps.
     #[cfg(feature = "alloc")]
     Own(OwnBuf),
 }
 
-impl KeptBytes {
+impl<F: CellFlag> KeptBytes<F> {
     /// The first `len` bytes of `buf`, at most the whole buffer.
-    pub fn of(buf: ByteBuf, len: usize) -> Self {
+    pub fn of(buf: ByteBuf<F>, len: usize) -> Self {
         let len = len.min(buf.len);
         Self {
             held: Held::Cell { buf, len },
@@ -1520,7 +1520,7 @@ mod tests {
         let mut buf = table.claim().expect("the table's one buffer");
         assert!(buf.append(&[5, 6, 7]), "within the buffer's room");
         let base = buf.as_slice().as_ptr();
-        let kept = KeptBytes::own(buf);
+        let kept: KeptBytes = KeptBytes::own(buf);
         assert_eq!(kept.as_slice(), &[5, 6, 7]);
         assert_eq!(kept.as_slice().as_ptr(), base, "read where the buffer lies");
         assert_eq!(table.in_use(), 1, "kept, the buffer is out of its table");
