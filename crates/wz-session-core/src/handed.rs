@@ -531,6 +531,38 @@ unsafe impl<const WORDS: usize, F: CellFlag> Send for HandedLegs<WORDS, OnUse, F
 
 impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, Lent, F> {
     /// The publishes a session keeps in `places`, one to a place, each with its row of `legs`.
+    /// The places are a table of the rows' own flag: a table of another form, whose claims and
+    /// releases are not of the kind the rows' holders make, is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// use core::cell::Cell;
+    /// use core::sync::atomic::AtomicBool;
+    /// use wz_session_core::bounded::{BoundedVec, Lent};
+    /// use wz_session_core::byte_cells::LentByteCells;
+    /// use wz_session_core::handed::{HandedLeg, HandedLegs};
+    /// fn over_another_form(
+    ///     places: LentByteCells<Cell<bool>>,
+    ///     legs: BoundedVec<HandedLeg<1, Lent, AtomicBool>, { usize::MAX }, Lent>,
+    /// ) -> HandedLegs<1, Lent, AtomicBool> {
+    ///     HandedLegs::over(places, legs)
+    /// }
+    /// ```
+    ///
+    /// where a table of the rows' own flag is taken:
+    ///
+    /// ```
+    /// use core::sync::atomic::AtomicBool;
+    /// use wz_session_core::bounded::{BoundedVec, Lent};
+    /// use wz_session_core::byte_cells::LentByteCells;
+    /// use wz_session_core::handed::{HandedLeg, HandedLegs};
+    /// fn over_its_form(
+    ///     places: LentByteCells<AtomicBool>,
+    ///     legs: BoundedVec<HandedLeg<1, Lent, AtomicBool>, { usize::MAX }, Lent>,
+    /// ) -> HandedLegs<1, Lent, AtomicBool> {
+    ///     HandedLegs::over(places, legs)
+    /// }
+    /// let _ = over_its_form;
+    /// ```
     pub fn over(
         places: LentByteCells<F>,
         legs: BoundedVec<HandedLeg<WORDS, Lent, F>, { usize::MAX }, Lent>,

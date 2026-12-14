@@ -540,7 +540,31 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
     pub const CHAIN_CAP: usize = CAP;
 
     /// A staging of at most `chains` chains open at once, at most `SLOTS`, each claiming a buffer
-    /// of `cells` when it starts. Nothing is claimed now.
+    /// of `cells` when it starts. Nothing is claimed now. The cells are a table of the staging's
+    /// own flag: a table of another form, whose claims and releases are not of the kind the
+    /// staging's readers make, is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// use core::cell::Cell;
+    /// use core::sync::atomic::AtomicBool;
+    /// use wz_session_core::byte_cells::LentByteCells;
+    /// use wz_session_core::chain_staging::LentStaging;
+    /// fn over_another_form(cells: &LentByteCells<Cell<bool>>) -> LentStaging<2, 64, AtomicBool> {
+    ///     LentStaging::over(cells, 2)
+    /// }
+    /// ```
+    ///
+    /// where a table of the staging's own flag is taken:
+    ///
+    /// ```
+    /// use core::sync::atomic::AtomicBool;
+    /// use wz_session_core::byte_cells::LentByteCells;
+    /// use wz_session_core::chain_staging::LentStaging;
+    /// fn over_its_form(cells: &LentByteCells<AtomicBool>) -> LentStaging<2, 64, AtomicBool> {
+    ///     LentStaging::over(cells, 2)
+    /// }
+    /// let _ = over_its_form;
+    /// ```
     pub fn over(cells: &LentByteCells<F>, chains: usize) -> Self {
         Self {
             cells: Some(*cells),
