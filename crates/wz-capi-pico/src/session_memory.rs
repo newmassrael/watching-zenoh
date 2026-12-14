@@ -106,6 +106,41 @@ fn each_row(handle: &PicoSessionHandle, each: &mut dyn FnMut(MemoryRow)) {
     process_rows(&wz_session_core::process_limits::snapshot::held(), each);
 }
 
+/// What the doors read of a session.
+struct Report {
+    /// The sum of its rows.
+    total: MemoryTotal,
+    /// The row asked for, `None` past the last.
+    row: Option<MemoryRow>,
+    /// The bytes of the sum the session has not committed yet.
+    waiting: usize,
+}
+
+/// The report of `session` with its row `index`, rows counted from 0: the one walk of the rows, out
+/// of line, so the library carries it once for both doors. `None` for a null session or one with no
+/// handle.
+///
+/// # Safety
+/// `session` is null or a loaned session of this library.
+#[inline(never)]
+unsafe fn report(session: *const z_loaned_session_t, index: usize) -> Option<Report> {
+    // SAFETY: the caller's.
+    let handle = unsafe { session_handle(session) }?;
+    let mut total = MemoryTotal::NONE;
+    let mut found = None;
+    each_row(handle, &mut |row| {
+        if total.rows == index {
+            found = Some(row);
+        }
+        total.add(&row);
+    });
+    Some(Report {
+        total,
+        row: found,
+        waiting: handle.drive.engine_ref().waiting_bytes(),
+    })
+}
+
 /// Hand `each` the rows of the machines the process holds apart from any session, `process` the
 /// rows its runtime limits lend them (the module docs): one for each machine the build has.
 // A build without some of the machines leaves `each` or `process` unread.
@@ -248,12 +283,10 @@ pub unsafe extern "C" fn zext_session_get_memory(
             Ok(out) => out,
             Err(code) => return code,
         };
-        let Some(handle) = session_handle(session) else {
+        // The sum is of every row, whichever one is asked for beside it.
+        let Some(Report { total, waiting, .. }) = report(session, 0) else {
             return Z_ERR_NULL;
         };
-        let mut total = MemoryTotal::NONE;
-        each_row(handle, &mut |row| total.add(&row));
-        let waiting = handle.drive.engine_ref().waiting_bytes();
         out.put(&zext_session_memory_t {
             struct_size: 0,
             total_bytes: total.bytes.unwrap_or(0),
@@ -288,17 +321,10 @@ pub unsafe extern "C" fn zext_session_get_memory_row(
             Ok(out) => out,
             Err(code) => return code,
         };
-        let Some(handle) = session_handle(session) else {
+        let Some(report) = report(session, index) else {
             return Z_ERR_NULL;
         };
-        let (mut at, mut found) = (0_usize, None);
-        each_row(handle, &mut |row| {
-            if at == index {
-                found = Some(row);
-            }
-            at = at.saturating_add(1);
-        });
-        let Some(row) = found else {
+        let Some(row) = report.row else {
             return Z_EINVAL;
         };
         out.put(&row_of(&row));

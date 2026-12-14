@@ -18,7 +18,7 @@ use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
 use wz_session_core::app_transport::{
-    AppPort, AppTransport, LockedCall, SessionTransport, TableLock,
+    AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
 };
 
 use super::client_config;
@@ -30,8 +30,8 @@ use crate::{CoopConfig, Session};
 struct Table(Mutex<AppLinkTable>);
 
 impl TableLock for Table {
-    fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-        f(&mut self.0.lock().unwrap())
+    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
+        call.run(&mut self.0.lock().unwrap())
     }
 }
 
