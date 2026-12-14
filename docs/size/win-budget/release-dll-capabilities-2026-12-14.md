@@ -1,4 +1,4 @@
-# The release DLL by capability, and the six steps that take it back, 2026-12-14
+# The release DLL by capability, and the steps that take it back, 2026-12-14
 
 The release DLL is `wz_capi_pico` for x64 Windows as `configs/profiles/host-peer-ext-admin.conf`
 builds it (`scripts/lib/ship_image.py`). It was linked with every capability and again with one
@@ -18,6 +18,7 @@ overlap and do not add up.
 | cap-E | `publication-targets`: a put to a set of nodes, and the judging of it | 11,526 | not read |
 | cap-C | `link-history-gate`: the publisher's own table of gates | 3,205 | 1,605 |
 | cap-F | `shared-key-ids`, `key-wire-forms`: the key's forms and the member's readers | 27,164 | 23,281 |
+| cap-G | `link-report` and `publication-fallback`: a get's and a write's report, and the groups a write falls back to | 6,624 | 3,312 |
 
 Two steps both reach 768 of the bytes, so the aims do not add up either. They are read off
 the symbols: the bytes of the bodies a step deletes or makes one of, less what the one body it
@@ -26,7 +27,9 @@ release has since turned `face-send-places` on, which replaces bodies cap-B and 
 cap-E was aimed for sending without the promises, which that form does not allow (section 2). It
 took 812 bytes of the release DLL's image on the tree it landed on. cap-C and cap-F were measured
 together and not apart: 8,140 bytes of the image, 8,336 less of code and 196 more of constants,
-with the memory unmoved.
+with the memory unmoved. cap-G's row was read later, on a tree whose code section is 1,699,041 bytes
+with both its capabilities on and 1,692,417 with both off. It took 3,468 bytes of the image, 3,440
+of them code, with the memory unmoved.
 
 ## 2. The steps
 
@@ -65,3 +68,10 @@ a subscriber's, which are the nodes', are left as they stand by a link that join
 and the links of entities) read a row by a table of its members in one body
 (`wz_session_core::json5_rows`), and a get's key, a filter's Interest and a liveliness
 subscriber's are named on a link by one door.
+
+**cap-G.** A get's walk of its faces, its write and the hold after it each worked out what became of
+a leg and wrote it into the report, and a write's walk did the same beside them. The walk now notes
+a leg by the body a write's uses, and the request's message settles it where its link answers. The
+report's counts lie in the program's struct from the door's read of it on, so no door writes them
+back. The groups a write falls back to are judged in the one walk that judges every put's, and the
+four write doors hand what their options state to one body, which sends it and answers.
