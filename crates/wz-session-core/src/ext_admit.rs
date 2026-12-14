@@ -1852,29 +1852,16 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         if !may_refuse(self.rules, entry.header) {
             return;
         }
-        let carrier = declaration_at(site);
-        if let Some(refusal) = judge_entry(self.rules, carrier, JudgedEntry::of(entry)) {
-            self.refuse_declaration(carrier, refusal);
-        }
-    }
-
-    /// An entry of the declaration `carrier` names is refused: its chain is entered here, so the
-    /// chain of a declaration with nothing refused, every well-formed one, is never entered.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-declare",
-        feature = "rx-control",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    #[cold]
-    fn refuse_declaration(&mut self, carrier: ExtCarrier, refusal: ExtAdmission) {
-        self.enter(Some(carrier));
-        if self.settled.is_none() && self.answer.is_none() {
-            self.answer = Some(refusal);
+        if let Some(refusal) = judge_entry(self.rules, declaration_at(site), JudgedEntry::of(entry))
+        {
+            // The last chain of its message: what it is refused for is the message's verdict,
+            // unless the Declare's own chain or an entry before this one was refused first.
+            let before = self.verdict();
+            self.settled = Some(if before == ExtAdmission::Admissible {
+                refusal
+            } else {
+                before
+            });
         }
     }
 
@@ -2149,18 +2136,28 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     )
 ))]
 fn declaration_at(site: sce_forge_runtime::codec::ChainSite) -> ExtCarrier {
+    use wz_codecs as codecs;
     use DeclarationKind as K;
-    const KEYEXPR: &str = wz_codecs::decl_kexpr::DECL_KEXPR_EXTENSIONS_SITE.codec;
-    const UNDECL_KEYEXPR: &str = wz_codecs::undecl_kexpr::UNDECL_KEXPR_EXTENSIONS_SITE.codec;
-    const SUBSCRIBER: &str = wz_codecs::decl_subscriber::DECL_SUBSCRIBER_EXTENSIONS_SITE.codec;
-    const UNDECL_SUBSCRIBER: &str =
-        wz_codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE.codec;
-    const QUERYABLE: &str = wz_codecs::decl_queryable::DECL_QUERYABLE_EXTENSIONS_SITE.codec;
-    const UNDECL_QUERYABLE: &str =
-        wz_codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE.codec;
-    const TOKEN: &str = wz_codecs::decl_token::DECL_TOKEN_EXTENSIONS_SITE.codec;
-    const UNDECL_TOKEN: &str = wz_codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE.codec;
-    ExtCarrier::Declaration(match site.codec {
+    // The name's length and its last letter tell the declarations' codecs apart, in one compare
+    // each where the names are two reads of a string a declaration.
+    const fn mark(site: &sce_forge_runtime::codec::ChainSite) -> usize {
+        let name = site.codec.as_bytes();
+        match name {
+            [.., last] => (name.len() << 8) | *last as usize,
+            [] => 0,
+        }
+    }
+    const KEYEXPR: usize = mark(&codecs::decl_kexpr::DECL_KEXPR_EXTENSIONS_SITE);
+    const UNDECL_KEYEXPR: usize = mark(&codecs::undecl_kexpr::UNDECL_KEXPR_EXTENSIONS_SITE);
+    const SUBSCRIBER: usize = mark(&codecs::decl_subscriber::DECL_SUBSCRIBER_EXTENSIONS_SITE);
+    const UNDECL_SUBSCRIBER: usize =
+        mark(&codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE);
+    const QUERYABLE: usize = mark(&codecs::decl_queryable::DECL_QUERYABLE_EXTENSIONS_SITE);
+    const UNDECL_QUERYABLE: usize =
+        mark(&codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE);
+    const TOKEN: usize = mark(&codecs::decl_token::DECL_TOKEN_EXTENSIONS_SITE);
+    const UNDECL_TOKEN: usize = mark(&codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE);
+    ExtCarrier::Declaration(match mark(&site) {
         UNDECL_SUBSCRIBER => K::UndeclSubscriber,
         UNDECL_QUERYABLE => K::UndeclQueryable,
         UNDECL_TOKEN => K::UndeclToken,
@@ -2819,6 +2816,8 @@ pub(crate) const fn eid_bit(eid: u8) -> u128 {
 /// one) is not this reader's to judge, and reads. The fields are read from the body and from
 /// nothing else, so fields that run past it are refused; the bytes they leave over are
 /// [`AddedRules::rest`]'s.
+// Out of line: inlined in the rule, each identity's arm took a copy of the reader it names.
+#[inline(never)]
 fn body_reads(rules: ChainRules, rule: BodyRule, body: JudgedBody<'_>) -> bool {
     let bytes = match body {
         JudgedBody::Zint(target) => return rule != BodyRule::QueryTarget || target <= 2,
@@ -3465,6 +3464,41 @@ mod tests {
     #[test]
     fn the_chain_of_each_declaration_is_judged_as_that_declarations() {
         use DeclarationKind as K;
+        let sites = [
+            (
+                wz_codecs::decl_kexpr::DECL_KEXPR_EXTENSIONS_SITE,
+                K::KeyExpr,
+            ),
+            (
+                wz_codecs::undecl_kexpr::UNDECL_KEXPR_EXTENSIONS_SITE,
+                K::UndeclKeyExpr,
+            ),
+            (
+                wz_codecs::decl_subscriber::DECL_SUBSCRIBER_EXTENSIONS_SITE,
+                K::Subscriber,
+            ),
+            (
+                wz_codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE,
+                K::UndeclSubscriber,
+            ),
+            (
+                wz_codecs::decl_queryable::DECL_QUERYABLE_EXTENSIONS_SITE,
+                K::Queryable,
+            ),
+            (
+                wz_codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE,
+                K::UndeclQueryable,
+            ),
+            (wz_codecs::decl_token::DECL_TOKEN_EXTENSIONS_SITE, K::Token),
+            (
+                wz_codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE,
+                K::UndeclToken,
+            ),
+            (wz_codecs::decl_final::DECL_FINAL_EXTENSIONS_SITE, K::Final),
+        ];
+        for (site, kind) in sites {
+            assert_eq!(declaration_at(site), ExtCarrier::Declaration(kind));
+        }
         let keyexpr_ext: [u8; 5] = [0x5F, 0x03, 0x01, 0x00, 0x61];
         let entry = wz_codecs::ext_entry::ExtEntryView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&keyexpr_ext),
@@ -3485,7 +3519,7 @@ mod tests {
             (&[0x9B], K::Final, false),
         ];
         for (declaration, kind, admitted) in cases {
-            // The verdict on the declaration with `ext` behind it, and the chain the hook entered.
+            // The verdict on the declaration with `ext` behind it.
             let judged = |ext: &[u8]| {
                 let wire = [&[wire_const::N_MID_DECLARE][..], declaration, ext].concat();
                 let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
@@ -3497,21 +3531,15 @@ mod tests {
                 wz_codecs::declare::DeclareView::decode_with(&mut cursor, &mut view, &mut hook)
                     .expect("the declare reads");
                 assert_eq!(cursor.remaining(), 0, "{kind:?}: read whole");
-                (hook.verdict(), hook.current)
+                hook.verdict()
             };
-            let named = Some(ExtCarrier::Declaration(kind));
-            let own = Some(ExtCarrier::Network(NetworkEnvelope::Declare));
-            // An extension no declaration reads is refused as that declaration's.
+            // An extension no declaration reads is refused in any declaration's chain.
             assert_eq!(
                 judged(&[0x1D]),
-                (ExtAdmission::UnknownMandatory { eid: 0x1D }, named)
+                ExtAdmission::UnknownMandatory { eid: 0x1D },
+                "{kind:?}"
             );
-            let (verdict, entered) = judged(&keyexpr_ext);
-            assert_eq!(
-                entered,
-                if admitted { own } else { named },
-                "{kind:?}: a chain with nothing refused is not entered"
-            );
+            let verdict = judged(&keyexpr_ext);
             assert_eq!(verdict == ExtAdmission::Admissible, admitted, "{kind:?}");
             assert_eq!(
                 verdict,
