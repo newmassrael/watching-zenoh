@@ -117,14 +117,14 @@ const _: () = {
     assert!(offset_of!(zext_session_links_t, framed_data_lost_this_life) == 48);
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, declared_links_lost) == 56);
-    assert!(
-        offset_of!(zext_session_links_t, declared_links_lost_result)
-            == offset_of!(zext_session_links_t, declared_links_lost) + 4
-    );
-    assert!(
-        size_of::<zext_session_links_t>()
-            == offset_of!(zext_session_links_t, declared_links_lost) + 8
-    );
+    #[cfg(target_pointer_width = "64")]
+    assert!(offset_of!(zext_session_links_t, declared_links_lost_result) == 76);
+    #[cfg(target_pointer_width = "32")]
+    assert!(offset_of!(zext_session_links_t, declared_links_lost_result) == 60);
+    #[cfg(target_pointer_width = "64")]
+    assert!(size_of::<zext_session_links_t>() == 80);
+    #[cfg(target_pointer_width = "32")]
+    assert!(size_of::<zext_session_links_t>() == 64);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
