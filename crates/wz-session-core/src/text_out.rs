@@ -462,22 +462,17 @@ macro_rules! nested_pieces {
 /// that text, the values it states and a call.
 #[inline(never)]
 pub fn put_all(out: &mut dyn PieceOut, text: &str, stated: &[Piece<'_>]) {
+    let mut texts = text.split('\0');
     let mut stated = stated.iter();
-    let mut from = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        if byte != 0 {
-            continue;
+    let mut text = texts.next();
+    while let Some(literal) = text {
+        if !literal.is_empty() {
+            out.put(literal);
         }
-        if at != from {
-            out.put(text.get(from..at).unwrap_or_default());
-        }
-        if let Some(piece) = stated.next() {
+        text = texts.next();
+        if let (Some(_), Some(piece)) = (text, stated.next()) {
             piece.put(out);
         }
-        from = at + 1;
-    }
-    if from != text.len() {
-        out.put(text.get(from..).unwrap_or_default());
     }
 }
 
