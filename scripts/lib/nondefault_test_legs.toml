@@ -2981,6 +2981,32 @@
 "wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 tx-lend-only" = ""
 "wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 wz-session-core/rx-lent-only" = ""
 
+# The same close of a session with two peer faces (`close-tells-peers`), where a link holds one
+# record, in each form of the locks: a send place of each face's, the session's one send lock (no
+# `face-send-places`) and one thread.
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da" = "wz-capi-coop|hook|tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame|"
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da -default" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da listen" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da push" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da std" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da tx-lend-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da wz-session-core/rx-lent-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6" = "wz-capi-coop|hook|tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame|"
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 -default" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 listen" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 push" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 std" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 threads" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 tx-lend-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 wz-session-core/rx-lent-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d" = "wz-capi-coop|hook|tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame|"
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d listen" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d tx-lend-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d wz-session-core/rx-lent-only" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"

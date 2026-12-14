@@ -31,6 +31,7 @@
 "class auth-usrpwd" = "wire"
 "class c-library-form" = "none"
 "class close-scope-link" = "wire"
+"class close-tells-peers" = "wire"
 "class commit-rows" = "memory"
 "class concurrent-reads" = "lock"
 "class connectivity" = "none"
