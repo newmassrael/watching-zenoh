@@ -478,6 +478,65 @@ fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
     });
 }
 
+/// What a peer reads when the session refuses its link to a node it holds already is the session's
+/// `link-refusal` policy too, the refusal zenoh makes of a link past the count it holds
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`): under `close-with-reason`, a Close
+/// of the link with the reason MAX_LINKS (the stream's two bytes of length, the Close's header with
+/// the session flag clear, the reason), then the stream's end; under `fin`, the end alone, as
+/// zenoh-pico closes a link it refuses with nothing written
+/// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+/// `_Z_INFO("Refusing connection as max connections currently reached");`). Either way the face that
+/// holds the node stands. Turned red by an admission's refusal that does not read the policy
+/// (`refuse_link` of the session core). Run under each seed of `SEEDS`.
+#[cfg(feature = "link-admission")]
+#[test]
+fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says() {
+    use wz_session_core::policy::{LinkAdmission, LinkRefusal};
+    /// The InitSyn of a client that names the held client's zid, behind the two bytes a stream
+    /// gives its length: the header, the protocol's version, the length of its zid and its role in
+    /// one byte, and its zid.
+    const INIT_SYN: [u8; 9] = [7, 0, 0x01, 0x09, 0x32, 0xc1, 0xc1, 0xc1, 0xc1];
+    each_seed(|seed| {
+        for (value, told) in [
+            (LinkRefusal::CloseWithReason, &[2u8, 0, 0x03, 0x04][..]),
+            (LinkRefusal::Fin, &[][..]),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |_| {},
+                |config| {
+                    let mut policy = refusing(config, value);
+                    policy
+                        .select_link_admission(LinkAdmission::On)
+                        .expect("a build carrying link-admission admits it on");
+                    policy
+                },
+            );
+            let listener = sim.hand(listener);
+            let _held = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
+            let second = raw_dial(&endpoint, 4);
+            assert!(
+                matches!(second.write(&INIT_SYN), Ok(9)),
+                "{value:?}: the InitSyn goes whole"
+            );
+            let mut read = Vec::new();
+            sim.turns_until("the listener to refuse the link", || {
+                read_to_end(&second, &mut read)
+            });
+            assert_eq!(read, told, "{value:?}: what the refused peer reads");
+            assert_eq!(
+                listener.faces_up(),
+                1,
+                "{value:?}: the face that holds the node stands"
+            );
+        }
+    });
+}
+
 /// What a peer whose establishment a listener refuses reads is the session's
 /// `establishment-failure` policy, here for an OpenSyn sent where an InitSyn is awaited: under
 /// upstream's `close-with-reason`, a Close of the link with the reason INVALID (the stream's two
