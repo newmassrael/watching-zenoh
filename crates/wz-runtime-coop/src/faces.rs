@@ -13318,6 +13318,67 @@ mod tests {
             });
         }
 
+        /// A reader that sleeps on a parker, which its link's waker wakes.
+        struct ParkedReader(Parker);
+
+        impl alloc::task::Wake for ParkedReader {
+            fn wake(self: alloc::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+
+            fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+
+        /// A read that found its link's place held sleeps until the place's holder lets go, and
+        /// its holder's let go wakes it, whether the read's tell was left before the reader went to
+        /// sleep or while it slept: the reader parks on a parker only the link's waker unparks, and
+        /// the search reaches every order of its park against the tell and the let go. Turned red
+        /// by a tell its holder does not carry out (`NEXT_TELL` left out of `NEXT_CARRIED`, or
+        /// `carry_out` waking no reader for it): the reader then sleeps for good, and the search
+        /// finds the run stuck.
+        #[test]
+        fn a_sleeping_reader_is_woken_as_the_place_it_told_is_let_go_of() {
+            for tell_before_sleep in [true, false] {
+                check(move || {
+                    let reader = alloc::sync::Arc::new(ParkedReader(Parker::new()));
+                    let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+                    let parts = ReadParts(
+                        ApartWire {
+                            holds: false,
+                            owes: false,
+                            finished: false,
+                            aborted: Rc::new(Cell::new(0)),
+                            ended: Ended::default(),
+                        },
+                        core::task::Waker::from(alloc::sync::Arc::clone(&reader)),
+                        Ended::default(),
+                    );
+                    // SAFETY: no handle on a cell of the parts lives outside them.
+                    assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+                    // SAFETY: the test keeps no handle of the parts past the send.
+                    let send = unsafe { site.hold_send() }.expect("the place holds parts");
+                    let sleeps = Parker::new();
+                    scope(|threads| {
+                        let (reader, sleeps) = (&reader, &sleeps);
+                        threads.spawn(move || {
+                            sleeps.unpark();
+                            reader.0.park();
+                        });
+                        if tell_before_sleep {
+                            site.tell_reader_or_next();
+                            sleeps.park();
+                        } else {
+                            sleeps.park();
+                            site.tell_reader_or_next();
+                        }
+                        drop(send);
+                    });
+                });
+            }
+        }
+
         /// A close left while another thread lets go of the face's place is told once, whichever of
         /// the two finds it, and none is left to make. Turned red by a holder that does not look
         /// for a change after it lets go (`FaceSite::after_let_go`), or by either's fence left
