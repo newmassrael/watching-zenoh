@@ -398,7 +398,9 @@ pub(crate) mod frame_head {
             self.at
         }
 
-        // Every width's encoding is the 64-bit one (`TxSink::write_vle_inner`), encoded where it lies.
+        // Every width's encoding is the 64-bit one (`TxSink::write_vle_inner`), encoded where it
+        // lies: by the loop's one body out of line, but in a build that names `rest-puts`, which
+        // takes a copy of it here for what a put costs.
         #[inline(always)]
         fn write_vle_inner(&mut self, value: u64, _max_bits: u32) -> Result<(), CodecError> {
             let out = self
@@ -406,9 +408,12 @@ pub(crate) mod frame_head {
                 .get_mut(self.at..)
                 .and_then(<[u8]>::first_chunk_mut)
                 .ok_or(CodecError::BufferOverflow)?;
-            self.at = self
-                .at
-                .saturating_add(wz_codecs::vle::encode_zint(out, value));
+            let len = if cfg!(wz_rest_puts) {
+                wz_codecs::vle::encode_zint(out, value)
+            } else {
+                wz_codecs::vle::encode_zint_out(out, value)
+            };
+            self.at = self.at.saturating_add(len);
             Ok(())
         }
     }
