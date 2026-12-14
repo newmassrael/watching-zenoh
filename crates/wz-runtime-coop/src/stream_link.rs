@@ -3241,7 +3241,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             // A stream whose writes may stand (`StreamSocket::write_posted`) leaves the rest of
             // the record standing (`None`) where the stack has no room for it; any other takes
             // what it has room for in the call, the rest written by the next step that finds it.
-            let write = &mut |rest: &[u8]| {
+            #[cfg(feature = "posted-writes")]
+            tx.region().write_first_posted(|rest: &[u8]| {
                 // SAFETY: the first published record stays the ring's first, its bytes where they
                 // lie, while a write of its rest stands (`TxRegion::write_first_posted`), and
                 // nothing writes a published record's bytes; every write of the link to the stream
@@ -3274,11 +3275,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         Some(0)
                     }
                 }
-            };
-            #[cfg(feature = "posted-writes")]
-            tx.region().write_first_posted(write);
+            });
             #[cfg(not(feature = "posted-writes"))]
-            tx.region().write_first(|rest| write(rest).unwrap_or(0));
+            tx.region().write_first(|rest| {
+                #[cfg(feature = "quic")]
+                let written = self.socket.write_lane(rest, Priority::from_wire(mark));
+                #[cfg(not(feature = "quic"))]
+                let written = self.socket.write(rest);
+                match written {
+                    Ok(taken) => {
+                        short = taken < rest.len();
+                        took |= taken > 0;
+                        taken
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        0
+                    }
+                }
+            });
             if let Some(e) = failed {
                 self.fail(tx, e);
                 return Wrote { done: true, took };
@@ -3293,9 +3308,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// standing on a record of it has ended ([`StreamSocket::end_posted_write`]): one that did not
     /// end keeps the records where they lie, for the stream's drop to end it first.
     fn discard(&self, tx: &TxHold<'_, C>) {
-        if self.socket.end_posted_write() {
-            tx.region().discard();
+        #[cfg(feature = "posted-writes")]
+        if !self.socket.end_posted_write() {
+            return;
         }
+        tx.region().discard();
     }
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
