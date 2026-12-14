@@ -257,6 +257,19 @@ only moves down, and ceilings per family of the doors job. They are one mechanis
   `wz_capi_pico::session`, is `doors/session`; its dial (`_z_open_inner`,
   `_z_open_connect_locator`, `_z_open_bind_listener`) stays `session`, as wz's dial is the
   engine's.
+- **Taken, 2026-12-14.** A write filter's making is `session` on both sides: zenoh-pico's
+  `_z_write_filter_create` (`src/net/filtering.c`) is, and so are the lines of
+  `wz_capi_pico::write_filter::declare_filtered` the module owns (the Interest's rule by the
+  session's role, the loan and the facts written in the filter's row). The door's prologue
+  (`door_entity`) and the lines it inlines from other modules stay `doors`.
+- **Not taken, 2026-12-14: a write filter made after its declaration.** Declaring the entity
+  alone and filling its filter in a later step of the session's turn removes no body: on
+  `pico-api-coop-nostd` wz's filter work is already below zenoh-pico's (about 5,140 B of
+  filter, publisher and querier declaration bodies against about 5,630 B, the shared
+  `declare_row` aside), the Interest is already asked in the one `declare_row` body, and
+  what the declaration writes besides (the key's loan, the facts, the plain put's way, the
+  node) sets the publisher up and stays whenever the filter is filled. A deferred fill moves
+  those lines into a fill body and adds the pending mark and a drive hook, so every image grows.
 - **Taken, as targets.** The design's family ceilings (query and get 5,000, pubsub 4,100, payload
   values 9,850 with 9,250 its low end, key expressions 1,750, ownership 3,700, session 2,250,
   liveliness 1,000, connectivity lines 800, advanced lines 2,400, other 948; 31,798 together) are
