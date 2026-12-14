@@ -7207,7 +7207,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Mint this handshake's accept cookie into `out`, a buffer of the caller's
     /// (the lend-only InitAck sender gives it a stack array of
-    /// [`crate::accept_cookie::ACCEPT_COOKIE_MAX_BYTES`]), and answer the
+    /// `crate::accept_cookie::LENT_MINT_COOKIE_BYTES`), and answer the
     /// written prefix: [`Self::accept_cookie_state`] and
     /// [`crate::accept_cookie::encode_accept_cookie`] without the vector either
     /// one builds. `None` when the cookie cannot be minted (the zid is outside
@@ -20283,9 +20283,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             };
             // Fixed-memory step S4 — the same InitAck with no heap in it: the
             // peer's zid is copied out of its slot (sixteen bytes and a length),
-            // the cookie is minted into a stack array of the widest cookie
-            // (`ACCEPT_COOKIE_MAX_BYTES`, held under the codec's 128 cap by the
-            // same test), and the message is written into a lent slot or refused
+            // the cookie is minted into a stack array of the widest cookie the
+            // build mints, its multilink member included where it offers one
+            // (`LENT_MINT_COOKIE_BYTES`), and the message is written into a lent slot or refused
             // and counted. A cookie that cannot be minted (no zid, no nonce)
             // leaves as an InitAck with the parameters' own, as the heap form
             // does, and the state below is then not released.
@@ -20293,7 +20293,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             let cookie_carried = {
                 let zid: Option<SessionZid> = a.fact_inbound_peer_zid(|slot| *slot);
                 let peer_zid: Option<&[u8]> = zid.as_deref();
-                let mut cookie_buf = [0u8; crate::accept_cookie::ACCEPT_COOKIE_MAX_BYTES];
+                let mut cookie_buf = [0u8; crate::accept_cookie::LENT_MINT_COOKIE_BYTES];
                 let cookie: Option<&[u8]> = match (peer_zid, nonce) {
                     (Some(zid), Some(n)) => a.mint_accept_cookie_into(zid, n, &mut cookie_buf),
                     _ => None,

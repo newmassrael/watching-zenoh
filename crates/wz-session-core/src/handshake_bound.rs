@@ -75,7 +75,7 @@ const OPEN_HEAD: usize = 1 + VLE_LEN + U32;
 /// (`io/zenoh-transport/src/unicast/establishment/ext/multilink.rs` @ `const KEY_SIZE: usize = 512;`),
 /// its modulus and its exponent, 65537, each as the bytes of the number
 /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs` @ `self.write(&mut *writer, x.n().to_bytes_le().as_slice())?;`).
-const MULTILINK_KEY: usize = slice(512 / 8) + slice(3);
+pub(crate) const MULTILINK_KEY: usize = slice(512 / 8) + slice(3);
 
 /// A nonce encrypted with a multilink key, one block of the key
 /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs` @ `self.write(&mut *writer, x.nonce_encrypted_with_alice_pubkey.as_slice())?;`).

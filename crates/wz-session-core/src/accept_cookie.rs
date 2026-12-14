@@ -335,6 +335,26 @@ pub struct AcceptCookieView<'a> {
 pub const ACCEPT_COOKIE_MAX_BYTES: usize =
     COOKIE_HEAD_BYTES + MAX_ZID_BYTES + COOKIE_EXT_BYTES + 1 + COOKIE_TAG_BYTES;
 
+/// The buffer a lend-only acceptor mints its cookie into: [`ACCEPT_COOKIE_MAX_BYTES`], and where the
+/// build offers multilink, the member's challenge, its key's length and the key upstream's extension
+/// draws (`handshake_bound::MULTILINK_KEY`) beside the one byte that counts the member there. A
+/// peer's wider key is refused (`None`), the answer the narrower buffer gives every key.
+#[cfg(any(
+    all(test, feature = "transport-multilink"),
+    all(
+        feature = "tx-lend-only",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept"
+    )
+))]
+pub(crate) const LENT_MINT_COOKIE_BYTES: usize = {
+    #[cfg(feature = "transport-multilink")]
+    let member = 8 + 2 + crate::handshake_bound::MULTILINK_KEY;
+    #[cfg(not(feature = "transport-multilink"))]
+    let member = 0;
+    ACCEPT_COOKIE_MAX_BYTES + member
+};
+
 /// The payload of the cookie, written to any sink: `None` when `peer_zid` is
 /// outside the protocol's 1..=16, when a state refuses its own encoding, or when
 /// the sink does.
@@ -358,8 +378,7 @@ where
 
 /// `encode_accept_cookie` into a buffer the caller owns: the cookie is
 /// written to the front of `out` and the written prefix is returned, so a
-/// fixed-memory acceptor mints one into a stack array of
-/// [`ACCEPT_COOKIE_MAX_BYTES`] and allocates nothing.
+/// fixed-memory acceptor mints one into a stack array and allocates nothing.
 ///
 /// `None` when `encode_accept_cookie` would answer `None`, and when the
 /// cookie does not fit `out`. Nothing of a refused cookie is meaningful in
@@ -656,6 +675,38 @@ mod tests {
             };
             assert!(encode_accept_cookie_into(&k, &view, &mut out).is_none());
         }
+    }
+
+    /// The cookie of an initiator of the widest zid that offers a multilink key of upstream's width
+    /// fills the buffer a lend-only acceptor mints into, and reads back whole; a key one byte wider
+    /// is refused. Turned red by a buffer of the cookie without its member
+    /// (`ACCEPT_COOKIE_MAX_BYTES`), which refuses every such cookie and so every multilink accept.
+    #[cfg(feature = "transport-multilink")]
+    #[test]
+    fn a_multilink_cookie_fits_the_buffer_a_lend_only_acceptor_mints_into() {
+        let k = key();
+        let mut s = state();
+        s.peer_zid = SessionZid::from([0xFF; MAX_ZID_BYTES]);
+        fn into_lent_buffer(k: &SigningKey, s: &AcceptCookieState) -> Option<Vec<u8>> {
+            let mut out = [0u8; LENT_MINT_COOKIE_BYTES];
+            let view = AcceptCookieView {
+                peer_zid: s.peer_zid.as_slice(),
+                peer_whatami: s.peer_whatami,
+                sn_res: s.sn_res,
+                batch_size: s.batch_size,
+                nonce: s.nonce,
+                negotiated: s.negotiated,
+                multilink: s.multilink.0.as_ref().map(|(c, ml)| (*c, ml.as_slice())),
+            };
+            encode_accept_cookie_into(k, &view, &mut out).map(<[u8]>::to_vec)
+        }
+        let wire = into_lent_buffer(&k, &s).expect("the widest zid and the key fit");
+        assert_eq!(wire.len(), LENT_MINT_COOKIE_BYTES, "the key is upstream's");
+        assert_eq!(decode_accept_cookie(&k, &wire), Ok(s.clone()));
+        let (challenge, member) = s.multilink.0.clone().expect("the state carries a key");
+        let room = LENT_MINT_COOKIE_BYTES - wire.len();
+        s.multilink = MultilinkAcceptState(Some((challenge, vec![0x5A; member.len() + room + 1])));
+        assert_eq!(into_lent_buffer(&k, &s), None);
     }
 
     /// A payload whose zid bytes are all zero is refused at decode, as a zid
