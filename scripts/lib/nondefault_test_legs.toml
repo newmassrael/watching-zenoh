@@ -192,6 +192,12 @@
 "wz-app-frame:*:53dd6c90" = "wz-app-frame|hook||"
 "wz-app-frame:*:53dd6c90 replay" = ""
 
+# Parts of the message cell a caller states expected of one frame (`Receiver::receive_expecting`,
+# behind `e2e-cell-expect`): its model tests on a synthetic profile, what a stated part replaces
+# and the parts it refuses.
+"wz-app-frame:e2e_optional_rules_tests:::b67a9f39" = "wz-app-frame|hook|e2e_optional_rules_tests::|"
+"wz-app-frame:e2e_optional_rules_tests:::b67a9f39 e2e-cell-expect" = ""
+
 # The message payload (`wz_app_frame::message_payload`): the model tests of a message set and
 # read by path, its bytes laid by hand, decoded, merged and kept, on a synthetic schema.
 "wz-app-frame:message_payload_tests:::f3894933" = "wz-app-frame|hook|message_payload_tests::|"
@@ -2680,6 +2686,18 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
+# A put on a link at rest written and handed over in one step (`PUSHES_AT_REST`), which only links
+# that lend their one ring record take: `tx-lend-only` where each face has its own send place, as
+# the C library ships it, its puts counted by the network's counters too (`transport-stats`).
+"wz-capi-coop:tests::plain_put:::1473579a" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::1473579a connectivity" = ""
+"wz-capi-coop:tests::plain_put:::1473579a listen" = ""
+"wz-capi-coop:tests::plain_put:::1473579a liveliness" = ""
+"wz-capi-coop:tests::plain_put:::1473579a query" = ""
+"wz-capi-coop:tests::plain_put:::1473579a queryable" = ""
+"wz-capi-coop:tests::plain_put:::1473579a transport-stats" = ""
+"wz-capi-coop:tests::plain_put:::1473579a tx-lend-only" = ""
+
 # What a plain put through a publisher's write filter costs in the send-lock form (`wz_send_lock`:
 # `listen` and `threads` without the default `face-send-places`), the zenoh-pico preset's
 # library's, which joins no put to a window's open frame (no `window-joins`).
@@ -3426,6 +3444,7 @@
 "wz-capi-pico:*:24b1f6a5 accept-cookie" = ""
 "wz-capi-pico:*:24b1f6a5 accept-pending-close" = ""
 "wz-capi-pico:*:24b1f6a5 advanced" = ""
+"wz-capi-pico:*:24b1f6a5 advanced-lent-storage" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-node-clock" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-number-after-time" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-periodic-at-declare" = ""
@@ -3464,6 +3483,7 @@
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
+"wz-capi-pico:*:24b1f6a5 rest-puts" = ""
 "wz-capi-pico:*:24b1f6a5 rx-key-plans" = ""
 "wz-capi-pico:*:24b1f6a5 scout-group-socket" = ""
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
@@ -3606,6 +3626,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 accept-cookie" = ""
 "wz-capi-pico:--test-target=it:80ccec16 accept-pending-close" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced" = ""
+"wz-capi-pico:--test-target=it:80ccec16 advanced-lent-storage" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-node-clock" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-number-after-time" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-periodic-at-declare" = ""
@@ -3643,6 +3664,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
+"wz-capi-pico:--test-target=it:80ccec16 rest-puts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 rx-key-plans" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
@@ -3790,6 +3812,7 @@
 "wz-capi-pico:--test=config_plan_door:94cf3325 session-step" = ""
 "wz-capi-pico:--test=config_plan_door:94cf3325 time-base" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5" = "wz-capi-pico|hook|--test=e2e_doors|"
+"wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-cell-expect" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-receiver" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-sender" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5 object-pool" = ""
@@ -8454,6 +8477,24 @@
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 codec-response" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 reply-egress-gate" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 session-unicast" = ""
+
+# A Put sent in one step on a conduit at rest (`rest-puts`, the cfg `wz_rest_puts`), over links that
+# each lend their one ring record: its frame is the one a push of it writes, and a refused one takes
+# no number.
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941" = "wz-session-core|hook|session_actions::bundle_tests::ring_lend::|"
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 -default" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 alloc" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 rest-puts" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast-accept" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast-open" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 storage-profile" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-stats" = ""
+"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 tx-lend-only" = ""
 
 # A frame sent whole through one call of a link's lender, where the build lends every frame and each
 # link keeps more than one record (the cfg `wz_whole_frames`, here by `transport-qos` over the

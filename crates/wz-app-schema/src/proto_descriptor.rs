@@ -86,6 +86,9 @@ pub struct Tables {
 ///
 /// The first problem found (see the module documentation), naming the file it
 /// is in when it is in one.
+// Out of line: it runs once per schema, in the crate that is built for size, and a caller that
+// is built for speed would take the whole reader in.
+#[inline(never)]
 pub fn read(bytes: &[u8]) -> Result<Tables, ProtoDiagnostic> {
     check(Proto::Set, bytes, 0, 0).map_err(|e| {
         ProtoDiagnostic::argument(sentence!["the bytes are not a FileDescriptorSet: ", e])

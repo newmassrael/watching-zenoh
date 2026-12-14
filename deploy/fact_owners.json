@@ -319,6 +319,7 @@
       "what": "the reservation of the session's region, the sum of each layer's rows",
       "modules": [
         "wz-capi-coop::arena::ArenaPlan",
+        "wz-capi-coop::arena::ListedRows",
         "wz-capi-coop::arena::StaticBlocks",
         "wz-runtime-coop::once_rows",
         "wz-capi-coop::engine::reach::RowPlaces",

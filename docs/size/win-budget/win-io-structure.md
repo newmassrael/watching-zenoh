@@ -240,9 +240,12 @@ poll before the read.
 - **The own datagram.** A group's completion whose source is the member's own send socket
   (`sent_by_own`) is posted again in the completion's handling, with nothing of the session taken
   and nothing stepped.
-- **The wake.** `PostQueuedCompletionStatus` with a key no row has; the program's transport links
-  (`WaitOn::AppLink`) post such a packet when the program says a link has input, and until that seam
-  exists bound the dequeue at a millisecond, as the wait bounds them today.
+- **The wake.** `PostQueuedCompletionStatus` with a key no row has, one while one is queued; the
+  program's transport links (`WaitOn::AppLink`) post it when the program says a link has input or
+  room (`JoinedWaits` in `crates/wz-runtime-coop/src/either_links.rs`: the port's wake is the
+  waker beside the transport's links), so a dequeue that names them is not bounded at a
+  millisecond. A session over the program's transport alone makes a port of its own that holds no
+  socket, and parks on its wake.
 - **Truncation, close and errors.** A datagram longer than the buffer completes with
   `WSAEMSGSIZE` and the buffer's length, read as the receive reads it now. A socket closed with a
   receive posted completes it as aborted; the row's link is dropped only once that completion is
@@ -347,7 +350,9 @@ tests read the call's behaviour on pc3-win before anything relies on it.
   system that refuses it gets no set, and the team keeps today's form. The pool keeps an owner's
   set for the process's life and gives it faces of any session (`engine/owners.rs`), so one set
   holds sockets of many sessions' ports, each moved from its own session's port and back to it.
-  `LinkWaits::makes_ready_sets` tells true exactly there, without taking a place. `ReadySet::wake` posts the set's wake packet; `ReadySet::wait` is the port's
+  `LinkWaits::makes_ready_sets` tells true exactly there, without taking a place. A session that
+  holds the program's transport makes no set (`JoinedWaits`): its program's links are no socket an
+  owner's port could hold, so its faces stay with the seat. `ReadySet::wake` posts the set's wake packet; `ReadySet::wait` is the port's
   dequeue (`Port::wait_for`), answering the keys of the held sockets the dequeue or a read left
   ready, so readiness stays level as on the session's port.
 - **The move.** `ReadySet::hold` is called as a face is given (`CoopEngine::give_owner`) and as an

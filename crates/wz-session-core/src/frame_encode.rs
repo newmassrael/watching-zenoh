@@ -303,14 +303,124 @@ pub(crate) fn begin_frame(
     // The codec writes the header on the stack through a sink it calls directly, and the header
     // lands in `buf` in one write, whole or not at all: written into `buf` itself, each of its
     // bytes was a call through the buffer's table.
-    //
-    // The room is the longest header: its header byte, an SN of the codec's widest VLE and the
-    // one QoS extension, its header and its one-byte value.
-    const FRAME_HEAD_ROOM: usize = 1 + wz_codecs::vle::VLE_LEN + 2;
-    let mut head = [0u8; FRAME_HEAD_ROOM];
-    let mut staged = crate::tx_buf::SliceTxBuf::new(&mut head);
-    write_frame_head(&mut TxSink::over(&mut staged), sn, parent_flags, ext_qos)?;
-    TxBuf::append(buf, TxBuf::as_slice(&staged))
+    let mut head = [0u8; frame_head::FRAME_HEAD_ROOM];
+    let len = frame_head::lay_frame_head(&mut head, sn, parent_flags, ext_qos)?;
+    TxBuf::append(buf, head.get(..len).unwrap_or(&head))
+}
+
+/// The Frame header as its codec lays it in a fixed room, apart from the buffer it is written to.
+#[cfg(all(
+    any(
+        feature = "alloc",
+        all(
+            any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "codec-declare",
+            ),
+            any(feature = "session-unicast", feature = "session-multicast")
+        )
+    ),
+    any(
+        all(
+            feature = "storage-profile",
+            any(feature = "session-unicast", feature = "session-multicast"),
+            wz_data_send
+        ),
+        all(test, feature = "codec-push"),
+        all(test, feature = "transport-fragmentation"),
+        all(test, feature = "transport-qos")
+    )
+))]
+pub(crate) mod frame_head {
+    use super::{write_frame_head, CodecError, Priority};
+
+    /// The room of the longest Frame header: its header byte and an SN of the codec's widest VLE.
+    pub(crate) const FRAME_HEAD_ROOM: usize = 1
+        + wz_codecs::vle::VLE_LEN
+        + if cfg!(feature = "transport-qos") {
+            // The one QoS extension, its header and its value, an integer encoded where the widest fits.
+            1 + wz_codecs::vle::VLE_LEN
+        } else {
+            0
+        };
+
+    /// The Frame header [`super::begin_frame`] writes, into the first bytes of `out`: how many they are.
+    ///
+    /// # Errors
+    ///
+    /// `BufferOverflow` for an `out` shorter than [`FRAME_HEAD_ROOM`].
+    // Out of line where a put at rest writes its frame's header beside the send places: the codec's
+    // body then has this one caller, where a build that writes no extension leaves out the walk of
+    // them, which a body called from two places keeps.
+    #[cfg_attr(wz_rest_puts, inline(never))]
+    #[cfg_attr(not(wz_rest_puts), inline(always))]
+    pub(crate) fn lay_frame_head(
+        out: &mut [u8],
+        sn: u64,
+        parent_flags: u8,
+        ext_qos: Option<Priority>,
+    ) -> Result<usize, CodecError> {
+        let mut laid = HeadSink { out, at: 0 };
+        write_frame_head(&mut laid, sn, parent_flags, ext_qos)?;
+        Ok(laid.at)
+    }
+
+    /// The room of one Frame header as its codec writes it: each write is a store in it, where a sink
+    /// over a buffer is a call of the buffer.
+    struct HeadSink<'r> {
+        out: &'r mut [u8],
+        at: usize,
+    }
+
+    impl sce_forge_runtime::codec::SceSink for HeadSink<'_> {
+        type Error = CodecError;
+
+        fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+            let end = self.at.saturating_add(bytes.len());
+            self.out
+                .get_mut(self.at..end)
+                .ok_or(CodecError::BufferOverflow)?
+                .copy_from_slice(bytes);
+            self.at = end;
+            Ok(())
+        }
+
+        #[inline(always)]
+        fn write_u8(&mut self, byte: u8) -> Result<(), CodecError> {
+            *self
+                .out
+                .get_mut(self.at)
+                .ok_or(CodecError::BufferOverflow)? = byte;
+            self.at = self.at.saturating_add(1);
+            Ok(())
+        }
+
+        fn position(&self) -> usize {
+            self.at
+        }
+
+        // Every width's encoding is the 64-bit one (`TxSink::write_vle_inner`), encoded where it
+        // lies: by the loop's one body out of line, but in a build that names `rest-puts`, which
+        // takes a copy of it here for what a put costs.
+        #[inline(always)]
+        fn write_vle_inner(&mut self, value: u64, _max_bits: u32) -> Result<(), CodecError> {
+            let out = self
+                .out
+                .get_mut(self.at..)
+                .and_then(<[u8]>::first_chunk_mut)
+                .ok_or(CodecError::BufferOverflow)?;
+            let len = if cfg!(wz_rest_puts) {
+                wz_codecs::vle::encode_zint(out, value)
+            } else {
+                wz_codecs::vle::encode_zint_out(out, value)
+            };
+            self.at = self.at.saturating_add(len);
+            Ok(())
+        }
+    }
 }
 
 /// The Frame header [`begin_frame`] writes, into any sink: a sink that cannot

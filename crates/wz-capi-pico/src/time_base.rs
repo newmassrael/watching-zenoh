@@ -344,10 +344,10 @@ pub(crate) fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
 /// What tells a read of a cooperative session on a time base that its clock moved on.
 pub(crate) use wz_capi_coop::time_base::clock_moves;
 
-/// What bounds an open over the program's transport for a cooperative session on a time base: the
-/// engine's, which every C ABI over it opens such a session with.
+/// The clock the links over the program's transport of a cooperative session on a time base count
+/// their waits on: the engine's, which every C ABI over it opens such a session with.
 #[cfg(feature = "app-transport")]
-pub(crate) use wz_capi_coop::time_base::open_bound;
+pub(crate) use wz_capi_coop::time_base::link_clock;
 
 #[cfg(test)]
 mod tests {
@@ -663,16 +663,15 @@ mod tests {
         }
     }
 
-    /// The opens of a cooperative session on a time base wait on the one sleep its open set aside:
-    /// armed, armed again in place of an earlier, waited out and let go of again and again, as a
-    /// session that dials again does, it takes no memory and is never refused a slot. CONTROL: a
-    /// sleep of the time base made for an open, as an open bound that made one each time would,
-    /// takes memory. Turned red by an open bound that makes its sleep when armed, or whose sleep
-    /// lies in no slot the open set aside.
+    /// The clock a session on a time base gives its links reads the program's time, and the waker it
+    /// watches with is woken at each of the program's words that its time moved, the last named in
+    /// place of an earlier, until the clock goes; no word of the program's after the open takes
+    /// memory, as none of a session's opens does. CONTROL: a sleep of the time base made for an open
+    /// takes memory. Turned red by a clock that reads another, a watch the room has no slot for, or a
+    /// watch kept for a waker named before.
     #[cfg(feature = "app-transport")]
     #[test]
-    fn the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken() {
-        const OPENS: usize = 16;
+    fn the_clock_of_a_sessions_links_is_its_time_base() {
         const STEP_NS: u64 = 1_000_000;
         struct Woken(AtomicUsize);
         impl std::task::Wake for Woken {
@@ -684,104 +683,29 @@ mod tests {
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let bound = open_bound(Some(&time_base))
-            .expect("the heap gives the slot of the sleep")
-            .expect("a session on a time base bounds its opens by it");
-        let woken = std::sync::Arc::new(Woken(AtomicUsize::new(0)));
-        let waker = core::task::Waker::from(woken.clone());
-        let mut cx = core::task::Context::from_waker(&waker);
-
-        // One open's wait on its bound, as a dial over the program's transport waits.
-        let mut one_open = || {
-            bound.arm(1);
-            assert!(bound.poll_armed(&mut cx).is_pending());
-            // An open given up and made again before its sleep ended: armed in its place.
-            bound.arm(1);
-            assert!(
-                bound.poll_armed(&mut cx).is_pending(),
-                "the sleep waits while the program's time stands"
-            );
-            program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
-            time_base.advanced();
-            assert!(
-                bound.poll_armed(&mut cx).is_ready(),
-                "the program's word ends the sleep"
-            );
-            bound.disarm();
-        };
-        // Once before counting, so what a first call makes of the thread's own is not counted.
-        one_open();
-        let made = crate::test_heap::allocations(|| {
-            for _ in 0..OPENS {
-                one_open();
-            }
-        });
-        assert_eq!(
-            made, 0,
-            "an open's sleep after the session's open took memory"
-        );
-        assert_eq!(
-            time_base.refused(),
-            0,
-            "the one slot the open set aside held each sleep"
-        );
-        assert_eq!(
-            woken.0.load(Ordering::SeqCst),
-            OPENS + 1,
-            "each word woke the open waiting, once"
-        );
-        assert!(
-            bound.poll_armed(&mut cx).is_ready(),
-            "a sleep let go of bounds nothing"
-        );
-
-        let time = time_base.time();
-        let boxed = crate::test_heap::allocations(|| {
-            let mut sleep = Box::pin(time.sleep_until(u64::MAX));
-            assert!(core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending());
-        });
-        assert!(boxed > 0, "CONTROL: a sleep made for an open takes memory");
-    }
-
-    /// The bound a session on a time base gives its links is the clock every bounded wait of theirs
-    /// counts on: it reads the program's time, and the waker it watches with is woken at each of
-    /// the program's words that its time moved, the last named in place of an earlier, until the
-    /// bound goes. Turned red by a bound that reads another clock, a watch the room has no slot
-    /// for, or a watch kept for a waker named before.
-    #[cfg(feature = "app-transport")]
-    #[test]
-    fn the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on() {
-        const STEP_NS: u64 = 1_000_000;
-        struct Woken(AtomicUsize);
-        impl std::task::Wake for Woken {
-            fn wake(self: std::sync::Arc<Self>) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let program = Program::default();
-        let context = &program as *const Program as *mut c_void;
-        // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let bound = open_bound(Some(&time_base))
-            .expect("the heap gives the slots of the sleep and the watch")
-            .expect("a session on a time base bounds its waits by it");
+        let clock = link_clock(Some(&time_base))
+            .expect("the heap gives the slot of the watch")
+            .expect("a session on a time base counts its waits on it");
         program.now_ns.store(7 * STEP_NS, Ordering::SeqCst);
         assert_eq!(
-            bound.now_ns(),
+            clock.now_ns(),
             7 * STEP_NS,
-            "the bound reads the program's time"
+            "the clock reads the program's time"
         );
 
         let first = std::sync::Arc::new(Woken(AtomicUsize::new(0)));
         let second = std::sync::Arc::new(Woken(AtomicUsize::new(0)));
-        bound.watch_moves(core::task::Waker::from(first.clone()));
+        clock.watch_moves(core::task::Waker::from(first.clone()));
         program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
         time_base.advanced();
         assert_eq!(first.0.load(Ordering::SeqCst), 1, "a move wakes the watch");
 
-        bound.watch_moves(core::task::Waker::from(second.clone()));
-        program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
-        time_base.advanced();
+        clock.watch_moves(core::task::Waker::from(second.clone()));
+        let made = crate::test_heap::allocations(|| {
+            program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
+            time_base.advanced();
+        });
+        assert_eq!(made, 0, "a word after the open took memory");
         assert_eq!(
             (
                 first.0.load(Ordering::SeqCst),
@@ -796,13 +720,21 @@ mod tests {
             "the open set aside the watch's slot"
         );
 
-        drop(bound);
+        let boxed = crate::test_heap::allocations(|| {
+            let waker = core::task::Waker::from(second.clone());
+            let mut cx = core::task::Context::from_waker(&waker);
+            let mut sleep = Box::pin(time_base.time().sleep_until(u64::MAX));
+            assert!(core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending());
+        });
+        assert!(boxed > 0, "CONTROL: a sleep made for an open takes memory");
+
+        drop(clock);
         program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
         time_base.advanced();
         assert_eq!(
             second.0.load(Ordering::SeqCst),
             1,
-            "a bound gone wakes nothing more"
+            "a clock gone wakes nothing more"
         );
     }
 }

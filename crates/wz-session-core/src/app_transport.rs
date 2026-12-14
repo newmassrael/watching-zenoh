@@ -102,11 +102,33 @@ impl Drop for CallMark<'_> {
 /// to this module), so a lock can hand one back only by having run the call at least once.
 pub struct LockedCall(());
 
+/// A call a [`TableLock`] runs on the table. A trait of its own rather than a `FnMut`, whose
+/// table of methods carries a second body of every call for the `FnOnce` it also is.
+pub trait TableCall {
+    /// Make the call on `table`: the proof that it ran.
+    fn run(&mut self, table: &mut AppLinkTable) -> LockedCall;
+}
+
 /// The lock a transport's table is held under, which the ABI that makes the transport gives it.
 pub trait TableLock: Send + Sync {
-    /// Run `f` on the table with the lock held, and hand back what `f` returned: the proof
+    /// Run `call` on the table with the lock held, and hand back what it returned: the proof
     /// that it ran.
-    fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall;
+    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall;
+}
+
+/// The one call of [`AppTransport::with`] and where its answer goes.
+struct Once<F, R> {
+    f: Option<F>,
+    out: core::mem::MaybeUninit<R>,
+}
+
+impl<R, F: FnOnce(&mut AppLinkTable) -> R> TableCall for Once<F, R> {
+    fn run(&mut self, table: &mut AppLinkTable) -> LockedCall {
+        if let Some(f) = self.f.take() {
+            self.out.write(f(table));
+        }
+        LockedCall(())
+    }
 }
 
 /// A transport the program supplies: its port and the table of its links.
@@ -233,19 +255,16 @@ impl AppTransport {
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
     pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        let mut f = Some(f);
-        let mut out = core::mem::MaybeUninit::<R>::uninit();
-        let LockedCall(()) = self.table.lock_with(&mut |table| {
-            if let Some(f) = f.take() {
-                out.write(f(table));
-            }
-            LockedCall(())
-        });
-        // SAFETY: a `LockedCall` is made only by the closure above (its field is private to this
-        // module), so the lock that handed one back ran the closure at least once. `f` starts
-        // `Some` and only the closure takes it, so its first run wrote `out`; a later run finds
-        // `f` taken and writes nothing. `out` is therefore initialised here, and read once.
-        unsafe { out.assume_init() }
+        let mut once = Once {
+            f: Some(f),
+            out: core::mem::MaybeUninit::uninit(),
+        };
+        let LockedCall(()) = self.table.lock_with(&mut once);
+        // SAFETY: a `LockedCall` is made only by `Once::run` (its field is private to this
+        // module), so the lock that handed one back ran the call at least once. `f` starts `Some`
+        // and only the run takes it, so its first run wrote `out`; a later run finds `f` taken and
+        // writes nothing. `out` is therefore initialised here, and read once.
+        unsafe { once.out.assume_init() }
     }
 
     /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
@@ -292,7 +311,7 @@ impl AppTransport {
     /// the session's: [`AppLinkTable::wait_link`], whose waker is woken by the call of the program's
     /// that brings it, outside the lock ([`Self::perform`]). A stale `link` answers `true` at once.
     pub fn wait_link(&self, link: LinkHandle, interest: LinkInterest, waker: &Waker) -> bool {
-        self.with(|table| table.wait_link(link, interest, waker))
+        self.with(|table| table.wait_link(link, interest, Some(waker)))
     }
 
     /// Offer `offer` the bytes `link` holds for the program, in place, with no lock held: the
@@ -391,37 +410,21 @@ impl AppTransport {
     /// engine names it: a port then holds every locator it is handed in a row of
     /// [`AppLinkKind::LONGEST_LOCATOR`] bytes.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str, queue: Quota) -> LinkHandle {
-        // A group keeps its destinations before the program is asked, which may hand it datagrams
-        // from its own thread before its open returns.
-        let handle = self.with(|table| {
-            let handle = table.reserve_open(kind, queue);
-            table.aim_group(handle, locator);
-            handle
-        });
-        self.ask_open(handle, kind, locator)
+        // Never refused: only a lender's rows run out.
+        self.open_in(kind, locator, queue, None).unwrap_or_default()
     }
 
-    /// [`Self::begin_open`] of a link of the session that lent the table rows as `lender`
-    /// ([`AppLinkTable::reserve_open_lent`]): `None`, with the program not asked, when every one
-    /// of its rows holds a link.
-    pub fn begin_open_lent(
+    /// [`Self::begin_open`], in a row of `lender`'s for a link of a session that lent the table
+    /// some ([`AppLinkTable::reserve_open_lent`]): `None`, with the program not asked, when every
+    /// one of them holds a link.
+    fn open_in(
         &self,
         kind: AppLinkKind,
         locator: &str,
         queue: Quota,
-        lender: Lender,
+        lender: Option<Lender>,
     ) -> Option<LinkHandle> {
-        let handle = self.with(|table| {
-            let handle = table.reserve_open_lent(kind, queue, lender)?;
-            table.aim_group(handle, locator);
-            Some(handle)
-        })?;
-        Some(self.ask_open(handle, kind, locator))
-    }
-
-    /// Ask the program to open `handle`, reserved for a link of `kind` to `locator`, and hand
-    /// the table what it answered.
-    fn ask_open(&self, handle: LinkHandle, kind: AppLinkKind, locator: &str) -> LinkHandle {
+        let handle = self.with(|table| table.open_row(kind, queue, lender, locator))?;
         let answer = if locator.len() > kind.longest_locator() {
             ProgramOpen::Refused
         } else if self.may_call() {
@@ -431,7 +434,7 @@ impl AppTransport {
         };
         let effects = self.with(|table| table.opened(handle, answer));
         self.perform(effects);
-        handle
+        Some(handle)
     }
 
     /// The session lets `link` go: a link that is not closed is closed on the program.
@@ -523,15 +526,10 @@ impl SessionTransport {
     }
 
     /// [`AppTransport::begin_open`] of a link held to the session's bound, in a row of the
-    /// session's where it lent the table some ([`AppTransport::begin_open_lent`]): `None`, the
-    /// program not asked, when every one of them holds a link.
+    /// session's where it lent the table some ([`Self::lend_rows`]): `None`, the program not
+    /// asked, when every one of them holds a link.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str) -> Option<LinkHandle> {
-        match self.rows {
-            Some(lender) => self
-                .transport
-                .begin_open_lent(kind, locator, self.queue, lender),
-            None => Some(self.transport.begin_open(kind, locator, self.queue)),
-        }
+        self.transport.open_in(kind, locator, self.queue, self.rows)
     }
 }
 
@@ -547,8 +545,8 @@ mod tests {
     struct HostLock(Mutex<AppLinkTable>);
 
     impl TableLock for HostLock {
-        fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-            f(&mut self.0.lock().unwrap())
+        fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
+            call.run(&mut self.0.lock().unwrap())
         }
     }
 
@@ -1196,10 +1194,10 @@ mod tests {
     fn a_lock_that_runs_the_call_twice_runs_the_closure_once() {
         struct Twice(Mutex<AppLinkTable>);
         impl TableLock for Twice {
-            fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
+            fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
                 let mut table = self.0.lock().unwrap();
-                let LockedCall(()) = f(&mut table);
-                f(&mut table)
+                let LockedCall(()) = call.run(&mut table);
+                call.run(&mut table)
             }
         }
         let transport = AppTransport::new(

@@ -86,24 +86,7 @@ impl ScalarKind {
 
     /// The kind a type keyword names, or `None` for any other word.
     pub fn from_keyword(word: &str) -> Option<Self> {
-        Some(match word {
-            "double" => Self::Double,
-            "float" => Self::Float,
-            "int32" => Self::Int32,
-            "int64" => Self::Int64,
-            "uint32" => Self::Uint32,
-            "uint64" => Self::Uint64,
-            "sint32" => Self::Sint32,
-            "sint64" => Self::Sint64,
-            "fixed32" => Self::Fixed32,
-            "fixed64" => Self::Fixed64,
-            "sfixed32" => Self::Sfixed32,
-            "sfixed64" => Self::Sfixed64,
-            "bool" => Self::Bool,
-            "string" => Self::String,
-            "bytes" => Self::Bytes,
-            _ => return None,
-        })
+        Self::ALL.into_iter().find(|kind| kind.keyword() == word)
     }
 
     /// The keyword, as written in a `.proto` file.
@@ -137,8 +120,9 @@ impl ScalarKind {
 
 /// Which `syntax` the file declared. Without a statement it is proto2, which is
 /// what `protoc` assumes too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Syntax {
+    #[default]
     Proto2,
     Proto3,
 }

@@ -19,6 +19,9 @@ use wz_app_frame::e2e_receiver::{Keying, Receiver};
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
+#[cfg(feature = "e2e-cell-expect")]
+use crate::e2e::read_cell;
+pub use crate::e2e::zext_e2e_cell_t;
 use crate::e2e::{
     adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
@@ -381,26 +384,86 @@ pub unsafe extern "C" fn zext_e2e_receiver_judge(
     now_ms: u64,
     out: *mut zext_e2e_verdict_t,
 ) -> ZResult {
-    guarded(|| {
-        let out = match Out::of(out) {
-            Ok(out) => out,
-            Err(code) => return code,
-        };
-        out.put(&zext_e2e_verdict_t::default());
-        let Some(receiver) = behind::<Receiver>(word(this_)) else {
-            return Z_ERR_NULL;
-        };
-        if frame.is_null() && len != 0 {
-            return Z_ERR_NULL;
+    guarded(|| judge_door(this_, stream, None, frame, len, now_ms, out))
+}
+
+/// [`zext_e2e_receiver_judge`] of a frame of which `cell` states the parts of the profile's
+/// message cell expected, each in place of the receiver's expected value for this frame alone: a
+/// program whose check of each frame is told the kind, the result or the peer it waits for, on
+/// one stream for every answer. A stated part replaces its bits in the field of the profile's
+/// `judge.expect` that judges it; the identifier, the length and every other listed field or part
+/// are judged as the receiver was made, and nothing of the receiver's expected values changes.
+///
+/// Returns what `zext_e2e_receiver_judge` returns, and also `Z_ERR_NULL` for a null `cell`;
+/// `Z_EINVAL` for a `struct_size` of `cell` short of its struct, and for a stated part the
+/// receiver cannot expect (one the profile's cell does not name, one derived from the node's
+/// address, one no field of `judge.expect` judges, a value that does not fit its part), the
+/// verdict zeroed and nothing moved; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of `cell` set.
+///
+/// The door is `e2e-cell-expect`'s, wz's own.
+///
+/// # Safety
+/// As [`zext_e2e_receiver_judge`]; `cell` is null or a struct of `struct_size` readable bytes.
+#[cfg(feature = "e2e-cell-expect")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_e2e_receiver_judge_cell(
+    this_: *const zext_loaned_e2e_receiver_t,
+    stream: usize,
+    cell: *const zext_e2e_cell_t,
+    frame: *const u8,
+    len: usize,
+    now_ms: u64,
+    out: *mut zext_e2e_verdict_t,
+) -> ZResult {
+    guarded(|| judge_door(this_, stream, Some(cell), frame, len, now_ms, out))
+}
+
+/// The one body of the judging doors: `cell` is `None` for the door that states no expected
+/// part, and the program's pointer for the one that does (`e2e-cell-expect`).
+///
+/// # Safety
+/// As `zext_e2e_receiver_judge_cell`.
+// Out of line where two doors share it, so each holds no copy of it.
+#[cfg_attr(feature = "e2e-cell-expect", inline(never))]
+unsafe fn judge_door(
+    this_: *const zext_loaned_e2e_receiver_t,
+    stream: usize,
+    cell: Option<*const zext_e2e_cell_t>,
+    frame: *const u8,
+    len: usize,
+    now_ms: u64,
+    out: *mut zext_e2e_verdict_t,
+) -> ZResult {
+    let out = match Out::of(out) {
+        Ok(out) => out,
+        Err(code) => return code,
+    };
+    out.put(&zext_e2e_verdict_t::default());
+    let Some(receiver) = behind::<Receiver>(word(this_)) else {
+        return Z_ERR_NULL;
+    };
+    if frame.is_null() && len != 0 {
+        return Z_ERR_NULL;
+    }
+    let frame = bytes_arg(frame, len);
+    #[cfg(feature = "e2e-cell-expect")]
+    let judged = match read_cell(cell) {
+        Ok(expected) => locked(receiver).receive_expecting(stream, &expected, frame, now_ms),
+        Err(code) => return code,
+    };
+    #[cfg(not(feature = "e2e-cell-expect"))]
+    let judged = match cell {
+        None => locked(receiver).receive(stream, frame, now_ms),
+        // No door of a build without the feature states a part.
+        Some(_) => return Z_EINVAL,
+    };
+    match judged {
+        Ok(verdict) => {
+            out.put(&to_c(&verdict));
+            Z_OK
         }
-        match locked(receiver).receive(stream, bytes_arg(frame, len), now_ms) {
-            Ok(verdict) => {
-                out.put(&to_c(&verdict));
-                Z_OK
-            }
-            Err(_) => Z_EINVAL,
-        }
-    })
+        Err(_) => Z_EINVAL,
+    }
 }
 
 /// The verdict on a cycle in which `stream` received no frame, at `now_ms`, written to `out`:

@@ -20,6 +20,10 @@
  * Each transport's drop runs once at the end of each join.
  *
  * Exit status 0 means every check held; the last line printed is the count either way.
+ *
+ * requires: app-transport
+ * requires: query
+ * requires: queryable
  */
 
 #include <stdio.h>

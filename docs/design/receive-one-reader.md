@@ -180,6 +180,11 @@ Rejected sources and why are in section 6.
   processed in parallel, one thread per face at a time.
 - **The wait set is kept** (`one-drive.md` sections 17, 23): rebuilt only by an event that changes a
   handle (a face placed or taken out, a port opened), which the session's lock already serialises.
+- **A link of the program's transport is no handle of the set.** A session that holds the program's
+  transport waits on the system's waits with the system's wake beside them, which every wake of the
+  program's links wakes, after asking those links without waiting (`JoinedWaits`,
+  `crates/wz-runtime-coop/src/either_links.rs`). When the reader's seat waits on a readiness set
+  (D1.5), the system's side of `JoinedWaits` is that set.
 
 ### 4.2 L2: a face's receive in the reader's columns
 

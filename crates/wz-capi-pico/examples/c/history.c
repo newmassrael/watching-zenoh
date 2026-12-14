@@ -31,6 +31,11 @@
  * made up for this example and unlike any deployed one.
  *
  * Built against the library with the replay-cache and e2e-sender capabilities.
+ *
+ * requires: config-policy
+ * requires: e2e-receiver
+ * requires: e2e-sender
+ * requires: replay-cache
  */
 
 #define EXAMPLE_NAME "example-history"

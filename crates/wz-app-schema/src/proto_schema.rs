@@ -116,16 +116,19 @@
 //! over, is a thousand paths from a ten-line file), so a [`NameSink`] that
 //! writes its names somewhere bounds how many it takes and refuses past that.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::mem;
 
 use wz_session_core::sentence;
-use wz_session_core::sorted_vec::{SortedVecMap, SortedVecSet};
+use wz_session_core::sorted_vec::SortedVecMap;
+use wz_session_core::text_out::{self, Piece};
 
-use crate::proto_lex::{Pos, SyntaxError};
+use crate::proto_lex::Pos;
 use crate::proto_parse::{
-    parse_file, EnumDecl, ExtendDecl, FieldOption, FieldType, FileAst, ImportKind, MapValue,
-    MessageDecl, Syntax, TypeName, MAX_FIELD_NUMBER,
+    parse_file, EnumDecl, ExtendDecl, FieldDecl, FieldOption, FieldType, FileAst, Import,
+    ImportKind, MessageDecl, Syntax, TypeName, ValueType, MAX_FIELD_NUMBER,
 };
 use crate::proto_types::{Blocker, BlockerKind, Target};
 pub use crate::proto_types::{
@@ -193,8 +196,24 @@ pub fn text_of<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, ProtoDiagnost
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A refusal on its way to the door, one word wide.
+type Refused = Box<ProtoDiagnostic>;
+
+/// The refusal at a place of a file that was handed over, for the sentence the pieces after it
+/// make.
+macro_rules! refused_in {
+    ($linker:expr, $file:expr, $pos:expr, $($pieces:tt)+) => {
+        ::wz_session_core::pieces_call!(
+            Linker::refused,
+            ($linker, $file, $pos),
+            [] [] $($pieces)+
+        )
+    };
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum State {
+    #[default]
     Unvisited,
     Loading,
     Done,
@@ -228,15 +247,15 @@ impl Kind {
     }
 }
 
-/// What a looked-up name may turn out to be.
+/// What a looked-up name is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Want {
     /// A message or an enum, `protoc`'s LOOKUP_TYPES: a field's type. A symbol
     /// of the right name that is not a type is stepped over.
     Type,
-    /// Any symbol, `protoc`'s LOOKUP_ALL: an extendee. The first symbol of the
-    /// right name is the answer, and the caller says what is wrong with it.
-    Any,
+    /// The message an `extend` block extends, `protoc`'s LOOKUP_ALL: the first symbol of the
+    /// right name is the answer, a message or not.
+    Extendee,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -247,7 +266,7 @@ struct Symbol {
 
 /// An extension field an `extend` block declares, as an option's name finds it.
 ///
-/// Only what says WHERE it is declared is kept: nothing about the field's own
+/// Only what says WHERE it is declared is told: nothing about the field's own
 /// type or number, because an option's value is not judged here.
 pub struct Extension {
     /// The index of the file whose `extend` block declares it.
@@ -256,33 +275,36 @@ pub struct Extension {
     pub package: String,
 }
 
+/// What is known of one of the files, filled in as it is read.
+#[derive(Default)]
+struct FileRead {
+    state: State,
+    /// The syntax it declared.
+    syntax: Syntax,
+    /// The package it declares, empty for none.
+    package: String,
+    /// Its imports, kept for the error that names one after the file's tree is gone.
+    imports: Vec<Import>,
+    /// The files whose symbols an importer of it can see: itself and
+    /// whatever it imports `public`, transitively.
+    exports: Vec<usize>,
+    /// The files whose symbols it can name: itself, its direct
+    /// imports, and what they export.
+    visible: Vec<usize>,
+    /// Its own `option` statements, in the order written.
+    options: Vec<FieldOption>,
+}
+
 pub struct Linker<'f, 'a> {
     files: &'f [ProtoFile<'a>],
-    by_name: SortedVecMap<&'a str, usize>,
-    state: Vec<State>,
-    /// Per file, the syntax it declared; read when a message or an enum is
-    /// registered.
-    syntaxes: Vec<Syntax>,
-    /// Per file, the package it declares, empty for none.
-    packages: Vec<String>,
-    /// Per file, each import's path and position, kept for the error that
-    /// names an import after the file's tree is gone.
-    import_sites: Vec<Vec<(String, Pos)>>,
-    /// Per file, the files whose symbols an importer of it can see: itself and
-    /// whatever it imports `public`, transitively.
-    exports: Vec<SortedVecSet<usize>>,
-    /// Per file, the files whose symbols it can name: itself, its direct
-    /// imports, and what they export.
-    visible: Vec<SortedVecSet<usize>>,
+    read: Vec<FileRead>,
     symbols: SortedVecMap<String, Symbol>,
     pub msgs: Vec<Msg>,
     pub enums: Vec<EnumInfo>,
     /// Every extension field of every file read, by full name. Kept beside
     /// `symbols` and not in it: a clash between an extension and another symbol
     /// is not diagnosed by this reader, which never needed the extension.
-    extensions: SortedVecMap<String, Extension>,
-    /// Per file, its own `option` statements, in the order written.
-    pub file_options: Vec<Vec<FieldOption>>,
+    extensions: SortedVecMap<String, Symbol>,
 }
 
 impl<'f, 'a> Linker<'f, 'a> {
@@ -298,9 +320,7 @@ impl<'f, 'a> Linker<'f, 'a> {
                 " file(s) given"
             ]));
         }
-        let mut linker = Self::new(files)?;
-        linker.load(root_file, &mut Vec::new())?;
-        Ok(linker)
+        Self::over(files, root_file, 1).map_err(|refused| *refused)
     }
 
     /// Check the arguments and read EVERY file given, each with what it imports,
@@ -308,11 +328,7 @@ impl<'f, 'a> Linker<'f, 'a> {
     /// returned. For a question that has no root message (which messages the
     /// files declare), so that a file nothing imports is read too.
     pub fn read_all(files: &'f [ProtoFile<'a>]) -> Result<Self, ProtoDiagnostic> {
-        let mut linker = Self::new(files)?;
-        for file in 0..files.len() {
-            linker.load(file, &mut Vec::new())?;
-        }
-        Ok(linker)
+        Self::over(files, 0, files.len()).map_err(|refused| *refused)
     }
 
     /// The type tables a link produced and each file's own options, given up by
@@ -320,43 +336,46 @@ impl<'f, 'a> Linker<'f, 'a> {
     /// message after the files are gone, and what a writer that narrows by the
     /// nanopb options reads them from (`wz_app_frame::proto_decode::SchemaSet`).
     pub fn into_types(self) -> (Vec<Msg>, Vec<EnumInfo>, Vec<Vec<FieldOption>>) {
-        (self.msgs, self.enums, self.file_options)
+        let mut options = Vec::with_capacity(self.read.len());
+        for file in self.read {
+            options.push(file.options);
+        }
+        (self.msgs, self.enums, options)
     }
 
-    /// An empty linker over `files`, once the names are known to be distinct.
-    fn new(files: &'f [ProtoFile<'a>]) -> Result<Self, ProtoDiagnostic> {
-        let mut by_name = SortedVecMap::new();
-        for (i, f) in files.iter().enumerate() {
-            if by_name.insert(f.name, i).is_some() {
-                return Err(ProtoDiagnostic::argument(sentence![
-                    "two files are named `",
-                    f.name,
-                    "`: imports are resolved by name, so each name can stand for one file"
-                ]));
-            }
-        }
-
-        Ok(Linker {
+    /// The linker of `files`, the names known to be distinct and `count` of the files from
+    /// `first` read, each with what it imports.
+    #[inline(never)]
+    fn over(files: &'f [ProtoFile<'a>], first: usize, count: usize) -> Result<Self, Refused> {
+        let mut linker = Linker {
             files,
-            by_name,
-            state: alloc::vec![State::Unvisited; files.len()],
-            syntaxes: alloc::vec![Syntax::Proto2; files.len()],
-            packages: alloc::vec![String::new(); files.len()],
-            import_sites: alloc::vec![Vec::new(); files.len()],
-            exports: alloc::vec![SortedVecSet::new(); files.len()],
-            visible: alloc::vec![SortedVecSet::new(); files.len()],
+            read: Vec::with_capacity(files.len()),
             symbols: SortedVecMap::new(),
             msgs: Vec::new(),
             enums: Vec::new(),
             extensions: SortedVecMap::new(),
-            file_options: alloc::vec![Vec::new(); files.len()],
-        })
+        };
+        for (i, f) in files.iter().enumerate() {
+            if linker.file_named(f.name) != Some(i) {
+                return Err(Box::new(ProtoDiagnostic::argument(sentence![
+                    "two files are named `",
+                    f.name,
+                    "`: imports are resolved by name, so each name can stand for one file"
+                ])));
+            }
+            linker.read.push(FileRead::default());
+        }
+        let mut chain = Vec::new();
+        for file in first..first.saturating_add(count) {
+            linker.load(file, &mut chain)?;
+        }
+        Ok(linker)
     }
 }
 
 impl FileOptions for Linker<'_, '_> {
     fn options_of_file(&self, file: usize) -> &[FieldOption] {
-        self.file_options.get(file).map_or(&[][..], Vec::as_slice)
+        self.read.get(file).map_or(&[][..], |f| &f.options)
     }
 }
 
@@ -375,60 +394,100 @@ impl<'a> Linker<'_, 'a> {
         self.files[file].name
     }
 
-    fn syntax_error(&self, file: usize, e: SyntaxError) -> ProtoDiagnostic {
-        ProtoDiagnostic::at(self.name_of(file), e.pos, e.reason)
+    /// The file handed over under `name`.
+    fn file_named(&self, name: &str) -> Option<usize> {
+        self.files.iter().position(|f| f.name == name)
+    }
+
+    /// The refusal at `pos` of the file `file`, for the sentence `text` makes with `stated`.
+    #[cold]
+    #[inline(never)]
+    fn refused(&self, file: usize, pos: Pos, text: &str, stated: &[Piece<'_>]) -> Refused {
+        Box::new(ProtoDiagnostic::at(
+            self.name_of(file),
+            pos,
+            text_out::text_of(text, stated),
+        ))
+    }
+
+    /// The syntax tree of the file `idx`.
+    fn parsed(&self, idx: usize) -> Result<FileAst, Refused> {
+        let text = text_of(self.name_of(idx), self.files[idx].text).map_err(Box::new)?;
+        parse_file(text).map_err(|e| refused_in!(self, idx, e.pos, e.reason))
     }
 
     /// Parse `idx`, load what it imports, then link it -- the order `protoc`
     /// builds in, so the first problem found is the one it would report.
-    fn load(&mut self, idx: usize, chain: &mut Vec<usize>) -> Result<(), ProtoDiagnostic> {
-        if self.state[idx] == State::Done {
+    #[inline(never)]
+    fn load(&mut self, idx: usize, chain: &mut Vec<usize>) -> Result<(), Refused> {
+        if self.read[idx].state == State::Done {
             return Ok(());
         }
-        self.state[idx] = State::Loading;
+        self.read[idx].state = State::Loading;
         chain.push(idx);
-        let text = text_of(self.name_of(idx), self.files[idx].text)?;
-        let ast = parse_file(text).map_err(|e| self.syntax_error(idx, e))?;
-        self.import_sites[idx] = ast
-            .imports
-            .iter()
-            .map(|i| (i.path.clone(), i.pos))
-            .collect();
+        let mut ast = self.parsed(idx)?;
+        self.read[idx].imports = mem::take(&mut ast.imports);
 
-        let mut deps: Vec<(usize, ImportKind)> = Vec::new();
-        for import in &ast.imports {
-            let blame = |reason: String| ProtoDiagnostic::at(self.name_of(idx), import.pos, reason);
-            let Some(&target) = self.by_name.get(import.path.as_str()) else {
-                return Err(blame(sentence![
+        // What this file's importers will be able to see, and what this file
+        // itself can: `import public` re-exports, a plain `import` does not.
+        let mut exports = alloc::vec![idx];
+        let mut visible = alloc::vec![idx];
+        let mut at = 0;
+        while let Some(import) = self.read[idx].imports.get(at) {
+            let Some(target) = self.file_named(&import.path) else {
+                return Err(refused_in!(
+                    self,
+                    idx,
+                    import.pos,
                     "import \"",
                     import.path,
                     "\" is not among the files given: imports are matched by name against that \
                      list"
-                ]));
+                ));
             };
-            if deps.iter().any(|(d, _)| *d == target) {
-                return Err(blame(sentence![
+            if self.read[idx].imports[..at]
+                .iter()
+                .any(|earlier| earlier.path == import.path)
+            {
+                return Err(refused_in!(
+                    self,
+                    idx,
+                    import.pos,
                     "import \"",
                     import.path,
                     "\" is listed twice"
-                ]));
+                ));
             }
-            if self.state[target] == State::Loading {
+            if self.read[target].state == State::Loading {
                 return Err(self.cycle(target, chain));
             }
             if chain.len() >= MAX_IMPORT_DEPTH {
-                return Err(blame(sentence![
+                return Err(refused_in!(
+                    self,
+                    idx,
+                    import.pos,
                     "imports are nested more than ",
                     MAX_IMPORT_DEPTH,
                     " files deep"
-                ]));
+                ));
             }
+            let public = import.kind == ImportKind::Public;
             self.load(target, chain)?;
-            deps.push((target, import.kind));
+            let exported = &self.read[target].exports;
+            see(&mut visible, exported);
+            if public {
+                see(&mut exports, exported);
+            }
+            at += 1;
         }
 
-        self.link_file(idx, &ast, &deps)?;
-        self.state[idx] = State::Done;
+        let file = &mut self.read[idx];
+        file.syntax = ast.syntax;
+        file.options = mem::take(&mut ast.options);
+        file.exports = exports;
+        file.visible = visible;
+        self.link_file(idx, ast)?;
+        self.read[idx].state = State::Done;
         let left = chain.pop();
         debug_assert_eq!(left, Some(idx), "the load leaves the file it entered");
         Ok(())
@@ -438,150 +497,134 @@ impl<'a> Linker<'_, 'a> {
     ///
     /// Blamed, as `protoc` does, in the file where the cycle starts, at the
     /// import that leads along it.
-    fn cycle(&self, start: usize, chain: &[usize]) -> ProtoDiagnostic {
+    #[cold]
+    #[inline(never)]
+    fn cycle(&self, start: usize, chain: &[usize]) -> Refused {
         let from = chain.iter().position(|&f| f == start).unwrap_or(0);
-        let along = chain.get(from..).unwrap_or(chain);
-        let mut names: Vec<&str> = along.iter().map(|&f| self.name_of(f)).collect();
-        names.push(self.name_of(start));
+        let mut names = String::new();
+        for &file in chain.get(from..).unwrap_or(chain) {
+            names.push_str(self.name_of(file));
+            names.push_str(" -> ");
+        }
         let next = chain.get(from + 1).copied().unwrap_or(start);
         let wanted = self.name_of(next);
-        let site = self.import_sites[start]
+        let site = self.read[start]
+            .imports
             .iter()
-            .find(|(path, _)| path == wanted)
-            .map(|(_, pos)| *pos)
-            .unwrap_or(Pos { line: 1, col: 1 });
-        ProtoDiagnostic::at(
-            self.name_of(start),
+            .find(|import| import.path == wanted)
+            .map_or(Pos { line: 1, col: 1 }, |import| import.pos);
+        refused_in!(
+            self,
+            start,
             site,
-            sentence!["file recursively imports itself: ", names.join(" -> ")],
+            "file recursively imports itself: ",
+            names,
+            self.name_of(start)
         )
     }
 
     // ---- symbols ----------------------------------------------------------
 
-    fn declare(
-        &mut self,
-        full: String,
-        kind: Kind,
-        file: usize,
-        pos: Pos,
-    ) -> Result<(), ProtoDiagnostic> {
-        if let Some(prev) = self.symbols.get(&full) {
-            if prev.kind == Kind::Package && kind == Kind::Package {
-                // Two files of one package, or a package and its parent.
-                return Ok(());
-            }
-            let (scope, short) = full.rsplit_once('.').unwrap_or(("", full.as_str()));
-            let mut reason = if prev.file != file {
-                sentence![
-                    "\"",
-                    short,
-                    "\" is already defined in file \"",
-                    self.name_of(prev.file),
-                    "\""
-                ]
-            } else if scope.is_empty() {
-                sentence!["\"", short, "\" is already defined"]
-            } else {
-                sentence!["\"", short, "\" is already defined in \"", scope, "\""]
-            };
-            if kind == Kind::EnumValue || prev.kind == Kind::EnumValue {
-                reason.push_str(
-                    " (enum values are siblings of their enum, not children of it, so a value \
-                     name must be unique in the enclosing scope)",
-                );
-            }
-            return Err(ProtoDiagnostic::at(self.name_of(file), pos, reason));
+    /// Put `full` into the symbol table, refusing a name that stands for something already.
+    #[inline(never)]
+    fn declare(&mut self, full: String, kind: Kind, file: usize, pos: Pos) -> Result<(), Refused> {
+        let Some(prev) = self.find(&full) else {
+            self.symbols.insert(full, Symbol { kind, file });
+            return Ok(());
+        };
+        if prev.kind == Kind::Package && kind == Kind::Package {
+            // Two files of one package, or a package and its parent.
+            return Ok(());
         }
-        self.symbols.insert(full, Symbol { kind, file });
-        Ok(())
+        let (scope, short) = full.rsplit_once('.').unwrap_or(("", full.as_str()));
+        let (inside, holder, close) = if prev.file != file {
+            (" in file \"", self.name_of(prev.file), "\"")
+        } else if scope.is_empty() {
+            ("", "", "")
+        } else {
+            (" in \"", scope, "\"")
+        };
+        let sibling = if kind == Kind::EnumValue || prev.kind == Kind::EnumValue {
+            " (enum values are siblings of their enum, not children of it, so a value \
+             name must be unique in the enclosing scope)"
+        } else {
+            ""
+        };
+        Err(refused_in!(
+            self,
+            file,
+            pos,
+            "\"",
+            short,
+            "\" is already defined",
+            inside,
+            holder,
+            close,
+            sibling
+        ))
     }
 
     /// Register one enum: its own name, then its values as siblings.
-    fn declare_enum(
-        &mut self,
-        scope: &str,
-        e: &EnumDecl,
-        file: usize,
-    ) -> Result<(), ProtoDiagnostic> {
-        let full = join(scope, &e.name.name);
-        let idx = self.enums.len();
-        self.enums.push(EnumInfo {
-            full_name: full.clone(),
-            syntax: self.syntaxes[file],
-            values: e
-                .values
-                .iter()
-                .map(|v| (v.name.name.clone(), v.number))
-                .collect(),
-        });
-        self.declare(full, Kind::Enum(idx), file, e.name.pos)?;
-        for v in &e.values {
-            self.declare(join(scope, &v.name.name), Kind::EnumValue, file, v.name.pos)?;
+    #[inline(never)]
+    fn declare_enum(&mut self, scope: &str, e: &mut EnumDecl, file: usize) -> Result<(), Refused> {
+        let full_name = join(scope, &e.name.name);
+        let kind = Kind::Enum(self.enums.len());
+        self.declare(full_name.clone(), kind, file, e.name.pos)?;
+        for ((name, _), pos) in e.values.iter().zip(&e.placed) {
+            self.declare(join(scope, name), Kind::EnumValue, file, *pos)?;
         }
+        self.enums.push(EnumInfo {
+            full_name,
+            syntax: self.read[file].syntax,
+            values: mem::take(&mut e.values),
+        });
         Ok(())
     }
 
     /// Register one message and everything inside it, in the order `protoc`
     /// does: the message, its oneofs, its fields, then its nested messages and
     /// enums. The order decides which of two clashing names is blamed.
+    #[inline(never)]
     fn declare_message(
         &mut self,
         scope: &str,
         parent: Option<usize>,
-        m: &MessageDecl,
+        m: &mut MessageDecl,
         file: usize,
-    ) -> Result<(), ProtoDiagnostic> {
+    ) -> Result<(), Refused> {
         let full = join(scope, &m.name.name);
         let idx = self.msgs.len();
-        self.msgs.push(Msg {
-            full_name: full.clone(),
-            file,
-            parent,
-            syntax: self.syntaxes[file],
-            fields: Vec::new(),
-            oneofs: m.oneofs.iter().map(|o| o.name.clone()).collect(),
-            docs: m.docs.clone(),
-            options: m.options.clone(),
-            blockers: Vec::new(),
-        });
         self.declare(full.clone(), Kind::Message(idx), file, m.name.pos)?;
-        for o in &m.oneofs {
+        let mut oneofs = Vec::with_capacity(m.oneofs.len());
+        for o in &mut m.oneofs {
             self.declare(join(&full, &o.name), Kind::Oneof, file, o.pos)?;
+            oneofs.push(mem::take(&mut o.name));
         }
         for f in &m.fields {
             self.declare(join(&full, &f.name.name), Kind::Field, file, f.name.pos)?;
         }
-        for n in &m.nested {
+        self.msgs.push(Msg {
+            full_name: full.clone(),
+            file,
+            parent,
+            syntax: self.read[file].syntax,
+            fields: Vec::new(),
+            oneofs,
+            docs: mem::take(&mut m.docs),
+            options: mem::take(&mut m.options),
+            blockers: Vec::new(),
+        });
+        for n in &mut m.nested {
             self.declare_message(&full, Some(idx), n, file)?;
         }
-        for e in &m.enums {
+        for e in &mut m.enums {
             self.declare_enum(&full, e, file)?;
         }
         Ok(())
     }
 
-    fn link_file(
-        &mut self,
-        file: usize,
-        ast: &FileAst,
-        deps: &[(usize, ImportKind)],
-    ) -> Result<(), ProtoDiagnostic> {
-        // What this file's importers will be able to see, and what this file
-        // itself can: `import public` re-exports, a plain `import` does not.
-        self.syntaxes[file] = ast.syntax;
-        self.file_options[file] = ast.options.clone();
-        let mut exports: SortedVecSet<usize> = [file].into_iter().collect();
-        let mut visible: SortedVecSet<usize> = [file].into_iter().collect();
-        for (dep, kind) in deps {
-            visible.extend(self.exports[*dep].iter().copied());
-            if *kind == ImportKind::Public {
-                exports.extend(self.exports[*dep].iter().copied());
-            }
-        }
-        self.exports[file] = exports;
-        self.visible[file] = visible;
-
+    /// Declare everything the file `file` writes, then link it.
+    fn link_file(&mut self, file: usize, mut ast: FileAst) -> Result<(), Refused> {
         let mut package = String::new();
         if let Some(p) = &ast.package {
             for part in p.name.split('.') {
@@ -589,190 +632,161 @@ impl<'a> Linker<'_, 'a> {
                 self.declare(package.clone(), Kind::Package, file, p.pos)?;
             }
         }
-        self.packages[file] = package.clone();
-        for m in &ast.messages {
+        self.read[file].package = package.clone();
+        let mut linked = self.msgs.len();
+        for m in &mut ast.messages {
             self.declare_message(&package, None, m, file)?;
         }
-        for e in &ast.enums {
+        for e in &mut ast.enums {
             self.declare_enum(&package, e, file)?;
         }
         for s in &ast.services {
             self.declare(join(&package, &s.name), Kind::Service, file, s.pos)?;
         }
 
-        for m in &ast.messages {
-            self.link_message(&package, m, file)?;
+        for m in &mut ast.messages {
+            self.link_message(&mut linked, m, file)?;
         }
         // After the messages, as `protoc` cross-links a file's own extensions
         // after its messages.
-        for e in &ast.extends {
-            self.link_extend(&package, e, file)?;
-        }
-        Ok(())
+        self.link_extends(&package, &ast.extends, file)
     }
 
     // ---- resolving field types -------------------------------------------
 
+    #[inline(never)]
     fn find(&self, name: &str) -> Option<Symbol> {
         self.symbols.get(name).copied()
     }
 
-    /// The symbol a name written inside `relative_to` refers to, with its full
-    /// name -- `protoc`'s own search (`DescriptorBuilder::LookupSymbol`):
+    /// The symbol a name written inside `relative_to` refers to
+    /// -- `protoc`'s own search (`DescriptorBuilder::LookupSymbol`):
     /// the first part of the name is looked for in the enclosing scopes from
     /// the innermost out, the first scope that has it wins, and the rest of a
     /// dotted name is then looked for inside what was found, with no turning
     /// back. A symbol of the right name that a name cannot descend into is
     /// stepped over, and so, under [`Want::Type`], is one that is not a type.
-    fn lookup(&self, name: &str, relative_to: &str, want: Want) -> Option<(String, Symbol)> {
+    fn lookup(&self, name: &str, relative_to: &str, want: Want) -> Option<Symbol> {
         if let Some(absolute) = name.strip_prefix('.') {
-            return self.find(absolute).map(|s| (String::from(absolute), s));
+            return self.find(absolute);
         }
-        let (first, after_dot) = match name.split_once('.') {
-            Some((first, after)) => (first, Some(after)),
-            None => (name, None),
-        };
+        let first = name.split('.').next().unwrap_or(name);
         let mut scope = relative_to;
         loop {
             match scope.rsplit_once('.') {
-                None => return self.find(name).map(|s| (String::from(name), s)),
+                None => return self.find(name),
                 Some((outer, _)) => scope = outer,
             }
-            let candidate = join(scope, first);
-            let Some(sym) = self.find(&candidate) else {
+            let Some(sym) = self.find(&join(scope, first)) else {
                 continue;
             };
-            if let Some(after) = after_dot {
+            if first.len() != name.len() {
                 if sym.kind.is_aggregate() {
-                    let mut full = candidate;
-                    full.push('.');
-                    full.push_str(after);
-                    return self.find(&full).map(|s| (full, s));
+                    return self.find(&join(scope, name));
                 }
-            } else if want == Want::Any || sym.kind.is_type() {
-                return Some((candidate, sym));
+            } else if want == Want::Extendee || sym.kind.is_type() {
+                return Some(sym);
             }
         }
     }
 
-    /// Resolve the type written at `pos` inside `field_full`, the full name of
-    /// the field that mentions it.
-    fn resolve(
-        &self,
-        file: usize,
-        field_full: &str,
-        text: &str,
-        pos: Pos,
-    ) -> Result<Symbol, ProtoDiagnostic> {
-        let here = self.name_of(file);
-        let Some((_, sym)) = self.lookup(text, field_full, Want::Type) else {
-            return Err(ProtoDiagnostic::at(
-                here,
-                pos,
-                sentence!["\"", text, "\" is not defined"],
-            ));
-        };
-        if !sym.kind.is_type() {
-            return Err(ProtoDiagnostic::at(
-                here,
-                pos,
-                sentence!["\"", text, "\" is not a type"],
-            ));
-        }
-        self.require_import(file, sym, text, pos)?;
-        Ok(sym)
-    }
-
-    /// Whether `file` may name `sym`: its own symbols, its direct imports' and
-    /// what they re-export. Otherwise the error `protoc` gives for a symbol
-    /// defined in a file that `file` does not import.
-    fn require_import(
-        &self,
-        file: usize,
-        sym: Symbol,
-        text: &str,
-        pos: Pos,
-    ) -> Result<(), ProtoDiagnostic> {
-        if self.visible[file].contains(&sym.file) {
-            return Ok(());
-        }
-        let here = self.name_of(file);
-        Err(ProtoDiagnostic::at(
-            here,
-            pos,
-            sentence![
-                "\"",
-                text,
-                "\" seems to be defined in \"",
-                self.name_of(sym.file),
-                "\", which is not imported by \"",
-                here,
-                "\"; to use it here, add the import"
-            ],
-        ))
-    }
-
-    /// The message an `extend` block extends, looked up from `relative_to`, the
-    /// full name its first extension field would have.
+    /// Resolve the name `written` inside `relative_to`, the full name of the field that
+    /// mentions it: the type a field has, or the message an `extend` block extends, whose
+    /// first extension field's name the search starts from.
     ///
     /// `protoc` looks an extendee up with LOOKUP_ALL, not the LOOKUP_TYPES a
     /// field's type gets: the first symbol of the right name is the answer even
     /// when it is not a type. MEASURED, protoc 3.21.12: an `extend Base` written
     /// in a message that has a FIELD called `Base` says `"Base" is not a message
     /// type`, where a field of type `Base` there would have found the message.
-    /// Nothing is checked about the extension fields themselves (see the module
-    /// documentation), so the answer is only the message.
-    fn resolve_extendee(
+    ///
+    /// `file` may name its own symbols, its direct imports' and
+    /// what they re-export; another's is the error `protoc` gives for a symbol
+    /// defined in a file that `file` does not import.
+    #[inline(never)]
+    fn resolve(
         &self,
         file: usize,
         relative_to: &str,
-        extendee: &TypeName,
-    ) -> Result<usize, ProtoDiagnostic> {
-        let here = self.name_of(file);
-        let text = extendee.text.as_str();
-        let Some((_, sym)) = self.lookup(text, relative_to, Want::Any) else {
-            return Err(ProtoDiagnostic::at(
-                here,
-                extendee.pos,
-                sentence!["\"", text, "\" is not defined"],
+        written: &TypeName,
+        want: Want,
+    ) -> Result<MapValueKind, Refused> {
+        let TypeName { text, pos } = written;
+        let Some(sym) = self.lookup(text, relative_to, want) else {
+            return Err(refused_in!(
+                self,
+                file,
+                *pos,
+                "\"",
+                text,
+                "\" is not defined"
             ));
         };
-        let Kind::Message(message) = sym.kind else {
-            return Err(ProtoDiagnostic::at(
-                here,
-                extendee.pos,
-                sentence!["\"", text, "\" is not a message type"],
-            ));
+        let found = match sym.kind {
+            Kind::Message(message) => MapValueKind::Message(message),
+            Kind::Enum(e) if want == Want::Type => MapValueKind::Enum(e),
+            _ => {
+                let wanted = match want {
+                    Want::Type => "type",
+                    Want::Extendee => "message type",
+                };
+                return Err(refused_in!(
+                    self,
+                    file,
+                    *pos,
+                    "\"",
+                    text,
+                    "\" is not a ",
+                    wanted
+                ));
+            }
         };
-        self.require_import(file, sym, text, extendee.pos)?;
-        Ok(message)
+        if !self.read[file].visible.contains(&sym.file) {
+            return Err(refused_in!(
+                self,
+                file,
+                *pos,
+                "\"",
+                text,
+                "\" seems to be defined in \"",
+                self.name_of(sym.file),
+                "\", which is not imported by \"",
+                self.name_of(file),
+                "\"; to use it here, add the import"
+            ));
+        }
+        Ok(found)
     }
 
-    /// Record that `e` extends a message, so a root that reaches the message
-    /// can be refused, and refuse an extendee that does not resolve now.
-    fn link_extend(
+    /// Record which message each of `extends`, written in `scope`, extends, so a root that
+    /// reaches the message can be refused, and refuse an extendee that does not resolve now.
+    ///
+    /// Nothing is checked about the extension fields themselves (see the module
+    /// documentation), so only the message is looked up.
+    #[inline(never)]
+    fn link_extends(
         &mut self,
         scope: &str,
-        e: &ExtendDecl,
+        extends: &[ExtendDecl],
         file: usize,
-    ) -> Result<(), ProtoDiagnostic> {
-        let target = self.resolve_extendee(file, &join(scope, e.first_field()), &e.extendee)?;
-        self.msgs[target].blockers.push(Blocker {
-            file,
-            pos: e.pos,
-            kind: BlockerKind::Extend,
-        });
-        // The block's fields are extensions declared in `scope`; an option that
-        // names one is told where it is declared by this record. The package is
-        // the one the file declares, which `scope` starts with when the block is
-        // at the top level and is not when it is inside a message.
-        let package = self.packages[file].clone();
-        for name in &e.fields {
-            self.extensions
-                .get_or_insert_with(join(scope, name), || Extension {
+    ) -> Result<(), Refused> {
+        for e in extends {
+            let first = join(scope, e.first_field());
+            let extended = self.resolve(file, &first, &e.extendee, Want::Extendee)?;
+            if let MapValueKind::Message(target) = extended {
+                self.msgs[target].blockers.push(Blocker {
                     file,
-                    package: package.clone(),
+                    pos: e.pos,
+                    kind: BlockerKind::Extend,
                 });
+            }
+            // The block's fields are extensions declared in `scope`; an option that
+            // names one is told where it is declared by this record.
+            for name in &e.fields {
+                let kind = Kind::Field;
+                self.extensions
+                    .get_or_insert_with(join(scope, name), || Symbol { kind, file });
+            }
         }
         Ok(())
     }
@@ -788,20 +802,23 @@ impl<'a> Linker<'_, 'a> {
     /// the top; a leading `.` names the full name directly. Nothing is guessed: a
     /// name no read file declares has no answer, and that is the caller's
     /// "unresolved".
-    pub fn extension_named(&self, msg: usize, written: &str) -> Option<(String, &Extension)> {
+    pub fn extension_named(&self, msg: usize, written: &str) -> Option<(String, Extension)> {
         let inner = written.strip_prefix('(')?;
         let (inner, _) = inner.split_once(')')?;
+        let found = |name: String| {
+            let file = self.extensions.get(&name)?.file;
+            // The package is the one the file declares, which the extension's scope starts with
+            // when its block is at the top level and is not when it is inside a message.
+            let package = self.read[file].package.clone();
+            Some((name, Extension { file, package }))
+        };
         if let Some(absolute) = inner.strip_prefix('.') {
-            return self
-                .extensions
-                .get(absolute)
-                .map(|ext| (String::from(absolute), ext));
+            return found(String::from(absolute));
         }
         let mut scope = self.msgs[msg].full_name.as_str();
         loop {
-            let candidate = join(scope, inner);
-            if let Some(ext) = self.extensions.get(&candidate) {
-                return Some((candidate, ext));
+            if let Some(extension) = found(join(scope, inner)) {
+                return Some(extension);
             }
             match scope.rsplit_once('.') {
                 Some((outer, _)) => scope = outer,
@@ -811,199 +828,182 @@ impl<'a> Linker<'_, 'a> {
         }
     }
 
+    /// Link the message at `next` among the messages, which `m` writes, and those inside it,
+    /// which are after it in the order they were declared; `next` is then past them.
+    #[inline(never)]
     fn link_message(
         &mut self,
-        scope: &str,
-        m: &MessageDecl,
+        next: &mut usize,
+        m: &mut MessageDecl,
         file: usize,
-    ) -> Result<(), ProtoDiagnostic> {
-        let here = self.name_of(file);
-        let full = join(scope, &m.name.name);
-        let Some(Symbol {
-            kind: Kind::Message(idx),
-            ..
-        }) = self.find(&full)
-        else {
-            // `declare_message` just registered it; its absence would be a bug
-            // in this file, reported as a refusal rather than a panic.
-            return Err(ProtoDiagnostic::in_file(
-                here,
-                "internal: message not registered",
-            ));
-        };
-
-        let mut seen: SortedVecMap<u64, &str> = SortedVecMap::new();
-        let mut fields = Vec::with_capacity(m.fields.len());
-        for f in &m.fields {
+    ) -> Result<(), Refused> {
+        let idx = *next;
+        *next += 1;
+        let full = self.msgs[idx].full_name.clone();
+        // The highest number so far: one above it is not used already.
+        let mut highest = 0;
+        for f in &mut m.fields {
             let number = f.number;
-            let bad_number = if number == 0 {
-                Some(String::from("field numbers must be positive integers"))
-            } else if number > MAX_FIELD_NUMBER {
-                Some(sentence![
+            let place = f.number_pos;
+            if number == 0 {
+                return Err(refused_in!(
+                    self,
+                    file,
+                    place,
+                    "field numbers must be positive integers"
+                ));
+            }
+            if number > MAX_FIELD_NUMBER {
+                return Err(refused_in!(
+                    self,
+                    file,
+                    place,
                     "field numbers cannot be greater than ",
                     MAX_FIELD_NUMBER
-                ])
-            } else if (19_000..=19_999).contains(&number) {
-                Some(String::from(
+                ));
+            }
+            if (19_000..=19_999).contains(&number) {
+                return Err(refused_in!(
+                    self,
+                    file,
+                    place,
                     "field numbers 19000 through 19999 are reserved for the protocol buffer \
-                     library implementation",
-                ))
-            } else {
-                None
-            };
-            if let Some(reason) = bad_number {
-                return Err(ProtoDiagnostic::at(here, f.number_pos, reason));
+                     library implementation"
+                ));
             }
             if m.reserved_ranges
                 .iter()
                 .any(|&(a, b)| (a..=b).contains(&number))
             {
-                return Err(ProtoDiagnostic::at(
-                    here,
-                    f.number_pos,
-                    sentence![
-                        "field `",
-                        f.name.name,
-                        "` uses the reserved number ",
-                        number
-                    ],
+                return Err(refused_in!(
+                    self,
+                    file,
+                    place,
+                    "field `",
+                    f.name.name,
+                    "` uses the reserved number ",
+                    number
                 ));
             }
             if m.reserved_names.contains(&f.name.name) {
-                return Err(ProtoDiagnostic::at(
-                    here,
+                return Err(refused_in!(
+                    self,
+                    file,
                     f.name.pos,
-                    sentence!["the field name `", f.name.name, "` is reserved"],
+                    "the field name `",
+                    f.name.name,
+                    "` is reserved"
                 ));
             }
-            if let Some(first) = seen.insert(number, f.name.name.as_str()) {
-                return Err(ProtoDiagnostic::at(
-                    here,
-                    f.number_pos,
-                    sentence![
+            if number <= highest {
+                let before = &self.msgs[idx].fields;
+                if let Some(first) = before.iter().find(|e| e.number == number) {
+                    return Err(refused_in!(
+                        self,
+                        file,
+                        place,
                         "field number ",
                         number,
                         " is already used in \"",
                         full,
                         "\" by field `",
-                        first,
+                        first.name,
                         "`"
-                    ],
-                ));
+                    ));
+                }
             }
-
-            let field_full = join(&full, &f.name.name);
-            let (target, ty_pos, kind) = match &f.ty {
-                FieldType::Scalar(scalar) => (Target::Leaf, f.ty_pos, FieldKind::Scalar(*scalar)),
-                FieldType::Named(t) => {
-                    let sym = self.resolve(file, &field_full, &t.text, t.pos)?;
-                    match sym.kind {
-                        Kind::Message(target) => {
-                            (Target::Message(target), t.pos, FieldKind::Message(target))
-                        }
-                        Kind::Enum(e) => (Target::Leaf, t.pos, FieldKind::Enum(e)),
-                        // `resolve` returns a type, and only a message or an
-                        // enum is one.
-                        _ => {
-                            return Err(ProtoDiagnostic::at(
-                                here,
-                                t.pos,
-                                sentence!["\"", t.text, "\" is not a type"],
-                            ))
-                        }
-                    }
-                }
-                FieldType::Group(group) => {
-                    // The parser put the group's message beside this field, so
-                    // it is the symbol of that name in this message's scope.
-                    let Some(Symbol {
-                        kind: Kind::Message(target),
-                        ..
-                    }) = self.find(&join(&full, group))
-                    else {
-                        return Err(ProtoDiagnostic::in_file(
-                            here,
-                            "internal: group message not registered",
-                        ));
-                    };
-                    self.msgs[idx].blockers.push(Blocker {
-                        file,
-                        pos: f.ty_pos,
-                        kind: BlockerKind::Group(group.clone()),
-                    });
-                    (Target::Message(target), f.ty_pos, FieldKind::Group)
-                }
-                FieldType::Map(map) => {
-                    let Some(key) = map.key else {
-                        let reason = map
-                            .key_error
-                            .clone()
-                            .unwrap_or_else(|| String::from("internal: a map key without a kind"));
-                        return Err(ProtoDiagnostic::at(here, f.ty_pos, reason));
-                    };
-                    match &map.value {
-                        MapValue::Scalar(scalar) => (
-                            Target::Map(None),
-                            f.ty_pos,
-                            FieldKind::Map {
-                                key,
-                                value: MapValueKind::Scalar(*scalar),
-                            },
-                        ),
-                        MapValue::Named(t) => {
-                            let sym = self.resolve(file, &field_full, &t.text, t.pos)?;
-                            match sym.kind {
-                                Kind::Message(target) => (
-                                    Target::Map(Some(target)),
-                                    t.pos,
-                                    FieldKind::Map {
-                                        key,
-                                        value: MapValueKind::Message(target),
-                                    },
-                                ),
-                                Kind::Enum(e) => (
-                                    Target::Map(None),
-                                    t.pos,
-                                    FieldKind::Map {
-                                        key,
-                                        value: MapValueKind::Enum(e),
-                                    },
-                                ),
-                                _ => {
-                                    return Err(ProtoDiagnostic::at(
-                                        here,
-                                        t.pos,
-                                        sentence!["\"", t.text, "\" is not a type"],
-                                    ))
-                                }
-                            }
-                        }
-                    }
-                }
-            };
-            fields.push(Fld {
-                name: f.name.name.clone(),
+            highest = highest.max(number);
+            let (target, kind, ty_pos) = self.link_type(idx, &full, f, file)?;
+            self.msgs[idx].fields.push(Fld {
+                name: mem::take(&mut f.name.name),
                 number,
                 target,
                 ty_pos,
                 kind,
                 label: f.label,
                 oneof: f.oneof,
-                options: f.options.clone(),
-                docs: f.docs.clone(),
+                options: mem::take(&mut f.options),
+                docs: mem::take(&mut f.docs),
             });
         }
-        self.msgs[idx].fields = fields;
 
-        for n in &m.nested {
-            self.link_message(&full, n, file)?;
+        for n in &mut m.nested {
+            self.link_message(next, n, file)?;
         }
         // After the fields and the nested messages, as `protoc` cross-links a
         // message's own extensions after both.
-        for e in &m.extends {
-            self.link_extend(&full, e, file)?;
-        }
-        Ok(())
+        self.link_extends(&full, &m.extends, file)
+    }
+
+    /// What the field `f` of the message `idx`, called `full`, holds, and where it is blamed
+    /// for it.
+    #[inline(never)]
+    fn link_type(
+        &mut self,
+        idx: usize,
+        full: &str,
+        f: &FieldDecl,
+        file: usize,
+    ) -> Result<(Target, FieldKind, Pos), Refused> {
+        let (key, value) = match &f.ty {
+            FieldType::Value(value) => (None, value),
+            FieldType::Map(map) => {
+                let Some(key) = map.key else {
+                    let reason = map.key_error.as_deref();
+                    return Err(refused_in!(
+                        self,
+                        file,
+                        f.ty_pos,
+                        reason.unwrap_or("internal: a map key without a kind")
+                    ));
+                };
+                (Some(key), &map.value)
+            }
+            FieldType::Group(group) => {
+                // The parser put the group's message beside this field, so
+                // it is the symbol of that name in this message's scope.
+                let Some(Symbol {
+                    kind: Kind::Message(target),
+                    ..
+                }) = self.find(&join(full, group))
+                else {
+                    return Err(Box::new(ProtoDiagnostic::in_file(
+                        self.name_of(file),
+                        "internal: group message not registered",
+                    )));
+                };
+                self.msgs[idx].blockers.push(Blocker {
+                    file,
+                    pos: f.ty_pos,
+                    kind: BlockerKind::Group(group.clone()),
+                });
+                return Ok((Target::Message(target), FieldKind::Group, f.ty_pos));
+            }
+        };
+        let (value, pos) = match value {
+            ValueType::Scalar(scalar) => (MapValueKind::Scalar(*scalar), f.ty_pos),
+            ValueType::Named(written) => {
+                let field = join(full, &f.name.name);
+                let held = self.resolve(file, &field, written, Want::Type)?;
+                (held, written.pos)
+            }
+        };
+        let message = match value {
+            MapValueKind::Message(message) => Some(message),
+            _ => None,
+        };
+        Ok(match key {
+            Some(key) => (Target::Map(message), FieldKind::Map { key, value }, pos),
+            None => (
+                message.map_or(Target::Leaf, Target::Message),
+                match value {
+                    MapValueKind::Scalar(scalar) => FieldKind::Scalar(scalar),
+                    MapValueKind::Enum(e) => FieldKind::Enum(e),
+                    MapValueKind::Message(message) => FieldKind::Message(message),
+                },
+                pos,
+            ),
+        })
     }
 
     // ---- the root and the expansion --------------------------------------
@@ -1123,7 +1123,7 @@ impl<'a> Linker<'_, 'a> {
     /// Whether the file `file` indexes was read: the root file and what it
     /// imports, transitively. A file nothing imports is not.
     pub fn has_read(&self, file: usize) -> bool {
-        self.state.get(file) == Some(&State::Done)
+        self.read.get(file).is_some_and(|f| f.state == State::Done)
     }
 
     /// Name every field of the message `root` to `sink`, with its path, in the
@@ -1227,7 +1227,17 @@ impl<'a> Linker<'_, 'a> {
     }
 }
 
+/// Add to `files` those of `more` it does not hold.
+fn see(files: &mut Vec<usize>, more: &[usize]) {
+    for file in more {
+        if !files.contains(file) {
+            files.push(*file);
+        }
+    }
+}
+
 /// `scope.name`, or `name` at the root.
+#[inline(never)]
 fn join(scope: &str, name: &str) -> String {
     if scope.is_empty() {
         String::from(name)
@@ -1404,6 +1414,54 @@ mod tests {
             let text = String::from(P3) + body;
             assert_eq!(refused(&[("a.proto", &text)]), reason, "{body}");
         }
+    }
+
+    #[test]
+    fn every_kind_of_field_is_linked_to_what_it_holds() {
+        let schema = files(&[
+            (
+                "a.proto",
+                "syntax = \"proto3\"; import \"b.proto\"; package p;\n\
+                 message M { int32 a = 4; Color b = 2; In c = 3; map<string, In> d = 1; \
+                 map<int32, Color> e = 5; map<bool, bytes> f = 6; repeated q.Far g = 7; \
+                 message In {} enum Color { RED = 0; } }",
+            ),
+            ("b.proto", "import public \"c.proto\";"),
+            ("c.proto", "syntax = \"proto3\"; package q; message Far {}"),
+        ]);
+        let linker = linked(&schema);
+        let at = |name: &str| match linker.root_message(name, 0) {
+            Ok(at) => at,
+            Err(d) => panic!("{d}"),
+        };
+        let m = &linker.msgs[at("p.M")];
+        let kinds: Vec<_> = m.fields.iter().map(|f| f.kind).collect();
+        assert_eq!(linker.enums[0].full_name, "p.M.Color");
+        let inside = at("p.M.In");
+        assert_eq!(linker.msgs[inside].parent, Some(at("p.M")));
+        assert!(matches!(
+            kinds[..],
+            [
+                FieldKind::Scalar(_),
+                FieldKind::Enum(0),
+                FieldKind::Message(c),
+                FieldKind::Map { value: MapValueKind::Message(d), .. },
+                FieldKind::Map { value: MapValueKind::Enum(0), .. },
+                FieldKind::Map { value: MapValueKind::Scalar(_), .. },
+                FieldKind::Message(g),
+            ] if c == inside && d == inside && linker.msgs[g].full_name == "q.Far"
+        ));
+    }
+
+    #[test]
+    fn a_number_is_found_again_below_the_highest_before_it() {
+        assert_eq!(
+            refused(&[(
+                "a.proto",
+                "syntax = \"proto3\"; message M { int32 a = 3; int32 b = 1; int32 c = 2; int32 d = 1; }"
+            )]),
+            "field number 1 is already used in \"M\" by field `b`"
+        );
     }
 
     #[test]

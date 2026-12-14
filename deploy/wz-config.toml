@@ -1139,7 +1139,22 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = ["liveliness", "queryable", "timestamping", "unstable-api"]
-help = "The advanced publisher and subscriber (cache, history, miss detection), and the doors that lend a publisher's cache or a subscriber's held samples bytes of the program's own, sized for that entity, full bytes evicting the oldest or refusing the new."
+help = "The advanced publisher and subscriber (cache, history, miss detection)."
+
+# An advanced publisher's cache and an advanced subscriber's held samples in bytes the program lends
+# (zext_declare_advanced_publisher, zext_declare_advanced_subscriber and their sizes and defaults).
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico keeps both in its own
+# memory and has no such door, so a build without it keeps them where ze_declare_advanced_* does.
+# The doors are the advanced plane's, so it implies `advanced`; the release profiles turn it on.
+[[capability]]
+id = "advanced-lent-storage"
+kconfig = "WZ_CAP_ADVANCED_LENT_STORAGE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["advanced"]
+help = "The doors that lend an advanced publisher's cache or an advanced subscriber's held samples bytes of the program's own, sized for that entity, full bytes evicting the oldest or refusing the new (zext_declare_advanced_publisher, zext_declare_advanced_subscriber, zext_history_storage_size, zext_advanced_subscriber_storage_size, wz-own doors)."
 
 # The advanced subscriber's sweep of the sources that went away (upstream zenoh's `gc_task`). Off in
 # a build that names nothing, as in the zenoh-pico preset: zenoh-pico's subscriber keeps each source
@@ -1162,7 +1177,8 @@ help = "The advanced subscriber's sweep of its sources: every retention period a
 # zenoh-pico preset: zenoh-pico's subscriber gates no link, and zenoh's holds a new source's live
 # samples while its history is out rather than drop them. It watches the session's faces and reads
 # the node each sample came over, so it implies the connectivity plane and `link-peer`, and
-# `advanced`, whose subscriber it gates.
+# `advanced`, whose subscriber it gates; its members are of the options of the lent storage's
+# doors, so it implies `advanced-lent-storage` too.
 [[capability]]
 id = "link-history-gate"
 kconfig = "WZ_CAP_LINK_HISTORY_GATE"
@@ -1170,7 +1186,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["advanced", "connectivity", "link-peer"]
+implies = ["advanced", "advanced-lent-storage", "connectivity", "link-peer"]
 help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends, where no other link reaches the node; a second link to it has the history asked again and drops nothing. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query that came over it or the wait has passed, while another link to the same node takes each of them."
 
 # The node clock an advanced publisher stamps its samples from (upstream zenoh's HLC, under the
@@ -2186,6 +2202,20 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["e2e-receiver"]
 help = "Judging state per sender for the receiving judge, keyed by a header field, in slots bound by a list or taken in arrival order (E2E_SENDER_SLOTS)."
+
+[[capability]]
+id = "e2e-cell-expect"
+kconfig = "WZ_CAP_E2E_CELL_EXPECT"
+# Off by default: zenoh-pico judges no frame, and a receiver whose expected values are fixed when it
+# is made does not need it. On, the program states, frame by frame, the parts of the profile's
+# message cell it expects (the kind, the result, the peer), each in place of the receiver's own
+# expected value for that frame alone, so one stream serves every answer it waits for.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["e2e-receiver"]
+help = "A frame judged with the parts of the profile's message cell the program states it expects of that frame alone, each in place of the receiver's expected value in the field of judge.expect that judges it: a check of each frame told the kind, the result or the peer it waits for (zext_e2e_receiver_judge_cell, wz-own door)."
 
 [[capability]]
 id = "instance-key"
@@ -3466,6 +3496,24 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies."
+
+[[capability]]
+id = "rest-puts"
+kconfig = "WZ_CAP_REST_PUTS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico sends each put through
+# its transport's serialization of a message
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). It changes what
+# a put costs, never what reaches the peer, and is off in that preset all the same, its bodies
+# being the library's size. A behaviour of the cooperative engine's sends (wz-capi-coop's feature of
+# the same name, `wz_rest_puts`): a library whose faces share one send place (no `face-send-places`)
+# sends no put so whatever is named, so it implies nothing. The tokio engine's runtime writes each
+# link through a writer of its own.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A publisher's plain put on a link at rest (no frame open, no batch window, nothing kept to go first, and room now) is written into the bytes the link lends and handed over in one step, under its face's own send place; such a put to one face, and with `window-joins` one of the program's batch window, makes no walk of the session's faces; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico sends each put through its transport's serialization of a message, each such put is sent as any send is and the library links none of the step's bodies."
 
 [[capability]]
 id = "prepared-group-puts"

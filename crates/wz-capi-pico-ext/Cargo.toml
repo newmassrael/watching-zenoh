@@ -71,6 +71,7 @@ time-base = []
 e2e-sender = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-host-sync"]
 e2e-receiver = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-host-sync"]
 e2e-sender-demux = ["e2e-receiver", "wz-session-core/e2e-sender-demux"]
+e2e-cell-expect = ["e2e-receiver", "wz-app-frame/e2e-cell-expect"]
 # Its door names no item of the session core: the core's feature follows it into a build that links
 # the core for another door. The host's clock is a supervisor's deadline where the catalog's door
 # reads are compiled too (`door_reads::Clock`).

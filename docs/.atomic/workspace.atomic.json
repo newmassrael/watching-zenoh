@@ -11119,6 +11119,411 @@
       "carry_forward_bullets": [
         "lock_form_gate, the capi-pico files::link_settings integration test, Windows and the model check did not run."
       ]
+    },
+    "Round 5868": {
+      "decision_summary": "Land the session memory report off packed rows (door-bytes-1214, 36cf37759a): a session's memory report reads the arena's packed rows instead of a per-row walk, and a kept Requests' row is counted only where answers wait.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/arena.rs, held_memory.rs: the memory report reads packed rows",
+        "crates/wz-capi-pico/src/session_memory.rs: the C door reads the new report",
+        "crates/wz-capi-coop/src/tests/arena.rs: a kept Requests' row counts only where answers wait",
+        "deploy/fact_owners.json: one owner row for the new fact"
+      ],
+      "verification_bullets": [
+        "size-verdict against 3e706b2fbd: ship flash -2,364 (text -2,800, rodata +436), ram 0; nostd, pdef, api 0. Named tests of the arena module ran by the lane worker."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5869": {
+      "decision_summary": "Land the backed-up batch design (docs/design/backed-up-batch.md): a stream link that owes bytes holds the next batch open, the send low-water derived from the negotiated batch frame, with no new setting.",
+      "changes_bullets": [
+        "docs/design/backed-up-batch.md: the design, its measured base, and the coordinator's four decisions"
+      ],
+      "verification_bullets": [
+        "Documentation only; static gates ran by the lane worker. The design's measurement (two trees on one host) runs again in the reverse order before code."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Code waits for the put-rest item to land; the two-tree reverse pair is being measured."
+      ]
+    },
+    "Round 5870": {
+      "decision_summary": "Land the app-transport one-body table walk (app-transport-w, 99efd05f83): a transport's link table is walked in one body, and what a link owes the program is held as its state.",
+      "changes_bullets": [
+        "wz-session-core app_link_table, app_transport: one walk of a transport's table",
+        "wz-runtime-coop app_link: AppWaits::ready asks the one wait_link",
+        "app_link_table.rs: test that only an open link holding bytes owes the program"
+      ],
+      "verification_bullets": [
+        "size-verdict against bfa2e5beed: ship flash -26,532 (text -25,408, rodata -1,124), ram 0; nostd, pdef, api 0. Lane worker: named tests of wz-session-core 108, wz-runtime-coop 47, wz-runtime-tokio 15, wz-capi-coop 30, clippy of the four crates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AT1 (one host-stack link kind), AT3 and CD1 continue on the same lane against the Windows door budgets."
+      ]
+    },
+    "Round 5871": {
+      "decision_summary": "Land the doors pairing rule and its conserved ceilings (doors-job-w, 88ba5fecf1): the same work counts in the same family on both sides (an admin family on both, serialization in payload on both), and the ceilings move only by the bytes moved, their sum unchanged.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: admin and payload name rows on both sides ahead of advanced; the wz advanced name no longer matches ze_ inside other words",
+        "deploy/size_ledger.json: ceilings moved by the bytes moved (Size-Move advanced to payload 1,691 and to keyexpr 20 in two cases), sum 57,265 unchanged"
+      ],
+      "verification_bullets": [
+        "Explain of both cases at 9d0e32dd2b against bfa2e5beed: per family before and after in the second commit's body. Still over after the move (real debt): api payload by 309, connectivity by 18. Static gates by the lane worker."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "api payload 309 over: the lane builds edge-parity D-P2 (one store body for made values)."
+      ]
+    },
+    "Round 5872": {
+      "decision_summary": "Land the system job's site rule and its conserved ceilings (peers-job-w, f91b5904b0): a lock call or a cell access inlined into another body counts in that body's job, on both sides, so the system job no longer holds every caller's sites.",
+      "changes_bullets": [
+        "deploy/size_ledger.json, scripts/lib/size_ledger_gate.py: jobs.sites names the site owners of both sides; inlined site bytes count in the caller's job",
+        "deploy/size_ledger.json: ceilings moved by the bytes moved (18 Size-Move lines), api job targets moved by pico's moved bytes, sums unchanged",
+        "docs: the one-session-config step read as a RAM step; api-one-body-per-job 3.3.1 reads the system job by line"
+      ],
+      "verification_bullets": [
+        "Explain of both cases at 245a4e7822 against bfa2e5beed: moves sum to 0 (api system -7,143, client system -753). size_ledger_gate --selftest 250/250. api system becomes 7,774 against pico 4,191."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "heap +385 over its ceiling is real growth, attributed by line next; codec +929 was red before."
+      ]
+    },
+    "Round 5873": {
+      "decision_summary": "The pico package's release notes and examples are derived from its build statement: the notes name only what the build carries, and an example ships only when the build has the capabilities it declares.",
+      "changes_bullets": [
+        "RELEASE-NOTES.md build parts written from the statement (carries, examples, checked, limits); hand-written profile, extension and README section references removed.",
+        "Each example declares its required capabilities; the package carries only examples whose capabilities the build has; package findings check references, declarations and config.h-off calls."
+      ],
+      "verification_bullets": [
+        "pico_windows_package.py --selftest OK on each tip (FAIL 10 and NameError on the test commits before the fixes); --check OK over four staging forms; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first real Windows package built from this tip runs config_off_findings and reference_findings on a real zip; the consumer reads the generated notes there."
+      ]
+    },
+    "Round 5874": {
+      "decision_summary": "Both stacks' sessions are handed links of one type: the app-transport link and the host stack's links meet in one link type instead of a pump of either kind (AT1, first step).",
+      "changes_bullets": [
+        "either_links.rs: EitherPump removed; sessions on both stacks take links of one type; main's lend/read_on on EitherPump folded into the one type and its lend assertion moved to the new test."
+      ],
+      "verification_bullets": [
+        "size-verdict --base 99efd05f83: nostd/pdef/api +0, ship -18,252 (text -15,568, rodata -2,684), RAM +0; cargo check in 7 forms, named tests (runtime-coop 72, pico 21+23, capi-coop 33), clippy -D warnings per crate, 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AT1 rest: take EitherLinks out from around the engine body (program link as one kind of the host stack), then AT3 and CD1."
+      ]
+    },
+    "Round 5875": {
+      "decision_summary": "Declarations are counted in one doors/declare family on both sides: pico's declare functions and wz's one declare body pair by export name and body, instead of sitting in pubsub, other, keyexpr and liveliness.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: doors/declare rows for pico and wz; ceilings moved by the bytes moved only, family sums kept (api 57,659, client 26,341)."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --explain on 9b6c2f6877 for case-pico-api-coop-nostd and case-pico-client-coop-nostd; 14 static gates rc 0 on the rule and ceiling commits."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Over-ceiling debts unchanged by this move: api payload 115 and connectivity 18; client other 646, pubsub 3, payload, session, advanced, doors. D-P2 pays payload next."
+      ]
+    },
+    "Round 5876": {
+      "decision_summary": "Land put-rest (put-rest-row-1214, f5f89b566c): a put at rest takes one step, and the rest-puts row states the flash its verdict reads.",
+      "changes_bullets": [
+        "put-rest commits up to b085f46299: the rest step of a put in one walk",
+        "deploy/ship_capabilities.toml: the rest-puts row states flash 2,028 and ram 0, as read"
+      ],
+      "verification_bullets": [
+        "size-verdict of b085f46299 against 3e706b2fbd: nostd -144, pdef -96, ship -1,828; rest-puts reads flash 2,028 (the row now states it). Ir per op, package profile: put 1,909.9 (pico 2,548), put-batched 1,196.0 (pico 1,820.1); preset put 2,587.9 (pico about 2,549, still lost: the one-body put lane pays it)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Preset put still 1.02x of pico: send_put as the one put body (put-one-body-1214) is built next. put-batched +13 Ir against 7ef31999d2 is being attributed."
+      ]
+    },
+    "Round 5877": {
+      "decision_summary": "The runtime's executor, sync and transport rows are counted in the tasks, system and unicast jobs they do, not in the links catch-all (J, an accounting move with conserved ceilings).",
+      "changes_bullets": [
+        "deploy/size_ledger.json: three wz jobs rows ahead of the links catch-all; Size-Move of ceilings with each case's sum kept.",
+        "edge-parity-2 8.14 posix sockets read by line and register row edge-PX1; u3 8.5.1 J done; docs/size/README.md rendered again."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --explain on ab2cafabce for case-pico-api-coop-nostd and case-pico-client-coop-nostd; size_register_gate --check rc 0 and --render byte-equal after merging fddad795a7; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "edge-PX1 (posix sockets, not started) is the next step of the links job; client session and links ceilings were already exceeded before J."
+      ]
+    },
+    "Round 5878": {
+      "decision_summary": "The app schema's proto descriptor reader lives in its own crate and reads a proto text by tokens; a payload's path is walked over its bytes once.",
+      "changes_bullets": [
+        "The app schema's proto descriptor reader lives in its own crate and reads a proto text by tokens; a payload's path is walked over its bytes once."
+      ],
+      "verification_bullets": [
+        "size-verdict --base bfa2e5beed: ship -40,436 (text -39,264, rodata -1,172); nostd/pdef/api 0. The lane's per-crate check, named tests and clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5879": {
+      "decision_summary": "A set and a list of nodes are judged in one body; a spent retry is held where no list is built.",
+      "changes_bullets": [
+        "A set and a list of nodes are judged in one body; a spent retry is held where no list is built."
+      ],
+      "verification_bullets": [
+        "size-verdict --base bfa2e5beed: ship -404; nostd/pdef/api 0. The lane's per-crate check, named tests and clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5880": {
+      "decision_summary": "Group sockets keep one non-generic body for their groups and GroupRx asks its own once; the Finish fold that only added bytes in the api form is taken back.",
+      "changes_bullets": [
+        "wz-runtime-posix multicast: of_groups as one non-generic body; GroupRx::given calls own once; Finish::apply fold reverted."
+      ],
+      "verification_bullets": [
+        "size-verdict --base bfa2e5beed: nostd 0, pdef -96, api 0, ship -3,604. clippy -D warnings wz-runtime-posix default and host-multicast,group-destinations --all-targets; a_rule_keeps_its_group 1/1; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5881": {
+      "decision_summary": "An open asks the one region at the place its door names instead of walking the regions for the first that admits it (P5-3c); pico builds name a session's kind from one list of region kinds.",
+      "changes_bullets": [
+        "coop arena: PlanFrom::Regions carries its place; RegionSet::region_at replaces region_of and first_admitting; held-publish-drop layout in one function.",
+        "pico session: RegionKind list with kind_shape as the one source of a build's kinds; five cfg copies of preset_shapes and listed_shapes removed."
+      ],
+      "verification_bullets": [
+        "size-verdict --base bfa2e5beed: nostd -64, pdef -1,280, api -1,568, ship 0. Lane's cargo check in four forms, named tests (coop and pico), clippy -D warnings per crate, 16 static gates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A config no region admits now gets the refusal of its own kind's region (e.g. ShapeDiffersFromBuild instead of MaxFaces); late_rows forms with wz_rows_late did not compile in the lane's forms and ran 0 tests."
+      ]
+    },
+    "Round 5882": {
+      "decision_summary": "A get's answers are handed by the one receive body the reader already runs, so the receive path keeps one walk and the release image shrinks.",
+      "changes_bullets": [
+        "wz-capi-coop receive: the K8 step of receive-one-reader lands with its size fix."
+      ],
+      "verification_bullets": [
+        "size-verdict --base c639685244: nostd 0, pdef 0, api 0, ship -536. opprofile get (package profile) W net 15,064.5 vs P 11,664.9, the level of main's recent runs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5883": {
+      "decision_summary": "The cell flag lives with the runtime's cells, so the size ledger's job table counts its bodies where they work and no image moves.",
+      "changes_bullets": [
+        "wz-session-core: CellFlag and AtomicFlag with their impls move from byte_cells to runtime_cell; byte_cells re-exports both."
+      ],
+      "verification_bullets": [
+        "size-verdict --base 36516d8279: nostd/pdef/api/ship +0. Job tables api heap -327 links +327, client heap -205 links +205, totals 0. clippy -D warnings wz-session-core --all-targets; check --features model."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "heap job row reads 4,720 against 4,662: its own +58 (lend_into zero fill, keep_hello) is paid by the peers lane next."
+      ]
+    },
+    "Round 5884": {
+      "decision_summary": "A slice and a string are one held run with one store, one free, one loan and one copy, so the made values of the payload family keep one body each way.",
+      "changes_bullets": [
+        "wz-capi-pico bytes: SliceState and StringState become HeldRun; copy_run folds clone and take_from_loaned; store_payload_over becomes HeldRun::store_shared."
+      ],
+      "verification_bullets": [
+        "size-verdict --base fddad795a7: nostd -292, pdef -260, api -260, ship -252. wz-capi-pico named tests ran=57 pass; clippy -D warnings --all-targets; 14 static gates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "api doors/payload still reads 11,095 over its 11,000 ceiling (95 B); edge-parity 2.4 D-P2 status moves to landed after this lands."
+      ]
+    },
+    "Round 5885": {
+      "decision_summary": "A build with link tasks lays each owned link's reader wake in its face row, so placing a link takes no heap after open.",
+      "changes_bullets": [
+        "wz-capi-coop engine/direct.rs: LinkReader lives in the face row and its waker uses the session's reader vtable; no Arc per link.",
+        "wz-capi-coop tests/listen_host.rs: an_owned_face_link_reader_takes_no_heap counts allocations through make, clone and wake."
+      ],
+      "verification_bullets": [
+        "size-verdict --base 36516d8279: nostd/pdef/api/ship all +0 (the code is compiled only with read-team). Named test owned_face in the link-tasks form: 5 run, 5 passed; clippy -D warnings in that form and the default form rc=0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows multi-thread no-heap-after-open check is read again on the next pin."
+      ]
+    },
+    "Round 5886": {
+      "decision_summary": "A session waits on the host sockets and the program transports in one system wait: the program side wakes the system wait, and the program links are asked before it.",
+      "changes_bullets": [
+        "wz-runtime-coop either_links.rs: JoinedWaits joins the two stacks' waits in one body; the old per-stack wait bodies go.",
+        "coop: the bounded open's test lends the clock alone after the spawn, which repairs the model form's test build.",
+        "docs: the joined waits are named where the two stacks' wait and glue are read."
+      ],
+      "verification_bullets": [
+        "size-verdict --base 741085db5d: nostd/pdef/api +0, ship (x64 release DLL) -3,028. Model form (app-link,held-sessions,link-settings,model,std): 15 tests ran and passed, both_stacks 13 with the mark-before-wait race, one_wait_over_both_stacks, the repaired test. clippy -D warnings rc=0 for wz-runtime-coop default and model, wz-capi-pico default. 14 static gates rc=0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R2c coalesces the program side's wake to one system write per wait."
+      ]
+    },
+    "Round 5887": {
+      "decision_summary": "A merged write's sends are counted and noted in one place; a stated write goes through one body and a fallback write's groups are judged in one walk.",
+      "changes_bullets": [
+        "A merged write's sends are counted and noted in one place; a stated write goes through one body and a fallback write's groups are judged in one walk."
+      ],
+      "verification_bullets": [
+        "size-verdict --base bfa2e5beed: ship -2,920; nostd/pdef/api 0. The lane's per-crate check, named tests and clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5888": {
+      "decision_summary": "Door families of the size ledger read by the narrowed rule: a door row keeps only its own module's lines, and lines inlined from another module go to that module's family. The wz ceilings move between families with Size-Move trailers that sum to 0; zenoh-pico's targets move by exactly the bytes the same rule moves in zenoh-pico's own build, and zenoh-pico's open of a session counts in doors/session.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: api-case targets session 54991 to 52722, doors 40033 to 42302, doors/session 2250 to 4519, advanced 2400 to 1933, pubsub 4100 to 4252, payload 9850 to 9988, ownership 3700 to 3877; wz ceilings doors/advanced 3939 to 1626 and doors/declare 3296 to 2838 spread over the door families and session (sum 0); client-case doors/advanced 12 to 0 into payload and keyexpr. scripts/lib/size_ledger_gate.py selftest family sum 31798 to 34067. One design-note paragraph."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --selftest 250/250, red first with the old family sum (249/250). size_ledger_gate --check on this tip fails on exactly the 29 lines main fails on before it, with the same overages on every door row (doors/payload +95, doors/connectivity +18, doors/admin +34) and heap +36 against main's +51: the rule moved no byte into a failing row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "main's own 29 size-ledger FAIL lines (client-case sessions and driver ratchets, session, links, text and door overages, api codec and heap, and the WIN rows locked from another compiler) are not this round's; they belong to the size-ledger lane."
+      ]
+    },
+    "Round 5889": {
+      "decision_summary": "A frame's stated cell expectation is a capability of the receiver (e2e-cell-expect, default off, carried by the release with its value row), and a message's protection profile is read once for both of its ends: the session table hands the one read to the sender and the judge.",
+      "changes_bullets": [
+        "wz-app-frame message_catalog: protection_profile(message) reads a profile once; sender_under and receiver_under make each end from it over the same bodies as sender and receiver. wz-capi-pico config_e2e: one profile read per message, the refusal body out of line. deploy/ship_capabilities.toml: the value row of e2e-cell-expect."
+      ],
+      "verification_bullets": [
+        "Named test a_profile_read_once_makes_both_ends_of_a_message red first (ignoring the read made it fail), then 1 run 1 passed; config_e2e tests 8 run 8 passed; clippy -D warnings of wz-app-frame and of wz-capi-pico with config-e2e and with config-e2e,e2e-supervision rc 0. Size against bfa2e5beed: nostd, pdef and api +0; the release DLL at the base's capabilities -1004, and e2e-cell-expect +1432 under its value row. row_table --check passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5890": {
+      "decision_summary": "A header the package ships reads alike in any Windows code page: the headers wz writes are ASCII, and a vendored header with non-ASCII text is shipped with a UTF-8 byte order mark ahead of its unchanged bytes, so cl reads it as UTF-8 under any code page and the vendored text, authors' names included, is not rewritten.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py: the header staging marks each non-ASCII vendored .h with a BOM, zenoh-pico.h made from its template included; a check finds a staged header that is non-ASCII with no BOM, run by --check and by --build after config.h is written; the selftest asserts each release profile's config.h is ASCII. crates/wz-capi-pico/include/wz_capi_pico.h: three comment lines in ASCII."
+      ],
+      "verification_bullets": [
+        "Red first: with the check and its fixtures and no BOM, --check rc 1 naming 15 staged headers and --selftest rc 1 (2 fixture asserts). With the BOM: --check rc 0 (4 stagings), --selftest rc 0. 14 static gates rc 0. No image moves: a script and C comments only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "cl under code page 949 with /W4 /WX is judged by the Windows package verdict at this landing. Other wz C headers not in this package (wz_capi_c.h, wz_dissect.h, wz_replay.h) still hold non-ASCII text: a source rule over every header wz writes follows as its own item."
+      ]
+    },
+    "Round 5891": {
+      "decision_summary": "rest-puts names no public path of wz-session-core: its only condition is the build cfg wz_rest_puts, which gates crate-private items, statements inside push_in_one_step and a cfg! on a constant every build has. The feature gate table states it as such.",
+      "changes_bullets": [
+        "scripts/lib/feature_gate_diagnostic.py: rest-puts in wz-session-core's no-public-path rows, beside egress-qos-overwrite."
+      ],
+      "verification_bullets": [
+        "Red on main before this: feature_gate_diagnostic --check failed with rest-puts absent from the table. After: --check rc 0 (340 non-default features of 6 packages decided), --selftest rc 0, feature_public_surface_census --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5892": {
+      "decision_summary": "A put that finds room on its link asks the link for no wait and moves no clock; the single-threaded program's 70 ms per put is its own turn waiting twice for input, on Linux as on Windows.",
+      "changes_bullets": [
+        "wz-capi-coop tests/step.rs: a_put_whose_link_has_room_waits_for_nothing holds that 32 Drop and Block puts with room ask no wait and leave the world clock still, with a control whose blocked put moves it."
+      ],
+      "verification_bullets": [
+        "Test only; no image changes. Named test in the threads form and in the std,push single-threaded form: 1 run, 1 passed each; clippy -D warnings in both forms rc=0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "On Windows a 1 ms look on the room-wait and timer edge paths rounds to the 15.6 ms tick; a separate step if a path on the hot loop is found to use it."
+      ]
+    },
+    "Round 5893": {
+      "decision_summary": "A no-heap family the build lacks is not asked of a package, and each family's outcome is said with its reason: a family not built beside held ones reads as held, so a build without the log sink no longer turns the ratchet NOT-MEASURED.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py: families_the_build_lacks decides the heap families a package is asked; the job log says each family's outcome and reason."
+      ],
+      "verification_bullets": [
+        "Red: with families_the_build_lacks returning nothing, --selftest rc 1 with 3 FAILs (log family asked without log-sink; NOT-MEASURED with the log family not built; a failed family's reason). Green: --selftest rc 0, --check rc 0; python_floor_lint, gate_provenance_lint, soft_job_gate, reason_citation_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
@@ -12137,6 +12542,11 @@
     "debt-peer-redial-behind-a-router-feature": {
       "status": "deprecated",
       "reason": "CLOSED (c7 integration round): re-dialling a configured connect list is base behaviour of routing-peer (loop_peers, PeerRetryDue, the peers machine), not of router-connect-reconcile, which keeps only the reconcile channel; the rendered cadence (connect_retry) is the one every peer loop runs. Witness: a_configured_endpoint_is_dialled_again_until_its_listener_comes_up without router-connect-reconcile."
+    },
+    "debt-perf-reserve-cell-drops-its-map": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-14): the reserve cell of the performance matrix drops the mapping lines its probe prints. Under PERF_RESERVE_MAP=1 scripts/host-bench/perf_probe.c prints the listener's and the first dialler's map at open, but Matrix.reserve in scripts/host-bench/perf_matrix.py keeps only reserve_figures and puts no reserve_map_* in the cell, and there is no link-time step for the listener. The message cells carry reserve_map_client/server since 3370709cce, which rewrote 728ec968ee for them and left the reserve cell out. Closed by a round that decides whether the reserve cell keeps the map (listener as server, first dialler as client) and, if it does, prints the map after the open figures are read so reading the map does not enter vsz_kib_open/commit_kib_open."
     },
     "debt-pf-5": {
       "status": "deprecated",
