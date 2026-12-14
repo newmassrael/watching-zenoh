@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read the digests a landing plan judges by in a process held to its own budget, and analyse only the lanes a plan names.
+'''
+changes = '''
+- fix(hosted-ranges): Digest a red lane's commits in their own process.
+- fix(postsubmit): Read the lanes in a process that may hold them.
+'''
+verification = '''
+- A plan of one lane and a plan of the whole tip are made where the planner stopped itself at its 512 MB; no budget raised; tool memory, changed-selftest, selftest-layer and 16 static gates green.
+'''
+carry = '''
+- The hosted culprit search reads digests the same way and has not run since.
+'''
