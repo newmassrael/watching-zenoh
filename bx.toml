@@ -568,9 +568,10 @@ needed_by = ["pico_upstream_windows_run.py"]
 # caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
 # `WZ_WIN_TEST` is the crate and the tests of windows-crate-test (windows_crate_test.py), and
 # `WZ_FUZZ_PROFILE` and `WZ_FUZZ_SECONDS` are the library and the length of pico-fuzz-windows, and
-# `WZ_PICO_PROFILE_FILE` the profile kept outside this tree a run that builds the release package builds it of.
+# `WZ_PICO_PROFILE_FILE` the profile kept outside this tree a run that builds the release package builds it of,
+# and `WZ_SESSION_PROFILES_FILE` the file of the session profiles a build declares (`session-profiles-file` below).
 [env]
-pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_PICO_ARCH", "WZ_PICO_PROFILE_FILE", "WZ_PICO_PROGRAMS", "WZ_WIN_TEST"]
+pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_PICO_ARCH", "WZ_PICO_PROFILE_FILE", "WZ_PICO_PROGRAMS", "WZ_SESSION_PROFILES_FILE", "WZ_WIN_TEST"]
 
 # A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
 # RFC 0011): the file the repository that ships the library keeps, put in this checkout by
@@ -584,6 +585,16 @@ pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_PICO_ARCH",
 [[untracked_input]]
 name = "profile-file"
 paths = ["profile-input/*.conf"]
+
+# THE SESSION PROFILES A BUILD DECLARES, KEPT OUTSIDE THIS TREE: the `[[profile]]` rows of the file the
+# repository that ships a library keeps (`crates/wz-session-core/src/profile_table.rs`), which the
+# session core's build script reads from `WZ_SESSION_PROFILES_FILE`, a path from that crate's directory
+# when it is relative. Put in this checkout's git-ignored `profile-input/` beside the profile above, and
+# sent by its content to a run that names it:
+# `bx --untracked-inputs session-profiles-file -- env WZ_SESSION_PROFILES_FILE=../../profile-input/<NAME>.toml <command>`.
+[[untracked_input]]
+name = "session-profiles-file"
+paths = ["profile-input/*.toml"]
 
 # ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,

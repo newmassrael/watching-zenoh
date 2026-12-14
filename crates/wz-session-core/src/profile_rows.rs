@@ -1,0 +1,650 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The `[[profile]]` rows of the file a build declares profiles of its own in
+//! (`crate::profile_table`), read by the build script and written as the Rust the crate compiles.
+//!
+//! A row has the shape of a `[[profile]]` of `deploy/wz-config.toml`: an `id`, a `help` and a
+//! `[profile.policies]` table of policy ids to value ids, and it may state a `[profile.limits]`
+//! table of limit ids to an integer or `"unbounded"`. The reading is of those forms alone, line
+//! by line: a string is a basic one with no escape, a literal one, or a multi-line literal one
+//! (`'''`), a key is bare, and a comment takes a line of its own or follows a value. Anything else
+//! is refused with the line it is on, so a row is never read as something it does not say.
+//!
+//! Whether the build has each policy, value and limit a row names, and whether its domain holds
+//! the value, the crate decides when it compiles the profiles written here.
+
+use std::format;
+use std::string::{String, ToString};
+use std::vec::Vec;
+
+/// One row of the file: a profile the build declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Row {
+    /// The profile's id, as a document names it.
+    pub(crate) id: String,
+    /// What the profile is for, written beside it.
+    pub(crate) help: String,
+    /// Each policy the profile states and the value it states, in the file's order.
+    pub(crate) policies: Vec<(String, String)>,
+    /// Each limit the profile states and the value it states, in the file's order.
+    pub(crate) limits: Vec<(String, Limit)>,
+    /// The line of the file its `[[profile]]` is on.
+    pub(crate) line: usize,
+}
+
+/// The value a row states of a limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Limit {
+    /// An integer.
+    Integer(u64),
+    /// `unbounded`.
+    Unbounded,
+}
+
+/// The table of a row a key line belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Table {
+    Head,
+    Policies,
+    Limits,
+}
+
+/// Every row `text` states, in its order, or why the file is refused: the first line that is no
+/// form a row has, or a row that leaves out what a row states.
+pub(crate) fn read(text: &str) -> Result<Vec<Row>, String> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut table: Option<Table> = None;
+    let mut opened: Vec<Table> = Vec::new();
+    let mut lines = text.lines().enumerate();
+    while let Some((at, raw)) = lines.next() {
+        let number = at.saturating_add(1);
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let refused = |why: &str| format!("line {number}: {why}");
+        if line == "[[profile]]" {
+            rows.push(Row {
+                id: String::new(),
+                help: String::new(),
+                policies: Vec::new(),
+                limits: Vec::new(),
+                line: number,
+            });
+            table = Some(Table::Head);
+            opened.clear();
+            continue;
+        }
+        if line.starts_with('[') {
+            let named = match line {
+                "[profile.policies]" => Table::Policies,
+                "[profile.limits]" => Table::Limits,
+                _ => return Err(refused(&format!("`{line}` is no table a profile has"))),
+            };
+            if rows.is_empty() {
+                return Err(refused(&format!("`{line}` comes before any `[[profile]]`")));
+            }
+            if opened.contains(&named) {
+                return Err(refused(&format!("`{line}` is stated twice in one profile")));
+            }
+            opened.push(named);
+            table = Some(named);
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(refused("is neither a table nor `key = value`"));
+        };
+        let key = key.trim();
+        if !is_word(key) {
+            return Err(refused(&format!("`{key}` is no bare key")));
+        }
+        let (Some(table), Some(row)) = (table, rows.last_mut()) else {
+            return Err(refused(&format!("`{key}` comes before any `[[profile]]`")));
+        };
+        let value = value.trim();
+        match table {
+            Table::Head => {
+                let text = string(value, &mut lines).map_err(|why| refused(&why))?;
+                let held = match key {
+                    "id" => &mut row.id,
+                    "help" => &mut row.help,
+                    _ => return Err(refused(&format!("`{key}` is not a key a profile has"))),
+                };
+                if !held.is_empty() {
+                    return Err(refused(&format!("`{key}` is stated twice")));
+                }
+                *held = text;
+            }
+            Table::Policies => {
+                let word = string(value, &mut lines).map_err(|why| refused(&why))?;
+                if !is_word(&word) {
+                    return Err(refused(&format!("{word:?} is no value id")));
+                }
+                if row.policies.iter().any(|(stated, _)| stated == key) {
+                    return Err(refused(&format!("`{key}` is stated twice")));
+                }
+                row.policies.push((key.to_string(), word));
+            }
+            Table::Limits => {
+                let limit = limit(value).map_err(|why| refused(&why))?;
+                if row.limits.iter().any(|(stated, _)| stated == key) {
+                    return Err(refused(&format!("`{key}` is stated twice")));
+                }
+                row.limits.push((key.to_string(), limit));
+            }
+        }
+    }
+    for (at, row) in rows.iter().enumerate() {
+        let refused = |why: &str| format!("the profile on line {}: {why}", row.line);
+        if row.id.is_empty() {
+            return Err(refused("it has no `id`"));
+        }
+        if !is_profile_id(&row.id) {
+            return Err(refused(&format!(
+                "{:?} is no profile id: lowercase words joined by `-`",
+                row.id
+            )));
+        }
+        if row.help.trim().is_empty() {
+            return Err(refused("it has no `help`"));
+        }
+        if row.policies.is_empty() && row.limits.is_empty() {
+            return Err(refused("it states no policy and no limit"));
+        }
+        if rows.iter().take(at).any(|earlier| earlier.id == row.id) {
+            return Err(refused(&format!("`{}` is declared twice", row.id)));
+        }
+    }
+    Ok(rows)
+}
+
+/// The string `value` states, reading the lines after it for a multi-line one, or why it is none.
+fn string<'t>(
+    value: &str,
+    lines: &mut impl Iterator<Item = (usize, &'t str)>,
+) -> Result<String, String> {
+    if let Some(rest) = value.strip_prefix("'''") {
+        if let Some((inner, after)) = rest.split_once("'''") {
+            trailing(after)?;
+            return Ok(inner.to_string());
+        }
+        let mut text = String::from(rest);
+        for (_, line) in lines.by_ref() {
+            if let Some((last, after)) = line.split_once("'''") {
+                trailing(after)?;
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(last);
+                return Ok(text);
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
+        return Err("a `'''` string that never ends".to_string());
+    }
+    let (quote, rest) = match value.chars().next() {
+        Some(quote @ ('"' | '\'')) => (quote, value.get(1..).unwrap_or_default()),
+        _ => return Err(format!("{value:?} is no string")),
+    };
+    let Some((inner, after)) = rest.split_once(quote) else {
+        return Err(format!("{value:?} is a string that never ends"));
+    };
+    if quote == '"' && inner.contains('\\') {
+        return Err(format!("{value:?} has an escape, which is not read here"));
+    }
+    trailing(after)?;
+    Ok(inner.to_string())
+}
+
+/// The value of a limit `value` states: an integer, or `"unbounded"`.
+fn limit(value: &str) -> Result<Limit, String> {
+    let (number, after) = value.split_at(
+        value
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(value.len()),
+    );
+    if !number.is_empty() {
+        trailing(after)?;
+        return number
+            .parse()
+            .map(Limit::Integer)
+            .map_err(|_| format!("{number} is past the integers a limit holds"));
+    }
+    let mut none = core::iter::empty::<(usize, &str)>();
+    match string(value, &mut none) {
+        Ok(word) if word == "unbounded" => Ok(Limit::Unbounded),
+        _ => Err(format!(
+            "{value:?} is no limit's value: an integer, or \"unbounded\""
+        )),
+    }
+}
+
+/// Refuses what follows a value on its line, but a comment.
+fn trailing(after: &str) -> Result<(), String> {
+    let after = after.trim();
+    if after.is_empty() || after.starts_with('#') {
+        Ok(())
+    } else {
+        Err(format!("`{after}` follows the value"))
+    }
+}
+
+/// Whether `text` is a word a row names a policy, a value or a limit by: what a Rust string
+/// literal holds with no escape.
+fn is_word(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Whether `text` is a profile's id: lowercase words of letters and digits joined by `-`.
+fn is_profile_id(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
+
+/// `text` as a Rust string literal that `assert!` takes as its message: escaped as a string,
+/// and with every brace doubled, which a message reads as a brace.
+fn message(text: &str) -> String {
+    format!("{text:?}").replace('{', "{{").replace('}', "}}")
+}
+
+/// The Rust of a build that names no file: it declares no profile.
+pub(crate) fn emit_none() -> String {
+    [
+        "// No file of profiles was named (`WZ_SESSION_PROFILES_FILE`): the build declares none.",
+        "",
+        "use crate::policy_document::Profile;",
+        "",
+        "/// Every profile the build declares: none.",
+        "pub const BUILD_PROFILES: [Profile; 0] = [];",
+        "",
+    ]
+    .join("\n")
+}
+
+/// The Rust of `rows`, read from `source`: each row a profile, and a constant check of each
+/// statement, whose failure names the row and says why. A limit's integer past `most`, the
+/// largest a `usize` of the target holds, is refused here.
+pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, String> {
+    let with_policies = rows.iter().any(|row| !row.policies.is_empty());
+    let with_limits = rows.iter().any(|row| !row.limits.is_empty());
+    let mut out = std::vec![format!(
+        "// The profiles this build declares, written by the build script from {}.",
+        source.escape_debug()
+    )];
+    out.push(String::new());
+    if with_limits {
+        out.push("use crate::limit_binding::LimitValue;".to_string());
+    }
+    if with_policies {
+        out.push("use crate::policy::POLICIES;".to_string());
+    }
+    let mut document = std::vec!["PolicySet", "Profile"];
+    if with_limits {
+        document.insert(0, "LimitStatement");
+    }
+    if with_policies {
+        document.push("Statement");
+    }
+    out.push(format!(
+        "use crate::policy_document::{{{}}};",
+        document.join(", ")
+    ));
+    let mut table = std::vec!["names_a_core_profile"];
+    if with_policies {
+        table.extend(["check_statement", "StatementCheck"]);
+    }
+    if with_limits {
+        table.extend(["check_limit", "LimitCheck"]);
+    }
+    table.sort_unstable();
+    out.push(format!(
+        "use crate::profile_table::{{{}}};",
+        table.join(", ")
+    ));
+    out.push(String::new());
+    out.push("/// Every profile the build declares, in the order of its file.".to_string());
+    out.push(format!(
+        "pub const BUILD_PROFILES: [Profile; {}] = [",
+        rows.len()
+    ));
+    for row in rows {
+        for line in row.help.trim().lines() {
+            out.push(format!("    // {}", line.trim_end()).trim_end().to_string());
+        }
+        out.push("    Profile {".to_string());
+        out.push(format!("        id: {:?},", row.id));
+        if row.policies.is_empty() {
+            out.push("        statements: PolicySet::new(),".to_string());
+        } else {
+            out.push("        statements: PolicySet::declared(&[".to_string());
+            for (policy, value) in &row.policies {
+                out.push(format!(
+                    "            Statement::new({policy:?}, {value:?}),"
+                ));
+            }
+            out.push("        ]),".to_string());
+        }
+        out.push("    },".to_string());
+    }
+    out.push("];".to_string());
+    for row in rows {
+        let whose = format!(
+            "the profile `{}` the build declares ({source}, line {})",
+            row.id, row.line
+        );
+        out.push(String::new());
+        out.push("const _: () = assert!(".to_string());
+        out.push(format!("    !names_a_core_profile({:?}),", row.id));
+        out.push(format!(
+            "    {}",
+            message(&format!("{whose}: its name is a profile of the core's"))
+        ));
+        out.push(");".to_string());
+        for (policy, value) in &row.policies {
+            out.push(String::new());
+            out.push("const _: () = {".to_string());
+            out.push(format!(
+                "    let check = check_statement(&POLICIES, {policy:?}, {value:?});"
+            ));
+            for (kind, why) in [
+                ("NoPolicy", format!("`{policy}` is no policy of this build")),
+                ("NoValue", format!("`{value}` is no value of `{policy}`")),
+                (
+                    "BuildBound",
+                    format!("only the build decides `{policy}`, so no profile states it"),
+                ),
+                (
+                    "OutsideDomain",
+                    format!("the build's domain of `{policy}` leaves `{value}` out"),
+                ),
+            ] {
+                out.push("    assert!(".to_string());
+                out.push(format!("        !matches!(check, StatementCheck::{kind}),"));
+                out.push(format!("        {}", message(&format!("{whose}: {why}"))));
+                out.push("    );".to_string());
+            }
+            out.push("};".to_string());
+        }
+    }
+    if with_limits {
+        out.push(String::new());
+        out.push(
+            "/// The limits each profile the build declares states, by the profile's id."
+                .to_string(),
+        );
+        out.push(format!(
+            "pub(crate) static BUILD_PROFILE_LIMITS: [(&str, &[LimitStatement<'static>]); {}] = [",
+            rows.len()
+        ));
+        for row in rows {
+            out.push(format!("    ({:?}, &[", row.id));
+            for (limit, value) in &row.limits {
+                out.push(format!(
+                    "        LimitStatement::new({limit:?}, {}),",
+                    limit_value(*value, most, &row.id, limit)?
+                ));
+            }
+            out.push("    ]),".to_string());
+        }
+        out.push("];".to_string());
+        for row in rows {
+            let whose = format!(
+                "the profile `{}` the build declares ({source}, line {})",
+                row.id, row.line
+            );
+            for (limit, value) in &row.limits {
+                let value = limit_value(*value, most, &row.id, limit)?;
+                out.push(String::new());
+                out.push("const _: () = {".to_string());
+                out.push(format!("    let check = check_limit({limit:?}, {value});"));
+                for (kind, why) in [
+                    (
+                        "NoLimit",
+                        format!("`{limit}` is no limit a stage after this build may decide"),
+                    ),
+                    (
+                        "NotRead",
+                        format!(
+                            "the machines of `{limit}` read the build's value, not a profile's"
+                        ),
+                    ),
+                    (
+                        "Zero",
+                        format!("a bound of 0 for `{limit}` would admit nothing"),
+                    ),
+                    (
+                        "OutsideDomain",
+                        format!("the build's domain of `{limit}` leaves the value out"),
+                    ),
+                ] {
+                    out.push("    assert!(".to_string());
+                    out.push(format!("        !matches!(check, LimitCheck::{kind}),"));
+                    out.push(format!("        {}", message(&format!("{whose}: {why}"))));
+                    out.push("    );".to_string());
+                }
+                out.push("};".to_string());
+            }
+        }
+    }
+    out.push(String::new());
+    Ok(out.join("\n"))
+}
+
+/// The Rust of a limit's `value`, or why it is refused: an integer past `most`.
+fn limit_value(value: Limit, most: u64, row: &str, limit: &str) -> Result<String, String> {
+    match value {
+        Limit::Unbounded => Ok("LimitValue::Unbounded".to_string()),
+        Limit::Integer(number) if number <= most => Ok(format!("LimitValue::Integer({number})")),
+        Limit::Integer(number) => Err(format!(
+            "the profile `{row}` states {number} for `{limit}`, past the {most} a limit of this \
+             target holds"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TWO: &str = "\
+# a comment
+[[profile]]
+id = \"quiet-lantern\"
+help = '''
+Two lines
+of help.
+'''
+
+[profile.policies]
+tx-expiry-keeps-session = \"on\" # why
+lookup-after-loss = 'on'
+
+[profile.limits]
+DECLARATION_SYNC_BURST_MESSAGES = 3
+SOME_BOUND = \"unbounded\"
+
+[[profile]]
+id = \"open-meadow\"
+help = \"One line.\"
+[profile.policies]
+reply-err-key = \"empty\"
+";
+
+    fn refused(text: &str) -> String {
+        read(text).expect_err("refused")
+    }
+
+    #[test]
+    fn the_rows_of_a_file_are_read_in_its_order() {
+        let rows = read(TWO).expect("the rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "quiet-lantern");
+        assert_eq!(rows[0].help, "Two lines\nof help.");
+        assert_eq!(rows[0].line, 2);
+        assert_eq!(
+            rows[0].policies,
+            [
+                ("tx-expiry-keeps-session".to_string(), "on".to_string()),
+                ("lookup-after-loss".to_string(), "on".to_string()),
+            ]
+        );
+        assert_eq!(
+            rows[0].limits,
+            [
+                (
+                    "DECLARATION_SYNC_BURST_MESSAGES".to_string(),
+                    Limit::Integer(3)
+                ),
+                ("SOME_BOUND".to_string(), Limit::Unbounded),
+            ]
+        );
+        assert_eq!(rows[1].help, "One line.");
+        assert!(rows[1].limits.is_empty());
+        assert!(read("# nothing\n\n").expect("no rows").is_empty());
+    }
+
+    #[test]
+    fn a_line_that_is_no_form_of_a_row_is_refused_with_its_number() {
+        let head = "[[profile]]\nid = \"a\"\nhelp = \"h\"\n";
+        for (text, words) in [
+            (
+                "[profile.other]\n",
+                "line 4: `[profile.other]` is no table a profile has",
+            ),
+            (
+                "[profile.policies]\nx = \"on\"\n[profile.policies]\n",
+                "line 6: `[profile.policies]` is stated twice",
+            ),
+            (
+                "[profile.policies]\nx = \"on\"\nx = \"off\"\n",
+                "line 6: `x` is stated twice",
+            ),
+            (
+                "[profile.policies]\nx = on\n",
+                "line 5: \"on\" is no string",
+            ),
+            (
+                "[profile.policies]\nx = \"o n\"\n",
+                "line 5: \"o n\" is no value id",
+            ),
+            (
+                "[profile.policies]\nx = \"on\" y\n",
+                "line 5: `y` follows the value",
+            ),
+            ("[profile.policies]\nx = \"o\\\\n\"\n", "has an escape"),
+            (
+                "[profile.policies]\nx = \"on\n",
+                "is a string that never ends",
+            ),
+            ("[profile.limits]\nL = -1\n", "is no limit's value"),
+            ("[profile.limits]\nL = \"many\"\n", "is no limit's value"),
+            (
+                "[profile.limits]\nL = 99999999999999999999999\n",
+                "is past the integers a limit holds",
+            ),
+            (
+                "[profile.limits]\nL = 1\nL = 2\n",
+                "line 6: `L` is stated twice",
+            ),
+            (
+                "spare = \"x\"\n",
+                "line 4: `spare` is not a key a profile has",
+            ),
+            ("id = \"b\"\n", "line 4: `id` is stated twice"),
+            ("\"quoted\" = 1\n", "is no bare key"),
+            ("just words\n", "is neither a table nor `key = value`"),
+            ("help2 = '''\nopen\n", "a `'''` string that never ends"),
+        ] {
+            let why = refused(&format!("{head}{text}"));
+            assert!(why.contains(words), "{text:?}: {why}");
+        }
+        for (text, words) in [
+            ("x = \"on\"\n", "line 1: `x` comes before any `[[profile]]`"),
+            (
+                "[profile.policies]\n",
+                "line 1: `[profile.policies]` comes before any `[[profile]]`",
+            ),
+            (
+                "[[profile]]\nhelp = \"h\"\n[profile.policies]\nx = \"on\"\n",
+                "line 1: it has no `id`",
+            ),
+            (
+                "[[profile]]\nid = \"Not_One\"\nhelp = \"h\"\n[profile.policies]\nx = \"on\"\n",
+                "is no profile id",
+            ),
+            (
+                "[[profile]]\nid = \"a\"\n[profile.policies]\nx = \"on\"\n",
+                "it has no `help`",
+            ),
+            (
+                "[[profile]]\nid = \"a\"\nhelp = \"h\"\n",
+                "it states no policy and no limit",
+            ),
+        ] {
+            let why = refused(text);
+            assert!(why.contains(words), "{text:?}: {why}");
+        }
+        let twice =
+            format!("{head}[profile.policies]\nx = \"on\"\n{head}[profile.policies]\nx = \"on\"\n");
+        assert!(refused(&twice).contains("the profile on line 6: `a` is declared twice"));
+    }
+
+    #[test]
+    fn each_row_is_written_with_a_constant_check_of_each_statement_naming_the_row() {
+        let rows = read(TWO).expect("the rows");
+        let text = emit(&rows, "/tmp/profiles.toml", u64::from(u32::MAX)).expect("written");
+        assert!(text.contains("pub const BUILD_PROFILES: [Profile; 2] = ["));
+        assert!(text.contains(
+            "        id: \"quiet-lantern\",\n        statements: PolicySet::declared(&[\n"
+        ));
+        assert!(text.contains("            Statement::new(\"reply-err-key\", \"empty\"),\n"));
+        assert!(text.contains("    !names_a_core_profile(\"open-meadow\"),\n"));
+        assert!(text.contains(
+            "    let check = check_statement(&POLICIES, \"lookup-after-loss\", \"on\");\n"
+        ));
+        assert!(text.contains(
+            "the profile `quiet-lantern` the build declares (/tmp/profiles.toml, line 2): \
+             the build's domain of `lookup-after-loss` leaves `on` out"
+        ));
+        assert!(text.contains("        !matches!(check, StatementCheck::BuildBound),\n"));
+        assert!(text.contains(
+            "pub(crate) static BUILD_PROFILE_LIMITS: [(&str, &[LimitStatement<'static>]); 2] = [\n"
+        ));
+        assert!(text.contains(
+            "        LimitStatement::new(\"DECLARATION_SYNC_BURST_MESSAGES\", LimitValue::Integer(3)),\n"
+        ));
+        assert!(text.contains("    (\"open-meadow\", &[\n    ]),\n"));
+        assert!(
+            text.contains("    let check = check_limit(\"SOME_BOUND\", LimitValue::Unbounded);\n")
+        );
+        assert!(text.contains("        !matches!(check, LimitCheck::NotRead),\n"));
+        let past = read("[[profile]]\nid = \"a\"\nhelp = \"h\"\n[profile.limits]\nL = 70000\n")
+            .expect("the rows");
+        assert!(emit(&past, "f", u64::from(u16::MAX))
+            .expect_err("past the target's word")
+            .contains("states 70000 for `L`, past the 65535"));
+        let policies_only =
+            read("[[profile]]\nid = \"a\"\nhelp = \"h\"\n[profile.policies]\nx = \"on\"\n")
+                .expect("the rows");
+        let text = emit(&policies_only, "f", u64::MAX).expect("written");
+        assert!(!text.contains("LimitValue") && !text.contains("BUILD_PROFILE_LIMITS"));
+        assert!(emit_none().contains("pub const BUILD_PROFILES: [Profile; 0] = [];"));
+    }
+
+    #[test]
+    fn a_message_keeps_its_braces_and_quotes_as_text() {
+        assert_eq!(message("a {b} \"c\""), "\"a {{b}} \\\"c\\\"\"");
+    }
+}

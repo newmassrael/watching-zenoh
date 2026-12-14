@@ -957,6 +957,19 @@ impl PolicyEntry {
         }
     }
 
+    /// Whether the build's domain holds the value at `place` of the policy's values, in a
+    /// constant too.
+    pub const fn allows(&self, place: usize) -> bool {
+        if place >= self.values as usize {
+            return false;
+        }
+        // Under the count of values, which a byte holds.
+        match 1u32.checked_shl(place as u32) {
+            Some(bit) => self.domain & bit != 0,
+            None => false,
+        }
+    }
+
     /// Selects the value whose id is `value` in `policy`, through the field's `select_*`. A
     /// refusal leaves `policy` as it was.
     pub fn select(&self, policy: &mut SessionPolicy, value: &str) -> Result<(), SelectError> {
