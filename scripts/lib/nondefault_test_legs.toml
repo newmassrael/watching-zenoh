@@ -3687,7 +3687,6 @@
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 reconnect-pace" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
-"wz-capi-pico:*:24b1f6a5 rest-puts" = ""
 "wz-capi-pico:*:24b1f6a5 rx-key-plans" = ""
 "wz-capi-pico:*:24b1f6a5 scout-group-socket" = ""
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
@@ -3874,7 +3873,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reconnect-pace" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
-"wz-capi-pico:--test-target=it:80ccec16 rest-puts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 rx-key-plans" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
@@ -8977,8 +8975,8 @@
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 reply-egress-gate" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 session-unicast" = ""
 
-# A Put sent in one step on a conduit at rest (`rest-puts`, the cfg `wz_rest_puts`), over links that
-# each lend their one ring record: its frame is the one a push of it writes, and a refused one takes
+# A Put sent in one step on a conduit at rest (the cfg `wz_rest_puts`), over links that each lend
+# their one ring record: its frame is the one a push of it writes, and a refused one takes
 # no number.
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941" = "wz-session-core|hook|session_actions::bundle_tests::ring_lend::|"
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 -default" = ""
@@ -8986,7 +8984,6 @@
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-frame" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-init-body" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-push" = ""
-"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 rest-puts" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast-accept" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast-open" = ""

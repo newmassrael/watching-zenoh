@@ -750,8 +750,7 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
 # so its rows read what the twin's do. `window-joins` has none: a peer is sent the
-# same with it or without, and it is on for what a message costs, as `rest-puts` is, whose put on a
-# link at rest leaves in one step. Section 9.1 names each behaviour the release leaves out, and why.
+# same with it or without, and it is on for what a message costs. Section 9.1 names each behaviour the release leaves out, and why.
 RELEASE_DOORS = (
     "advanced-lent-storage", "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
     "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
@@ -780,7 +779,7 @@ RELEASE_BEHAVIOURS = (
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "listen-in-background", "multicast-send-hold", "outbound-key-canon", "prepared-group-puts",
     "push-runs", "query-replies-with-final",
-    "reader-never-waits", "reassembly-router", "rest-puts", "rx-key-plans",
+    "reader-never-waits", "reassembly-router", "rx-key-plans",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
     "tx-fragment-credit", "tx-held-wait", "window-joins",
 )

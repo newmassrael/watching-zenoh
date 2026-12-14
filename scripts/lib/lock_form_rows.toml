@@ -136,7 +136,6 @@
 "class remote-declaration-watch" = "none"
 "class request-put-del" = "none"
 "class resource-snapshot" = "none"
-"class rest-puts" = "wire"
 "class retry-schedule" = "none"
 "class router" = "none"
 "class routing-namespace" = "none"

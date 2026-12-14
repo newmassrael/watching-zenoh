@@ -8516,15 +8516,14 @@ fn window_joins_are_made_in_exactly_the_prepared_builds_that_name_them() {
     );
 }
 
-/// A put sent after its take on a link at rest is sent in one step (`wz_rest_puts`) in exactly the
-/// builds that name `rest-puts` among those that give each face a send place of its own. Turned red
-/// by a script that keeps the step in a build that does not name the switch, or asks for it under
-/// the session's send lock.
+/// A put's leg is offered its step before its take's passes (`wz_rest_puts`) in exactly the builds
+/// that give each face a send place of its own. Turned red by a script that asks for the early step
+/// under the session's send lock, whose leg takes its step in its send.
 #[test]
-fn puts_at_rest_are_sent_in_one_step_in_exactly_the_face_place_builds_that_name_them() {
+fn a_puts_early_step_is_asked_in_exactly_the_face_place_builds() {
     assert_eq!(
         cfg!(wz_rest_puts),
-        cfg!(all(feature = "push", feature = "rest-puts", wz_face_places))
+        cfg!(all(feature = "push", wz_face_places))
     );
 }
 

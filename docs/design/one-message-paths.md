@@ -139,11 +139,12 @@ carries them, and the profiles that measure time turn them on.
 ## Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
-images (`size_verdict`) says. P1 is the common code's and is weighed there. P2, P6, R1 and R2 are
-each a capability of their own, off in the zenoh-pico preset and on in the host's performance
-profiles (`host-peer-all`): P2 is `window-joins` (`wz_window_joins`), P6 is `rest-puts`
-(`wz_rest_puts`), R1 and R2 are `push-runs` (`wz_push_runs`), so an image that names none links
-none of their bodies, whatever form its sends take. P3 is the form's whose faces each keep a place to send under, and the send lock's
+images (`size_verdict`) says. P1 is the common code's and is weighed there. P6 is no capability: it
+is the step of the one body every put takes (`SessionLinkActions::send_put`, `wz_rest_puts`) in a
+build whose links each lend their one ring record. P2, R1 and R2 are each a capability of their
+own, off in the zenoh-pico preset and on in the host's performance profiles (`host-peer-all`): P2
+is `window-joins` (`wz_window_joins`), R1 and R2 are `push-runs` (`wz_push_runs`), so an image
+that names none links none of their bodies, whatever form its sends take. P3 is the form's whose faces each keep a place to send under, and the send lock's
 with `window-joins`: its early answer is a second way out of the put's body. The receive's plans
 are every form's but the static policy's, in a build that carries them: their code is beside the
 matcher's walk, which every message that names no plan still takes, and their memory is the
