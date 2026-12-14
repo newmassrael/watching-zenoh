@@ -11419,6 +11419,21 @@
       "carry_forward_bullets": [
         "R2c coalesces the program side's wake to one system write per wait."
       ]
+    },
+    "Round 5887": {
+      "decision_summary": "A merged write's sends are counted and noted in one place; a stated write goes through one body and a fallback write's groups are judged in one walk.",
+      "changes_bullets": [
+        "A merged write's sends are counted and noted in one place; a stated write goes through one body and a fallback write's groups are judged in one walk."
+      ],
+      "verification_bullets": [
+        "size-verdict --base bfa2e5beed: ship -2,920; nostd/pdef/api 0. The lane's per-crate check, named tests and clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
