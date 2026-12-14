@@ -1302,7 +1302,7 @@ config WZ_CAP_REST_PUTS
 	bool "rest-puts"
 	default n
 	help
-	  A publisher's plain put on a link at rest (no frame open, no batch window, nothing kept to go first, and room now) is written into the bytes the link lends and handed over in one step, under its face's own send place; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico sends each put through its transport's serialization of a message, each such put is sent as any send is and the library links none of the step's bodies.
+	  A publisher's plain put on a link at rest (no frame open, no batch window, nothing kept to go first, and room now) is written into the bytes the link lends and handed over in one step, under its face's own send place; such a put to one face, and with `window-joins` one of the program's batch window, makes no walk of the session's faces; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico sends each put through its transport's serialization of a message, each such put is sent as any send is and the library links none of the step's bodies.
 	  Exported by: pico.
 
 config WZ_CAP_PREPARED_GROUP_PUTS
