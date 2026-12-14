@@ -62,6 +62,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-event-cause", &["core", "pico"]),
     ("log-sink", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
+    ("session-counts", &["core", "pico"]),
+    ("session-state", &["core", "pico"]),
     ("link-accessors", &["core", "pico", "c"]),
     ("admin-space", &["core", "pico"]),
     ("local-subscriber", &["core", "pico", "c"]),

@@ -1979,6 +1979,39 @@ pub(super) fn answer_link<
     )
 }
 
+/// Answer `asked` through `sink`, its face's actions, whose link is `link`, from `start`
+/// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id, and
+/// what is left of it, kept, where the link had no room. Where another send holds its face's place
+/// (`held_off`), nothing is written and it is kept from `start`, waiting for that place.
+// One body for an Interest answered as it is read and for one kept owed behind another's answer.
+#[cfg(feature = "interest-answer")]
+#[inline(never)]
+pub(super) fn answer_link_from<
+    S: wz_session_core::response_sink::DeclareReplySink + ?Sized,
+    Abi: EngineCallbacks,
+>(
+    tables: &super::CoopTables<Abi>,
+    asked: &LinkInterest<'_>,
+    start: AnswerProgress,
+    link: FaceLink,
+    sink: &S,
+    #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
+) -> (bool, Option<OwedAnswer>) {
+    #[cfg(all(wz_plans, wz_face_places))]
+    if held_off {
+        return (
+            false,
+            OwedAnswer::of(asked, start).map(|owed| owed.waiting_place(true)),
+        );
+    }
+    let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
+    // A key the session composed fits the buffer it is kept in.
+    (
+        told_kept,
+        stopped.and_then(|progress| OwedAnswer::of(asked, progress)),
+    )
+}
+
 /// How far an answer went ([`answer_link`], [`answer_member`]): the row it goes on from, the id
 /// from which an entity was declared after the Interest was read, and, for a linked peer's, what it
 /// met so far of each kind an AGGREGATE Interest asks, and which of the end's declarations it told.
@@ -2013,9 +2046,16 @@ impl AnswerProgress {
     /// entity's own declaration, and not by the answer, however far it has gone when the entity is
     /// declared.
     pub(super) fn start<Abi: EngineCallbacks>(tables: &super::CoopTables<Abi>) -> Self {
+        Self::made_from(tables.next_entity_id())
+    }
+
+    /// An answer not begun, to an Interest read once the session had numbered its entities up to
+    /// `made_from` (`None` where it had no id left): one its read kept owed while the answer to
+    /// an earlier Interest of the same link was under way begins from what it was read under.
+    pub(super) fn made_from(made_from: Option<EntityId>) -> Self {
         Self {
             from: AnswerAt::FIRST,
-            made_from: tables.next_entity_id(),
+            made_from,
             #[cfg(feature = "interest-answer")]
             met: AnswerMet {
                 subscribers: false,
@@ -2055,9 +2095,10 @@ const TOLD_TOKENS: u8 = 4;
 
 /// An Interest whose answer stopped where its face had no room, a linked peer's or a group
 /// member's, kept past the frame it came in, its key copied, with how far its answer went: what
-/// a link's records owe (`direct::FaceRecords::owed_answer`), or a group's join
-/// (`group::GroupJoinPart`). One a face at most: a link's read stops at it, and a group answers
-/// another member's Interest with nothing while it is owed.
+/// a link's records owe (`OwedAnswers::head`), or a group's join (`group::GroupJoinPart`). One
+/// a face at most: the Interests a link reads after it are kept owed in the rows of its peer's
+/// side until it is written (`OwedAnswers`), and a group answers another member's Interest with
+/// nothing while it is owed.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 pub(super) struct OwedAnswer {
     id: u64,
@@ -2076,6 +2117,38 @@ pub(super) struct OwedAnswer {
     #[cfg(feature = "interest-answer")]
     kept: Option<u32>,
     progress: AnswerProgress,
+    /// Whether a linked peer's answer waits for its face's send place, which another send held as
+    /// the read came to write it: the read waits on nothing of the link for it until the place's
+    /// holder wakes it (`FaceSite::tell_reader_or_next`). Its room is not what it waits for.
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    waits_place: bool,
+}
+
+/// What a link's read owes the Interests its peer asked: the answer it goes on with (`head`), the
+/// first that stopped where the link had no room or its face's place was held, and whether the
+/// rows of the peer's side, which keep owed each Interest read after it
+/// (`TableViewMut::owe_link_interest`), hold their quota (`full`). The read goes on past an
+/// Interest while one is owed, and stops only where one more could not be kept: the peer's
+/// Interests do not stop its data.
+#[cfg(feature = "interest-answer")]
+#[derive(Default)]
+pub(super) struct OwedAnswers {
+    pub(super) head: Option<OwedAnswer>,
+    pub(super) full: bool,
+}
+
+#[cfg(feature = "interest-answer")]
+impl OwedAnswers {
+    /// Whether an answer is owed.
+    pub(super) fn owes(&self) -> bool {
+        self.head.is_some()
+    }
+
+    /// Whether the read stops before its next record: an answer is owed and no other Interest
+    /// could be kept owed beside it.
+    pub(super) fn stops(&self) -> bool {
+        self.head.is_some() && self.full
+    }
 }
 
 /// The key an owed answer's Interest restricts it to ([`LinkKey`], a member's `Option`); a key
@@ -2116,6 +2189,8 @@ impl OwedAnswer {
             #[cfg(feature = "interest-answer")]
             kept: None,
             progress,
+            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            waits_place: false,
         });
         if let Some(key) = asked.key {
             if kept.key_text.push_str(key).is_err() {
@@ -2177,6 +2252,12 @@ impl OwedAnswer {
 
 #[cfg(feature = "interest-answer")]
 impl OwedAnswer {
+    /// The id of the Interest it answers.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// How far its answer went.
     pub(super) fn progress(&self) -> AnswerProgress {
         self.progress
@@ -2211,7 +2292,24 @@ impl OwedAnswer {
             key_text,
             kept: asked.kept,
             progress,
+            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            waits_place: false,
         })
+    }
+
+    /// The same answer, waiting for its face's send place where `waits`, its room otherwise.
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    pub(super) fn waiting_place(self, waits: bool) -> Self {
+        Self {
+            waits_place: waits,
+            ..self
+        }
+    }
+
+    /// Whether the answer waits for its face's send place ([`Self::waiting_place`]).
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    pub(super) fn waits_place(&self) -> bool {
+        self.waits_place
     }
 
     /// The Interest it keeps, as it was asked.

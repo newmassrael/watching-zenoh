@@ -197,6 +197,51 @@ pub trait MessageCount {
     /// What the session handed the link and the link did not carry.
     #[cfg(feature = "link-loss-count")]
     fn loss(&self) -> LinkLoss;
+
+    /// `lifetime-counts` — the link's transport counters. Required, so no link is left out of
+    /// the session's totals by a provided zero.
+    #[cfg(feature = "lifetime-counts")]
+    fn stats(&self) -> wz_session_core::stats::TransportStatsReport;
+
+    /// `lifetime-counts` — what the link counted so far, its loss and its counters read at once.
+    #[cfg(feature = "lifetime-counts")]
+    fn totals(&self) -> LinkTotals {
+        LinkTotals::of(self.loss(), self.stats())
+    }
+}
+
+/// What a link counted over its life, kept past it (`lifetime-counts`): what the session handed
+/// it that it did not carry, and its transport counters. Summed over a session's links, those up
+/// and those let go of, it is what the session counted since its open, which no link's life ends.
+#[cfg(feature = "lifetime-counts")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkTotals {
+    /// The frames the links did not write.
+    pub lost_frames: u64,
+    /// The network messages the session accepted for a link and did not put on the wire, each
+    /// life's count added as it ends.
+    pub lost_messages: u64,
+    /// The transport counters (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`).
+    pub stats: wz_session_core::stats::TransportStatsReport,
+}
+
+#[cfg(feature = "lifetime-counts")]
+impl LinkTotals {
+    /// What one link counted: its loss and its transport counters, read at once.
+    pub fn of(loss: LinkLoss, stats: wz_session_core::stats::TransportStatsReport) -> Self {
+        Self {
+            lost_frames: loss.frames,
+            lost_messages: loss.messages_this_life,
+            stats,
+        }
+    }
+
+    /// Add what `other` counted to these counts, each saturating.
+    pub fn absorb(&mut self, other: &Self) {
+        self.lost_frames = self.lost_frames.saturating_add(other.lost_frames);
+        self.lost_messages = self.lost_messages.saturating_add(other.lost_messages);
+        self.stats.absorb(&other.stats);
+    }
 }
 
 /// What a session handed one link and the link did not carry (`link-loss-count`), both counts
@@ -228,6 +273,20 @@ pub trait LinkCounts {
     fn link_loss(&self) -> Option<LinkLoss> {
         None
     }
+
+    /// `lifetime-counts` — what the link counted so far (its loss and its transport counters),
+    /// `None` where it could not be read: provided as that, for a record that keeps no count.
+    #[cfg(feature = "lifetime-counts")]
+    fn link_totals(&self) -> Option<LinkTotals> {
+        None
+    }
+}
+
+/// `lifetime-counts` — what the link placed at a face, as `link` holds it, has counted so far,
+/// while it holds one that keeps a count.
+#[cfg(feature = "lifetime-counts")]
+fn totaled<W: LinkCounts, D>(link: &Link<W, D>) -> Option<LinkTotals> {
+    link.placed().and_then(LinkCounts::link_totals)
 }
 
 /// `resource-snapshot` — what the link placed at a face, as `link` holds it, has counted, while
@@ -520,11 +579,17 @@ pub trait WireParts: FaceParts {
     fn link(&self) -> Option<LentLink<'_, Self::Session>>;
 
     /// What wakes the reader that waits on the parts' link, woken as a holder of the place leaves
-    /// a write owed on a link that owed none ([`FaceSite::tell_written`]). The provided form wakes
+    /// a write owed on a link that owed none ([`FaceSite::tell_written`]), or lets go of a place
+    /// the reader found held ([`FaceSite::tell_reader_or_next`]). The provided form wakes
     /// none: a reader that makes every send itself is in no wait as it makes one.
     fn reader(&self) -> Option<&core::task::Waker> {
         None
     }
+
+    /// Whether a read of the parts' link that found the place held asks its holder to wake it
+    /// ([`FaceSite::tell_reader_or_next`]). Parts whose reader asks none leave the let go of a
+    /// place carrying no tell, so a build that never answers past a held place holds none of it.
+    const TELLS_READER: bool = false;
 
     /// What the record of the parts' link keeps of what the link counts
     /// ([`PlacedLink::counted_by`]).
@@ -623,8 +688,13 @@ const NEXT_CLOSE: u8 = 1;
 /// goes.
 const NEXT_EMPTY: u8 = 1 << 1;
 
+/// The bit of a site's next change that wakes the link's reader, whose read found the place held
+/// and left what it would have written under it to come back to once the place is free
+/// ([`FaceSite::tell_reader_or_next`]).
+const NEXT_TELL: u8 = 1 << 2;
+
 /// The bits of a site's next change.
-const NEXT_CARRIED: u8 = NEXT_CLOSE | NEXT_EMPTY;
+const NEXT_CARRIED: u8 = NEXT_CLOSE | NEXT_EMPTY | NEXT_TELL;
 
 /// The word a face's place locked as `K`'s are keeps its next change in ([`PlaceNext`]).
 type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
@@ -640,7 +710,7 @@ type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
 /// cleared whenever the place is given a link or emptied of one, by whoever holds the face's read.
 pub struct FaceSite<K: LockKind, P: WireParts> {
     place: FacePlace<K, FaceHeld<P>>,
-    /// The place's next change: [`NEXT_CLOSE`] and [`NEXT_EMPTY`].
+    /// The place's next change: [`NEXT_CLOSE`], [`NEXT_EMPTY`] and [`NEXT_TELL`].
     next: NextOf<K>,
     /// What the link the place holds is read to be, apart from the place.
     facts: SiteFacts,
@@ -823,6 +893,17 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.leave(NEXT_CLOSE);
     }
 
+    /// Wake the link's reader once the place is free, as a read that found it held asks: at once
+    /// when it is free now, else by its holder as it lets go. The read waits on nothing for it
+    /// meanwhile, and comes back to what it left once woken. Asked only of a place another
+    /// thread's send may hold (`FacePlace::WAITS`): a read of one thread is never behind a send
+    /// it would wait for, and a kind of one thread carries no tell. Asked only of parts that say
+    /// their reader asks it (`WireParts::TELLS_READER`), whose holders carry it out.
+    pub fn tell_reader_or_next(&self) {
+        const { assert!(FacePlace::<K, FaceHeld<P>>::WAITS && P::TELLS_READER) };
+        self.leave(NEXT_TELL);
+    }
+
     /// Let go of the parts the place holds, as the face's link goes, where the caller holds a lock
     /// a holder of the place may wait for (the session's), so it waits for nothing: at once when
     /// the place is free now, else by whichever holder has it, as it lets go, the calling thread's
@@ -925,6 +1006,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         };
         if next & NEXT_CLOSE != 0 {
             close_held(held, &self.facts);
+        }
+        // Only a kind another thread's send holds is told (`Self::tell_reader_or_next`).
+        if FacePlace::<K, FaceHeld<P>>::WAITS && P::TELLS_READER && next & NEXT_TELL != 0 {
+            held.lend(|parts| wake_reader(parts));
         }
         if next & NEXT_EMPTY != 0 {
             self.facts.clear();
@@ -1126,9 +1211,11 @@ fn tell_parts<P: WireParts>(parts: &P, facts: &SiteFacts, mark: WriteMark) {
     }
 }
 
-/// Wake the reader of the link of `parts`, which a holder of their place leaves owing. Inside the
-/// hold, which ends at once after: a reader that finds it held yet finds the write owed all the
-/// same. Out of line and cold: only a link with no room leaves a write owed.
+/// Wake the reader of the link of `parts`, which a holder of their place leaves owing, or which
+/// found the place held. Inside the hold, which ends at once after: a reader that finds it held
+/// yet finds the write owed all the same, and tries the place again on its next pass. Out of line
+/// and cold: only a link with no room leaves a write owed, and only a read that met a send leaves a
+/// tell.
 #[cold]
 #[inline(never)]
 fn wake_reader<P: WireParts>(parts: &P) {
@@ -1158,7 +1245,9 @@ pub struct ReadFacts {
     /// ([`FaceWire::holds_input`]).
     pub holds_input: bool,
     /// Whether the link's stack holds input it cannot read until another link gives a receive
-    /// buffer back ([`FaceWire::waits_for_buffer`]).
+    /// buffer back ([`FaceWire::waits_for_buffer`]), or its reader left what it writes under the
+    /// place to the place's holder to wake it for ([`FaceSite::tell_reader_or_next`]): either way
+    /// no wait on the link ends it, and its read steps it each pass.
     pub waits_for_buffer: bool,
     /// Whether the link's reader owes answers it had no room for ([`FaceWire::waits_for_room`]).
     pub waits_for_room: bool,
@@ -1719,6 +1808,13 @@ impl<R: SiteRow> LinkCounts for PlacedLink<R> {
     #[cfg(feature = "link-loss-count")]
     fn link_loss(&self) -> Option<LinkLoss> {
         self.count.as_ref().map(MessageCount::loss)
+    }
+
+    /// Read through the count the record keeps, with no lend of the place; `None` for a link
+    /// placed with none.
+    #[cfg(feature = "lifetime-counts")]
+    fn link_totals(&self) -> Option<LinkTotals> {
+        self.count.as_ref().map(MessageCount::totals)
     }
 }
 
@@ -3283,6 +3379,11 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// ([`Self::message_reading`]).
     #[cfg(feature = "resource-snapshot")]
     receive_ledger: BuildReceiveLedger,
+    /// `lifetime-counts` — what the links let go of had counted when they went, retired where
+    /// the receive ledger retires them, so the session's totals never fall when a link does
+    /// ([`Self::link_totals`]).
+    #[cfg(feature = "lifetime-counts")]
+    retired_totals: LinkTotals,
 }
 
 impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: CountKind>
@@ -3344,6 +3445,8 @@ impl<
             storage: core::marker::PhantomData,
             #[cfg(feature = "resource-snapshot")]
             receive_ledger: BuildReceiveLedger::new(),
+            #[cfg(feature = "lifetime-counts")]
+            retired_totals: LinkTotals::default(),
         }
     }
 
@@ -3494,6 +3597,21 @@ impl<
         )
     }
 
+    /// `lifetime-counts` — what the faces' links have counted since the session began, those
+    /// held now and those let go of, as totals that only grow. Asked under the lock the links are
+    /// let go of under, a link that goes is in the retired totals or among the links held, never
+    /// in both or in neither.
+    #[cfg(feature = "lifetime-counts")]
+    pub fn link_totals<P: FacePlaces<F, N>>(&self, faces: &P) -> LinkTotals {
+        let mut totals = self.retired_totals;
+        for (_, place) in faces.placed() {
+            if let Some(live) = totaled(place.face.link()) {
+                totals.absorb(&live);
+            }
+        }
+        totals
+    }
+
     /// The count of the reaches of a face or a port to change it, and of the ports that came to
     /// be asked, since the session began: equal at two reads, no face and no port was changed
     /// through the supervisor between them, and a face's link moved on only by its task, whose
@@ -3587,11 +3705,17 @@ impl<
         // Read before the face goes, and retired only if it went: the dial role's never does.
         #[cfg(feature = "resource-snapshot")]
         let gone = counted(place.face.link());
+        #[cfg(feature = "lifetime-counts")]
+        let gone_totals = totaled(place.face.link());
         // The face's dial, if it dialled, goes with it from its place's row.
         let freed = faces.free(at);
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = gone.filter(|_| freed) {
             self.receive_ledger.retire(&gone);
+        }
+        #[cfg(feature = "lifetime-counts")]
+        if let Some(gone) = gone_totals.filter(|_| freed) {
+            self.retired_totals.absorb(&gone);
         }
         freed.then_some(id)
     }
@@ -4070,6 +4194,10 @@ impl<
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = counted(place.face.link()) {
             self.receive_ledger.retire(&gone);
+        }
+        #[cfg(feature = "lifetime-counts")]
+        if let Some(gone) = totaled(place.face.link()) {
+            self.retired_totals.absorb(&gone);
         }
         *place.face.link_mut() = link;
     }
@@ -4853,6 +4981,9 @@ mod tests {
         /// How many transport messages the link's receive path has counted.
         #[cfg(feature = "resource-snapshot")]
         messages: Rc<Cell<u64>>,
+        /// What the link counted, read as its totals (`counted_totals`).
+        #[cfg(feature = "lifetime-counts")]
+        counted: Rc<Cell<u64>>,
     }
 
     impl FaceSession for Session {
@@ -5304,6 +5435,11 @@ mod tests {
         fn message_reading(&self) -> BuildMessageReading {
             self.links.message_reading(&self.table)
         }
+
+        #[cfg(feature = "lifetime-counts")]
+        fn link_totals(&self) -> LinkTotals {
+            self.links.link_totals(&self.table)
+        }
     }
 
     /// A face's link that lies in its record, whole: its session, the end that keeps the link's
@@ -5425,6 +5561,13 @@ mod tests {
         #[cfg(feature = "link-loss-count")]
         fn link_loss(&self) -> Option<LinkLoss> {
             self.session.link_loss()
+        }
+
+        /// What the test's session says it counted: as many frames as its count, twice as many
+        /// messages, and as many bytes sent.
+        #[cfg(feature = "lifetime-counts")]
+        fn link_totals(&self) -> Option<LinkTotals> {
+            Some(counted_totals(self.session.counted.get()))
         }
     }
 
@@ -6265,6 +6408,8 @@ mod tests {
             seen: Rc::new(Cell::new(None)),
             #[cfg(feature = "resource-snapshot")]
             messages: Rc::new(Cell::new(0)),
+            #[cfg(feature = "lifetime-counts")]
+            counted: Rc::new(Cell::new(0)),
         }
     }
 
@@ -7977,13 +8122,14 @@ mod tests {
     #[test]
     fn a_flags_place_keeps_its_next_change_in_a_plain_byte() {
         let next: crate::sync::OneHolderByte = NextOf::<crate::sync::Confined<TestOwner>>::new();
+        let both = NEXT_EMPTY | NEXT_CLOSE;
         next.add(NEXT_EMPTY);
         next.add(NEXT_CLOSE);
-        assert_eq!(next.get(), NEXT_CARRIED, "both changes kept");
-        assert_eq!(next.take(), NEXT_CARRIED, "taken whole");
+        assert_eq!(next.get(), both, "both changes kept");
+        assert_eq!(next.take(), both, "taken whole");
         assert_eq!(next.get_ordered(), 0, "nothing left after the take");
-        next.add(NEXT_EMPTY | NEXT_CLOSE);
-        assert_eq!(next.clear(NEXT_CLOSE), NEXT_CARRIED, "the word before");
+        next.add(both);
+        assert_eq!(next.clear(NEXT_CLOSE), both, "the word before");
         assert_eq!(
             next.get(),
             NEXT_EMPTY,
@@ -8107,6 +8253,11 @@ mod tests {
                 frames: counted,
                 messages_this_life: counted * 2,
             }
+        }
+
+        #[cfg(feature = "lifetime-counts")]
+        fn stats(&self) -> wz_session_core::stats::TransportStatsReport {
+            counted_totals(u64::from(self.load(Ordering::SeqCst))).stats
         }
     }
 
@@ -8996,6 +9147,8 @@ mod tests {
         fn reader(&self) -> Option<&core::task::Waker> {
             Some(&self.1)
         }
+
+        const TELLS_READER: bool = true;
     }
 
     impl SendParts for ReadParts {
@@ -9055,6 +9208,59 @@ mod tests {
         drained();
         assert!(site.lend(|_| site.close_or_next()).is_some());
         assert_eq!(wakes(), 3, "the close its holder made");
+    }
+
+    /// A read that found its link's place held leaves a tell, which wakes the link's reader as the
+    /// holder lets go, not before; one left on a free place wakes it at once; each wakes it once.
+    /// Turned red by a tell its holder does not carry out (`NEXT_TELL` left out of
+    /// `NEXT_CARRIED`, or `carry_out` waking no reader for it), or a tell carried again by the
+    /// next holder (left in the word after it was made). So for a kind of a lock of the value's
+    /// own, the one a tell is asked of.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_tell_left_while_the_place_is_held_wakes_the_reader_as_it_lets_go() {
+        let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+        let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        let wakes = || told.0.load(Ordering::SeqCst);
+        let parts = ReadParts(
+            ApartWire {
+                holds: false,
+                owes: false,
+                finished: false,
+                aborted: Rc::new(Cell::new(0)),
+                ended: Ended::default(),
+            },
+            core::task::Waker::from(alloc::sync::Arc::clone(&told)),
+            Ended::default(),
+        );
+        // SAFETY: no handle on a cell of the parts lives outside them.
+        assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+        {
+            // SAFETY: the test keeps no handle of the parts past the send.
+            let send = unsafe { site.hold_send() }.expect("a free place is held");
+            // SAFETY: as above.
+            let tried = unsafe { site.try_hold_send() };
+            assert!(
+                matches!(tried, Lend::Held),
+                "CONTROL: a read that tries the place finds it held"
+            );
+            drop(tried);
+            site.tell_reader_or_next();
+            assert_eq!(wakes(), 0, "nothing told while the holder holds the place");
+            drop(send);
+        }
+        assert_eq!(wakes(), 1, "the reader woken as the holder let go");
+        site.tell_reader_or_next();
+        assert_eq!(
+            wakes(),
+            2,
+            "a tell left on a free place wakes the reader at once"
+        );
+        {
+            // SAFETY: as above.
+            let _send = unsafe { site.hold_send() }.expect("a free place is held");
+        }
+        assert_eq!(wakes(), 2, "a tell made once is not made again");
     }
 
     /// A close made by the place's holder tells the place's facts what it left owed on the link, as
@@ -9503,6 +9709,100 @@ mod tests {
         assert_eq!(
             faces.message_reading().messages,
             11,
+            "the links ended stay counted"
+        );
+    }
+
+    /// What a test's link that counted `counted` reads as its totals: as many frames lost, twice
+    /// as many messages, and as many bytes sent.
+    #[cfg(feature = "lifetime-counts")]
+    fn counted_totals(counted: u64) -> LinkTotals {
+        let mut stats = wz_session_core::stats::TransportStatsReport::default();
+        stats.tx.bytes = usize::try_from(counted).unwrap_or(usize::MAX);
+        LinkTotals {
+            lost_frames: counted,
+            lost_messages: counted * 2,
+            stats,
+        }
+    }
+
+    /// `lifetime-counts` — a session's totals never fall: what each link counted stays once it
+    /// is let go of (put over, its face dropped, the links ended), read no more after that, so
+    /// a link that comes back starts a life of its own beside what the one before it counted.
+    /// Turned red by totals of the links held alone (a retire left out of `put_link` or
+    /// `drop_face`), by a link let go of still read, or by a retire at a drop that was refused.
+    #[cfg(feature = "lifetime-counts")]
+    #[test]
+    fn the_link_totals_keep_what_the_links_let_go_of_had_counted() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let counting = |counted: u64| {
+            let session = session(true, None);
+            session.counted.set(counted);
+            let counter = Rc::clone(&session.counted);
+            (Link::Placed(wire(&local, session, false, false)), counter)
+        };
+        let mut faces = supervisor(Link::Idle, 2);
+        assert_eq!(
+            faces.link_totals(),
+            LinkTotals::default(),
+            "no link, nothing counted"
+        );
+
+        let (first, first_count) = counting(3);
+        faces.put_link(0, first);
+        assert_eq!(
+            faces.link_totals(),
+            counted_totals(3),
+            "a link put in counts"
+        );
+        first_count.set(5);
+        assert_eq!(faces.link_totals(), counted_totals(5), "read as it counts");
+
+        let (again, again_count) = counting(0);
+        faces.put_link(0, again);
+        assert_eq!(
+            faces.link_totals(),
+            counted_totals(5),
+            "the link put over stays counted, its successor's life starts at 0"
+        );
+        first_count.set(9);
+        again_count.set(1);
+        assert_eq!(
+            faces.link_totals(),
+            counted_totals(6),
+            "the link let go of is read no more"
+        );
+
+        let (taken, _) = counting(4);
+        let taken = TestFace {
+            id: 1,
+            link: taken,
+            life: idle_life(),
+        };
+        assert!(faces.place_face(1, taken).is_ok());
+        assert_eq!(faces.link_totals(), counted_totals(10));
+        assert_eq!(faces.drop_face(&(), 1), Some(1));
+        assert_eq!(
+            faces.link_totals(),
+            counted_totals(10),
+            "a dropped face's link stays counted"
+        );
+        assert_eq!(
+            faces.drop_face(&(), 0),
+            None,
+            "CONTROL: the dial role's face is never dropped"
+        );
+        assert_eq!(
+            faces.link_totals(),
+            counted_totals(10),
+            "so its link is not retired beside being held"
+        );
+
+        faces.end_faces(&mut (), |_| {});
+        assert_eq!(
+            faces.link_totals(),
+            counted_totals(10),
             "the links ended stay counted"
         );
     }
@@ -13279,6 +13579,67 @@ mod tests {
                 );
                 assert_eq!(first.load(Ordering::SeqCst), 1, "and never on the last");
             });
+        }
+
+        /// A reader that sleeps on a parker, which its link's waker wakes.
+        struct ParkedReader(Parker);
+
+        impl alloc::task::Wake for ParkedReader {
+            fn wake(self: alloc::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+
+            fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+
+        /// A read that found its link's place held sleeps until the place's holder lets go, and
+        /// its holder's let go wakes it, whether the read's tell was left before the reader went to
+        /// sleep or while it slept: the reader parks on a parker only the link's waker unparks, and
+        /// the search reaches every order of its park against the tell and the let go. Turned red
+        /// by a tell its holder does not carry out (`NEXT_TELL` left out of `NEXT_CARRIED`, or
+        /// `carry_out` waking no reader for it): the reader then sleeps for good, and the search
+        /// finds the run stuck.
+        #[test]
+        fn a_sleeping_reader_is_woken_as_the_place_it_told_is_let_go_of() {
+            for tell_before_sleep in [true, false] {
+                check(move || {
+                    let reader = alloc::sync::Arc::new(ParkedReader(Parker::new()));
+                    let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+                    let parts = ReadParts(
+                        ApartWire {
+                            holds: false,
+                            owes: false,
+                            finished: false,
+                            aborted: Rc::new(Cell::new(0)),
+                            ended: Ended::default(),
+                        },
+                        core::task::Waker::from(alloc::sync::Arc::clone(&reader)),
+                        Ended::default(),
+                    );
+                    // SAFETY: no handle on a cell of the parts lives outside them.
+                    assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+                    // SAFETY: the test keeps no handle of the parts past the send.
+                    let send = unsafe { site.hold_send() }.expect("the place holds parts");
+                    let sleeps = Parker::new();
+                    scope(|threads| {
+                        let (reader, sleeps) = (&reader, &sleeps);
+                        threads.spawn(move || {
+                            sleeps.unpark();
+                            reader.0.park();
+                        });
+                        if tell_before_sleep {
+                            site.tell_reader_or_next();
+                            sleeps.park();
+                        } else {
+                            sleeps.park();
+                            site.tell_reader_or_next();
+                        }
+                        drop(send);
+                    });
+                });
+            }
         }
 
         /// A close left while another thread lets go of the face's place is told once, whichever of

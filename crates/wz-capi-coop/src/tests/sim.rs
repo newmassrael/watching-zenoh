@@ -3883,6 +3883,34 @@ impl Sim {
         beside_a_later_idle_wait(when, run);
     }
 
+    /// Call `turn` at each turn of the world, beside its stand-ins and the sessions handed to it,
+    /// for as long as the hold lasts: what a test does at the turn a wait of a read makes, after the
+    /// read's step and before the wait looks at what it waits on (`SimWaits::ready_after_turn`),
+    /// the window in which a wake made from another thread must be kept for the look. It holds the
+    /// world from no rest.
+    #[cfg(all(
+        feature = "interest-answer",
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        debug_assertions,
+        wz_face_places
+    ))]
+    pub(super) fn beside_each_turn(&self, turn: impl Fn() + 'static) -> Beside {
+        WORLD.with(|world| {
+            let id = world.next_engine.get();
+            world.next_engine.set(id.wrapping_add(1));
+            world.engines.borrow_mut().push(Handed {
+                id,
+                step: Rc::new(turn),
+                rests: Rc::new(|| true),
+            });
+            Beside { id }
+        })
+    }
+
     /// The simulation's clock: the one every session and stand-in of the world runs on, handed out
     /// here alone, and what a test reads where something it runs cannot reach the simulation
     /// (`Self::beside_withheld_room`).

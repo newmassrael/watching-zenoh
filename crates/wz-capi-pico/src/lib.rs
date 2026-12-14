@@ -673,6 +673,14 @@ pub mod link_cause;
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
 pub mod link_facts;
+// What a session counted since it opened, read with no callback: a wz door (`zext.h`) of the
+// unstable surface.
+#[cfg(feature = "session-counts")]
+pub mod session_counts;
+// Where a session is in its life, read with no callback: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "session-state")]
+pub mod session_state;
 // The library's own log handed to a sink the program sets: wz doors (`zext.h`) of the unstable
 // surface, the one sink the process installs under the session core's diagnostics.
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]

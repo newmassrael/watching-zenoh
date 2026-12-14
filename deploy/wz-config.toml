@@ -1585,6 +1585,36 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "Which end opened each link and whether its declarations are synced (zext_link_get_facts, zext_session_get_links, wz-own doors)."
 
+# What a session counted since it opened, read with no callback: the transport counters of every
+# link it held and every join of a group (upstream's names, which upstream keeps for one
+# transport's life and reads through its admin space) and what its links lost, no link's life
+# resetting any of them. Off by default: zenoh-pico keeps no such counts. The pico ABI's door is
+# zext_* and part of its unstable surface.
+[[capability]]
+id = "session-counts"
+kconfig = "WZ_CAP_SESSION_COUNTS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-facts"]
+help = "What a session counted since it opened, over every link it held (zext_session_get_counts, wz-own door)."
+
+# Where a session is in its life, read with no callback: prepared, starting, open, closing or
+# closed, and whether it still owes its program a get's end or a query's Final; and a close that
+# marks the session closing first and leaves it so when a step fails or something is still owed
+# (ZEXT_CLOSE_STAY_CLOSING, with open-declared). Off by default: upstream reads only whether a
+# session is closed. The pico ABI's door is zext_* and part of its unstable surface.
+[[capability]]
+id = "session-state"
+kconfig = "WZ_CAP_SESSION_STATE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "Where a session is in its life and a close that leaves it closing (zext_session_get_state, ZEXT_CLOSE_STAY_CLOSING, wz-own door)."
+
 # The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_group`,
 # `z_link_reliability`, `z_link_auth_identifier`, `z_link_priorities`) answer what the link said:
 # its NICs, the common name of the certificate a `tls/` or `quic/` peer presented and the band its

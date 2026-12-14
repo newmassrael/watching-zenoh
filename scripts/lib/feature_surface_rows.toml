@@ -166,6 +166,7 @@
 "axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
 "axis_reachable wz-runtime-coop key-wire-forms" = ""
+"axis_reachable wz-runtime-coop lifetime-counts" = ""
 
 # `link-expiry` joins with its OFF_AXIS row: its sites are methods
 # (`TlsDial::closing_at_expiry`, `ErasedSocket::expiry_left_ms`), nested, and
@@ -490,6 +491,8 @@
 "off_axis wz-capi-coop scout-datagram" = ""
 "off_axis wz-capi-coop scout-survey" = "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` and a client's lookup on and `scout::tests` runs against a responder on loopback"
 "off_axis wz-capi-coop serial-host" = "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and `with_serial`, the `serial/` links every ABI composes over the host's ttys, which the crate's own `tests::host_serial` runs between two sessions over two pty pairs"
+"off_axis wz-capi-coop session-counts" = "`session-counts` gates `Session::session_counts`, what a session counted since its open over every link it held and every join of a group, those up and those let go of, which the pico ABI's `zext_session_get_counts` reads and the crate's own `tests::session_counts` (the simulated world) and `tests::group` run"
+"off_axis wz-capi-coop session-state" = "`session-state` gates `SessionPhase`, `Session::phase` and `Session::begin_closing`, where a session is in its life and a close begun with nothing closed, which the pico ABI's `zext_session_get_state` and `zext_close` under `ZEXT_CLOSE_STAY_CLOSING` read and the crate's own `engine::held` tests and `tests::get` run"
 "off_axis wz-capi-coop shared-key-ids" = "`shared-key-ids` gates `OpenKeyIds::shared`, the dictionary an open hands the session, which `tests/shared_key_ids.rs` runs over loopback"
 "off_axis wz-capi-coop time-base" = "`time-base` gates `ClockMoves`, the word of a clock the program moves that ends a read's wait, which the pico ABI's time base hands the engine and the crate's own `clock_moves_tests` run"
 "off_axis wz-capi-coop tls-mbedtls" = ""
@@ -809,6 +812,10 @@
 # upstream has no such doors.
 "off_axis wz-capi-pico segment-sender" = ""
 
+# `session-counts` gates `pub mod session_counts`, wz's own door `zext_session_get_counts` and the
+# struct it writes, declared in `zext.h`; off by default, as zenoh-pico keeps no such counts.
+"off_axis wz-capi-pico session-counts" = ""
+
 # `session-groups` gates `pub mod session_groups`, whose public items are wz's own doors
 # `zext_config_group` and `zext_group_options_default`, the options struct they take and its
 # loopback constants, declared in `zext/config.h`; off by default, as upstream joins one group.
@@ -818,6 +825,12 @@
 # `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
 # write, declared in `zext.h`; off by default, as upstream has no such doors.
 "off_axis wz-capi-pico session-memory" = ""
+
+# `session-state` gates `pub mod session_state`, wz's own door `zext_session_get_state`, the
+# struct it writes and its `ZEXT_SESSION_*` codes, and `ZEXT_CLOSE_STAY_CLOSING` of
+# `open_declared`, declared in `zext.h`; off by default, as upstream reads only whether a session
+# is closed.
+"off_axis wz-capi-pico session-state" = ""
 
 # `session-step` gates `pub mod session_step` and `pub mod session_task`, wz's own doors that step a
 # session from the program's loop (`zext_session_step` among them), declared in `zext.h`; off by
@@ -1128,6 +1141,12 @@
 "off_axis wz-runtime-coop growing-chains" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
 "off_axis wz-runtime-coop key-wire-forms" = ""
+
+# `lifetime-counts` joins: each link's transport counters and losses (`faces::LinkTotals`,
+# `MessageCount::stats`) and the supervisor's totals of its links, kept past each link it lets go
+# of (`LinkSupervisor::link_totals`), selected by `wz-capi-coop`'s `session-counts`, which is
+# where a consumer reaches it.
+"off_axis wz-runtime-coop lifetime-counts" = ""
 
 # `link-expiry` joins: the close of a link when the certificate chain its peer presented
 # expires (`TlsDial::closing_at_expiry`, `session_drive::EXPIRY_LOOK_MAX_MS`), selected by

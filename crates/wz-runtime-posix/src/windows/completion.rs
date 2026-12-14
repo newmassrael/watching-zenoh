@@ -25,6 +25,7 @@
 //! `ntdll`, and a system without the timer (before Windows 10 1803) makes no port.
 
 use core::ffi::c_void;
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use windows_sys::Win32::Foundation::{
@@ -281,33 +282,32 @@ impl CompletionPort {
     /// Take every completion and wake that is ready, up to the length of `into`, in one call,
     /// waiting up to `timeout_ms` milliseconds for the first: the entries taken, written to the
     /// front of `into`, none when the time ran out. The wait is not alertable. The timer's packet
-    /// ends the wait and is not among the entries; the timer is armed for nothing after it.
+    /// ends the wait and is not among the entries; the timer is armed for nothing after it. `into`
+    /// is room the system writes, not read before: a caller hands it unwritten, so no wait fills
+    /// it first.
     pub fn dequeue<'e>(
         &self,
-        into: &'e mut [OVERLAPPED_ENTRY],
+        into: &'e mut [MaybeUninit<OVERLAPPED_ENTRY>],
         timeout_ms: u32,
     ) -> &'e [OVERLAPPED_ENTRY] {
         #[cfg(test)]
         DEQUEUES.with(|dequeues| dequeues.borrow_mut().push(timeout_ms));
         let asked = u32::try_from(into.len()).unwrap_or(u32::MAX);
+        let room = into.as_mut_ptr().cast::<OVERLAPPED_ENTRY>();
         let mut removed: u32 = 0;
         // SAFETY: `into` is live and writable for `asked` entries, and `removed` is a live `u32`
         // the call writes.
         let taken = unsafe {
-            GetQueuedCompletionStatusEx(
-                self.port,
-                into.as_mut_ptr(),
-                asked,
-                &mut removed,
-                timeout_ms,
-                0,
-            )
+            GetQueuedCompletionStatusEx(self.port, room, asked, &mut removed, timeout_ms, 0)
         };
         if taken == 0 {
             return &[];
         }
-        let removed = usize::try_from(removed).unwrap_or(0);
-        let taken = into.get_mut(..removed).unwrap_or_default();
+        let removed = usize::try_from(removed).unwrap_or(0).min(into.len());
+        // SAFETY: the system wrote the first `removed` entries of `into`, which this borrows for
+        // `'e` alone.
+        let taken: &'e mut [OVERLAPPED_ENTRY] =
+            unsafe { core::slice::from_raw_parts_mut(room, removed) };
         let mut kept = 0usize;
         for at in 0..taken.len() {
             if taken
@@ -330,7 +330,7 @@ impl CompletionPort {
     /// the one thread that dequeues the port at a time.
     pub fn dequeue_until<'e>(
         &self,
-        into: &'e mut [OVERLAPPED_ENTRY],
+        into: &'e mut [MaybeUninit<OVERLAPPED_ENTRY>],
         deadline_ns: u64,
     ) -> &'e [OVERLAPPED_ENTRY] {
         let left_ns = deadline_ns.saturating_sub(wz_host_sync::monotonic_ns());
@@ -597,7 +597,7 @@ mod tests {
     #[test]
     fn a_posted_wake_ends_one_dequeue_and_no_second() {
         let port = CompletionPort::new().expect("a port");
-        let mut entries = [OVERLAPPED_ENTRY::default(); 8];
+        let mut entries = [MaybeUninit::uninit(); 8];
         assert!(port.wake());
         let started = Instant::now();
         let woken = port.dequeue(&mut entries, 10_000);
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn a_timer_armed_for_an_instant_is_armed_once_and_its_ring_is_no_entry() {
         let port = CompletionPort::new().expect("a port");
-        let mut entries = [OVERLAPPED_ENTRY::default(); 8];
+        let mut entries = [MaybeUninit::uninit(); 8];
         let before = armed();
         let deadline = wz_host_sync::monotonic_ns() + 30_000_000;
         assert!(port.wake());
@@ -686,7 +686,7 @@ mod tests {
     #[test]
     fn a_ring_left_on_the_port_is_no_entry_of_the_next_dequeue() {
         let port = CompletionPort::new().expect("a port");
-        let mut entries = [OVERLAPPED_ENTRY::default(); 8];
+        let mut entries = [MaybeUninit::uninit(); 8];
         assert!(port.wake());
         let deadline = wz_host_sync::monotonic_ns() + 1_000_000;
         assert_eq!(
@@ -717,7 +717,7 @@ mod tests {
         for _ in 0..3 {
             assert!(port.wake());
         }
-        let mut entries = [OVERLAPPED_ENTRY::default(); 8];
+        let mut entries = [MaybeUninit::uninit(); 8];
         let before = dequeues();
         assert_eq!(
             port.dequeue(&mut entries, 1_000).len(),
@@ -743,7 +743,7 @@ mod tests {
         std::thread::scope(|scope| {
             let (took, taken) = std::sync::mpsc::channel();
             let runner = scope.spawn(move || {
-                let mut entries = [OVERLAPPED_ENTRY::default(); 1];
+                let mut entries = [MaybeUninit::uninit(); 1];
                 let got = port.dequeue(&mut entries, 5_000).len();
                 took.send(got).expect("the test waits for it");
                 while !stop.load(Ordering::Relaxed) {
@@ -757,7 +757,7 @@ mod tests {
                 "CONTROL: the running thread took its packet"
             );
             assert!(port.post(7));
-            let mut entries = [OVERLAPPED_ENTRY::default(); 1];
+            let mut entries = [MaybeUninit::uninit(); 1];
             let started = Instant::now();
             let got = port.dequeue(&mut entries, 2_000).len();
             let waited = started.elapsed();
@@ -831,7 +831,7 @@ mod tests {
             )
         };
         let pending = rc != 0 && last_error() == ws::WSA_IO_PENDING;
-        let mut entries = [OVERLAPPED_ENTRY::default(); 4];
+        let mut entries = [MaybeUninit::uninit(); 4];
         let queued = port
             .dequeue(&mut entries, if pending { 5_000 } else { 100 })
             .len();
@@ -903,7 +903,7 @@ mod tests {
     /// The keys of the completions `port` dequeues within `timeout_ms` that name an operation.
     #[cfg(feature = "owner-ports")]
     fn keys_dequeued(port: &CompletionPort, timeout_ms: u32) -> std::vec::Vec<usize> {
-        let mut entries = [OVERLAPPED_ENTRY::default(); 4];
+        let mut entries = [MaybeUninit::uninit(); 4];
         port.dequeue(&mut entries, timeout_ms)
             .iter()
             .filter(|entry| !entry.lpOverlapped.is_null())

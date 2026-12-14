@@ -11734,6 +11734,51 @@
       "carry_forward_bullets": [
         "wz-capi-c quic::quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram fails on Windows at the 15.6 ms tick; the timed-waiter item (1 ms waits) carries it."
       ]
+    },
+    "Round 5908": {
+      "decision_summary": "A Windows wait with a deadline and a pause no longer round to the 15.6 ms tick: each thread holds one high-resolution waitable timer, a timed wait arms it to its deadline before it marks itself waiting, and a wake sets the waiter's timer due now, so no wake is lost. The tick-bound paths (the timed WaitOnAddress in milliseconds, Sleep, the per-call timer) are gone; only the untimed WaitOnAddress paired with WakeByAddress stays. The timers are kept when a session opens and a thread starts, so a wait itself does not fail. Residue ship +936: the timed waiter itself (run_made, wait, taken_with, keep_timed_waits, wake_timed).",
+      "changes_bullets": [
+        "crates/wz-host-sync/src/windows.rs: timed waiters, one timer per thread, wake by setting it due now, kept at open and thread start; sleep_us one out-of-line body; wz-capi-coop sleep_us calls it."
+      ],
+      "verification_bullets": [
+        "pc3-win: red 5d8fe95df8 FAIL, green e16712d010 PASS on the timed-wait tests; bfff1525c9 nine wz-host-sync tests pass, the two due-now wake tests among them. Merge cfbaff267d (with main bb1800dfc5): wz-capi-c session::coop_engine 79 pass, quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram among them (it failed at 16 to 28 ms dials before). 862aa11169 gives the host-sync Windows tests their system-layer clock row (the host's high-resolution timer is their subject). Size 247ddd70a7 against 20ed0441c0: nostd 0, pdef 0, api 0, ship +936."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5909": {
+      "decision_summary": "An Interest the coop engine cannot answer at once is kept on a ring of owed answers and answered when the send place frees, instead of being dropped; a reader told while its place is held is woken as the place lets go. An owed aggregate already announced is told once, as its row holds it. The wake branch is carried only by parts that ask it (WireParts::TELLS_READER), so builds that never answer an Interest carry none of it. Residue ship +2704: the owed Interest ring and the send-place holds, the content of the fix; nostd, pdef and api are 0.",
+      "changes_bullets": [
+        "wz-runtime-coop faces: NEXT_TELL, carry_out wake under TELLS_READER, const assert in tell_reader_or_next; wz-capi-coop: owed Interest ring, answer_owed with the aggregate flag, DirectParts TELLS_READER under interest-answer; wz-session-core pubsub answer_owed passes row.aggregate && row.announced; tests in reader_room, tell and aggregate."
+      ],
+      "verification_bullets": [
+        "Lane runs on 6c485e9da0: wz-runtime-coop tell 8 pass, sleeping_reader 1 pass; wz-capi-coop interest 23 pass, aggregate 6 pass (an_aggregate_kept_owed_and_told_meanwhile_is_told_once red on e520ac8741, left 2 right 1); wz-session-core interest 47 pass; clippy -D warnings in 9 forms. a2ada6b55f moves the two host-thread tests into their own modules with system-layer rows (link_interest 12 pass, rows_moved 2 pass), tests only. Size 6c485e9da0 against 36516d8279: nostd 0, pdef 0, api 0, ship +2704."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5910": {
+      "decision_summary": "A Windows stream write posted to a completion port waits for room instead of failing: a send whose previous write is still standing waits on the port until it settles, a socket with a standing send is not moved, and every wait on posted operations goes through one non-generic wait_until that reads only the entries the system wrote (the 64-entry array is no longer zeroed on each pass). Builds without posted writes are as before. Residue ship +1572: the room wait itself (stream_write_posted, wait_for_room, the waited room check, Slot::posted and take); wait_until is smaller than the three bodies it replaced.",
+      "changes_bullets": [
+        "wz-runtime-posix windows: posted Port::wait_until, Slot posted/take, room_told refusal in move_socket, CompletionPort dequeue into MaybeUninit room, wait_for_room; wz-runtime-coop stream_write_posted; tests in posix stream and coop."
+      ],
+      "verification_bullets": [
+        "pc3-win: 2622ae0fd6 posix stream 2 pass and coop 4 pass (ef0539df86 failed stream.rs 1360/1413 before the test fix); f37c0fa8e8 wz-runtime-posix windows module 100 pass, one multicast join test fails with 10065 on that host (not on the changed paths, the host has no multicast route on the routing interface). Size f37c0fa8e8 against 895f298bd: nostd 0, pdef 0, api 0, ship +1572."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

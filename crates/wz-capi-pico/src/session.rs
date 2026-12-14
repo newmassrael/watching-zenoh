@@ -6410,6 +6410,19 @@ pub(crate) unsafe fn close_settled(zs: *mut z_loaned_session_t) -> ZResult {
     close_by(zs, |drive| drive.close_if_settled().is_ok())
 }
 
+/// Mark the session `zs` closing and close nothing ([`wz_capi_coop::Session::begin_closing`]):
+/// `zext_close` under `ZEXT_CLOSE_STAY_CLOSING`. Nothing for a null or vacant one, whose close
+/// answers for it.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(all(feature = "open-declared", feature = "session-state"))]
+pub(crate) unsafe fn begin_closing(zs: *const z_loaned_session_t) {
+    if let Some(handle) = session_handle(zs) {
+        handle.drive.begin_closing();
+    }
+}
+
 /// Whether the session `zs` owes its program nothing it asked for
 /// ([`wz_capi_coop::Session::is_settled`]); `true` for a null or closed one, whose close answers
 /// for it.
