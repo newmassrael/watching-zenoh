@@ -327,6 +327,8 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
 /// The moved closure is consumed on EVERY path including the failure ones —
 /// pico's ownership transfer is unconditional once the call is made, so an
 /// early return that skipped the release would leak the caller's context.
+// Out of line: the background door is a jump to it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_declare_matching_listener(
     publisher: *const z_loaned_publisher_t,
@@ -373,8 +375,9 @@ crate::abi::retire_doors! {
 ///
 /// # Safety
 /// `matching_status` must be null or valid and writable.
-// Out of line: each status door would inline the refusals and the read.
-#[inline(never)]
+// Inlined: the refusals and the read are no more code than the call and its arguments, and the
+// door's own check of its entity is then the body's.
+#[inline(always)]
 pub(crate) unsafe fn status_on_filter(
     filter: Option<FilterOn<'_>>,
     matching_status: *mut z_matching_status_t,

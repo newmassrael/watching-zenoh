@@ -1936,6 +1936,24 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
     listener: *mut ze_owned_sample_miss_listener_t,
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
+    declare_miss_listener_on(subscriber, Some(listener), callback)
+}
+
+/// What both miss listener doors declare, the form as data: `out` is the handle the owned form
+/// writes, which it refuses null; the background form has none, and its listener leaves with the
+/// subscriber, whose undeclare retracts every row it owns and waits for a call still running one.
+/// Consumes the moved closure on every path.
+///
+/// # Safety
+/// As the doors': `subscriber` null or a live loaned advanced subscriber, `callback` null or a valid
+/// moved miss closure, `out`'s handle null or writable.
+// Out of line: each door would inline the closure's checks and the row's declaration.
+#[inline(never)]
+unsafe fn declare_miss_listener_on(
+    subscriber: *const ze_loaned_advanced_subscriber_t,
+    out: Option<*mut ze_owned_sample_miss_listener_t>,
+    callback: *mut ze_moved_closure_miss_t,
+) -> ZResult {
     guarded(|| {
         if callback.is_null() {
             return Z_ERR_NULL;
@@ -1944,10 +1962,12 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
         // in nothing.
         let parts = take_miss_listener(callback);
 
-        if listener.is_null() {
-            return Z_ERR_NULL;
+        if let Some(listener) = out {
+            if listener.is_null() {
+                return Z_ERR_NULL;
+            }
+            *listener = ze_owned_sample_miss_listener_t::null_value();
         }
-        *listener = ze_owned_sample_miss_listener_t::null_value();
         // The state as its place was filled, as the row and the keep are read past it.
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
@@ -1958,12 +1978,15 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
             Ok(name) => name,
             Err(code) => return code,
         };
-        // The handle keeps the subscriber's place, whose kept part holds the subscription's row,
-        // in its one word, its name in the next; the subscriber's undeclare does not wait for it.
-        (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
-            .into_place()
-            .as_ptr();
-        (*listener)._pad = [name_word(name), core::ptr::null_mut()];
+        if let Some(listener) = out {
+            // The handle keeps the subscriber's place, whose kept part holds the subscription's row,
+            // in its one word, its name in the next; the subscriber's undeclare does not wait for
+            // it.
+            (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
+                .into_place()
+                .as_ptr();
+            (*listener)._pad = [name_word(name), core::ptr::null_mut()];
+        }
         Z_OK
     })
 }
@@ -2418,6 +2441,8 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
 /// `publisher` must be null or a live loaned advanced publisher; `listener`
 /// must be valid and writable; `callback` must be a valid moved closure, which
 /// is consumed on every path.
+// Out of line: the background door is a jump to it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
     publisher: *const ze_loaned_advanced_publisher_t,
@@ -2475,15 +2500,9 @@ unsafe fn advanced_publisher_filter<'a>(
 ///
 /// The BACKGROUND form: the same closure joins the same set as the owned
 /// form's, and there is no handle to retract it with, so it leaves when the
-/// subscriber's own state does.
-///
-/// R2814 — this used to DELEGATE to the owned form with a null listener, and
-/// the owned form refuses a null listener with `Z_ERR_NULL` after consuming the
-/// closure: every background listener was dropped on arrival and the call
-/// reported failure. Nothing called it with a check on the result. Sharing the
-/// closure-taking step is what keeps the two forms from drifting; sharing the
-/// entry point was the wrong seam, because the one thing the two forms differ
-/// in — whether there is a handle — is exactly what the owned form validates.
+/// subscriber's own state does. It is not the owned door with a null listener,
+/// which that door refuses: the two share the body that is told which form it
+/// declares.
 ///
 /// # Safety
 /// `subscriber` must be null or a live loaned advanced subscriber; `callback`
@@ -2493,25 +2512,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
     subscriber: *const ze_loaned_advanced_subscriber_t,
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        let parts = take_miss_listener(callback);
-        // The state as its place was filled, as the row is read past it.
-        let Some(state) =
-            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
-        else {
-            return Z_ERR_ENTITY_UNKNOWN;
-        };
-        // No handle exists to retract it, which is what "background" means: the subscriber's
-        // undeclare retracts every row it owns and waits for a call still running one, so the
-        // closure is counted in nothing.
-        match declare_miss_row(state, parts) {
-            Ok(_) => Z_OK,
-            Err(code) => code,
-        }
-    })
+    declare_miss_listener_on(subscriber, None, callback)
 }
 
 /// The `(zid, eid)` identity behind a loaned advanced publisher, for
