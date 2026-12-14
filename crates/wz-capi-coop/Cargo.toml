@@ -1279,6 +1279,12 @@ link-loss-detail = [
     "wz-session-mcu/link-loss-detail",
     "wz-runtime-coop/link-loss-detail",
 ]
+# `held-close`: a close that waits for its session's threads under one deadline over every call of
+# it (`Session::hold_close`), on `session-state`'s closing: the session is marked closing, its
+# threads are ended and waited for until then, and where they have not ended it is left closing
+# for a close asked again to go on from there. The pico ABI's `close-keep-closing`; off by default,
+# as zenoh-pico's close has no such form.
+held-close = ["session-state"]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the

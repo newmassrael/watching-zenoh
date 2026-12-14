@@ -8790,7 +8790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Where the engine lies: what the session names itself by to the pool.
     #[cfg(wz_owners)]
-    fn pooled_at(&self) -> usize {
+    pub(super) fn pooled_at(&self) -> usize {
         core::ptr::from_ref(self) as usize
     }
 

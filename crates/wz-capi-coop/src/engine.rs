@@ -341,10 +341,16 @@ pub(crate) mod owners;
 // The process's runtime variable, read once for the width of that pool.
 #[cfg(wz_owners)]
 mod runtime_variable;
+// A close that waits for its session's threads under one deadline and leaves the session closing
+// where they have not ended by then.
+#[cfg(feature = "held-close")]
+mod held_close;
 // The tasks of a session's paths: each path's receive task, the owner of its path's faces apart
 // from the pool, and its lease task.
 #[cfg(feature = "link-tasks")]
 mod path_tasks;
+#[cfg(feature = "held-close")]
+pub use held_close::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 #[cfg(wz_owners)]
 pub use runtime_variable::RuntimeVariableRefused;
 // An operation's sends decided under the session's lock and written after it.
@@ -1470,6 +1476,18 @@ mod held {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// A stop ends its own run, and an earlier one where a close that keeps the session closing
+        /// ends a run ahead of a stop; never a later one. The CONTROL is the stop's own run. Turned
+        /// red by a stop that waits for an earlier run in a build with no such close, or for none.
+        #[cfg(feature = "threads")]
+        #[test]
+        fn a_stop_ends_its_own_run_and_an_earlier_one_only_where_a_close_holds() {
+            use super::super::stop_ends;
+            assert!(stop_ends(4, 4), "CONTROL: its own run");
+            assert_eq!(stop_ends(3, 4), cfg!(feature = "held-close"));
+            assert!(!stop_ends(5, 4));
+        }
 
         /// Each start's hold is read back as the start it was made for, and waits for it; a start
         /// under way waits too, and the links opened or held to the first run alone do not. Turned
@@ -3284,6 +3302,16 @@ pub struct Session<
     /// ([`Self::hold_links_to_start`]). Set by the ABI on an engine it made with its links held
     /// back before the session is handed out, and taken by what opens them.
     links_held: AtomicU8,
+    /// Whether a call of a close that waits for the session's threads stands
+    /// (`held_close::HeldClose`), which another call is refused while it does.
+    #[cfg(feature = "held-close")]
+    close_call: AtomicBool,
+    /// When that close stops waiting for the session's threads, in milliseconds of the session's
+    /// clock: zero until its first call sets it, `u64::MAX` for one that waits for as long as they
+    /// take. Once set, the session's runs are over: no read task is armed or started on it, and no
+    /// query is kept (`Self::close_held`).
+    #[cfg(feature = "held-close")]
+    close_until_ms: AtomicU64,
 }
 
 /// What the session's one reader owns while it reads ([`seat::ReaderSeat`]): the buffer its waits
@@ -7176,6 +7204,16 @@ impl ReadTask {
         }
     }
 
+    /// Whether the calling thread is one the task steps the session on.
+    #[cfg(feature = "held-close")]
+    fn runs_here(&self) -> bool {
+        #[cfg(feature = "read-team")]
+        if self.team_runs_here() {
+            return true;
+        }
+        self.thread_id() == Some(os::current())
+    }
+
     /// Whether the calling thread is one of the library's team past its first (`read-team`).
     #[cfg(feature = "read-team")]
     fn team_runs_here(&self) -> bool {
@@ -7211,6 +7249,19 @@ impl ReadTask {
             Self::Driven { run, .. } => Some(*run),
             Self::Own { .. } => None,
         }
+    }
+}
+
+/// Whether a stop of the run `stopped` ends the run `run`: that run, and, where a close that keeps
+/// the session closing ends a run ahead of a stop (`held-close`), an earlier one too.
+// Without that close no run ends ahead of a stop, so the stop compares for its own run alone.
+#[cfg(feature = "threads")]
+#[inline(always)]
+const fn stop_ends(run: usize, stopped: usize) -> bool {
+    if cfg!(feature = "held-close") {
+        run <= stopped
+    } else {
+        run == stopped
     }
 }
 
@@ -15870,6 +15921,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             addr_of_mut!((*at).links_held).write(AtomicU8::new(held::NONE));
+            #[cfg(feature = "held-close")]
+            addr_of_mut!((*at).close_call).write(AtomicBool::new(false));
+            #[cfg(feature = "held-close")]
+            addr_of_mut!((*at).close_until_ms).write(AtomicU64::new(0));
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
             #[cfg(feature = "threads")]
@@ -16026,6 +16081,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 closing: _,
                 dial_opened: _,
                 links_held: _,
+                #[cfg(feature = "held-close")]
+                    close_call: _,
+                #[cfg(feature = "held-close")]
+                    close_until_ms: _,
                 #[cfg(feature = "ticker")]
                     next_local: _,
                 #[cfg(feature = "threads")]
@@ -16469,6 +16528,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// then on is refused as on a closed session.
     pub(crate) fn is_closing(&self) -> bool {
         self.closing.load(Ordering::Acquire)
+    }
+
+    /// Whether a close that waits for the session's threads began ([`Self::hold_close`]): its
+    /// runs are over, and none is armed or started, nor any query kept, from then on.
+    #[cfg(feature = "held-close")]
+    pub(crate) fn close_held(&self) -> bool {
+        self.close_until_ms.load(Ordering::Acquire) != 0
     }
 
     /// End the session where a move of its links ended it: a handle reads it closed from its row
@@ -21622,6 +21688,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Ok(());
         }
+        // A session whose runs a close that waits for its threads ended starts none more, as a
+        // closed one.
+        #[cfg(feature = "held-close")]
+        if self.close_held() {
+            return Ok(());
+        }
         let Some(engine) = self.hold() else {
             return Ok(());
         };
@@ -21689,6 +21761,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    /// Have the session's read task read that its run is over, which its caller counted.
+    #[cfg(feature = "threads")]
+    // Out of line where a close that keeps its session closing tells it too.
+    #[cfg_attr(feature = "held-close", inline(never))]
+    #[cfg_attr(not(feature = "held-close"), inline(always))]
+    fn tell_run_over(&self) {
+        // A task still waiting for the reader's seat gives the wait up.
+        seat::tell_waiting(self);
+        // The step it is in ends now, not at its wait's bound, and the task stands up from the
+        // reader's seat: its wait is ended by the session's wake, which every read waits on
+        // beside its links.
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
+    }
+
     /// Stop the read task, from a thread that is not it: the library's thread is joined, and a
     /// task of the program's is waited for until its run returns or it is withdrawn.
     #[cfg(feature = "threads")]
@@ -21737,14 +21825,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         };
-        // A task still waiting for the reader's seat gives the wait up.
-        seat::tell_waiting(self);
-        // The step it is in ends now, not at its wait's bound, and the task stands up from the
-        // reader's seat: its wait is ended by the session's wake, which every read waits on
-        // beside its links.
-        if let Some(waker) = &self.reader_wake {
-            waker.wake_by_ref();
-        }
+        self.tell_run_over();
         // The faces the run gave to the pool's owners come back first: each owner lets go of them
         // after the turn it is in, so none is turned past the stop (`owners`).
         #[cfg(wz_owners)]
@@ -21764,14 +21845,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(thread) => thread.join(),
             None => {
                 let mut reader = lock(&self.reader);
-                while reader.as_ref().and_then(ReadTask::program_run) == Some(stopped) {
+                while reader
+                    .as_ref()
+                    .and_then(ReadTask::program_run)
+                    .is_some_and(|run| stop_ends(run, stopped))
+                {
                     reader = self.reader_ended.wait(reader);
                 }
             }
         }
         // A row the run still marks owned went to no owner that took it: the seat's again.
         #[cfg(wz_owners)]
-        self.back_unowned(stopped);
+        {
+            // And one of the run a close that waits for the session's threads ended ahead of this
+            // stop.
+            #[cfg(feature = "held-close")]
+            if self.close_held() {
+                self.back_unowned(stopped.wrapping_sub(1));
+            }
+            self.back_unowned(stopped);
+        }
         Ok(())
     }
 
@@ -21922,6 +22015,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(ProgramTaskRefused::Closed);
         }
         let mut reader = lock(&self.reader);
+        // Read under the reader's lock, which a close that waits for the session's threads ends
+        // the run under.
+        #[cfg(feature = "held-close")]
+        if self.close_held() {
+            return Err(ProgramTaskRefused::Closed);
+        }
         if reader.is_some() {
             return Err(ProgramTaskRefused::TaskRuns);
         }
