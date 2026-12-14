@@ -1456,6 +1456,19 @@ ruled on 2026-12-14 that the core's defaults are zenoh-pico's, whose default of 
 the delegate applied that ruling to this macro, which was not put to the owner by itself.
 '''
 
+[[revision]]
+revision = 91
+major = 1
+records = ["iface-by-address"]
+summary = '''
+An iface of a group's locator, or of the scouting locator, that is an address names the interface
+that holds it only in a build that carries multicast-locator-keys, as the extension profiles and the
+release's library do. In every other build iface is an interface's name alone, as zenoh-pico reads it, so a scout or a join by an address finds no interface. A scout of an IPv6
+group asks by the IPv6 address of each interface, where it asked by the IPv4 ones and was heard by
+nobody.
+A change of meaning, approved by the owner's delegate, 2026-12-14: What zenoh-pico does not do is a capability, off at zenoh-pico's defaults and on in the release; and zenoh-pico's scout walks the interfaces of its group's family.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
