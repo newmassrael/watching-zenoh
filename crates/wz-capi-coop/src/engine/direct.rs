@@ -2612,6 +2612,32 @@ pub(super) struct AnswerLeg {
     link: u16,
 }
 
+/// The legs a write writes under the faces' send places (`Session::write_plan`): those of the
+/// plan in a slot, or the one leg of an answer decided with no plan, its sends named `sender`
+/// (`Session::answer_after_take`).
+#[cfg(wz_plans)]
+#[derive(Clone, Copy)]
+enum PlanWrite<'s, 'p> {
+    Plan(&'s PlanSlot<'p>),
+    #[cfg(feature = "queryable")]
+    Answer {
+        leg: AnswerLeg,
+        sender: u64,
+    },
+}
+
+#[cfg(wz_plans)]
+impl<'s, 'p> PlanWrite<'s, 'p> {
+    /// The plan's slot, where the legs are a plan's.
+    fn slot(self) -> Option<&'s PlanSlot<'p>> {
+        match self {
+            Self::Plan(slot) => Some(slot),
+            #[cfg(feature = "queryable")]
+            Self::Answer { .. } => None,
+        }
+    }
+}
+
 /// What a pass over a plan's faces left to write (`Session::write_pass`).
 #[cfg(wz_plans)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14099,7 +14125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.wrote_off_link();
             }
         }
-        self.write_plan(&slot, own);
+        self.write_plan(PlanWrite::Plan(&slot), own);
         slot.refused_whole()
     }
 
@@ -14112,15 +14138,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`plan::FaceLegs::step_aside`), and is waited for with every place let go of, as every
     /// send that may not be dropped waits (`Self::until_room`), and written again. A writer that
     /// waits for no room (`Self::waits_for_no_room`) gives up what its links had none for
-    /// (`Self::write_leg_on`), so no leg of it is left. Returns once every leg is written.
+    /// (`Self::write_leg_on`), so no leg of it is left. Returns once every leg is written. The one
+    /// leg of an answer decided with no plan is written by the same passes
+    /// (`Self::answer_after_take`).
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn write_plan(&self, slot: &PlanSlot<'_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
+    fn write_plan(&self, legs: PlanWrite<'_, '_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
         self.until_room(
             0,
             &SendWait::of(false),
             None,
-            |spent, again, no_room| self.write_legs(slot, own, PlanPass { spent, again }, no_room),
+            |spent, again, no_room| {
+                let pass = PlanPass { spent, again };
+                match legs {
+                    PlanWrite::Plan(slot) => self.write_legs(slot, own, pass, no_room),
+                    #[cfg(feature = "queryable")]
+                    PlanWrite::Answer { leg, .. } => {
+                        self.write_answer_leg(legs, leg.at, own, pass, no_room)
+                    }
+                }
+            },
             |()| (),
         );
     }
@@ -14148,7 +14185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 LegsLeft::Held(at) => {
                     if let Some(face) = self.direct.get(at) {
-                        let _ = self.write_leg(face, at, slot, own, pass, true);
+                        let _ = self.write_leg(face, at, PlanWrite::Plan(slot), own, pass, true);
                     }
                 }
                 LegsLeft::NotAtTurn => {
@@ -14191,7 +14228,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 continue;
             }
-            match self.write_leg(face, at, slot, own, pass, false) {
+            match self.write_leg(face, at, PlanWrite::Plan(slot), own, pass, false) {
                 LegWrite::Written => {}
                 LegWrite::Held => {
                     if !matches!(left, LegsLeft::Held(_)) {
@@ -14220,17 +14257,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Write the leg of the plan in `slot` to `face`, the face at place `at`, under its send place,
-    /// by the pass `pass` (`Self::write_leg_on`): the place tried, or waited for only that face's
-    /// sender where `wait`. What it came to: a leg its link had no room for steps aside and is
-    /// written by the plan's next pass.
+    /// Write the leg `legs` hold for `face`, the face at place `at`, under its send place, by the
+    /// pass `pass` (`Self::write_leg_on`): the place tried, or waited for only that face's sender
+    /// where `wait`. What it came to: a leg its link had no room for steps aside and is written by
+    /// the next pass.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_leg(
         &self,
         face: &DirectFace<L, C, Abi>,
         at: usize,
-        slot: &PlanSlot<'_>,
+        legs: PlanWrite<'_, '_>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         pass: PlanPass<'_>,
         wait: bool,
@@ -14250,15 +14287,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Lend::Lent(send) => Some(send),
         };
         let tx = send.as_mut().and_then(|send| send.tx());
-        let stopped = self.write_leg_on(face, at, slot, tx.as_deref(), own, pass);
+        let stopped = self.write_leg_on(face, at, legs, tx.as_deref(), own, pass);
         drop(send);
-        // A leg written, or one that stepped aside for want of room, passed the face's turn on.
-        self.plans.ring();
+        // A plan's leg written, or one that stepped aside for want of room, passed the face's turn
+        // on; an answer's holds no turn.
+        if legs.slot().is_some() {
+            self.plans.ring();
+        }
         LegWrite::of(stopped)
     }
 
-    /// Write the leg of the plan in `slot` to `face`, the face at place `at`, through `tx`, what its
-    /// send place holds, which the caller holds, then pass the face's turn on: a group's row's leg
+    /// Write the leg `legs` hold for `face`, the face at place `at`, through `tx`, what its send
+    /// place holds, which the caller holds, then pass the face's turn on: a group's row's leg
     /// through the group's send part (`Self::write_group_leg`), any other through the wire. A leg
     /// decided on a link the face holds no more writes nothing, nor does a face whose place holds
     /// no wire now: the face's next link is told everything by its replay. A leg to a face tells it
@@ -14282,18 +14322,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         face: &DirectFace<L, C, Abi>,
         at: usize,
-        slot: &PlanSlot<'_>,
+        legs: PlanWrite<'_, '_>,
         tx: Option<&RowSend<L, C>>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         pass: PlanPass<'_>,
     ) -> bool {
         #[cfg(feature = "group")]
         if let Some(group) = tx.and_then(RowSend::group) {
-            self.write_group_leg(face, slot, group, own);
+            self.write_group_leg(face, legs, group, own);
             return false;
         }
         let wire = tx.and_then(RowSend::wire);
-        let planned = face.legs.leg(slot.at());
+        let slot = legs.slot();
+        let planned = match legs {
+            PlanWrite::Plan(slot) => face.legs.leg(slot.at()),
+            #[cfg(feature = "queryable")]
+            PlanWrite::Answer { leg, .. } => Some(plan::Leg::own_on(leg.link)),
+        };
         // A leg decided on a link the gate has since retired is not written on the next: that
         // link's replay tells its peer everything the session holds.
         let leg = planned.filter(|leg| leg.is_on(face.gate.link()));
@@ -14325,10 +14370,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // program of a session it drives, which comes back with what it was refused after a
             // step (`Self::program_sender`).
             let reader = self.waits_for_no_room();
-            let sender = match self.program_sender() {
-                Some(program) => program,
-                None if reader => 0,
-                None => ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket),
+            // An answer's are named as the write that decided it named them.
+            let sender = match (legs, self.program_sender()) {
+                #[cfg(feature = "queryable")]
+                (PlanWrite::Answer { sender, .. }, _) => sender,
+                (_, Some(program)) => program,
+                (_, None) if reader => 0,
+                (PlanWrite::Plan(slot), None) => {
+                    ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket)
+                }
             };
             let named = wire.actions.set_chain_sender(sender);
             let (refused, stopped) = if refused_by_test {
@@ -14336,7 +14386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender))
                 // A face still owed changes of the declarations is written them first, as one with
                 // no room while it owes any: the leg may name what they declare.
-                || (self.told_owes(at) && self.tell_owed_for(Some(slot), at, &wire.actions))
+                || (self.told_owes(at) && self.tell_owed_for(slot, at, &wire.actions))
             {
                 (false, leg.entries)
             } else {
@@ -14372,16 +14422,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 own.own.told_no_link(at);
             }
         }
+        // An answer's leg is the write's own, kept in no face's legs.
         if left != 0 {
-            face.legs.step_aside(slot.at(), left);
+            if let Some(slot) = slot {
+                face.legs.step_aside(slot.at(), left);
+            }
             return true;
         }
-        face.legs.written(slot.at());
+        if let Some(slot) = slot {
+            face.legs.written(slot.at());
+        }
         false
     }
 
-    /// Write the leg of the plan in `slot` to the group's row `face`, whose send place the caller
-    /// holds, through `group`, the group's send part it holds: each change in the group's own words
+    /// Write the leg `legs` hold for the group's row `face`, whose send place the caller holds,
+    /// through `group`, the group's send part it holds: each change in the group's own words
     /// (`group::GroupTx::tell`), the operation's own message through the group's answer sink
     /// (`SendTo::answer_group`), and the send then ended as every holder of the row's place ends
     /// one (`group::GroupTx::left`). A group takes each message or counts it a congestion drop, as a put on
@@ -14391,10 +14446,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn write_group_leg(
         &self,
         face: &DirectFace<L, C, Abi>,
-        slot: &PlanSlot<'_>,
+        legs: PlanWrite<'_, '_>,
         group: &GroupTxOf<L, C>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
     ) {
+        // An answer's leg is the operation's own message alone.
+        #[cfg(feature = "queryable")]
+        let Some(slot) = legs.slot() else {
+            #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+            group.count_told();
+            if let Some(own) = own {
+                own.answer_group(group);
+            }
+            group.left();
+            return;
+        };
+        #[cfg(not(feature = "queryable"))]
+        let PlanWrite::Plan(slot) = legs;
         if let Some(leg) = face.legs.leg(slot.at()) {
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
             group.count_told();
@@ -14431,120 +14499,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Write `own`, the answer `leg` was decided for, once the take that decided it is let go of:
-    /// under its row's send place, tried, and waited for only while another send holds it, as a
-    /// plan's leg is written (`Self::write_leg`), by passes (`Self::until_room`) within a
-    /// blocking message's wait. A pass whose link had no room lets the place go and waits with
-    /// nothing held, and the next pass writes the answer again; a writer that waits for no room
+    /// Write `own`, the answer `leg` was decided for, once the take that decided it is let go of,
+    /// by the write of a plan's legs (`Self::write_plan`) with no plan: under its row's send
+    /// place, tried, and waited for only while another send holds it, by passes within a blocking
+    /// message's wait. A pass whose link had no room lets the place go and waits with nothing
+    /// held, and the next pass writes the answer again; a writer that waits for no room
     /// (`Self::waits_for_no_room`) gives it up there instead, as it gives up a plan's leg
-    /// (`Self::answer_on`).
+    /// (`Self::write_leg_on`).
     #[cfg(all(wz_plans, feature = "queryable"))]
-    #[inline(never)]
     pub(super) fn answer_after_take(&self, leg: AnswerLeg, own: &dyn SendTo<C, SinkOf<L>>) {
-        let Some(face) = self.direct.get(leg.at) else {
-            return;
-        };
         let sender = self.chain_sender();
-        self.until_room(
-            0,
-            &SendWait::of(false),
-            None,
-            |spent, again, no_room| {
-                #[cfg(feature = "link-times")]
-                if again.is_some_and(|again| again.leaves(leg.at)) {
-                    return;
-                }
-                // SAFETY: as in `Self::write_leg`: the answer reaches the send part only as the
-                // link's actions or the group's send part, a borrow of the hold that ends before
-                // it, and what it sends is the caller's.
-                let held = match unsafe { face.site.try_hold_send() } {
-                    Lend::Held => {
-                        #[cfg(test)]
-                        self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
-                        // SAFETY: as above.
-                        unsafe { face.site.hold_send() }.map_or(Lend::Empty, Lend::Lent)
-                    }
-                    held => held,
-                };
-                let mut send = match held {
-                    Lend::Lent(send) => Some(send),
-                    Lend::Held | Lend::Empty => None,
-                };
-                let tx = send.as_mut().and_then(|send| send.tx());
-                let pass = PlanPass { spent, again };
-                if self.answer_on(face, leg, tx.as_deref(), own, pass, sender) {
-                    no_room.insert(leg.at);
-                }
-            },
-            |()| (),
-        );
+        self.write_plan(PlanWrite::Answer { leg, sender }, Some(own));
     }
 
-    /// Write `own` to `face`, the row of `leg`, through `tx`, what its send place holds, which
-    /// the caller holds, by the pass `pass`, its sends named `sender`, as a plan's leg is written
-    /// (`Self::write_leg_on`): a group's row through the group's answer sink, any other through
-    /// its wire while that wire is the link the answer was decided on. An answer decided on a
-    /// link the gate has since retired is written nothing: its query came on the link that went.
-    /// Whether the link had no room for it, which the caller waits for with the place let go of.
+    /// One pass of the write of an answer's leg `legs` to the row at place `at`
+    /// (`Self::answer_after_take`), `pass`: the row's place tried, then waited for while another
+    /// send holds it, as a plan's write comes back to a held place (`Self::write_legs`); the row
+    /// put in `no_room` where its link had none.
     #[cfg(all(wz_plans, feature = "queryable"))]
-    fn answer_on(
+    fn write_answer_leg(
         &self,
-        face: &DirectFace<L, C, Abi>,
-        leg: AnswerLeg,
-        tx: Option<&RowSend<L, C>>,
-        own: &dyn SendTo<C, SinkOf<L>>,
+        legs: PlanWrite<'_, '_>,
+        at: usize,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
         pass: PlanPass<'_>,
-        sender: u64,
-    ) -> bool {
-        #[cfg(feature = "group")]
-        if let Some(group) = tx.and_then(RowSend::group) {
-            #[cfg(all(test, feature = "app-transport", feature = "threads"))]
-            group.count_told();
-            own.answer_group(group);
-            group.left();
-            return false;
+        no_room: &mut DroppedOn,
+    ) {
+        #[cfg(feature = "link-times")]
+        if pass.again.is_some_and(|again| again.leaves(at)) {
+            return;
         }
-        let at = leg.at;
-        let Some(wire) = tx
-            .and_then(RowSend::wire)
-            .filter(|_| face.gate.link() == leg.link)
-        else {
-            self.wrote_off_link();
-            own.told_no_link(at);
-            return false;
+        let Some(face) = self.direct.get(at) else {
+            return;
         };
-        let actions = &wire.actions;
-        let before = actions.set_room_ask(pass.room_ask());
-        let named = actions.set_chain_sender(sender);
-        // A face another send's wait stands ahead on, or one still owed changes of the
-        // declarations, which the answer may name, has no room for it, as for a plan's leg.
-        let sent = if self.passes_over(at, pass.again, || actions.keeps_chain_for(sender))
-            || (face.owes_told() && self.tell_owed_for(None, at, actions))
-        {
-            None
-        } else {
-            // A refusal before this write was another send's.
-            let _ = actions.take_room_refused();
-            let took = own.send_to(actions);
-            (!actions.take_room_refused()).then_some(took)
-        };
-        actions.set_chain_sender(named);
-        actions.set_room_ask(before);
-        match sent {
-            Some(took) => {
-                own.told(at, took);
-                // A stream whose sends ended under the write is ended by its receive, as at a
-                // plan's leg.
-                if !took && !super::replay::ended_stream(actions) {
-                    self.leg_refused(face, at);
-                }
-                false
-            }
-            None if self.waits_for_no_room() => {
-                own.told(at, false);
-                false
-            }
-            None => true,
+        let mut wrote = self.write_leg(face, at, legs, own, pass, false);
+        if wrote == LegWrite::Held {
+            wrote = self.write_leg(face, at, legs, own, pass, true);
+        }
+        if wrote == LegWrite::NoRoom {
+            no_room.insert(at);
         }
     }
 
