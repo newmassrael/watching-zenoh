@@ -17,6 +17,8 @@ width of Windows: x64 and x86.
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --type-check-release
     pico_windows_package.py --dll-check-release
+    pico_windows_package.py --dll-repro ID [ID ...] [--arch x64|x86]
+    pico_windows_package.py --compare-builds A B
     pico_windows_package.py --check
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
@@ -85,6 +87,20 @@ native libraries a Linux host cannot compile for Windows (`UNBUILT_LINKS`, Mbed 
 are stood in for and their symbols left unresolved, so what is read is the DLL less their objects,
 which the Windows package job reads. Layer C1pd runs it. One verdict line each; exit 1 when any
 failed.
+
+`--dll-repro ID [ID ...] [--arch x64|x86]` builds the link `--dll-check-release` makes of each
+registered profile for each width `--arch` names (both when it names none) twice, each from
+nothing in one target directory of its own (`pico-dll-repro`), and holds the DLL, its import
+library and its symbols of the second build to the first's byte for byte (`dll_repro`). A
+difference is printed with the first offset the bytes differ at and the field it lies in: a PE
+image's header field, data directory, section row, debug directory entry or CodeView record (the
+symbols' GUID and age), a PDB's block. One verdict line a link; exit 1 when any differ.
+
+`--compare-builds A B` holds two builds' outputs to each other byte for byte (`compare_builds`): two
+files, or every file under two directories (two `--build` OUT directories), each by its path. A
+file under one of them only is a finding; a file that differs is named with its first differing
+offset and field as `--dll-repro` names it, and a zip's differing entries each with theirs. Exit 1
+when any differ.
 
 `--check` stages the texts a package ships that are its source's and no build's (zenoh-pico's
 headers, wz's headers, the configuration documents, the usage notes, the examples and the written
@@ -359,8 +375,15 @@ on a finding.
   pointers and the security cookie, is `wz-msvc-runtime`'s (`_load_config_used`). Every DLL of each
   build, and every DLL `--dll-check-release` links, is read back (`guard_findings`): one without
   GUARD_CF, without that directory or without the table refuses the package.
-* The DLL is linked with `/Brepro` (no clock reading in the image) and `/PDBALTPATH:%_PDB%` (the
-  symbols are named by file name, not by the build machine's path), and every crate of it is
+* The DLL is linked with `/Brepro` (no clock reading in the image: its time stamp is a digest of its
+  bytes) and `/PDBALTPATH:%_PDB%` (the symbols are named by file name, not by the build machine's
+  path), through `wz-stable-link` (`StableLink`, `wz_cdylib_build::stable_link`), which runs the
+  toolchain's `rust-lld` where every directory the link reads (each of the ship rule's, and the one
+  rustc makes for each link under a name drawn at random) stands under a token, with the
+  environment's linker variables ignored: the symbols record no path of the build, so their GUID,
+  which is a digest of them, and the time stamps that follow it are the same for two builds of one
+  commit. Mbed TLS and its C side are compiled with the ship rule's directories mapped to the same
+  tokens (`wz_cdylib_build::target_c_path_map_flags`), and every crate of it is
   compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
   maps to one neutral name, so no path of the build host, no crate and no file name is in a
   shipped file. Each shipped file (every DLL and import library, the headers and the
@@ -374,8 +397,9 @@ on a finding.
   its header, its crate and the licence it ships). `--build` refuses such a package and `--test`,
   `--verify` and `--release` find it.
   wz's headers are written in wz's default names and shipped in the package's (`copy_text_named`),
-  so a header names wz's header by the name the package gives it. Whether two builds give the same
-  bytes is not measured here.
+  so a header names wz's header by the name the package gives it. `--dll-repro` builds the DLL twice
+  and holds the two to the same bytes, and `--compare-builds` holds two `--build` outputs to each
+  other.
 * The notices are derived, never listed: the packages are the normal-dependency graph of the build
   (`cargo tree` with the profile's features for the target, procedural macros apart), each joined
   with its manifest (`cargo metadata`) for its licence expression, source, and the licence, copyright
@@ -414,6 +438,7 @@ import dataclasses
 import functools
 import hashlib
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -4987,8 +5012,27 @@ def copy_library(linked: LinkedLibrary, library: str, where: str, stage: pathlib
     copy(linked.implib, stage / where / "lib" / f"{library}.lib")
 
 
+def cargo_link_sources(report: str, library: str) -> list[pathlib.Path]:
+    """The source file cargo compiles the library target `library` from, as its `report` names it
+    (`src_path`), each once. Cargo compiles and links a unit again, with the arguments it was given,
+    when a source of it is newer than what it made (`touched` of `linked_with`); where it keeps
+    what it made is its own (its build directory), and is read nowhere here."""
+    out: list[pathlib.Path] = []
+    for line in report.splitlines():
+        if not line.startswith("{"):
+            continue
+        msg = json.loads(line)
+        target = msg.get("target") or {}
+        if (msg.get("reason") == "compiler-artifact" and target.get("name") == library
+                and "cdylib" in target.get("kind", []) and target.get("src_path")):
+            path = pathlib.Path(target["src_path"])
+            if path not in out:
+                out.append(path)
+    return out
+
+
 def linked_with(link: Callable[[pathlib.Path], str], names: tuple[str, ...], key: Callable[[str], str],
-                kept: pathlib.Path, drawn: str) -> tuple[str, pathlib.Path]:
+                kept: pathlib.Path, touched: Callable[[str], list[pathlib.Path]]) -> tuple[str, pathlib.Path]:
     """The report of a link cargo made or already had, and the directory that holds the files `names`
     of that same link: its map, or a DLL written under another name than cargo's. `link` runs cargo
     with arguments that have the linker write those files into the directory it is called with, and
@@ -4998,13 +5042,13 @@ def linked_with(link: Callable[[pathlib.Path], str], names: tuple[str, ...], key
     otherwise answers from the link it holds: a run whose files were taken away, or overwritten by
     the link of another feature list, then has none, however often it is repeated. So the files are
     kept in `kept` under the link's key, copied there when a link writes them, and read from there
-    when cargo made none. Where that copy is gone too, the link is asked for with a directory no link
-    was given before, named by `drawn`, which no other run draws: the arguments moved, so cargo
-    links. A link that writes none of them even so is refused."""
+    when cargo made none. Where that copy is gone too, the sources of the link (`touched` of its
+    report, `cargo_link_sources`) are given the time of now, their bytes kept, and the link is asked
+    for again with the same directory, so cargo links with the arguments it had: a directory of
+    another name would be named in the DLL's symbols, by which two builds of one commit would
+    differ. A link that writes none of them even so is refused."""
     written = kept / "link"
     for again in (False, True):
-        if again:
-            written = kept / f"link-{drawn}"
         for name in names:
             (written / name).unlink(missing_ok=True)
         written.mkdir(parents=True, exist_ok=True)
@@ -5018,10 +5062,10 @@ def linked_with(link: Callable[[pathlib.Path], str], names: tuple[str, ...], key
             for name in names:
                 copy(written / name, place / name)
             whole.write_text("", encoding="utf-8")
-        if again:
-            shutil.rmtree(written, ignore_errors=True)
         if whole.is_file() and all((place / name).is_file() for name in names):
             return report, place
+        for path in touched(report):
+            os.utime(path)
     raise Refusal(f"a link wrote no {', '.join(missing)} into the directory it was given")
 
 
@@ -5035,7 +5079,7 @@ FIRST_LINK_MAP = "first-link.map"
 
 
 def named_link(first: str, link_again, built: str, library: str, named: ProductVersion | None,
-               scratch: pathlib.Path, drawn: str, laid_out: tuple[str, ...] = ()) -> LinkedLibrary:
+               scratch: pathlib.Path, laid_out: tuple[str, ...] = ()) -> LinkedLibrary:
     """A library linked under the file name it ships as (`dll_file` of `library` and `named`), and
     the files that link wrote. Cargo names a cdylib by its target `built`, which holds no `-`, so
     the first link (`first`, cargo's report) writes `<built>.dll`: the one library's carries no
@@ -5051,7 +5095,7 @@ def named_link(first: str, link_again, built: str, library: str, named: ProductV
     DLL records (`/PDBALTPATH:%_PDB%`). The first link's export table, each data export marked, is
     handed over as the module-definition file `<directory>/<library>.def` (the last `/DEF` given is
     the one read). `laid_out` is what lays its code out, given after those. The files are read from where
-    `linked_with` (which takes `drawn`) keeps that link's under `scratch`, never from cargo's report, which names the first
+    `linked_with` keeps that link's under `scratch`, never from cargo's report, which names the first
     link's. A second link that exports otherwise than the first, or whose export directory records
     another name, is refused."""
     first_dll = reported_link(first, built, "first link").dll
@@ -5071,7 +5115,7 @@ def named_link(first: str, link_again, built: str, library: str, named: ProductV
 
     # Everything the second link is made of: the first link's library and what it is given beside.
     key = hashlib.sha256("\0".join((dll_key(first, built), rows, *laid_out)).encode()).hexdigest()[:32]
-    _, place = linked_with(link, files, lambda _: key, scratch, drawn)
+    _, place = linked_with(link, files, lambda _: key, scratch, lambda made: cargo_link_sources(made, built))
     linked = LinkedLibrary(*(place / file for file in files))
     recorded, exported = pe_export_table(linked.dll.read_bytes())
     if exported != exports:
@@ -5126,9 +5170,10 @@ def path_budget_refusal(directories: list[pathlib.Path] | list[str], target: str
 
 
 def ship_rule(crates: tuple[tuple[str, dict], ...], target: str, directory: pathlib.Path,
-              libraries: tuple[str, ...]) -> tuple[pathlib.Path, shipped_names.Rule]:
+              libraries: tuple[str, ...]) -> tuple[pathlib.Path, pathlib.Path, shipped_names.Rule]:
     """The ship rule's configuration for the libraries of `crates` built for `target`, written
-    into `directory` (`build_normalization.write_ship_config`), and the check every file shipped of
+    into `directory` (`build_normalization.write_ship_config`), the argument file it names, which the
+    link reads the rule's directories from (`StableLink`), and the check every file shipped of
     them is held to: no mapped path of the build left, no internal name of their graphs, their own
     names `libraries` apart. Each crate comes with `cargo metadata` of the workspace it is built
     in, read for the target; one configuration maps the files and the directories of every one of
@@ -5142,9 +5187,10 @@ def ship_rule(crates: tuple[tuple[str, dict], ...], target: str, directory: path
                                                                                   commit)))
     maps = build_normalization.ship_mappings(sources, prefixes)
     config = build_normalization.write_ship_config(maps, directory, target)
+    args = build_normalization.write_ship_args(maps, directory)
     internal = sorted({found for crate_name, metadata in crates
                        for found in shipped_names.internal_names(metadata, crate_name)})
-    return config, shipped_names.Rule(forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
+    return config, args, shipped_names.Rule(forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
                                       internal=tuple(internal), own=tuple(libraries))
 
 
@@ -5283,6 +5329,68 @@ DLL_CHECK_DIR = "pico-dll-check"
 DLL_CHECK_LINK_ARGS = ("-C", "link-arg=/FORCE:UNRESOLVED")
 
 
+# The link of a DLL whose bytes name no directory of the build (`wz_cdylib_build::stable_link`): the
+# program `wz-stable-link` of the crate, built for the host, is the target's linker, and runs the
+# toolchain's `rust-lld` where each directory of the ship rule stands under its token. rustc links in
+# a directory it names at random for each link, and `lld-link` records the paths it read in the
+# symbols, whose digest is the image's identity and its `/Brepro` time stamp: linked by `rust-lld`
+# alone, two builds of one commit differed in both.
+STABLE_LINK_CRATE = "wz-cdylib-build"
+STABLE_LINK_PROGRAM = "wz-stable-link"
+# The variable the program reads the ship rule's argument file from (`stable_link::LINK_ROOTS_ENV`).
+LINK_ROOTS_ENV = "WZ_LINK_ROOTS"
+# Where the program is built, in the target directory of the build that links through it.
+STABLE_LINK_DIR = "wz-stable-link"
+# What a package's build sets for its target and a build of the program for the host must not read.
+TARGET_BUILD_VARS = ("CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
+
+
+@dataclass(frozen=True)
+class StableLink:
+    """The linker program `program` a DLL is linked through, and the ship rule's argument file
+    `roots` it reads the directories of the build from, each with its token."""
+    program: pathlib.Path
+    roots: pathlib.Path
+
+    def config(self, target: str) -> str:
+        """The configuration that has `target`'s DLL linked through the program. Given after the
+        library's own (`capi_library_build.NOSTD_CONFIG`, which names `rust-lld`), it is the one
+        cargo takes. A path a TOML literal string cannot hold is refused."""
+        if "'" in str(self.program):
+            raise Refusal(f"{self.program} has a quote in its path, which a TOML literal string cannot hold")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", target):
+            raise Refusal(f"{target!r} is not a target triple")
+        return f"target.{target}.linker = '{self.program}'"
+
+    def env(self) -> dict[str, str]:
+        """The environment of a link through the program: the ship rule's argument file."""
+        return {LINK_ROOTS_ENV: str(self.roots)}
+
+
+def stable_link_command(target_root: pathlib.Path) -> list[str]:
+    """The build of the program for the host, in `STABLE_LINK_DIR` of the target directory
+    `target_root`, held to the workspace's lock."""
+    return ["cargo", "build", "--manifest-path", str(ROOT / "Cargo.toml"), "-p", STABLE_LINK_CRATE,
+            "--bin", STABLE_LINK_PROGRAM, "--release", "--locked", "--target-dir", str(target_root / STABLE_LINK_DIR)]
+
+
+def stable_link_program(target_root: pathlib.Path, windows: bool) -> pathlib.Path:
+    """Where `stable_link_command` writes the program on a host of Windows or another."""
+    return target_root / STABLE_LINK_DIR / "release" / f"{STABLE_LINK_PROGRAM}{'.exe' if windows else ''}"
+
+
+def stable_link(target_root: pathlib.Path, roots: pathlib.Path, env: Mapping[str, str]) -> StableLink:
+    """The link through the program with the ship rule's argument file `roots`, the program built
+    first (`stable_link_command`, which cargo answers from its build when nothing moved) in the
+    environment `env` less what it sets for the package's target (`TARGET_BUILD_VARS`)."""
+    run(stable_link_command(target_root), CRATES,
+        {key: value for key, value in env.items() if key not in TARGET_BUILD_VARS})
+    program = stable_link_program(target_root, sys.platform == "win32")
+    if not program.is_file():
+        raise Refusal(f"the build of {STABLE_LINK_PROGRAM} wrote no {program}")
+    return StableLink(program, roots)
+
+
 def release_link_commands(features: list[str], env: dict[str, str], target: str, target_dir: pathlib.Path,
                           configs: tuple[pathlib.Path | str, ...] = (),
                           rustc_args: tuple[str, ...] = ()) -> list[tuple[str, list[str], dict[str, str]]]:
@@ -5304,14 +5412,16 @@ def release_link_commands(features: list[str], env: dict[str, str], target: str,
 
 
 def dll_check_commands(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
-                       ship_config: pathlib.Path,
-                       link_map: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+                       ship_config: pathlib.Path, link_map: pathlib.Path,
+                       stable: StableLink) -> list[tuple[str, list[str], dict[str, str]]]:
     """The links `--dll-check-release` runs of a profile's one library for `target`: the release's
-    links (`release_link_commands`) with the ship rule's `ship_config`, in a target directory of
-    its own, with the native libraries of `UNBUILT_LINKS` stood in for (`unbuilt_config`) and
-    `DLL_CHECK_LINK_ARGS`, and the map written to `link_map` as a package's first link writes it."""
-    return release_link_commands(features, env, target, target_root / DLL_CHECK_DIR,
-                                 (ship_config, *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)),
+    links (`release_link_commands`) with the ship rule's `ship_config`, through the linker `stable`
+    as a package's are, in a target directory of its own, with the native libraries of
+    `UNBUILT_LINKS` stood in for (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`, and the map written
+    to `link_map` as a package's first link writes it."""
+    return release_link_commands(features, {**env, **stable.env()}, target, target_root / DLL_CHECK_DIR,
+                                 (ship_config, stable.config(target),
+                                  *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)),
                                  (*capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS))
 
 
@@ -5424,15 +5534,16 @@ def arm_fragment(profile_text: str, symbols: tuple[str, ...]) -> str:
 
 
 def dll_check_link(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
-                   ship_config: pathlib.Path, at: int, where: str) -> tuple[LinkedLibrary, pathlib.Path]:
+                   ship_config: pathlib.Path, stable: StableLink, at: int,
+                   where: str) -> tuple[LinkedLibrary, pathlib.Path]:
     """The files of the link `at` of `dll_check_commands` of the one library of `features` and `env`
     for `target`, the `where` build, and the directory that holds its map (`linked_with`)."""
     def link(directory: pathlib.Path) -> str:
         _, cmd, link_env = dll_check_commands(features, env, target, target_root, ship_config,
-                                              directory / FIRST_LINK_MAP)[at]
+                                              directory / FIRST_LINK_MAP, stable)[at]
         return run(cmd, CRATES, {**os.environ, **link_env})
     report, place = linked_with(link, (FIRST_LINK_MAP,), lambda made: dll_key(made, LIBRARY),
-                                target_root / DLL_CHECK_DIR / "first", secrets.token_hex(8))
+                                target_root / DLL_CHECK_DIR / "first", lambda made: cargo_link_sources(made, LIBRARY))
     return reported_link(report, LIBRARY, f"{where} build"), place
 
 
@@ -5467,8 +5578,9 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
         except (capi_library_build.Refusal, ValueError) as err:
             raise Refusal(str(err)) from err
         target_root = pathlib.Path(lib_crate.metadata["target_directory"])
-        ship_config, ship_check = ship_rule(((LIB_CRATE, lib_crate.metadata),), target,
-                                            target_root / DLL_CHECK_DIR, (LIBRARY,))
+        ship_config, ship_roots, ship_check = ship_rule(((LIB_CRATE, lib_crate.metadata),), target,
+                                                        target_root / DLL_CHECK_DIR, (LIBRARY,))
+        stable = stable_link(target_root, ship_roots, os.environ)
         released: dict[str, tuple[list[str], set[str]]] = {}
         digests: set[str] = set()
         for name in profiles:
@@ -5480,7 +5592,8 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
             released[name] = (features, declared)
             digests.add(build_digest(plan))
             for at, (where, _) in enumerate(NOSTD_BUILDS):
-                linked, place = dll_check_link(features, plan["env"], target, target_root, ship_config, at, where)
+                linked, place = dll_check_link(features, plan["env"], target, target_root, ship_config, stable, at,
+                                               where)
                 found = linked_findings(linked, ship_check, own)
                 try:
                     ordered_link(target, RUN_TEXT_LIST, place / FIRST_LINK_MAP, place)
@@ -5529,8 +5642,8 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
                     continue
                 for at, (where, _) in enumerate(NOSTD_BUILDS):
                     started = time.monotonic()
-                    linked, _ = dll_check_link(arm_features, arm["env"], target, target_root, ship_config, at,
-                                               where)
+                    linked, _ = dll_check_link(arm_features, arm["env"], target, target_root, ship_config, stable,
+                                               at, where)
                     found = header_export_findings(declared, defined,
                                                    {linked.dll.name: pe_exports(linked.dll.read_bytes())}, switches)
                     for finding in found:
@@ -5538,6 +5651,309 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
                     failed += bool(found)
                     say(f"pico-dll-check: {label} {where}: its headers declare what its DLL exports: "
                         f"{'FAIL' if found else 'OK'} (linked in {round(time.monotonic() - started)} s)")
+    return 1 if failed else 0
+
+
+# ---------------------------------------------------------------------------
+# Two builds of one commit, byte for byte
+# ---------------------------------------------------------------------------
+
+
+def laid_out(rows: tuple[tuple[str, int], ...]) -> tuple[tuple[str, int, int], ...]:
+    """Fields of (name, size) in order as (name, offset, size), each after the one before it."""
+    out, at = [], 0
+    for name, size in rows:
+        out.append((name, at, size))
+        at += size
+    return tuple(out)
+
+
+# The headers of a PE image by winnt.h's names: `IMAGE_FILE_HEADER`, the optional header of PE32 and of
+# PE32+ up to its data directories (`IMAGE_OPTIONAL_HEADER32`, `IMAGE_OPTIONAL_HEADER64`), a row of the
+# section table (`IMAGE_SECTION_HEADER`), an entry of the debug directory (`IMAGE_DEBUG_DIRECTORY`) and
+# the CodeView record a debug entry points at, which names the symbols by their GUID and age.
+COFF_FIELDS = laid_out((("Machine", 2), ("NumberOfSections", 2), ("TimeDateStamp", 4), ("PointerToSymbolTable", 4),
+                        ("NumberOfSymbols", 4), ("SizeOfOptionalHeader", 2), ("Characteristics", 2)))
+OPTIONAL_HEAD = (("Magic", 2), ("MajorLinkerVersion", 1), ("MinorLinkerVersion", 1), ("SizeOfCode", 4),
+                 ("SizeOfInitializedData", 4), ("SizeOfUninitializedData", 4), ("AddressOfEntryPoint", 4),
+                 ("BaseOfCode", 4))
+OPTIONAL_MIDDLE = (("SectionAlignment", 4), ("FileAlignment", 4), ("MajorOperatingSystemVersion", 2),
+                   ("MinorOperatingSystemVersion", 2), ("MajorImageVersion", 2), ("MinorImageVersion", 2),
+                   ("MajorSubsystemVersion", 2), ("MinorSubsystemVersion", 2), ("Win32VersionValue", 4),
+                   ("SizeOfImage", 4), ("SizeOfHeaders", 4), ("CheckSum", 4), ("Subsystem", 2),
+                   ("DllCharacteristics", 2))
+DATA_DIRECTORIES = ("Export", "Import", "Resource", "Exception", "Security", "BaseRelocation", "Debug",
+                    "Architecture", "GlobalPtr", "TLS", "LoadConfig", "BoundImport", "IAT", "DelayImport",
+                    "CLRRuntime", "Reserved")
+SECTION_FIELDS = laid_out((("Name", 8), ("VirtualSize", 4), ("VirtualAddress", 4), ("SizeOfRawData", 4),
+                           ("PointerToRawData", 4), ("PointerToRelocations", 4), ("PointerToLinenumbers", 4),
+                           ("NumberOfRelocations", 2), ("NumberOfLinenumbers", 2), ("Characteristics", 4)))
+DEBUG_FIELDS = laid_out((("Characteristics", 4), ("TimeDateStamp", 4), ("MajorVersion", 2), ("MinorVersion", 2),
+                         ("Type", 4), ("SizeOfData", 4), ("AddressOfRawData", 4), ("PointerToRawData", 4)))
+CODEVIEW_FIELDS = laid_out((("Signature", 4), ("Guid", 16), ("Age", 4)))
+DEBUG_TYPES = {2: "CODEVIEW", 12: "VC_FEATURE", 13: "POGO", 14: "ILTCG", 16: "REPRO", 20: "EX_DLLCHARACTERISTICS"}
+
+
+def optional_fields(pe32: bool) -> tuple[tuple[str, int, int], ...]:
+    """The fields of a PE32 (`pe32`) or a PE32+ optional header before its data directories."""
+    width = 4 if pe32 else 8
+    base = (("BaseOfData", 4), ("ImageBase", 4)) if pe32 else (("ImageBase", 8),)
+    return laid_out((*OPTIONAL_HEAD, *base, *OPTIONAL_MIDDLE, ("SizeOfStackReserve", width),
+                     ("SizeOfStackCommit", width), ("SizeOfHeapReserve", width), ("SizeOfHeapCommit", width),
+                     ("LoaderFlags", 4), ("NumberOfRvaAndSizes", 4)))
+
+
+def field_in(fields: tuple[tuple[str, int, int], ...], offset: int) -> str | None:
+    return next((name for name, at, size in fields if at <= offset < at + size), None)
+
+
+def pe_debug_field_at(image: bytes, offset: int) -> str | None:
+    """The field of the debug directory of `image` (or of the data an entry of it points at) its byte
+    at `offset` belongs to; None for a byte of neither."""
+    try:
+        sections, directories = pe_directories(image)
+        if len(directories) <= 6 or not directories[6][0]:
+            return None
+        start = pe_offset(sections, directories[6][0])
+    except Refusal:
+        return None
+    for index in range(directories[6][1] // 28):
+        entry = start + 28 * index
+        kind = int.from_bytes(image[entry + 12:entry + 16], "little")
+        label = f"debug directory entry {index} ({DEBUG_TYPES.get(kind, kind)})"
+        if entry <= offset < entry + 28:
+            return f"{label}: {field_in(DEBUG_FIELDS, offset - entry)}"
+        size = int.from_bytes(image[entry + 16:entry + 20], "little")
+        data = int.from_bytes(image[entry + 24:entry + 28], "little")
+        if data <= offset < data + size:
+            if kind == 2 and image[data:data + 4] == b"RSDS":
+                return f"{label} data: {field_in(CODEVIEW_FIELDS, offset - data) or 'PdbFileName'}"
+            return f"{label} data +{offset - data:#x}"
+    return None
+
+
+def pe_field_at(image: bytes, offset: int) -> str:
+    """The field of the PE image `image` its byte at `offset` lies in, by winnt.h's names: a field of
+    a header, of a data directory or of a row of the section table, of an entry of the debug
+    directory or of the record it points at (the symbols' GUID and age), else the section it lies in
+    and its offset there. Bytes that are no PE image say so."""
+    try:
+        rows = pe_facts.sections(image)
+    except pe_facts.PeError:
+        return "no PE image"
+    if offset < 0x40:
+        return f"DOS header: {'e_magic' if offset < 2 else 'e_lfanew' if offset >= 0x3C else 'a field before e_lfanew'}"
+    pe = int.from_bytes(image[0x3C:0x40], "little")
+    if offset < pe:
+        return "DOS stub"
+    if offset < pe + 4:
+        return "PE signature"
+    coff = pe + 4
+    if offset < coff + 20:
+        return f"COFF header: {field_in(COFF_FIELDS, offset - coff)}"
+    opt = coff + 20
+    table = opt + int.from_bytes(image[coff + 16:coff + 18], "little")
+    if offset < table:
+        fields = optional_fields(int.from_bytes(image[opt:opt + 2], "little") == 0x10B)
+        named = field_in(fields, offset - opt)
+        if named is not None:
+            return f"optional header: {named}"
+        index, part = divmod(offset - opt - (fields[-1][1] + fields[-1][2]), 8)
+        directory = DATA_DIRECTORIES[index] if index < len(DATA_DIRECTORIES) else f"#{index}"
+        return f"optional header: DataDirectory[{directory}].{'Size' if part >= 4 else 'VirtualAddress'}"
+    if offset < table + 40 * len(rows):
+        index, part = divmod(offset - table, 40)
+        return f"section header {rows[index].name}: {field_in(SECTION_FIELDS, part)}"
+    debug = pe_debug_field_at(image, offset)
+    if debug is not None:
+        return debug
+    for row in rows:
+        if row.offset <= offset < row.offset + row.stored:
+            return f"section {row.name} +{offset - row.offset:#x}"
+    return "past every section's stored bytes" if rows and offset >= max(r.offset + r.stored for r in rows) else "headers' padding"
+
+
+# The records of a zip by APPNOTE.TXT's names: a local file header (4.3.7), a central directory
+# header (4.3.12) and the end of the central directory (4.3.16).
+ZIP_LOCAL_FIELDS = laid_out((("signature", 4), ("version needed", 2), ("flags", 2), ("compression", 2),
+                             ("last modified time", 2), ("last modified date", 2), ("CRC-32", 4),
+                             ("compressed size", 4), ("uncompressed size", 4), ("name length", 2),
+                             ("extra length", 2)))
+ZIP_CENTRAL_FIELDS = laid_out((("signature", 4), ("version made by", 2), ("version needed", 2), ("flags", 2),
+                               ("compression", 2), ("last modified time", 2), ("last modified date", 2),
+                               ("CRC-32", 4), ("compressed size", 4), ("uncompressed size", 4), ("name length", 2),
+                               ("extra length", 2), ("comment length", 2), ("disk number", 2),
+                               ("internal attributes", 2), ("external attributes", 4), ("local header offset", 4)))
+ZIP_END_FIELDS = laid_out((("signature", 4), ("disk number", 2), ("central directory disk", 2),
+                           ("entries on this disk", 2), ("entries", 2), ("central directory size", 4),
+                           ("central directory offset", 4), ("comment length", 2)))
+
+
+def zip_field_at(data: bytes, offset: int) -> str:
+    """The record of the zip `data` its byte at `offset` lies in and its field, by APPNOTE.TXT's
+    names, each entry by its name: a local header's field, its name or its compressed data, a
+    central directory header's, or the end record's. Bytes no zip reader reads say so."""
+    def u16(at: int) -> int:
+        return int.from_bytes(data[at:at + 2], "little")
+
+    def u32(at: int) -> int:
+        return int.from_bytes(data[at:at + 4], "little")
+
+    end = data.rfind(b"PK\x05\x06")
+    if end < 0 or end + 22 > len(data):
+        return "no zip"
+    if offset >= end:
+        return f"end of central directory: {field_in(ZIP_END_FIELDS, offset - end) or 'comment'}"
+    central = u32(end + 16)
+    entries: list[tuple[str, int, int]] = []
+    at = central
+    for _ in range(u16(end + 10)):
+        if data[at:at + 4] != b"PK\x01\x02":
+            return "no zip"
+        name = data[at + 46:at + 46 + u16(at + 28)].decode("utf-8", "replace")
+        size = 46 + u16(at + 28) + u16(at + 30) + u16(at + 32)
+        if at <= offset < at + size:
+            return f"central directory header of {name}: {field_in(ZIP_CENTRAL_FIELDS, offset - at) or 'name, extra or comment'}"
+        entries.append((name, u32(at + 42), u32(at + 20)))
+        at += size
+    for name, local, compressed in entries:
+        header = 30 + u16(local + 26) + u16(local + 28)
+        if local <= offset < local + 30:
+            return f"local header of {name}: {field_in(ZIP_LOCAL_FIELDS, offset - local)}"
+        if local + 30 <= offset < local + header:
+            return f"local header of {name}: name or extra"
+        if local + header <= offset < local + header + compressed:
+            return f"compressed data of {name} +{offset - local - header:#x}"
+    return "bytes of no record"
+
+
+def first_difference(a: bytes, b: bytes) -> int | None:
+    """The offset of the first byte `a` and `b` differ at, the shorter one's length where it is the
+    start of the other; None for the same bytes."""
+    if a == b:
+        return None
+    common, step = min(len(a), len(b)), 1 << 16
+    for start in range(0, common, step):
+        end = min(start + step, common)
+        if a[start:end] != b[start:end]:
+            return start + next(i for i, (x, y) in enumerate(zip(a[start:end], b[start:end])) if x != y)
+    return common
+
+
+# The start of a PDB, the MSF container (`llvm/DebugInfo/MSF/MSFCommon.h`, `Magic`).
+MSF_MAGIC = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0"
+
+
+def field_at(data: bytes, offset: int) -> str:
+    """Where `offset` lies in `data`, read by what the bytes are: a PE image's field
+    (`pe_field_at`), a zip's (`zip_field_at`), a PDB's block, or an archive's or other bytes."""
+    if data[:2] == b"MZ":
+        return pe_field_at(data, offset)
+    if data[:4] == b"PK\x03\x04":
+        return zip_field_at(data, offset)
+    if data.startswith(MSF_MAGIC) and len(data) >= 36:
+        block = int.from_bytes(data[32:36], "little") or 1
+        return f"MSF block {offset // block} +{offset % block:#x} of a PDB"
+    if data.startswith(b"!<arch>\n"):
+        return "an archive's bytes"
+    return "bytes of no known layout"
+
+
+def difference_findings(name: str, a: bytes, b: bytes) -> list[str]:
+    """How the bytes of `name` in one build (`a`) and another (`b`) differ: the first offset and
+    the field it lies in (`field_at`), and for two zips each entry that differs, read the same way,
+    or is in one of them only. None for the same bytes."""
+    at = first_difference(a, b)
+    if at is None:
+        return []
+    out = [f"{name}: the bytes differ first at offset {at:#x} ({field_at(a, at)}), {len(a)} and {len(b)} bytes"]
+    if a[:4] == b[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(io.BytesIO(a)) as one, zipfile.ZipFile(io.BytesIO(b)) as other:
+                first = {info.filename: info for info in one.infolist()}
+                second = {info.filename: info for info in other.infolist()}
+                for entry in sorted(first.keys() | second.keys()):
+                    if entry not in first or entry not in second:
+                        out.append(f"{name}!{entry}: in {'the first' if entry in first else 'the second'} build only")
+                        continue
+                    out += difference_findings(f"{name}!{entry}", one.read(entry), other.read(entry))[:1]
+        except zipfile.BadZipFile as err:
+            out.append(f"{name}: not read as a zip ({err})")
+    return out
+
+
+def compare_builds(a: pathlib.Path, b: pathlib.Path) -> list[str]:
+    """`--compare-builds A B`: what two builds' files hold apart, `difference_findings` of each file
+    of both: two files, or each file under two directories by its path there, a file under one of
+    them only being a finding too. Anything else is refused."""
+    if a.is_file() and b.is_file():
+        return difference_findings(a.name, a.read_bytes(), b.read_bytes())
+    if not (a.is_dir() and b.is_dir()):
+        raise Refusal(f"{a} and {b} are not two files or two directories")
+    files = [{path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()} for root in (a, b)]
+    out = []
+    for rel in sorted(files[0] | files[1]):
+        if rel not in files[0] or rel not in files[1]:
+            out.append(f"{rel}: under {a if rel in files[0] else b} only")
+            continue
+        out += difference_findings(rel, (a / rel).read_bytes(), (b / rel).read_bytes())
+    return out
+
+
+# The target directory `--dll-repro` builds in, under the workspace's; emptied before each build.
+DLL_REPRO_DIR = "pico-dll-repro"
+
+
+def dll_repro_selection(words: list[str]) -> tuple[list[str], list[str]]:
+    """The profiles `--dll-repro` names, the words before its first option, and the widths its
+    options name (`measure_selection`). A run that names no profile is refused."""
+    names = list(itertools.takewhile(lambda word: not word.startswith("--"), words))
+    if not names:
+        raise Refusal("--dll-repro names at least one registered profile")
+    return names, measure_selection(words[len(names):])
+
+
+def dll_repro(profiles: list[str], arches: list[str]) -> int:
+    """`--dll-repro`: each link `dll_check_commands` composes of each registered profile of
+    `profiles` for each width of `arches`, built twice from nothing in one target directory
+    (`DLL_REPRO_DIR`, emptied before each build), and the DLL, its import library and its symbols of
+    the second build held to the first's byte for byte (`difference_findings`), on any host the
+    target's standard library is installed on. One verdict line a link; 1 when any differ. The
+    profile is resolved as `build` resolves it, and an environment that states a limit or a policy
+    is refused as there."""
+    stated = stated_in_environment(dict(os.environ))
+    if stated:
+        raise Refusal(f"the environment states {', '.join(stated)}; the package's build is its profile's "
+                      "alone, so unset them")
+    decl = wz_config.load_decl()
+    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    failed = 0
+    for arch in arches:
+        target = ARCHES[arch][0]
+        try:
+            lib_crate = capi_library_build.library_crate(ROOT / "Cargo.toml", LIB_CRATE, target, LIBRARY)
+        except capi_library_build.Refusal as err:
+            raise Refusal(str(err)) from err
+        target_root = pathlib.Path(lib_crate.metadata["target_directory"])
+        root = target_root / DLL_REPRO_DIR
+        ship_config, ship_roots, _ = ship_rule(((LIB_CRATE, lib_crate.metadata),), target, root, (LIBRARY,))
+        stable = stable_link(target_root, ship_roots, os.environ)
+        for name in profiles:
+            plan = resolve_build(decl, "--profile", name)
+            features = library_features(plan["features"], table)
+            for at, (where, _) in enumerate(NOSTD_BUILDS):
+                builds = []
+                for _ in range(2):
+                    shutil.rmtree(root / DLL_CHECK_DIR, ignore_errors=True)
+                    linked, _ = dll_check_link(features, plan["env"], target, root, ship_config, stable, at, where)
+                    builds.append({path.name: path.read_bytes() for path in (linked.dll, linked.implib, linked.pdb)})
+                found = [line for file in builds[0]
+                         for line in difference_findings(file, builds[0][file], builds[1].get(file, b""))]
+                for finding in found:
+                    print(f"  pico-dll-repro: {finding}", file=sys.stderr)
+                failed += bool(found)
+                say(f"pico-dll-repro: {name} {arch} {where}: two builds' DLL, import library and symbols are "
+                    f"{'not ' if found else ''}the same bytes: {'FAIL' if found else 'OK'}")
     return 1 if failed else 0
 
 
@@ -5633,7 +6049,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     symbols.mkdir(parents=True)
     # Every crate of every library of the form is compiled with the ship rule, and every file the
     # package ships is held to its check.
-    ship_config, ship_check = ship_rule(
+    ship_config, ship_roots, ship_check = ship_rule(
         tuple((crate_name, crate_metadata) for crate_name, crate_metadata, _ in built), target,
         pathlib.Path(metadata["target_directory"]) / NOSTD_DIR, libraries)
 
@@ -5712,12 +6128,16 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     if budget:
         raise Refusal(budget)
 
+    # Every library of the form is linked through the program that has its DLL and its symbols name
+    # no directory of the build (`StableLink`), so two builds of the commit give the same bytes.
+    stable = stable_link(pathlib.Path(metadata["target_directory"]), ship_roots, env)
+    env = {**env, **stable.env()}
     for where, profile_args in NOSTD_BUILDS:
         # The library's one build command (`capi_library_build.cargo_command`), by `cargo rustc` for
         # the link arguments of the DLL alone: the profile the build names, the configuration by its
         # path in this checkout, so a pinning repository's build reads it too, and the ship rule.
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
-        configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config]
+        configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config, stable.config(target)]
         if form == "single":
             def single(extra: tuple[str, ...], configs=tuple(configs), profile=profile) -> str:
                 return run(capi_library_build.cargo_command(
@@ -5731,10 +6151,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                 lambda directory, single=single: single(
                     capi_library_build.first_link_args(directory / FIRST_LINK_MAP)),
                 (FIRST_LINK_MAP,), lambda report: dll_key(report, naming.library), scratch / "first",
-                secrets.token_hex(8))
+                lambda report: cargo_link_sources(report, naming.library))
             laid_out = ordered_link(target, run_text_list, place / FIRST_LINK_MAP, scratch)
-            linked = named_link(first, single, naming.library, naming.library, named, scratch,
-                                secrets.token_hex(8), laid_out)
+            linked = named_link(first, single, naming.library, naming.library, named, scratch, laid_out)
             packaged(linked, naming.library, where)
             continue
         configs.append(APART_CONFIG)
@@ -5759,7 +6178,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         report = ext_link(())
         linked = (reported_link(report, EXT_LIBRARY, f"{where} build") if naming.ext_library == EXT_LIBRARY
                   else named_link(report, ext_link, EXT_LIBRARY, naming.ext_library, None,
-                                  ext_dir / "named-link" / where, secrets.token_hex(8)))
+                                  ext_dir / "named-link" / where))
         packaged(linked, naming.ext_library, where)
 
     (stage / STATEMENT).write_text(render_json(plan["statement"]), encoding="utf-8", newline="\n")
@@ -7528,6 +7947,203 @@ def source_selftest(expect) -> None:
                asked("--source")[1] == read[1].replace("clean=yes", "clean=no"))
 
 
+def repro_cases(expect: Callable[[str, bool], None]) -> None:
+    """The reading of two builds' bytes (`first_difference`, `pe_field_at`, `zip_field_at`,
+    `difference_findings`, `compare_builds`), the link through `StableLink`, and `linked_with`'s
+    second asking, on bytes and files made here."""
+
+    def pe_with_debug(stamp: int, guid: bytes, pe32: bool = False) -> bytes:
+        """A PE image laid out as lld-link lays out a `/Brepro` one: the COFF time stamp `stamp`, one
+        section .rdata at 0x1000 stored at 0x400 that holds the debug directory, a CodeView entry
+        whose record names the symbols by `guid` and age 1, and a REPRO entry of that digest."""
+        stored, first = 0x400, 96 if pe32 else 112
+        image = bytearray(b"MZ" + b"\0" * 0x3E)
+        image[0x3C:0x40] = (0x80).to_bytes(4, "little")
+        image += b"\0" * (0x80 - len(image)) + b"PE\0\0"
+        coff = bytearray(20)
+        coff[0:2] = (0x14C if pe32 else 0x8664).to_bytes(2, "little")
+        coff[2:4] = (1).to_bytes(2, "little")
+        coff[4:8] = stamp.to_bytes(4, "little")
+        coff[16:18] = (first + 16 * 8).to_bytes(2, "little")
+        optional = bytearray(first + 16 * 8)
+        optional[0:2] = (0x10B if pe32 else 0x20B).to_bytes(2, "little")
+        optional[first - 4:first] = (16).to_bytes(4, "little")
+        optional[first + 48:first + 56] = (0x1000).to_bytes(4, "little") + (56).to_bytes(4, "little")
+        section = bytearray(40)
+        section[0:8] = b".rdata\0\0"
+        for at, value in ((8, 0x200), (12, 0x1000), (16, 0x200), (20, stored), (36, 0x40000040)):
+            section[at:at + 4] = value.to_bytes(4, "little")
+        image += coff + optional + section
+        image += b"\0" * (stored - len(image))
+
+        def entry(kind: int, size: int, at: int) -> bytes:
+            return (b"\0" * 4 + stamp.to_bytes(4, "little") + b"\0" * 4 + kind.to_bytes(4, "little")
+                    + size.to_bytes(4, "little") + (0x1000 + at).to_bytes(4, "little") + (stored + at).to_bytes(4, "little"))
+
+        record = b"RSDS" + guid + (1).to_bytes(4, "little") + b"wz.pdb\0"
+        body = bytearray(0x200)
+        body[0:56] = entry(2, len(record), 0x40) + entry(16, 20, 0x80)
+        body[0x40:0x40 + len(record)] = record
+        body[0x80:0x94] = (16).to_bytes(4, "little") + guid
+        return bytes(image + body)
+
+    guid = bytes(range(16))
+    one, other = pe_with_debug(0x11111111, guid), pe_with_debug(0x22222222, bytes(range(1, 17)))
+    coff, opt, table = 0x84, 0x98, 0x98 + 240
+    named = {at: pe_field_at(one, at) for at in (0x3C, 0x50, 0x80, coff + 4, opt + 64, opt + 112 + 52, table,
+                                                  table + 20, 0x404, 0x449, 0x454, 0x458, 0x485, 0x5F0, 0x700)}
+    expect(f"every byte of a PE image is named by the field it lies in ({named})", named == {
+        0x3C: "DOS header: e_lfanew", 0x50: "DOS stub", 0x80: "PE signature", coff + 4: "COFF header: TimeDateStamp",
+        opt + 64: "optional header: CheckSum", opt + 112 + 52: "optional header: DataDirectory[Debug].Size",
+        table: "section header .rdata: Name", table + 20: "section header .rdata: PointerToRawData",
+        0x404: "debug directory entry 0 (CODEVIEW): TimeDateStamp", 0x449: "debug directory entry 0 (CODEVIEW) data: Guid",
+        0x454: "debug directory entry 0 (CODEVIEW) data: Age",
+        0x458: "debug directory entry 0 (CODEVIEW) data: PdbFileName",
+        0x485: "debug directory entry 1 (REPRO) data +0x5", 0x5F0: "section .rdata +0x1f0",
+        0x700: "past every section's stored bytes"})
+    narrow = pe_with_debug(0x11111111, guid, pe32=True)
+    expect("a PE32 image's optional header is read by its own layout, a PE32+ one's by its own",
+           pe_field_at(narrow, opt + 24) == "optional header: BaseOfData"
+           and pe_field_at(one, opt + 24) == "optional header: ImageBase"
+           and pe_field_at(narrow, opt + 96 + 52) == "optional header: DataDirectory[Debug].Size")
+    expect("bytes that are no PE image are named so", pe_field_at(b"MZ", 0) == "no PE image")
+    expect("the first differing byte: none for the same bytes, the shorter one's length for a start of the other",
+           first_difference(b"abc", b"abc") is None and first_difference(b"abc", b"abd") == 2
+           and first_difference(b"ab", b"abc") == 2
+           and first_difference(bytes(200000), bytes(150001) + b"\1" + bytes(49998)) == 150001)
+    expect("two links of one commit that differ in their time stamp are named by the COFF header's field first",
+           difference_findings("wz.dll", one, other)
+           == [f"wz.dll: the bytes differ first at offset 0x88 (COFF header: TimeDateStamp), {len(one)} and {len(other)} bytes"])
+    same_stamp = pe_with_debug(0x11111111, bytes(range(1, 17)))
+    expect("two links that differ in their symbols' identity alone are named by the CodeView record's GUID",
+           difference_findings("wz.dll", one, same_stamp)[0].startswith(
+               "wz.dll: the bytes differ first at offset 0x444 (debug directory entry 0 (CODEVIEW) data: Guid)"))
+    expect("the same bytes are no finding", difference_findings("wz.dll", one, bytes(one)) == [])
+    expect("a PDB's difference is named by its MSF block",
+           field_at(MSF_MAGIC + (4096).to_bytes(4, "little") + bytes(10000), 5000) == "MSF block 1 +0x388 of a PDB")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = pathlib.Path(tmp) / "pkg"
+        (stage / "bin").mkdir(parents=True)
+        (stage / "a.txt").write_text("a\n", encoding="utf-8")
+        (stage / "bin" / "wz.dll").write_bytes(one)
+        zips = pathlib.Path(tmp) / "zips"
+        zips.mkdir()
+
+        def zipped(name: str, epoch: int = 1700000000) -> bytes:
+            write_zip(stage, zips / name, epoch)
+            return (zips / name).read_bytes()
+
+        first = zipped("1.zip")
+        expect("a zip of one tree written twice is the same bytes, and no finding", zipped("2.zip") == first
+               and difference_findings("p.zip", first, zipped("2.zip")) == [])
+        timed = difference_findings("p.zip", first, zipped("3.zip", 1800000000))
+        expect(f"zips of two times are named by the first entry's local header time ({timed})",
+               len(timed) == 1 and "(local header of pkg/a.txt: last modified time)" in timed[0])
+        central = int.from_bytes(first[-6:-2], "little")
+        expect("a zip's central directory and end record are named by their fields",
+               zip_field_at(first, central + 38) == "central directory header of pkg/a.txt: external attributes"
+               and zip_field_at(first, len(first) - 2) == "end of central directory: comment length"
+               and zip_field_at(first, 31) == "local header of pkg/a.txt: name or extra"
+               and zip_field_at(b"PK\3\4", 0) == "no zip")
+        (stage / "bin" / "wz.dll").write_bytes(other)
+        moved = difference_findings("p.zip", first, zipped("4.zip"))
+        expect(f"zips whose DLL differs name the entry's header and the DLL's own first field ({moved})",
+               len(moved) == 2 and "(local header of pkg/bin/wz.dll: CRC-32)" in moved[0]
+               and moved[1].startswith("p.zip!pkg/bin/wz.dll: the bytes differ first at offset 0x88 "
+                                       "(COFF header: TimeDateStamp)"))
+        (stage / "extra.txt").write_text("x", encoding="utf-8")
+        with_extra = zipped("5.zip")
+        expect("the same tree zipped twice holds nothing apart",
+               difference_findings("p.zip", with_extra, zipped("6.zip")) == [])
+        (stage / "extra.txt").unlink()
+        extra = difference_findings("p.zip", zipped("7.zip"), with_extra)
+        expect(f"an entry in one zip only is named ({extra})", "p.zip!pkg/extra.txt: in the second build only" in extra)
+
+        builds = [pathlib.Path(tmp) / side for side in ("a", "b")]
+        for side, dll in zip(builds, (one, other)):
+            (side / "sub").mkdir(parents=True)
+            (side / "sub" / "y.txt").write_text("1", encoding="utf-8")
+            (side / "x.dll").write_bytes(dll)
+        (builds[1] / "z.txt").write_text("z", encoding="utf-8")
+        found = compare_builds(*builds)
+        expect(f"two builds' directories: each differing file and each file of one only ({found})",
+               len(found) == 2 and found[0].startswith("x.dll: the bytes differ first at offset 0x88")
+               and found[1] == f"z.txt: under {builds[1]} only")
+        expect("a directory held to itself, and a file to itself, are no finding",
+               compare_builds(builds[0], builds[0]) == [] and compare_builds(builds[0] / "x.dll", builds[0] / "x.dll") == [])
+        try:
+            compare_builds(builds[0], builds[0] / "x.dll")
+            expect("a directory and a file are refused", False)
+        except Refusal:
+            pass
+
+    stable = StableLink(pathlib.Path("/t/wz-stable-link/release/wz-stable-link"), pathlib.Path("/t/r.args"))
+    expect("the link through the program names it as the target's linker, and the argument file in its environment",
+           stable.config("x86_64-pc-windows-msvc")
+           == "target.x86_64-pc-windows-msvc.linker = '/t/wz-stable-link/release/wz-stable-link'"
+           and stable.env() == {LINK_ROOTS_ENV: "/t/r.args"})
+    for bad, target in ((StableLink(pathlib.Path("/t/o'k/wz-stable-link"), pathlib.Path("/t/r.args")), "x86_64-pc-windows-msvc"),
+                        (stable, "x86_64 pc")):
+        try:
+            bad.config(target)
+            expect(f"a linker path with a quote, or a target of another shape, is refused ({target})", False)
+        except Refusal:
+            pass
+    expect("the program is built for the host, held to the lock, in a target directory of its own",
+           stable_link_command(pathlib.Path("/t")) == [
+               "cargo", "build", "--manifest-path", str(ROOT / "Cargo.toml"), "-p", "wz-cdylib-build", "--bin",
+               "wz-stable-link", "--release", "--locked", "--target-dir", str(pathlib.Path("/t") / "wz-stable-link")]
+           and stable_link_program(pathlib.Path("/t"), True).name == "wz-stable-link.exe"
+           and stable_link_program(pathlib.Path("/t"), False) == pathlib.Path("/t/wz-stable-link/release/wz-stable-link"))
+    def artifact(name: str, kind: str, src: str | None) -> str:
+        return json.dumps({"reason": "compiler-artifact", "filenames": [f"/t/release/{name}.dll"],
+                           "target": {"name": name, "kind": [kind], **({"src_path": src} if src else {})}})
+
+    report = "\n".join(("not json", artifact("wz", "cdylib", "/w/src/lib.rs"), artifact("wz", "cdylib", "/w/src/lib.rs"),
+                        artifact("wz", "rlib", "/w/src/other.rs"), artifact("dep", "cdylib", "/d/lib.rs")))
+    expect("the sources of a link are its library target's, each once, another target's and kind's apart",
+           cargo_link_sources(report, "wz") == [pathlib.Path("/w/src/lib.rs")]
+           and cargo_link_sources(artifact("wz", "cdylib", None), "wz") == [] and cargo_link_sources(report, "x") == [])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        source = pathlib.Path(tmp) / "src" / "lib.rs"
+        source.parent.mkdir()
+        source.write_text("// the library\n", encoding="utf-8")
+        held = pathlib.Path(tmp) / "held.dll"
+        held.write_bytes(b"held")
+        os.utime(source, ns=(10**12, 10**12))
+        os.utime(held, ns=(2 * 10**12, 2 * 10**12))
+        reported = artifact("wz", "cdylib", str(source))
+        given: list[pathlib.Path] = []
+
+        def cargo(directory: pathlib.Path) -> str:
+            """A link as cargo answers it: from the link it holds, writing nothing, until a source of it
+            is newer than that link."""
+            given.append(directory)
+            if source.stat().st_mtime_ns > held.stat().st_mtime_ns:
+                held.write_bytes(b"linked")
+                (directory / FIRST_LINK_MAP).write_text("map", encoding="utf-8")
+            return reported
+
+        kept = pathlib.Path(tmp) / "kept"
+        _, place = linked_with(cargo, (FIRST_LINK_MAP,), lambda _: "key", kept,
+                               lambda made: cargo_link_sources(made, "wz"))
+        expect("a link cargo answers from the link it holds, no copy kept, is asked again in the same directory once "
+               "its source is newer, so the link names no other directory and its source keeps its bytes",
+               given == [kept / "link", kept / "link"] and (place / FIRST_LINK_MAP).read_text(encoding="utf-8") == "map"
+               and held.read_bytes() == b"linked" and source.read_text(encoding="utf-8") == "// the library\n")
+        given.clear()
+        shutil.rmtree(kept)
+        try:
+            linked_with(lambda directory: given.append(directory) or reported, (FIRST_LINK_MAP,), lambda _: "key",
+                        kept, lambda made: cargo_link_sources(made, "wz"))
+            expect("a link that writes its files neither time is refused", False)
+        except Refusal as err:
+            expect(f"a link that writes its files neither time is refused ({err})",
+                   f"wrote no {FIRST_LINK_MAP}" in str(err) and given == [kept / "link", kept / "link"])
+
+
 def linked_twice_cases(expect: Callable[[str, bool], None]) -> None:
     """`linked_with` over cargo itself, on a library of one function: the order in which a package is
     built twice in one target directory. The map is the one this host's linker writes."""
@@ -7563,7 +8179,8 @@ def linked_twice_cases(expect: Callable[[str, bool], None]) -> None:
                 file = next(path for path in artifact_files(report, "twice") if path.endswith(".so"))
                 return hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
 
-            _, place = linked_with(link, (FIRST_LINK_MAP,), key, kept, "again")
+            _, place = linked_with(link, (FIRST_LINK_MAP,), key, kept,
+                                   lambda report: cargo_link_sources(report, "twice"))
             return fresh[0], (place / FIRST_LINK_MAP).read_text(encoding="utf-8", errors="replace")
 
         first = built()
@@ -9601,8 +10218,9 @@ def selftest() -> int:
         expect(f"a DLL the Linux host links without Control Flow Guard is a finding of the DLL ({unguarded})",
                len(unguarded) == 2 and all(finding.startswith(f"{linked.dll.name}: ") for finding in unguarded))
     ship = pathlib.Path("/t/ship.toml")
+    stable = StableLink(pathlib.Path("/t/wz-stable-link/release/wz-stable-link"), pathlib.Path("/t/ship.args"))
     links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
-                               pathlib.Path("/t"), ship, pathlib.Path("/t/x.map"))
+                               pathlib.Path("/t"), ship, pathlib.Path("/t/x.map"), stable)
     expect("the DLL check links the one library once for each build",
            [where for where, _, _ in links] == [where for where, _ in NOSTD_BUILDS])
     linked_cmd = {where: (cmd, env) for where, cmd, env in links}
@@ -9611,13 +10229,15 @@ def selftest() -> int:
            linked_cmd["release"][0] == capi_library_build.cargo_command(
                ROOT / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc",
                [capi_library_build.NOSTD_CONFIG, ship,
+                "target.x86_64-pc-windows-msvc.linker = '/t/wz-stable-link/release/wz-stable-link'",
                 *(unbuilt_config("x86_64-pc-windows-msvc", stood_in) for _, stood_in in UNBUILT_LINKS)],
                library_args(["os-host", "door"]), profile=NOSTD_PROFILE, tool="rustc",
                target_dir=pathlib.Path("/t") / DLL_CHECK_DIR, message_format="json-render-diagnostics",
                rustc_args=(*LINK_ARGS, "-C", f"link-arg=/lldmap:{pathlib.Path('/t/x.map')}", "-C",
                            "link-arg=/demangle:no", *DLL_CHECK_LINK_ARGS)))
-    expect("the DLL check's link carries the profile's environment and the package's debug information",
-           linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV})
+    expect("the DLL check's link carries the profile's environment, the package's debug information and the "
+           "ship rule's argument file the linker reads",
+           linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", LINK_ROOTS_ENV: "/t/ship.args", **DEBUG_INFO_ENV})
     released = release_link_commands(["os-host"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
                                      pathlib.Path("/t/s"), ("a=b",), ("-C", "x"))
     expect("the release's link takes the configuration a caller adds after the profile's own, and the "
@@ -10436,7 +11056,7 @@ def selftest() -> int:
 
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         scratch = pathlib.Path(tmp) / "named"
-        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, abi_named(1), scratch, "again")
+        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, abi_named(1), scratch)
         wrote = scratch / "link"
         definition = wrote / f"{LIBRARY}.def"
         expect("the one library is linked again under the file it ships as, its import library and "
@@ -10457,26 +11077,24 @@ def selftest() -> int:
                             (lld_link(export_rows, f"{LIBRARY}.dll"), "records the DLL as"),
                             (lld_link(export_rows, writes=False), f"wrote no {shipped_as}, {LIBRARY}.lib")):
             try:
-                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), pathlib.Path(tmp) / why[:5],
-                           "again")
+                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), pathlib.Path(tmp) / why[:5])
                 expect(f"a second link that {why} is refused", False)
             except Refusal as err:
                 expect(f"a second link that {why} is refused, saying so ({err})", why in str(err))
         expect("the same second link made again, cargo holding it and writing nothing, is read from the files kept "
                "of it",
                named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1),
-                          scratch, "again") == linked)
+                          scratch) == linked)
         try:
             named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch,
-                       "again", ("-C", "link-arg=/ORDER:@other"))
+                       ("-C", "link-arg=/ORDER:@other"))
             expect("a second link of another layout that wrote nothing is not read as the kept one", False)
         except Refusal as err:
             expect(f"a second link of another layout that wrote nothing is not read as the kept one ({err})",
                    f"wrote no {shipped_as}" in str(err))
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows) + b"moved")
         try:
-            named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch,
-                       "again")
+            named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch)
             expect("a second link that wrote nothing for a first link that moved is not read as the kept one", False)
         except Refusal as err:
             expect(f"a second link that wrote nothing for a first link that moved is not read as the kept one ({err})",
@@ -10484,8 +11102,7 @@ def selftest() -> int:
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         renamed_scratch = pathlib.Path(tmp) / "renamed"
         given.clear()
-        relinked = named_link(linked_report, lld_link(export_rows), LIBRARY, "pinned_more", None, renamed_scratch,
-                              "again")
+        relinked = named_link(linked_report, lld_link(export_rows), LIBRARY, "pinned_more", None, renamed_scratch)
         expect("a library of no major is linked again under the name the package gives it, the first link "
                "of its target read for its exports",
                [path.name for path in (relinked.dll, relinked.implib, relinked.pdb)]
@@ -10493,6 +11110,7 @@ def selftest() -> int:
                and pe_export_table(relinked.dll.read_bytes()) == ("pinned_more.dll", export_rows)
                and f"link-arg=/OUT:{renamed_scratch / 'link' / 'pinned_more.dll'}" in given[0])
 
+    repro_cases(expect)
     if sys.platform == "linux":
         linked_twice_cases(expect)
 
@@ -11648,6 +12266,15 @@ def main(argv: list[str]) -> int:
             return type_check(*release_type_checks())
         if len(argv) == 2 and argv[1] == "--dll-check-release":
             return dll_check(*release_dll_checks())
+        if len(argv) >= 3 and argv[1] == "--dll-repro":
+            return dll_repro(*dll_repro_selection(argv[2:]))
+        if len(argv) == 4 and argv[1] == "--compare-builds":
+            first, second = pathlib.Path(argv[2]), pathlib.Path(argv[3])
+            findings = compare_builds(first, second)
+            for finding in findings:
+                print(f"  pico-compare-builds: {finding}", file=sys.stderr)
+            say(f"pico-compare-builds: {first} and {second}: {'FAIL' if findings else 'OK'}")
+            return 1 if findings else 0
         if len(argv) == 2 and argv[1] == "--check":
             return check()
         if len(argv) >= 2 and argv[1] == "--measure":

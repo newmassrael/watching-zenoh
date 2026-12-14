@@ -133,6 +133,12 @@ fn main() {
     if guarded {
         cmake_config.cflag(wz_cdylib_build::CONTROL_FLOW_GUARD_C_FLAG);
     }
+    // The C's debug information names the directories of the build by the tokens the library's Rust
+    // is remapped to, so the symbols the link writes hold no path of the build.
+    let path_maps = wz_cdylib_build::target_c_path_map_flags();
+    for flag in &path_maps {
+        cmake_config.cflag(wz_cdylib_build::cmake_flags_word(flag));
+    }
     let dst = cmake_config
         .define("TF_PSA_CRYPTO_DIR", &crypto)
         .define("MBEDTLS_CONFIG_FILE", config.join(TLS_CONFIG))
@@ -179,6 +185,9 @@ fn main() {
     }
     if guarded {
         channel.flag(wz_cdylib_build::CONTROL_FLOW_GUARD_C_FLAG);
+    }
+    for flag in &path_maps {
+        channel.flag(flag);
     }
     channel.compile("wz_tls");
     compile_aes_paths(&crypto, &config, &csrc, &include);

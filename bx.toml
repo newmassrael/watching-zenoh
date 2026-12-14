@@ -666,6 +666,18 @@ network = "allow"
 keep = false
 memory = { floor_mb = 12288, want_mb = 12288 }
 
+# TWO BUILDS OF ONE COMMIT, BYTE FOR BYTE, ON WINDOWS: the release package of host-peer-ext-admin of one width
+# (`WZ_PICO_ARCH`) built twice in one run, in one target directory whose `pico-nostd` is emptied before each
+# build, and the two held to each other by `pico_windows_package.py --compare-builds`, which names each
+# difference by its first offset and field. Its memory is pico-size-windows's, which builds the same package
+# once: the builds here run one after the other. The report comes back.
+[commands.pico-dll-repro-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-repro build/pico-dll-repro-windows"
+artifacts = ["build/pico-dll-repro-windows/report"]
+network = "allow"
+keep = false
+
 # THE NAMED TESTS OF ONE CRATE, ON WINDOWS: `WZ_WIN_TEST="crate=NAME tests=NAME,NAME" bx --command
 # windows-crate-test`, whose every key scripts/lib/windows_crate_test.py holds to what the tree has; it
 # is no command line. It declares no `memory`, which would promise that the build sizes itself to what it

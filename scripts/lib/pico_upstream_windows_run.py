@@ -7,7 +7,8 @@ Windows size rows, made on a Windows machine bx places the run on (bx.toml
 `[commands.pico-upstream-windows]` and `[commands.pico-upstream-windows-measure]` for the programs,
 `[commands.pico-size-windows]`, `[commands.pico-size-windows-st]` and
 `[commands.pico-size-features-windows]` for the sizes), the split form's package built and tested there
-(`[commands.pico-split-windows]`), and the release library fuzzed there (`[commands.pico-fuzz-windows]`).
+(`[commands.pico-split-windows]`), the release package built twice there and the two compared
+(`[commands.pico-dll-repro-windows]`), and the release library fuzzed there (`[commands.pico-fuzz-windows]`).
 
     pico_upstream_windows_run.py --run OUT [--built DIR]
     pico_upstream_windows_run.py --build-into OUT
@@ -15,6 +16,7 @@ Windows size rows, made on a Windows machine bx places the run on (bx.toml
     pico_upstream_windows_run.py --run-size OUT [--profile PROFILE]
     pico_upstream_windows_run.py --run-size-features OUT
     pico_upstream_windows_run.py --run-split OUT
+    pico_upstream_windows_run.py --run-repro OUT
     pico_upstream_windows_run.py --run-fuzz OUT
     pico_upstream_windows_run.py --selftest
 
@@ -82,6 +84,14 @@ Windows machine reads it.
 over it, and tests it, as the Platform workflow's `package-windows` job does for that form: no program of
 zenoh-pico is run on it, so it takes no `WZ_PICO_PROGRAMS`.
 
+`--run-repro` builds the release package of `host-peer-ext-admin` of one width twice in OUT, in the one
+target directory of the checkout, its `pico-nostd` (where the package's library is built) emptied before
+each build, and holds the two builds' outputs to each other byte for byte
+(`pico_windows_package.py --compare-builds`): the package's zip and files, the kept symbols and their zip.
+Each difference is named by its first offset and the field it lies in, written to the run's verdict and to
+`OUT/report/compare-builds.txt`. It takes no `WZ_PICO_PROGRAMS` and no profile file, and builds from a
+commit with no change. Exit 0 when the two are the same bytes, 1 when they differ.
+
 `--run-fuzz` fuzzes a library as the Fuzz workflow's `fuzz-windows` job does (`pico_windows_fuzz.py --run`):
 `WZ_FUZZ_PROFILE` is the registered profile, `WZ_FUZZ_SECONDS` how long, and both must be given. It is the
 machine's own width, x64. The compiler is the fuzz targets' nightly with its rust-src, which bx installs as
@@ -103,6 +113,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import json
 import os
 import pathlib
 import re
@@ -410,6 +421,50 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
         return 0
     print(f"  pico-upstream-windows size on Windows {arch}: FAIL: {profile}: {said}", flush=True)
     return 1
+
+
+def nostd_dir(metadata: dict) -> pathlib.Path:
+    """Where the package's library is built, in the target directory `cargo metadata` names
+    (`pico_windows_package.NOSTD_DIR`): what `--run-repro` empties before each build."""
+    return pathlib.Path(metadata["target_directory"]) / "pico-nostd"
+
+
+def repro_compare(python: pathlib.Path, first: pathlib.Path, second: pathlib.Path) -> list:
+    """The command that holds the outputs of two builds of the package, `first` and `second`, to
+    each other byte for byte."""
+    return [python, LIB / "pico_windows_package.py", "--compare-builds", first, second]
+
+
+def run_repro(out: pathlib.Path) -> int:
+    """`--run-repro`: 0 where two builds of the release package in one target directory are the
+    same bytes."""
+    arch = arch_of(os.environ)
+    no_profile_file(os.environ, "--run-repro")
+    if os.environ.get("WZ_PICO_PROGRAMS"):
+        raise Refusal("WZ_PICO_PROGRAMS names programs, and two builds of the package run none")
+    if sys.platform != "win32":
+        raise Refusal("the run builds Windows packages: a Windows host makes them")
+    report = emptied(out / "report")
+    python, env = build_environment(out, sizes=True)
+    report_into(report, env)
+    said = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path",
+                           str(ROOT / "Cargo.toml")], cwd=ROOT, env=env, check=True, capture_output=True,
+                          text=True, encoding="utf-8").stdout
+    built = nostd_dir(json.loads(said))
+    builds = [out / "build-1", out / "build-2"]
+    for directory in builds:
+        if built.exists():
+            shutil.rmtree(built)
+        built_package(python, env, directory, ("--profile", PROFILE), arch)
+    compare = repro_compare(python, *builds)
+    print(f"  pico-upstream-windows: {shlex.join(map(str, compare))}", flush=True)
+    done = subprocess.run([str(a) for a in compare], cwd=ROOT, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    (report / "compare-builds.txt").write_text(done.stdout + done.stderr, encoding="utf-8", newline="\n")
+    print(done.stdout + done.stderr, end="", flush=True)
+    print(f"  pico-upstream-windows two builds of {PROFILE} on Windows {arch}: "
+          f"{'the same bytes: PASS' if done.returncode == 0 else 'FAIL'}", flush=True)
+    return 0 if done.returncode == 0 else 1
 
 
 def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str, form: str = "single") -> pathlib.Path:
@@ -893,7 +948,21 @@ def selftest() -> int:
                 expect(f"a profile file at '{place}' is refused", False)
             except Refusal as err:
                 expect(f"a profile file at '{place}' is refused", PROFILE_FILE in str(err), err)
-    for mode in ("--run-size", "--run-fuzz", "--built"):
+    repro = declared.get("pico-dll-repro-windows", {})
+    words = shlex.split(repro.get("run", ""))
+    # Red when the two builds are not one declared Windows command, its report is not brought back, or it asks for
+    # other memory than the size run that builds the same package once.
+    expect("bx.toml declares the two builds of the package on Windows, brings their report back and asks for the "
+           "memory pico-size-windows asks for",
+           repro.get("platform") == "windows" and words[2:4] == ["scripts/lib/pico_upstream_windows_run.py", "--run-repro"]
+           and repro.get("artifacts") == f'["{words[4]}/report"]'
+           and repro.get("memory") == declared.get("pico-size-windows", {}).get("memory"), repro)
+    expect("the directory emptied before each build is the target directory's pico-nostd, the packager's",
+           nostd_dir({"target_directory": "/t"}) == pathlib.Path("/t") / pico_windows_package.NOSTD_DIR)
+    expect("the two builds are held to each other by the packager's comparison, the first first",
+           [str(a) for a in repro_compare(pathlib.Path("py"), pathlib.Path("1"), pathlib.Path("2"))[1:]]
+           == [str(LIB / "pico_windows_package.py"), "--compare-builds", "1", "2"])
+    for mode in ("--run-size", "--run-fuzz", "--built", "--run-repro"):
         try:
             no_profile_file({PROFILE_FILE: "profile-input/kept-multi.conf"}, mode)
             expect(f"{mode}, which builds no package of the caller's profile, refuses a profile file", False)
@@ -928,6 +997,7 @@ def parsed(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--run-size", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-size-features", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-split", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-repro", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-fuzz", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--profile", choices=SIZE_PROFILES, help="the release profile --run-size reads")
@@ -952,6 +1022,8 @@ def main(argv: list[str]) -> int:
             return run_size(args.run_size_features.absolute(), args.profile, True)
         if args.run_split is not None:
             return run_split(args.run_split.absolute())
+        if args.run_repro is not None:
+            return run_repro(args.run_repro.absolute())
         if args.run_fuzz is not None:
             return run_fuzz(args.run_fuzz.absolute())
         if args.build_into is not None:

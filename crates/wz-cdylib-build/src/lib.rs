@@ -83,16 +83,30 @@
 //!
 //! [`dll_file_name`] is the one rule a DLL's file name follows, from the version it is named by
 //! ([`ProductVersion`]): `<library>-<major>.dll` from 1.0 on, `<library>-0_<minor>.dll` before it.
+//!
+//! # The directories of the build in the C a library compiles
+//!
+//! [`target_c_path_map_flags`] are the C compiler's maps of the directories the library's Rust is
+//! remapped from, so the C's debug information names them as the Rust's does.
+//!
+//! # A link that names no directory of the build
+//!
+//! [`stable_link`] is the program `wz-stable-link`'s rules: a DLL linked by `lld-link` through it
+//! records each directory it read by a token, so two links of the same inputs write the same image
+//! and the same symbols wherever they ran.
 
 mod archive;
+mod c_paths;
 mod dll_name;
 mod guard;
 mod import_library;
 mod pico;
+pub mod stable_link;
 mod unwind;
 mod version_resource;
 
 pub use archive::archive_defines;
+pub use c_paths::{c_path_map_flags, cmake_flags_word, rust_path_remaps, target_c_path_map_flags};
 pub use dll_name::{dll_file_name, ProductVersion, VERSION_PART_MAX};
 pub use guard::{
     c_control_flow_guard, rust_control_flow_guard_checks, target_c_control_flow_guard,
