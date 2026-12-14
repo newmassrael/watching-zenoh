@@ -313,9 +313,10 @@ mod modelled {
         #[cfg(feature = "alloc")]
         type Own = core::convert::Infallible;
 
+        // As the core's: one exchange, its `Acquire` ordering the claim after the last holder's
+        // `Release`; a flag already taken is written the value it holds.
         fn take(&self) -> bool {
-            self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
+            !self.swap(true, Ordering::Acquire)
         }
     }
 
@@ -495,9 +496,11 @@ impl CellFlag for AtomicBool {
     type Own = core::convert::Infallible;
 
     #[inline]
+    // One exchange, which takes a free flag and writes a taken one the value it holds: a claim
+    // shorter than a compare-and-swap, its `Acquire` ordering the claim after the `Release` of
+    // the holder that gave the flag back.
     fn take(&self) -> bool {
-        self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        !self.swap(true, Ordering::Acquire)
     }
 }
 
