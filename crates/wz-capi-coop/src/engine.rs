@@ -9434,7 +9434,7 @@ struct GetSend<'a> {
     cut_now: core::cell::Cell<bool>,
     /// The places of the faces whose link's end cut their leg off, whatever the session makes of
     /// such a face (`Self::ended` holds those it passes over): what the get's report tells of
-    /// them (`link_report::LinkReason::Aborted`).
+    /// them (`link_report::LinkOutcome::Aborted`).
     #[cfg(feature = "link-report")]
     cut: core::cell::Cell<registry::LinkLegs>,
 }
@@ -11917,15 +11917,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: Option<filter_scope::GroupPlaces>,
     ) {
         for (at, group) in self.engine.groups.placed() {
-            if reached.is_none_or(|reached| reached.contains(at)) {
-                if group.holds_no_member() {
-                    report.keep_no_member(at);
-                }
-                report.keep_members(
-                    at,
-                    link_sets::group(at),
-                    GroupFace::member_ids_of(Some(group)),
-                );
+            if !reached.is_none_or(|reached| reached.contains(at)) {
+                continue;
+            }
+            // A group whose session ended holds no members to read; its leg notes it once.
+            if let Some(members) = GroupFace::member_ids_of(Some(group)) {
+                report.keep_members(at, link_sets::group(at), members);
             }
         }
     }
@@ -20004,18 +20001,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 let written_here = true;
                                 // Taken by a link that ended within the send, which is noted in
                                 // the hold; a leg written after the take owes nothing here yet.
-                                if !gated && written_here && send.cut.get().owes(at) {
-                                    reported.note_face_aborted(at, link, node.as_ref());
+                                let outcome = if gated {
+                                    link_report::LinkOutcome::Refused(
+                                        link_report::LinkRefusal::Gate,
+                                    )
+                                } else if written_here && send.cut.get().owes(at) {
+                                    link_report::LinkOutcome::Aborted
                                 } else {
-                                    let outcome = if gated {
-                                        link_report::LinkOutcome::Refused(
-                                            link_report::LinkRefusal::Gate,
-                                        )
-                                    } else {
-                                        link_report::LinkOutcome::Sent
-                                    };
-                                    reported.note_face(at, link, node.as_ref(), outcome);
-                                }
+                                    link_report::LinkOutcome::Sent
+                                };
+                                reported.note_face(at, link, node.as_ref(), outcome);
                             }
                         }
                         // Refused now, or no room in the plan: nothing goes out, and the leg is taken
@@ -20026,24 +20021,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(feature = "link-report")]
                             if let (Some(reported), Some((link, node))) = (reported.as_ref(), named)
                             {
-                                match took {
-                                    None => reported.note_face(
-                                        at,
-                                        link,
-                                        node.as_ref(),
-                                        link_report::LinkOutcome::Dropped,
-                                    ),
+                                let outcome = match took {
+                                    None => link_report::LinkOutcome::Dropped,
                                     // Its link ended under the send the walk decided for it.
                                     Some(_) if send.cut.get().owes(at) => {
-                                        reported.note_face_aborted(at, link, node.as_ref());
+                                        link_report::LinkOutcome::Aborted
                                     }
-                                    Some(_) => reported.note_face(
-                                        at,
-                                        link,
-                                        node.as_ref(),
-                                        link_report::refused(send.refused.get()),
-                                    ),
-                                }
+                                    Some(_) => link_report::refused(send.refused.get()),
+                                };
+                                reported.note_face(at, link, node.as_ref(), outcome);
                             }
                             // A link that refused the leg as it was sent leaves the view, as one that
                             // refused it at a plan's write does; a stream that ended is left to its
@@ -20129,15 +20115,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let gated = send.answered.get().owes(at);
                 #[cfg(not(feature = "interceptors"))]
                 let gated = false;
-                // Decided on a link that ended before the plan's write reached it, or within it.
-                if !gated && link_cut.owes(at) {
-                    reported.settle_aborted(at);
-                    continue;
-                }
                 // The cause of a refusal here is the last link's to refuse, which another link
                 // may have been: none is told.
                 let outcome = if gated {
                     link_report::LinkOutcome::Refused(link_report::LinkRefusal::Gate)
+                } else if link_cut.owes(at) {
+                    // Decided on a link that ended before the plan's write reached it, or within
+                    // it.
+                    link_report::LinkOutcome::Aborted
                 } else if took.owes(at) {
                     link_report::LinkOutcome::Sent
                 } else {

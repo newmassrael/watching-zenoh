@@ -3366,21 +3366,21 @@ fn noted_for(
 }
 
 /// A put on two faces whose first face's stream ended under it, before any read of the listener's
-/// found the end, is reported no route on that face and told that its link's end cut it off, and
-/// sent on the other, told no reason, while the put answers the program as it did with both links
+/// found the end, is reported cut off by its link's end on that face, and sent on the other, told
+/// no reason, while the put answers the program as it did with both links
 /// up. Three puts: the first with both streams whole (the CONTROL: both sent, no reason); the
 /// second once the first client's stream ended both ways (`Sim::end_stream_at`), whose leg's own
 /// write in its call finds the end and closes that link's sends, the leg answered as taken; the
 /// third, whose leg finds those sends already closed and is refused at the link's gate. Turned red
 /// by a leg settled as sent although its link ended within the call that sent it
 /// (`LinkLeg::settle_on` reading the link's sends only for a send it took nothing of), by one
-/// refused at the gate told no reason, or by a put whose answer changes once a link ended. The
+/// refused at the gate settled as another outcome, or by a put whose answer changes once a link ended. The
 /// CONTROL past the puts is the second client hearing all three. Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[cfg(all(feature = "push", wz_write_reports))]
 #[test]
 fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alone() {
-    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    use wz_session_core::link_report::LinkOutcome;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let heard = Mutex::new(Vec::new());
@@ -3418,7 +3418,7 @@ fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
             assert_eq!(
                 (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
                 (
-                    Some((LinkOutcome::NoRoute, vec![LinkReason::Aborted])),
+                    Some((LinkOutcome::Aborted, vec![])),
                     Some((LinkOutcome::Sent, vec![])),
                 ),
                 "seed {seed:#x}: the put {put_of}: {:?}, {:?}",
@@ -3439,15 +3439,15 @@ fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
 /// second client hears nothing of it while the world rests); the first client's stream then ends
 /// both ways (`Sim::end_stream_at`), and the put after it, as long, does not fit beside it, so its
 /// call writes the held batch, which finds the end and closes that link's sends. The put is
-/// reported no route on that face and told that its link's end cut it off, as it will not leave
-/// by that link, and sent on the other, told no reason. Turned red by a leg settled as sent
+/// reported cut off by its link's end on that face, as it will not leave by that link, and sent
+/// on the other, told no reason. Turned red by a leg settled as sent
 /// because its link took it into the place, although the link ended within the call
 /// (`LinkLeg::settle_on`). The CONTROL past the puts is the second client hearing both once the
 /// window stops. Run under each seed of `SEEDS`, every session handed to the world.
 #[cfg(all(feature = "push", wz_write_reports))]
 #[test]
 fn a_put_a_window_holds_is_reported_aborted_where_its_call_wrote_a_batch_into_the_links_end() {
-    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    use wz_session_core::link_report::LinkOutcome;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let heard = Mutex::new(Vec::new());
@@ -3498,7 +3498,7 @@ fn a_put_a_window_holds_is_reported_aborted_where_its_call_wrote_a_batch_into_th
         assert_eq!(
             (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
             (
-                Some((LinkOutcome::NoRoute, vec![LinkReason::Aborted])),
+                Some((LinkOutcome::Aborted, vec![])),
                 Some((LinkOutcome::Sent, vec![])),
             ),
             "seed {seed:#x}: {:?}, {:?}",
@@ -3513,22 +3513,21 @@ fn a_put_a_window_holds_is_reported_aborted_where_its_call_wrote_a_batch_into_th
 }
 
 /// A get on two faces whose first face's stream ended under it, before any read of the listener's
-/// found the end, is reported no route on that face and told that its link's end cut it off, and
-/// sent on the other, told no reason, in each form of the session's locks: noted in the hold that
-/// decides it (the one-lock form, `ReportedLegs::note_face_aborted`) as settled at its write after
-/// it (`ReportedLegs::settle_aborted`). Three gets: the first with both streams whole (the
+/// found the end, is reported cut off by its link's end on that face, and sent on the other, told
+/// no reason, in each form of the session's locks: noted in the hold that decides it (the one-lock
+/// form, `ReportedLegs::note_face`) as settled at its write after it (`ReportedLegs::settle`). Three gets: the first with both streams whole (the
 /// CONTROL: both legs issued and sent); the second once the first client's stream ended both ways
 /// (`Sim::end_stream_at`), whose request's own write in its call finds the end and closes that
 /// link's sends, its leg taken and issued as the program is answered with both links up; the third,
 /// whose leg finds those sends already closed, is refused at the link's gate and not issued.
 /// Turned red by a leg noted or settled as sent although its link ended within the call that sent
 /// it (`GetSend::send_to` reading the link's sends only for a request it took nothing of), or by
-/// one refused at the gate told no reason. Run under each seed of `SEEDS`, every session handed to
+/// one refused at the gate noted as another outcome. Run under each seed of `SEEDS`, every session handed to
 /// the world.
 #[cfg(all(feature = "link-report", feature = "push"))]
 #[test]
 fn a_get_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alone() {
-    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    use wz_session_core::link_report::LinkOutcome;
     use wz_session_core::query_mode::QueryTarget;
     use wz_session_core::query_options::QueryOptionsOf;
     each_seed(|seed| {
@@ -3582,7 +3581,7 @@ fn a_get_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
             assert_eq!(
                 (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
                 (
-                    Some((LinkOutcome::NoRoute, vec![LinkReason::Aborted])),
+                    Some((LinkOutcome::Aborted, vec![])),
                     Some((LinkOutcome::Sent, vec![])),
                 ),
                 "seed {seed:#x}: the get {get_of}: {:?}, {:?}",

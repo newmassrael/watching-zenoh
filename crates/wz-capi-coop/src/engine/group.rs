@@ -143,22 +143,6 @@ type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
     MemberColumns,
 >;
 
-/// The identities of a group's members, by the id each one's JOIN gave, read off its table
-/// (`GroupFace::member_ids_of`): none where there is no table to read.
-#[cfg(feature = "link-report")]
-pub(super) struct MemberIds<M>(Option<M>);
-
-#[cfg(feature = "link-report")]
-impl<'t, M: Iterator<Item = &'t wz_session_core::session_zid::SessionZid>> Iterator
-    for MemberIds<M>
-{
-    type Item = wz_session_core::session_zid::SessionZid;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.as_mut()?.next().copied()
-    }
-}
-
 /// What each row of a group's member table holds past the table's own columns: its member's gates
 /// in a cell, and the buffers its member's fragments rejoin in where they do not rejoin in the
 /// Router of the group's face (`reassembly-router` off, or its policy off): two for each member,
@@ -2006,7 +1990,9 @@ impl<
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
     /// addressed to that node that no link reaches is asked of such a group alone, and a write so
     /// addressed is sent on one such group.
+    // One body for its two callers, a get's Finals and a write's fallback to the groups.
     #[cfg(any(feature = "query", feature = "publish-fallback"))]
+    #[inline(never)]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
         !self.has_ended()
             && self.table().is_some_and(|table| {
@@ -2016,30 +2002,18 @@ impl<
             })
     }
 
-    /// The identities of the members of `group` now, by the id each one's JOIN gave, none where
-    /// there is no group or its session ended: what a report that notes a group by its members
-    /// names (`super::link_report::ReportedLegs::note_members`). One type for a get's group and a
+    /// The identities of the members of `group` now, by the id each one's JOIN gave, none of a
+    /// group with no table yet; `None` where there is no group or its session ended, which holds
+    /// no members to read: what a report reads of a group's members
+    /// (`super::link_report::ReportedLegs::note_members`). One type for a get's group and a
     /// write's, so the report walks the members in one body.
     #[cfg(feature = "link-report")]
     pub(super) fn member_ids_of(
         group: Option<&Self>,
-    ) -> MemberIds<impl Iterator<Item = &wz_session_core::session_zid::SessionZid> + '_> {
-        MemberIds(
-            group
-                .filter(|group| !group.has_ended())
-                .and_then(Self::table)
-                .map(|table| table.member_zids()),
-        )
-    }
-
-    /// Whether the group's table holds no member now, while its session stands: a write sent on
-    /// it reaches no node, which its report is told (`super::link_report::LinkReason::NoPeer`).
-    #[cfg(wz_write_reports)]
-    pub(super) fn holds_no_member(&self) -> bool {
-        !self.has_ended()
-            && self
-                .table()
-                .is_none_or(|table| table.member_zids().next().is_none())
+    ) -> Option<impl Iterator<Item = &wz_session_core::session_zid::SessionZid> + '_> {
+        group
+            .filter(|group| !group.has_ended())
+            .map(|group| group.table().into_iter().flat_map(MemberTable::member_zids))
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what

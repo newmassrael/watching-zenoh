@@ -209,8 +209,9 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   that sent it, or before: its reaching the peer is not known. A get's or a
   write's face whose link has its sends closed once the send returns
   (`GetSend::cut`, `LinkLeg::settle_on`), in a client's session as in a peer's,
-  or whose plan's or leg's write found no link
-  (`ReportedLegs::note_face_aborted`, `settle_aborted`). Two cases are this
+  or whose plan's or leg's write found no link, is noted or settled cut off
+  (`LinkOutcome::Aborted`), whose entry the door writes `NO_ROUTE` with this
+  reason (`outcome_reason`). Two cases are this
   definition and not exceptions to it: a send the program's batch window holds
   unwritten, whose call wrote the batch before it into the link's end, will not
   leave by that link; and, where sends of the same face run on two threads, a
@@ -219,7 +220,7 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   send whose link ends after its call returned, its batch left to a later
   write, stays sent. A send cut within its call leaves the program's answer of
   the get or the write as it is with the link up. `NO_PEER` is for a write's
-  group whose table held no member as its take read it (`keep_no_member`).
+  group whose table held no member as its take read it (`keep_members`).
 - Read from the column of each face's outcome the get's send already keeps
   (`GetSend::told`), and the put's per-face fan-out result.
 - A write's report (`link_report` past the fallback in the write's options,

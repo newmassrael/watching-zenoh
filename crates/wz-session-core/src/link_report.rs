@@ -23,6 +23,11 @@ pub enum LinkOutcome {
     Sent,
     /// The link was gone when its send was made: nothing sent.
     NoRoute,
+    /// The link was up when the operation was decided for it and ended within the call that sent
+    /// it, or before: the send was cut off by the link's end, and whether it reached the peer is
+    /// not known. A caller that reads no more than whether a route took it reads it as
+    /// [`Self::NoRoute`].
+    Aborted,
     /// The link had no room for it, or the operation's row on the face had none: nothing sent.
     Dropped,
     /// The link refused it, or its egress gate did, for the cause named: nothing sent.
@@ -45,14 +50,10 @@ pub enum LinkRefusal {
     Unstated,
 }
 
-/// Why a send came to its outcome, where the engine judged more than the outcome says. A send the
-/// engine judged nothing more of is told no reason.
+/// Why a send came to its outcome, where the engine judged more of the place it was sent to than
+/// the outcome says. A send the engine judged nothing more of is told no reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkReason {
-    /// The link was up when the operation was decided for it and ended within the call that sent
-    /// it, or before: the send was cut off by the link's end, and whether it reached the peer is
-    /// not known.
-    Aborted,
     /// The group held no member when its send was decided: no node was there to take it.
     NoPeer,
 }
@@ -145,7 +146,7 @@ mod tests {
         assert!(!report.by_member(), "a group once unless the report asks");
         // A report that keeps no reason is told one through the provided method, which changes
         // nothing of it.
-        report.tell_reason(0, LinkReason::Aborted);
+        report.tell_reason(0, LinkReason::NoPeer);
         let first = report.note(LinkSlot::new(1), Some(&node), LinkOutcome::Sent);
         let group = report.note(LinkSlot::new(32), None, LinkOutcome::Sent);
         assert_eq!((first, group), (Some(0), Some(1)));

@@ -618,7 +618,7 @@ fn a_publish_that_falls_back_reports_each_member_of_its_group_where_asked() {
 /// a member is told no reason. The sender joins the first group, which a member of its own joins
 /// too, and the second, which no other session joins; once that member left the first group, its
 /// send is told so as well. The CONTROL is the member hearing the put.
-/// Turned red by a take that marks no group empty (`note_group_members`, `keep_no_member`) or
+/// Turned red by a take that marks no group empty (`note_group_members`, `keep_members`) or
 /// a group's leg that tells no reason (`note_group`).
 #[cfg(wz_write_reports)]
 #[test]

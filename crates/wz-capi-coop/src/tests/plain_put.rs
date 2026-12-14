@@ -1239,14 +1239,14 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
     });
 }
 
-/// A put's send that its link's end cut off is settled in its report as no route and told so,
+/// A put's send that its link's end cut off is settled in its report as cut off, told no reason,
 /// while a put whose link ended within its call answers the program as with the link up. Three
 /// puts: the first with the link whole (the CONTROL: sent, no reason); the second once the link's
 /// writer is lost (`Sim::lose_writes_to`), whose leg's own write in its call is dropped and
 /// closes the face's gate; the third, whose leg finds the link's sends closed. Turned red by a leg
 /// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
 /// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
-/// link took nothing of with its sends closed as any other, which tells no reason, or by a put
+/// link took nothing of with its sends closed as any other, or by a put
 /// whose answer changes once its link ended within it.
 #[cfg(wz_write_reports)]
 #[test]
@@ -1310,14 +1310,14 @@ fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
         );
         assert_eq!(
             within.0.lock().unwrap().as_slice(),
-            [(LinkOutcome::NoRoute, Some(LinkReason::Aborted))],
+            [(LinkOutcome::Aborted, None)],
             "seed {seed:#x}: the put's send, its link ended within its call"
         );
         let after = Told::default();
         let _ = put(&after);
         assert_eq!(
             after.0.lock().unwrap().as_slice(),
-            [(LinkOutcome::NoRoute, Some(LinkReason::Aborted))],
+            [(LinkOutcome::Aborted, None)],
             "seed {seed:#x}: the put's send, its link's sends closed before it"
         );
     });

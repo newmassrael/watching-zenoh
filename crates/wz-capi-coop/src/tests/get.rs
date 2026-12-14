@@ -2063,7 +2063,7 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
     }
 }
 
-/// A get's send that its link's end cut off is noted in its report as no route and told so, in a
+/// A get's send that its link's end cut off is noted in its report as cut off, in a
 /// peer's session, which passes over the face, and a client's, which is refused on it alike, while
 /// a get whose link ended within its call answers the program as with the link up. Three gets: the
 /// first with the link whole (the CONTROL: its send taken, no reason); the second once the link's
@@ -2072,12 +2072,11 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
 /// is written in its hold and settled where it is written after it. Turned red by a leg noted or
 /// settled as sent although its link ended within the call that sent it (`GetSend::send_to`
 /// reading the link's sends only for a request it took nothing of), or by a cut-off send noted or
-/// settled as any other (`GetSend::cut` left unread, or unwritten for a client's face), which
-/// tells no reason.
+/// settled as any other (`GetSend::cut` left unread, or unwritten for a client's face).
 #[cfg(feature = "link-report")]
 #[test]
 fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
-    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    use wz_session_core::link_report::LinkOutcome;
     for whatami in [WhatAmI::Client, WhatAmI::Peer] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -2116,14 +2115,14 @@ fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
             );
             assert_eq!(
                 told(&within),
-                (vec![LinkOutcome::NoRoute], vec![(0, LinkReason::Aborted)]),
+                (vec![LinkOutcome::Aborted], vec![]),
                 "{whatami:?}: the get's send, its link ended within its call"
             );
             let after = Reported::with_room(2);
             let _ = get("demo/c/c", &after);
             assert_eq!(
                 told(&after),
-                (vec![LinkOutcome::NoRoute], vec![(0, LinkReason::Aborted)]),
+                (vec![LinkOutcome::Aborted], vec![]),
                 "{whatami:?}: the get's send, its link's sends closed before it"
             );
         });

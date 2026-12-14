@@ -504,7 +504,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
     #[cfg(wz_write_reports)]
     fn on_no_link(&self, at: usize) {
         if let Some(report) = self.report {
-            report.settle_aborted(at);
+            report.settle(at, link_report::LinkOutcome::Aborted);
         }
     }
 }
@@ -512,8 +512,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
 impl LinkLeg<'_> {
     /// Settle the face at place `at` in the put's report as what the link of `actions` made of
     /// its send, which came to `fate` and answered `outcome`: a send whose link's sends are closed
-    /// once it returns was cut off by the link's end, as a get's leg is read
-    /// (`link_report::ReportedLegs::settle_aborted`), and any other as [`Self::settle_fate`]. The
+    /// once it returns was cut off by the link's end (`link_report::LinkOutcome::Aborted`), as a
+    /// get's leg is read, and any other as [`Self::settle_fate`]. The
     /// send found them open, or it took nothing; so the link ended within the call that sent the
     /// put, whether it took nothing of it or took it into a batch its end then dropped or left
     /// unwritten, and its reaching the peer is not known. A send left to wait for room is not
@@ -528,7 +528,7 @@ impl LinkLeg<'_> {
     ) {
         match self.report {
             Some(report) if fate != LegFate::NoRoom && !actions.sends_open() => {
-                report.settle_aborted(at);
+                report.settle(at, link_report::LinkOutcome::Aborted);
             }
             _ => self.settle_fate(at, fate, outcome),
         }

@@ -217,7 +217,7 @@ fn outcome_code(outcome: wz_session_core::link_report::LinkOutcome) -> u8 {
     use wz_session_core::link_report::LinkOutcome;
     match outcome {
         LinkOutcome::Sent => crate::publication::ZEXT_SEND_SENT,
-        LinkOutcome::NoRoute => crate::publication::ZEXT_SEND_NO_ROUTE,
+        LinkOutcome::NoRoute | LinkOutcome::Aborted => crate::publication::ZEXT_SEND_NO_ROUTE,
         LinkOutcome::Dropped => crate::publication::ZEXT_SEND_DROPPED,
         LinkOutcome::Refused(_) => crate::publication::ZEXT_SEND_REFUSED,
     }
@@ -239,7 +239,7 @@ fn outcome_result(
     use wz_session_core::link_report::{LinkOutcome, LinkRefusal};
     match outcome {
         LinkOutcome::Sent => Z_OK,
-        LinkOutcome::NoRoute => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        LinkOutcome::NoRoute | LinkOutcome::Aborted => Z_ERR_TRANSPORT_NOT_AVAILABLE,
         LinkOutcome::Dropped => match of {
             ReportOf::Get => Z_ERR_TRANSPORT_NOT_AVAILABLE,
             #[cfg(feature = "publication-fallback")]
@@ -269,7 +269,7 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
             slot: slot.map_or(ZEXT_LINK_SLOT_NONE, |slot| slot.get()),
             outcome: outcome_code(outcome),
             result: outcome_result(outcome, self.of),
-            reason: ZEXT_SEND_REASON_NONE,
+            reason: outcome_reason(outcome),
             reserved: [0; 4],
             node: node.map_or_else(crate::zid::z_id_t::empty, |node| {
                 crate::zid::z_id_t::from_wire(node.as_slice())
@@ -294,6 +294,7 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
             let at = self.entries.add(entry);
             core::ptr::addr_of_mut!((*at).outcome).write_unaligned(outcome_code(outcome));
             core::ptr::addr_of_mut!((*at).result).write_unaligned(outcome_result(outcome, self.of));
+            core::ptr::addr_of_mut!((*at).reason).write_unaligned(outcome_reason(outcome));
         }
     }
 
@@ -313,12 +314,22 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
     }
 }
 
+/// The `ZEXT_SEND_REASON_*` value an entry holds for `outcome` itself: a send its link's end cut
+/// off says so beside its no route, and any other outcome says nothing more.
+#[cfg(feature = "link-report")]
+fn outcome_reason(outcome: wz_session_core::link_report::LinkOutcome) -> zext_send_reason_t {
+    if outcome == wz_session_core::link_report::LinkOutcome::Aborted {
+        ZEXT_SEND_REASON_ABORTED
+    } else {
+        ZEXT_SEND_REASON_NONE
+    }
+}
+
 /// The `ZEXT_SEND_REASON_*` value of `reason`.
 #[cfg(feature = "link-report")]
 fn reason_code(reason: wz_session_core::link_report::LinkReason) -> zext_send_reason_t {
     use wz_session_core::link_report::LinkReason;
     match reason {
-        LinkReason::Aborted => ZEXT_SEND_REASON_ABORTED,
         LinkReason::NoPeer => ZEXT_SEND_REASON_NO_PEER,
     }
 }
@@ -518,6 +529,7 @@ mod tests {
         let get = |outcome| outcome_result(outcome, ReportOf::Get);
         assert_eq!(get(LinkOutcome::Sent), Z_OK);
         assert_eq!(get(LinkOutcome::NoRoute), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(get(LinkOutcome::Aborted), Z_ERR_TRANSPORT_NOT_AVAILABLE);
         assert_eq!(get(LinkOutcome::Dropped), Z_ERR_TRANSPORT_NOT_AVAILABLE);
         assert_eq!(
             get(LinkOutcome::Refused(LinkRefusal::TooLarge)),
@@ -538,6 +550,7 @@ mod tests {
                 "a write's drop is pico's failed send"
             );
             assert_eq!(write(LinkOutcome::NoRoute), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+            assert_eq!(write(LinkOutcome::Aborted), Z_ERR_TRANSPORT_NOT_AVAILABLE);
             assert_eq!(
                 write(LinkOutcome::Refused(LinkRefusal::Unsupported)),
                 ZEXT_ERR_UNSUPPORTED
@@ -545,35 +558,45 @@ mod tests {
         }
     }
 
-    /// An entry noted is told no reason, and a reason told to it is written in its own byte as its
-    /// value, past the room nothing: an aborted send's and a group's with no member, each apart.
-    /// Turned red by a reason left out of `tell_reason`, written as another value
-    /// (`reason_code`), or a note that leaves the program's byte as it was.
+    /// An entry holds the reason of its own outcome as its last note or settle gave it: an aborted
+    /// send's says so beside its no route, as noted and as settled, and a send settled after that
+    /// says nothing more; a group's with no member is told apart, past the room nothing. Turned
+    /// red by an aborted send written without its reason (`outcome_reason`) or as another code, a
+    /// settle that leaves the reason before it, or a told reason left out (`tell_reason`).
     #[test]
     fn an_entry_holds_the_reason_it_was_told() {
+        use crate::publication::ZEXT_SEND_NO_ROUTE;
         use wz_session_core::link_report::LinkReason;
-        let mut entries = [BLANK; 2];
-        let mut report = report_of(entries.as_mut_ptr(), 2);
+        let mut entries = [BLANK; 3];
+        let mut report = report_of(entries.as_mut_ptr(), 3);
         // SAFETY: `report` and its entries stand for the test.
         let out = unsafe { ReportOut::of(&mut report, ReportOf::Get) }.expect("a report");
-        assert_eq!(out.note(None, None, LinkOutcome::NoRoute), Some(0));
+        assert_eq!(out.note(None, None, LinkOutcome::Aborted), Some(0));
         assert_eq!(out.note(None, None, LinkOutcome::Sent), Some(1));
+        assert_eq!(out.note(None, None, LinkOutcome::NoRoute), Some(2));
         // SAFETY: the entries were written by the notes.
-        let reason = |at: usize| unsafe { (*report.entries.add(at)).reason };
+        let read = |at: usize| unsafe {
+            let entry = report.entries.add(at);
+            ((*entry).outcome, (*entry).reason)
+        };
+        assert_eq!(read(0), (ZEXT_SEND_NO_ROUTE, ZEXT_SEND_REASON_ABORTED));
         assert_eq!(
-            (reason(0), reason(1)),
-            (ZEXT_SEND_REASON_NONE, ZEXT_SEND_REASON_NONE),
-            "CONTROL: none told"
+            (read(1).1, read(2)),
+            (
+                ZEXT_SEND_REASON_NONE,
+                (ZEXT_SEND_NO_ROUTE, ZEXT_SEND_REASON_NONE)
+            ),
+            "CONTROL: a plain no route says nothing more"
         );
-        out.tell_reason(0, LinkReason::Aborted);
+        out.settle(2, LinkOutcome::Aborted);
+        assert_eq!(read(2), (ZEXT_SEND_NO_ROUTE, ZEXT_SEND_REASON_ABORTED));
+        out.settle(2, LinkOutcome::Sent);
+        assert_eq!(read(2).1, ZEXT_SEND_REASON_NONE, "settled past it");
         out.tell_reason(1, LinkReason::NoPeer);
-        out.tell_reason(2, LinkReason::Aborted);
-        assert_eq!(
-            (reason(0), reason(1)),
-            (ZEXT_SEND_REASON_ABORTED, ZEXT_SEND_REASON_NO_PEER)
-        );
+        out.tell_reason(3, LinkReason::NoPeer);
+        assert_eq!(read(1).1, ZEXT_SEND_REASON_NO_PEER);
         out.finish();
-        assert_eq!(report.count, 2, "a reason past the room writes nothing");
+        assert_eq!(report.count, 3, "a reason past the room writes nothing");
     }
 
     /// The entry and the report have the layout the header declares: an entry of 24 bytes on
