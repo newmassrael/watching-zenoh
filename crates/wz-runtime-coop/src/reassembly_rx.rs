@@ -49,12 +49,13 @@
 //! [`ReassemblyDispatcher`]: wz_session_core::reassembly_dispatch::ReassemblyDispatcher
 //! [`BoundedVec`]: wz_session_core::bounded::BoundedVec
 
+use core::cell::Cell;
 use wz_session_core::bounded::Lent;
 #[cfg(feature = "alloc")]
 use wz_session_core::bounded::OnUse;
 #[cfg(feature = "alloc")]
 use wz_session_core::byte_cells::HeapByteCells;
-use wz_session_core::byte_cells::LentByteCells;
+use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 use wz_session_core::caps;
 #[cfg(feature = "alloc")]
 use wz_session_core::chain_staging::OwnStaging;
@@ -188,19 +189,21 @@ pub const SESSION_REASSEMBLY_SLOTS: usize = LENT_CHAINS;
 /// build's `PICO_FRAG_MAX_BYTES`, the buffer every chain is staged in, lent at the open or taken
 /// at its first fragment, whatever the session's `transport/link/rx/max_message_size` lowers it
 /// to. Only the build sizes that buffer, so the type is the one place that reads its bound.
+/// `F` is the flag of the table, the one form the session's tables are lent in.
 #[cfg(not(feature = "growing-chains"))]
-pub type SessionChains = LentStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>;
+pub type SessionChains<F = Cell<bool>> =
+    LentStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }, F>;
 
 /// The staging of a session's one Router: the session's chain table, with no ceiling of the
 /// build's, each chain's buffer growing as it is written, so the session's
 /// `transport/link/rx/max_message_size` alone bounds it, as upstream's defragmentation buffer is
 /// bounded (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`).
 #[cfg(feature = "growing-chains")]
-pub type SessionChains = LentStaging<SESSION_REASSEMBLY_SLOTS, { usize::MAX }>;
+pub type SessionChains<F = Cell<bool>> = LentStaging<SESSION_REASSEMBLY_SLOTS, { usize::MAX }, F>;
 
 /// The longest chain a session's Routers and its faces' buffers stage: the ceiling of the
 /// session's chain table ([`SessionChains`]).
-pub const SESSION_CHAIN_CAP: usize = SessionChains::CHAIN_CAP;
+pub const SESSION_CHAIN_CAP: usize = <SessionChains>::CHAIN_CAP;
 
 /// The staging of a Router of a session whose tables take their memory on use: each chain a
 /// buffer of the session's table of the allocator's buffers, taken at its first fragment and
@@ -212,8 +215,9 @@ pub type OwnSessionChains = OwnStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_C
 /// session's tables says: a table the open lent ([`Lent`]), whose buffers the session's Routers
 /// share, or the allocator at each chain's first fragment (`OnUse`), counted against a table of
 /// the same count, which the Routers share as they share a lent one. The session holds a
-/// [`Self::Source`] and makes each Router's staging of it.
-pub trait ChainStore {
+/// [`Self::Source`] and makes each Router's staging of it. `F` is the flag of a lent table, the
+/// one form the session's tables are lent in, so a table of another form is not a source.
+pub trait ChainStore<F: CellFlag = Cell<bool>> {
     /// What the session holds to make a Router's staging: a handle of the session's table, which
     /// each staging holds one of.
     type Source: 'static;
@@ -225,24 +229,32 @@ pub trait ChainStore {
 
 /// The chain buffers of a table a session's arena lent, which its Routers share, and the most
 /// chains one Router holds open at once in it.
-#[derive(Clone, Copy)]
-pub struct LentChainTable {
-    cells: LentByteCells,
+pub struct LentChainTable<F: CellFlag = Cell<bool>> {
+    cells: LentByteCells<F>,
     chains: usize,
 }
 
-impl LentChainTable {
+// A handle of the table, copied as the table's own handle is, whatever its flag's form.
+impl<F: CellFlag> Clone for LentChainTable<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: CellFlag> Copy for LentChainTable<F> {}
+
+impl<F: CellFlag> LentChainTable<F> {
     /// The table `cells`, each Router holding at most `chains` chains open in it.
-    pub const fn over(cells: LentByteCells, chains: usize) -> Self {
+    pub const fn over(cells: LentByteCells<F>, chains: usize) -> Self {
         Self { cells, chains }
     }
 }
 
-impl ChainStore for Lent {
-    type Source = LentChainTable;
-    type Chains = SessionChains;
+impl<F: CellFlag> ChainStore<F> for Lent {
+    type Source = LentChainTable<F>;
+    type Chains = SessionChains<F>;
 
-    fn chains(source: &LentChainTable) -> SessionChains {
+    fn chains(source: &LentChainTable<F>) -> SessionChains<F> {
         SessionChains::over(&source.cells, source.chains)
     }
 }
@@ -298,8 +310,9 @@ impl HeapChains {
     }
 }
 
+// A chain of the allocator's is lent no cell, so the form of the lent tables is none of its.
 #[cfg(feature = "alloc")]
-impl ChainStore for OnUse {
+impl<F: CellFlag> ChainStore<F> for OnUse {
     type Source = HeapChains;
     type Chains = OwnSessionChains;
 
@@ -611,6 +624,7 @@ mod in_place {
 
     impl ChainStaging<MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE> for ReassemblyArena {
         type Chain = ArenaChain;
+        type Flag = core::cell::Cell<bool>;
 
         fn acquire(&mut self) -> Option<ArenaChain> {
             let slot = self.storage.pool_mut().pool_acquire_for_encode()?;

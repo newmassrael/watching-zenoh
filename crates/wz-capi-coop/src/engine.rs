@@ -6837,23 +6837,27 @@ const _: () = assert!(!<RouterPeers as ChainPeers>::LINK_KEYED);
 #[cfg(feature = "reassembly-router")]
 pub(crate) type SessionReassembly = wz_runtime_coop::reassembly_rx::SessionReassembly<
     RouterPeers,
-    <crate::ChainPolicy as ChainStore>::Chains,
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains,
 >;
 
 /// What the session holds for its life to make each of its reassembly Routers' staging of: the
 /// table of chain buffers its open lent, or, where its tables take their memory on use, the
 /// length of the buffer each chain takes of the allocator at its first fragment. Either names the
 /// most chains one Router holds open at once.
-pub(crate) type ChainSource = <crate::ChainPolicy as ChainStore>::Source;
+pub(crate) type ChainSource =
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Source;
 
 /// The reassembly Router of a face of a session under `policy`, its chains staged as `chains`
 /// says, where the session's policy rejoins its links' fragments in Routers (`reassembly-router`
 /// on); `None` where they rejoin in each link's own buffers, as zenoh-pico's do.
 #[cfg(feature = "reassembly-router")]
 fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> Option<SessionReassembly> {
-    policy
-        .reassembly_router()
-        .then(|| session_reassembly(policy, <crate::ChainPolicy as ChainStore>::chains(chains)))
+    policy.reassembly_router().then(|| {
+        session_reassembly(
+            policy,
+            <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::chains(chains),
+        )
+    })
 }
 
 /// The handle on the cell a face's row lends its reassembly Router in to its link's receive for
@@ -6864,8 +6868,9 @@ type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 /// The link's own buffers a face's link may stage its fragments in, one for each reliability,
 /// claimed of the session's chain buffers, as zenoh-pico rejoins a peer's messages in a buffer for
 /// each reliability.
-type OwnStage =
-    wz_runtime_coop::reassembly_rx::SessionFaceRejoin<<crate::ChainPolicy as ChainStore>::Chains>;
+type OwnStage = wz_runtime_coop::reassembly_rx::SessionFaceRejoin<
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains,
+>;
 
 /// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
 /// face's Router, lent through the face's own cell for each step of the link's pump, where the
@@ -25695,7 +25700,9 @@ impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, X, P> ComposedLinks
 where
     U: wz_runtime_coop::udp_link::DatagramSocket,
     D: wz_runtime_coop::stream_link::StreamDial,
-    G: wz_runtime_coop::group_transport::GroupJoiner,
+    G: wz_runtime_coop::group_transport::GroupJoiner<
+        wz_runtime_coop::group_transport::GroupLent<N>,
+    >,
 {
     type WithTls<S: wz_runtime_coop::stream_link::StreamDial> =
         wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, X>;

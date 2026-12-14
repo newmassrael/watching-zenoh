@@ -25,10 +25,11 @@
 //! that is not one the publish was dropped on, whatever place it holds.
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::mem::MaybeUninit;
 
 use crate::bounded::{room, BoundedVec, CapacityFull, Lent, OnUse, SeqsGrow};
-use crate::byte_cells::{zeroed_bytes, ByteBuf, LentByteCells};
+use crate::byte_cells::{zeroed_bytes, ByteBuf, CellFlag, LentByteCells};
 use crate::publish_options::{PublishEncoding, PublishOptions};
 use crate::qos::Priority;
 use crate::sample::BoundedEncoding;
@@ -330,7 +331,7 @@ impl<'a> From<&'a str> for HandedKey<'a> {
 /// One publish a session keeps for its other faces: its key (or the write filter whose row names
 /// it), payload and attachment in a place of its own, of the table's storage `P`, the rest of its
 /// options beside them, and the faces it was dropped on.
-pub struct HandedLeg<const WORDS: usize, P: LegStorage = Lent> {
+pub struct HandedLeg<const WORDS: usize, P: LegStorage<F> = Lent, F: CellFlag = Cell<bool>> {
     bytes: P::Place,
     key: usize,
     /// The write filter whose row names the key, `None` for a key kept as text.
@@ -342,7 +343,7 @@ pub struct HandedLeg<const WORDS: usize, P: LegStorage = Lent> {
     dropped_on: FaceSlots<WORDS>,
 }
 
-impl<const WORDS: usize, P: LegStorage> HandedLeg<WORDS, P> {
+impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLeg<WORDS, P, F> {
     /// The write filter whose row names the publish's key, `None` for a key kept as text
     /// ([`Self::keyexpr`]).
     pub fn filter(&self) -> Option<u32> {
@@ -390,8 +391,9 @@ impl<const WORDS: usize, P: LegStorage> HandedLeg<WORDS, P> {
 /// Where a table of kept publishes keeps them, by the storage policy of its rows: the places each
 /// publish's bytes lie in, claimed as a publish is kept and given back once it is sent. A type, so a
 /// session that lends its tables at the open names no allocation, and one whose tables take their
-/// memory on use names no lent table.
-pub trait LegStorage: SeqsGrow {
+/// memory on use names no lent table. `F` is the flag of a lent table's cells, the one form the
+/// session's tables are lent in.
+pub trait LegStorage<F: CellFlag = Cell<bool>>: SeqsGrow {
     /// What the table's places are taken from; by [`Default`], none.
     type Places: Default;
 
@@ -413,22 +415,22 @@ pub trait LegStorage: SeqsGrow {
 }
 
 /// The places a session lent from the memory it reserved when it opened, while it lent some.
-impl LegStorage for Lent {
-    type Places = Option<LentByteCells>;
-    type Place = ByteBuf;
+impl<F: CellFlag> LegStorage<F> for Lent {
+    type Places = Option<LentByteCells<F>>;
+    type Place = ByteBuf<F>;
 
-    fn claim(places: &mut Option<LentByteCells>) -> Option<ByteBuf> {
+    fn claim(places: &mut Option<LentByteCells<F>>) -> Option<ByteBuf<F>> {
         places.as_ref().and_then(LentByteCells::claim)
     }
 
     /// The place goes back to its table as it is dropped.
-    fn give_back(_places: &mut Option<LentByteCells>, _place: ByteBuf) {}
+    fn give_back(_places: &mut Option<LentByteCells<F>>, _place: ByteBuf<F>) {}
 
-    fn bytes(place: &ByteBuf) -> &[u8] {
+    fn bytes(place: &ByteBuf<F>) -> &[u8] {
         place.as_slice()
     }
 
-    fn bytes_mut(place: &mut ByteBuf) -> &mut [u8] {
+    fn bytes_mut(place: &mut ByteBuf<F>) -> &mut [u8] {
         place.as_mut_slice()
     }
 }
@@ -461,7 +463,8 @@ impl OwnPlaces {
     }
 }
 
-impl LegStorage for OnUse {
+// A place of the allocator's is lent no cell, so the form of the lent tables is none of its.
+impl<F: CellFlag> LegStorage<F> for OnUse {
     type Places = OwnPlaces;
     type Place = Vec<u8>;
 
@@ -501,12 +504,12 @@ impl LegStorage for OnUse {
 /// The publishes a session keeps for its other faces, in the order they were kept: a place for
 /// each, and a row for each, as many rows as places, both of the storage `P` ([`LegStorage`]). A
 /// session that keeps none has neither ([`Default`]).
-pub struct HandedLegs<const WORDS: usize, P: LegStorage = Lent> {
+pub struct HandedLegs<const WORDS: usize, P: LegStorage<F> = Lent, F: CellFlag = Cell<bool>> {
     places: P::Places,
-    legs: BoundedVec<HandedLeg<WORDS, P>, { usize::MAX }, P>,
+    legs: BoundedVec<HandedLeg<WORDS, P, F>, { usize::MAX }, P>,
 }
 
-impl<const WORDS: usize, P: LegStorage> Default for HandedLegs<WORDS, P> {
+impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> Default for HandedLegs<WORDS, P, F> {
     fn default() -> Self {
         Self {
             places: P::Places::default(),
@@ -519,18 +522,50 @@ impl<const WORDS: usize, P: LegStorage> Default for HandedLegs<WORDS, P> {
 // table, and its holder reaches the table only under one lock: a place is claimed and given back,
 // and a row pushed and taken, by one thread at a time. A leg taken out stays with the thread that
 // took it and is given back under the same lock (`HandedLegs::give_back`).
-unsafe impl<const WORDS: usize> Send for HandedLegs<WORDS, Lent> {}
+unsafe impl<const WORDS: usize, F: CellFlag> Send for HandedLegs<WORDS, Lent, F> {}
 
 // SAFETY: the table's places and rows are allocations of its own, reached by nothing but this
 // table, and its holder reaches the table only under one lock, as the lent form's; a leg keeps no
 // borrow, its encoding and attachment copied into the leg (`HandedLegs::keep`).
-unsafe impl<const WORDS: usize> Send for HandedLegs<WORDS, OnUse> {}
+unsafe impl<const WORDS: usize, F: CellFlag> Send for HandedLegs<WORDS, OnUse, F> {}
 
-impl<const WORDS: usize> HandedLegs<WORDS, Lent> {
+impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, Lent, F> {
     /// The publishes a session keeps in `places`, one to a place, each with its row of `legs`.
+    /// The places are a table of the rows' own flag: a table of another form, whose claims and
+    /// releases are not of the kind the rows' holders make, is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// use core::cell::Cell;
+    /// use core::sync::atomic::AtomicBool;
+    /// use wz_session_core::bounded::{BoundedVec, Lent};
+    /// use wz_session_core::byte_cells::LentByteCells;
+    /// use wz_session_core::handed::{HandedLeg, HandedLegs};
+    /// fn over_another_form(
+    ///     places: LentByteCells<Cell<bool>>,
+    ///     legs: BoundedVec<HandedLeg<1, Lent, AtomicBool>, { usize::MAX }, Lent>,
+    /// ) -> HandedLegs<1, Lent, AtomicBool> {
+    ///     HandedLegs::over(places, legs)
+    /// }
+    /// ```
+    ///
+    /// where a table of the rows' own flag is taken:
+    ///
+    /// ```
+    /// use core::sync::atomic::AtomicBool;
+    /// use wz_session_core::bounded::{BoundedVec, Lent};
+    /// use wz_session_core::byte_cells::LentByteCells;
+    /// use wz_session_core::handed::{HandedLeg, HandedLegs};
+    /// fn over_its_form(
+    ///     places: LentByteCells<AtomicBool>,
+    ///     legs: BoundedVec<HandedLeg<1, Lent, AtomicBool>, { usize::MAX }, Lent>,
+    /// ) -> HandedLegs<1, Lent, AtomicBool> {
+    ///     HandedLegs::over(places, legs)
+    /// }
+    /// let _ = over_its_form;
+    /// ```
     pub fn over(
-        places: LentByteCells,
-        legs: BoundedVec<HandedLeg<WORDS>, { usize::MAX }, Lent>,
+        places: LentByteCells<F>,
+        legs: BoundedVec<HandedLeg<WORDS, Lent, F>, { usize::MAX }, Lent>,
     ) -> Self {
         Self {
             places: Some(places),
@@ -539,7 +574,7 @@ impl<const WORDS: usize> HandedLegs<WORDS, Lent> {
     }
 }
 
-impl<const WORDS: usize> HandedLegs<WORDS, OnUse> {
+impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, OnUse, F> {
     /// At most `legs` publishes, each in a place of `place_bytes`: the rows taken at the first
     /// publish kept, all of them at once, and each place as it is first needed.
     pub const fn counted(place_bytes: usize, legs: usize) -> Self {
@@ -550,7 +585,7 @@ impl<const WORDS: usize> HandedLegs<WORDS, OnUse> {
     }
 }
 
-impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
+impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLegs<WORDS, P, F> {
     /// Whether no publish is kept.
     pub fn is_empty(&self) -> bool {
         self.legs.is_empty()
@@ -636,7 +671,7 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
 
     /// The first publish kept, taken out to be sent. Its taker gives it back under the same lock it
     /// took it under ([`Self::give_back`]), so that its place is free for the next.
-    pub fn take_first(&mut self) -> Option<HandedLeg<WORDS, P>> {
+    pub fn take_first(&mut self) -> Option<HandedLeg<WORDS, P, F>> {
         if self.legs.is_empty() {
             None
         } else {
@@ -645,7 +680,7 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
     }
 
     /// Give back `leg`'s place: what a taker does once it has sent it.
-    pub fn give_back(&mut self, leg: HandedLeg<WORDS, P>) {
+    pub fn give_back(&mut self, leg: HandedLeg<WORDS, P, F>) {
         P::give_back(&mut self.places, leg.bytes);
     }
 
@@ -699,6 +734,65 @@ mod tests {
             .expect("the arena holds the places");
         let legs = arena.lend(places).expect("the arena holds the rows");
         HandedLegs::over(cells, legs)
+    }
+
+    /// A table of the atomic hold keeps each publish for a sender on another thread, which gives
+    /// its place back by dropping the leg while the table keeps the next publishes: a place the
+    /// sender still holds is never kept into, and the sender reads the payload that was kept. Turned
+    /// red by a keep that claims a cell its flag marks held, or a drop that frees the place before
+    /// the sender is done with it.
+    #[test]
+    fn an_atomic_table_never_keeps_into_a_place_its_sender_on_another_thread_holds() {
+        use core::sync::atomic::AtomicBool;
+        use std::collections::BTreeSet;
+        use std::sync::{mpsc, Mutex};
+
+        const PUBLISHES: u64 = 20_000;
+        let mut arena = arena(1 << 14);
+        let cells = arena
+            .lend_byte_cells_of::<AtomicBool>(32, 2)
+            .expect("the arena holds the places");
+        let legs = arena.lend(2).expect("the arena holds the rows");
+        let mut handed = HandedLegs::<WORDS, Lent, AtomicBool>::over(cells, legs);
+        let held = Mutex::new(BTreeSet::new());
+        std::thread::scope(|scope| {
+            let (sent, send) =
+                mpsc::sync_channel::<(HandedLeg<WORDS, Lent, AtomicBool>, [u8; 8])>(4);
+            let held = &held;
+            scope.spawn(move || {
+                for (leg, stamp) in send {
+                    assert_eq!(leg.payload(), &stamp[..], "the sender reads what was kept");
+                    let at = leg.payload().as_ptr() as usize;
+                    assert!(
+                        held.lock().expect("held").remove(&at),
+                        "a place it was sent"
+                    );
+                    drop(leg);
+                }
+            });
+            let mut publish = 0u64;
+            while publish < PUBLISHES {
+                let stamp = publish.to_le_bytes();
+                if !handed.keep("demo/a", &stamp, &PublishOptions::put(), FaceSlots::none(0)) {
+                    std::thread::yield_now();
+                    continue;
+                }
+                let leg = handed.take_first().expect("the publish just kept");
+                let at = leg.payload().as_ptr() as usize;
+                assert!(
+                    held.lock().expect("held").insert(at),
+                    "a place kept into while its sender holds it"
+                );
+                sent.send((leg, stamp)).expect("the sender takes it");
+                publish += 1;
+            }
+        });
+        assert!(handed.is_empty());
+        assert!(held.lock().expect("held").is_empty());
+        assert!(
+            handed.keep("demo/a", b"one", &PublishOptions::put(), FaceSlots::none(0)),
+            "every place given back"
+        );
     }
 
     /// A set of one place names it as its only one, in any word, and a set of none, of two in one

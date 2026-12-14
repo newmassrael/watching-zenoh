@@ -26,14 +26,14 @@
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 // A buffer a session lends exists only where the crate carries sessions.
-#[cfg(feature = "session-unicast")]
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 use wz_session_core::byte_cells::ByteBuf;
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-use wz_session_core::byte_cells::LentByteCells;
+use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 
 /// The interface a group is joined on and sent out of, in the form the group's family names one:
 /// IPv4 by an address the interface holds (`IP_ADD_MEMBERSHIP`'s `imr_interface`,
@@ -203,17 +203,6 @@ pub trait GroupTransport {
         false
     }
 
-    /// The buffer the transport receives into, given back as the group is left, when it is one
-    /// its session lent it (`LinkTables`): the session keeps the buffer while it still reads a
-    /// datagram there, and its table has the buffer again once that ends. Asked after
-    /// [`Self::close`], or as the transport is let go of without one; either way the transport
-    /// receives nothing after it. `None`, the provided answer, from a transport whose buffer is its
-    /// own. Present where the crate carries sessions (`session-unicast`), which lend buffers.
-    #[cfg(feature = "session-unicast")]
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        None
-    }
-
     /// The bytes of a datagram one send of this transport carries, when it carries less than a
     /// group's batch may be (a raw Ethernet frame): the group frames its batches to it while its
     /// JOIN still states the group's batch, as the tokio engine's group pipeline frames to its
@@ -364,13 +353,6 @@ pub trait GroupReceive {
         false
     }
 
-    /// As [`GroupTransport::give_back_rx`]: the buffer the half receives into, when its session
-    /// lent it, given back as the group is left. `None`, the provided answer, from a half whose
-    /// buffer is its own.
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        None
-    }
-
     /// Whether a receive failed: what a host reports of an interface that went away, which ends
     /// the group's link as [`GroupTransport::carrier_up`] answering `false` does.
     fn failed(&self) -> bool {
@@ -463,10 +445,6 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
         (**self).holds_input()
     }
 
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        (**self).give_back_rx()
-    }
-
     fn failed(&self) -> bool {
         (**self).failed()
     }
@@ -550,68 +528,84 @@ pub enum ReadyRead {
     Unread,
 }
 
-/// The buffer a group transport receives into: one of its own, or one its session lent from the
-/// memory it reserved when it opened (`SessionLinks::lend_groups`), which goes back to the
-/// session as the group is left ([`GroupTransport::give_back_rx`]). The transport reads and writes it whole,
-/// whichever it is, and says what a datagram longer than it comes to: a host's socket cuts it, as
-/// it cut one past a buffer of the transport's own.
-///
-/// `O` is the transport's own buffer, made by the transport's crate: this one takes no memory of
-/// the heap, so a build that links no allocator here (`session-slot`) has the type too.
+/// Bytes a group's transport receives into, read and written whole: a buffer of its own
+/// ([`GroupRx::Own`]) or one its session lent ([`GroupRx::Lent`]), which a transport a session
+/// holds for as long as it likes holds with it.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-pub enum GroupRx<O> {
-    /// The transport's own, made when the group was joined.
-    Own(O),
-    /// A buffer the session lent.
-    Lent(ByteBuf),
-    /// The lent buffer, given back: the group was left and receives nothing more.
-    GivenBack,
+pub trait RxBytes: AsRef<[u8]> + AsMut<[u8]> + 'static {}
+
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+impl<T: AsRef<[u8]> + AsMut<[u8]> + ?Sized + 'static> RxBytes for T {}
+
+/// The buffer a source that lends its groups none lends ([`HeapGroups`]): a type with no value,
+/// so a transport over it holds no lent buffer and its reads of one fall away as it is built.
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+#[derive(Debug)]
+pub enum NoneLent {}
+
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+impl AsRef<[u8]> for NoneLent {
+    fn as_ref(&self) -> &[u8] {
+        match *self {}
+    }
 }
 
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-impl<O: AsRef<[u8]> + AsMut<[u8]>> GroupRx<O> {
+impl AsMut<[u8]> for NoneLent {
+    fn as_mut(&mut self) -> &mut [u8] {
+        match *self {}
+    }
+}
+
+/// The buffer a group transport receives into: one of its own, or one its session lent from the
+/// memory it reserved when it opened (`SessionLinks::lend_groups`), which its table has again as
+/// the transport that holds it is dropped: the drop of the buffer is its one way back. The
+/// transport reads and writes it whole, whichever it is, and says what a datagram longer than it
+/// comes to: a host's socket cuts it, as it cut one past a buffer of the transport's own.
+///
+/// `O` is the transport's own buffer, made by the transport's crate: this one takes no memory of
+/// the heap, so a build that links no allocator here (`session-slot`) has the type too. `L` is
+/// the buffer its session lends, the one its links' kind's source of groups lends
+/// ([`GroupSource::Lent`]): a cell of a table of the flag the kind's links claim theirs by, or
+/// [`NoneLent`] where the kind lends its groups none.
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+pub enum GroupRx<O, L = ByteBuf> {
+    /// The transport's own, made when the group was joined.
+    Own(O),
+    /// A buffer the session lent.
+    Lent(L),
+}
+
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+impl<O: RxBytes, L: RxBytes> GroupRx<O, L> {
     /// The buffer `lent` names, when the session lent one, or one of the transport's own that
     /// `own` makes.
-    pub fn lent_or_own(lent: Option<ByteBuf>, own: impl FnOnce() -> O) -> Self {
+    pub fn lent_or_own(lent: Option<L>, own: impl FnOnce() -> O) -> Self {
         match lent {
             Some(buf) => Self::Lent(buf),
             None => Self::Own(own()),
         }
     }
 
-    /// The buffer's bytes; none once given back.
+    /// The buffer's bytes.
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Self::Own(bytes) => bytes.as_ref(),
-            Self::Lent(buf) => buf.as_slice(),
-            Self::GivenBack => &[],
+            Self::Lent(buf) => buf.as_ref(),
         }
     }
 
-    /// The buffer's bytes, to receive into; none once given back.
+    /// The buffer's bytes, to receive into.
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
         match self {
             Self::Own(bytes) => bytes.as_mut(),
-            Self::Lent(buf) => buf.as_mut_slice(),
-            Self::GivenBack => &mut [],
+            Self::Lent(buf) => buf.as_mut(),
         }
     }
 
-    /// Whether the buffer is one the session lent and has not been given back.
+    /// Whether the buffer is one the session lent.
     pub fn is_lent(&self) -> bool {
         matches!(self, Self::Lent(_))
-    }
-
-    /// The lent buffer, once: what [`GroupTransport::give_back_rx`] answers. `None` for a buffer
-    /// of the transport's own, which stays where it is.
-    pub fn give_back(&mut self) -> Option<ByteBuf> {
-        match core::mem::replace(self, Self::GivenBack) {
-            Self::Lent(buf) => Some(buf),
-            other => {
-                *self = other;
-                None
-            }
-        }
     }
 }
 
@@ -621,9 +615,10 @@ impl<O: AsRef<[u8]> + AsMut<[u8]>> GroupRx<O> {
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-pub enum GroupBuffer {
-    /// A buffer of the table the session lent, which the group gives back as it is left.
-    Lent(ByteBuf),
+pub enum GroupBuffer<L = ByteBuf> {
+    /// A buffer of the table the session lent, which the table has again as the group's
+    /// transport is dropped.
+    Lent(L),
     /// One of the transport's own, this many bytes long: the length a buffer of the session's table
     /// would have (the session's group batch, or as many of them as the stack's receive takes at
     /// once), as a session that takes its links' memory on use gives it.
@@ -638,12 +633,12 @@ pub enum GroupBuffer {
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-impl<O: AsRef<[u8]> + AsMut<[u8]>> GroupRx<O> {
+impl<O: RxBytes, L: RxBytes> GroupRx<O, L> {
     /// The buffer `given` names: the session's, or one of the transport's own that `own` makes
     /// of the bytes the session sized, or of `widest`, the largest datagram the transport reads
     /// whole, where it sized none. `None`, nothing held, when `own` has no memory for it.
     pub fn given(
-        given: GroupBuffer,
+        given: GroupBuffer<L>,
         widest: usize,
         own: impl FnOnce(usize) -> Option<O>,
     ) -> Option<Self> {
@@ -662,9 +657,9 @@ impl<O: AsRef<[u8]> + AsMut<[u8]>> GroupRx<O> {
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-impl GroupRx<alloc::vec::Vec<u8>> {
+impl<L: RxBytes> GroupRx<alloc::vec::Vec<u8>, L> {
     /// [`Self::given`], a buffer of the transport's own taken from the heap, which may refuse it.
-    pub fn of_heap(given: GroupBuffer, widest: usize) -> Option<Self> {
+    pub fn of_heap(given: GroupBuffer<L>, widest: usize) -> Option<Self> {
         Self::given(given, widest, crate::link_storage::zeroed_bytes)
     }
 }
@@ -681,14 +676,30 @@ impl GroupRx<alloc::vec::Vec<u8>> {
     not(feature = "session-slot")
 ))]
 pub trait GroupSource: Copy + Default {
+    /// The buffer a group of this source is lent ([`GroupRx::Lent`]): a cell of the table it
+    /// lent, claimed by the table's flag, or [`NoneLent`] for a source that lends none, so a
+    /// build whose groups are lent no table holds no lent buffer in its transports.
+    type Lent: RxBytes;
+
     /// The buffer of a group joined now: a claim of the table, where a table with none left
     /// refuses the join as [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError)
     /// before the joiner is asked.
-    fn buffer(&self) -> Result<GroupBuffer, wz_session_core::transport_refusal::LinkOpenError>;
+    fn buffer(
+        &self,
+    ) -> Result<GroupBuffer<Self::Lent>, wz_session_core::transport_refusal::LinkOpenError>;
 
-    /// The table a group's buffer is claimed of: `None` for a source that lends none.
-    fn table(&self) -> Option<&LentByteCells>;
+    /// Whether the source holds a table its groups' buffers are claimed of.
+    fn lends(&self) -> bool;
 }
+
+/// The buffer the groups of links of the kind `N` are lent: their source's
+/// ([`GroupSource::Lent`]), so a joiner joins in the one form the kind's sessions lend.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub type GroupLent<N> = <<N as crate::link_cells::CountKind>::Groups as GroupSource>::Lent;
 
 /// A table a session lent, while it lent one: each group claims a buffer of it, a group past it
 /// is refused as exhausted, and the buffer goes back as the group is left.
@@ -697,8 +708,12 @@ pub trait GroupSource: Copy + Default {
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-impl GroupSource for Option<LentByteCells> {
-    fn buffer(&self) -> Result<GroupBuffer, wz_session_core::transport_refusal::LinkOpenError> {
+impl<F: CellFlag> GroupSource for Option<LentByteCells<F>> {
+    type Lent = ByteBuf<F>;
+
+    fn buffer(
+        &self,
+    ) -> Result<GroupBuffer<ByteBuf<F>>, wz_session_core::transport_refusal::LinkOpenError> {
         match self {
             Some(table) => table
                 .claim()
@@ -708,8 +723,8 @@ impl GroupSource for Option<LentByteCells> {
         }
     }
 
-    fn table(&self) -> Option<&LentByteCells> {
-        self.as_ref()
+    fn lends(&self) -> bool {
+        self.is_some()
     }
 }
 
@@ -747,12 +762,16 @@ impl HeapGroups {
     not(feature = "session-slot")
 ))]
 impl GroupSource for HeapGroups {
-    fn buffer(&self) -> Result<GroupBuffer, wz_session_core::transport_refusal::LinkOpenError> {
+    type Lent = NoneLent;
+
+    fn buffer(
+        &self,
+    ) -> Result<GroupBuffer<NoneLent>, wz_session_core::transport_refusal::LinkOpenError> {
         Ok(self.bytes.map_or(GroupBuffer::Unsized, GroupBuffer::Sized))
     }
 
-    fn table(&self) -> Option<&LentByteCells> {
-        None
+    fn lends(&self) -> bool {
+        false
     }
 }
 
@@ -821,11 +840,6 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
 
     fn lends_until_next_receive(&self) -> bool {
         (**self).lends_until_next_receive()
-    }
-
-    #[cfg(feature = "session-unicast")]
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        (**self).give_back_rx()
     }
 
     fn frame_budget(&self) -> Option<u16> {
@@ -971,11 +985,6 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
         on_group!(self, group => group.lends_until_next_receive())
     }
 
-    #[cfg(feature = "session-unicast")]
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        on_group!(self, group => group.give_back_rx())
-    }
-
     fn frame_budget(&self) -> Option<u16> {
         on_group!(self, group => group.frame_budget())
     }
@@ -1050,10 +1059,6 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
 
     fn holds_input(&self) -> bool {
         on_group!(self, half => half.holds_input())
-    }
-
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        on_group!(self, half => half.give_back_rx())
     }
 
     fn failed(&self) -> bool {
@@ -1144,12 +1149,14 @@ pub struct GroupOptions {
 /// and egress options), so the links that dial and listen on the host are given it as a value,
 /// as they are given the dial of their streams. A joiner that joins no group, or not the one
 /// named, is [`LinkOpenError::Unsupported`](wz_session_core::transport_refusal::LinkOpenError::Unsupported).
+/// `L` is the buffer the session lends a group ([`GroupSource::Lent`]): a joiner joins for links
+/// of one kind at a time.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-pub trait GroupJoiner {
+pub trait GroupJoiner<L: RxBytes = ByteBuf> {
     /// The transport of a group this joiner joins: one type for every group it joins, so the
     /// session that holds one holds it by value and calls it with no table between.
     type Transport: SplitGroup + 'static;
@@ -1168,7 +1175,7 @@ pub trait GroupJoiner {
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
         options: GroupOptions,
-        rx: GroupBuffer,
+        rx: GroupBuffer<L>,
     ) -> Result<GroupHalves<Self::Transport>, wz_session_core::transport_refusal::LinkOpenError>;
 
     /// Whether the groups this joiner joins keep each datagram by the address it was sent to, so
@@ -1196,14 +1203,14 @@ pub struct NoGroups;
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-impl GroupJoiner for NoGroups {
+impl<L: RxBytes> GroupJoiner<L> for NoGroups {
     type Transport = NoGroup;
 
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
         options: GroupOptions,
-        rx: GroupBuffer,
+        rx: GroupBuffer<L>,
     ) -> Result<GroupHalves<NoGroup>, wz_session_core::transport_refusal::LinkOpenError> {
         let _ = (group, options, rx);
         Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
@@ -1586,31 +1593,27 @@ mod tests {
         assert_eq!(found(), Ok(Some(7447)), "kept after a full table's refusal");
     }
 
-    /// A buffer of the transport's own stays with it; a lent one is the session's, read and
-    /// written as the transport's own is, and given back once, after which it reads as empty.
+    /// A buffer of the transport's own is as long as asked; a lent one is the session's cell, read
+    /// and written as the transport's own is, and its table has it again once the buffer is
+    /// dropped, and not before.
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
-    fn a_lent_group_buffer_is_given_back_once_and_an_own_one_never() {
+    fn a_lent_group_buffer_goes_back_to_its_table_as_it_is_dropped() {
         use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
+        type Rx = GroupRx<[u8; 6]>;
         static CELLS: ByteCells<4, 1> = ByteCells::new();
-        let mut own = GroupRx::lent_or_own(None, || [0u8; 6]);
+        let mut own = Rx::lent_or_own(None, || [0u8; 6]);
         assert!(!own.is_lent());
         assert_eq!(own.as_mut_slice().len(), 6, "its own, as long as asked");
-        assert!(own.give_back().is_none(), "its own is not given back");
-        assert_eq!(own.as_slice().len(), 6, "and stays");
 
-        let mut lent = GroupRx::lent_or_own(CELLS.claim(), || [0u8; 6]);
+        let mut lent = Rx::lent_or_own(CELLS.claim(), || [0u8; 6]);
         assert!(lent.is_lent());
         lent.as_mut_slice().copy_from_slice(b"abcd");
         assert_eq!(lent.as_slice(), b"abcd", "the lent cell, as long as it is");
-        let back = lent.give_back().expect("the lent cell");
-        assert!(!lent.is_lent());
-        assert!(lent.give_back().is_none(), "given back once");
-        assert!(lent.as_slice().is_empty() && lent.as_mut_slice().is_empty());
-        assert_eq!(CELLS.in_use(), 1, "held by whoever it was given back to");
-        drop(back);
-        assert_eq!(CELLS.in_use(), 0);
+        assert_eq!(CELLS.in_use(), 1, "held while the buffer is");
+        drop(lent);
+        assert_eq!(CELLS.in_use(), 0, "the table has its cell again");
     }
 
     /// A group's buffer is what its session gave it: the lent one; one of the transport's own of
@@ -1626,14 +1629,15 @@ mod tests {
     fn a_group_buffer_is_the_one_its_session_gave() {
         use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
+        type Rx = GroupRx<alloc::vec::Vec<u8>>;
         static CELLS: ByteCells<4, 1> = ByteCells::new();
         let own = |len: usize| Some(alloc::vec![0u8; len]);
-        let sized = GroupRx::given(GroupBuffer::Sized(48), 1_500, own).expect("made");
+        let sized = Rx::given(GroupBuffer::Sized(48), 1_500, own).expect("made");
         assert_eq!(sized.as_slice().len(), 48, "the session's batch");
         assert!(!sized.is_lent());
-        let widest = GroupRx::given(GroupBuffer::Unsized, 1_500, own).expect("made");
+        let widest = Rx::given(GroupBuffer::Unsized, 1_500, own).expect("made");
         assert_eq!(widest.as_slice().len(), 1_500, "the widest datagram");
-        let lent = GroupRx::given(
+        let lent = Rx::given(
             GroupBuffer::Lent(CELLS.claim().expect("the cell")),
             1_500,
             own,
@@ -1642,8 +1646,7 @@ mod tests {
         assert!(lent.is_lent());
         assert_eq!(lent.as_slice().len(), 4, "the lent cell, as long as it is");
         assert!(
-            GroupRx::<alloc::vec::Vec<u8>>::given(GroupBuffer::Sized(48), 1_500, |_| None)
-                .is_none(),
+            Rx::given(GroupBuffer::Sized(48), 1_500, |_| None).is_none(),
             "no memory, no buffer"
         );
         drop(lent);
@@ -1664,7 +1667,7 @@ mod tests {
             HeapGroups::sized(48).buffer(),
             Ok(GroupBuffer::Sized(48))
         ));
-        assert!(HeapGroups::sized(48).table().is_none());
+        assert!(!HeapGroups::sized(48).lends());
         assert!(matches!(
             HeapGroups::default().buffer(),
             Ok(GroupBuffer::Unsized)
@@ -1673,6 +1676,41 @@ mod tests {
             None::<LentByteCells>.buffer(),
             Ok(GroupBuffer::Unsized)
         ));
+    }
+
+    /// A kind whose sessions take their links' memory on use lends its groups no buffer, so a
+    /// transport of its groups holds its own alone, with no arm for a lent one; a kind that lends
+    /// its links tables lends its groups a cell of one. Turned red by a heap source that names a
+    /// lent buffer (by not compiling), or by a buffer none lends that a transport has room for.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_heap_kinds_groups_are_lent_no_buffer() {
+        use crate::link_cells::{OnHeap, OnLent, OneTask};
+        use core::marker::PhantomData;
+
+        fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
+        same(
+            PhantomData::<GroupLent<OnHeap<OneTask>>>,
+            PhantomData::<NoneLent>,
+        );
+        same(
+            PhantomData::<GroupLent<OnLent<OneTask>>>,
+            PhantomData::<ByteBuf>,
+        );
+
+        let mut own = GroupRx::<[u8; 6], NoneLent>::lent_or_own(None, || [0u8; 6]);
+        assert!(!own.is_lent());
+        assert_eq!(own.as_mut_slice().len(), 6, "its own, as long as asked");
+        assert_eq!(
+            core::mem::size_of::<GroupRx<[u8; 6], NoneLent>>(),
+            6,
+            "no room for a buffer none lends"
+        );
+        assert!(!None::<LentByteCells>.lends());
     }
 
     /// An interface is named to a group in the group's own family, and the routing's choice to
@@ -2042,7 +2080,6 @@ mod tests {
         assert!(!GroupReceive::failed(&boxed));
         GroupReceive::close(&mut boxed);
         assert!(GroupReceive::failed(&boxed), "the close reached the half");
-        assert!(GroupReceive::give_back_rx(&mut boxed).is_none());
     }
 
     /// A group of either kind holds a stack's halves as the halves of their own kind, and the half
@@ -2168,23 +2205,25 @@ mod tests {
         );
     }
 
-    /// A transport that says nothing of its buffer lends a datagram for the call only and gives
-    /// no buffer back; one that receives into a buffer its session lent says both through the box
-    /// a session holds it in, and gives the buffer back once. Turned red by a box that does not
-    /// pass either answer on, which would leave the session copying or the buffer with the
-    /// transport.
+    /// A transport that says nothing of its buffer lends a datagram for the call only; one that
+    /// receives into a buffer its session lent says so through the box a session holds it in, and
+    /// the box's drop is the buffer's way back to its table. Turned red by a box that does not pass
+    /// the answer on, which would leave the session copying, or one that keeps the buffer past its
+    /// drop.
     #[cfg(all(
         feature = "alloc",
         feature = "session-unicast",
         not(feature = "session-slot")
     ))]
     #[test]
-    fn a_lent_buffer_is_told_and_given_back_through_the_box() {
+    fn a_lent_buffer_is_told_through_the_box_and_goes_back_with_it() {
         use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
         static CELLS: ByteCells<8, 1> = ByteCells::new();
 
-        struct Lent(Option<ByteBuf>);
+        struct Lent {
+            _rx: Option<ByteBuf>,
+        }
 
         impl GroupTransport for Lent {
             fn open(&mut self) -> bool {
@@ -2208,29 +2247,17 @@ mod tests {
             fn lends_until_next_receive(&self) -> bool {
                 true
             }
-
-            fn give_back_rx(&mut self) -> Option<ByteBuf> {
-                self.0.take()
-            }
         }
 
-        let mut own = Socket::default();
+        let own = Socket::default();
         assert!(!own.lends_until_next_receive(), "lent for the call only");
-        assert!(own.give_back_rx().is_none(), "its buffer is its own");
-        let mut boxed: alloc::boxed::Box<dyn GroupTransport> =
-            alloc::boxed::Box::new(Lent(CELLS.claim()));
+        let boxed: alloc::boxed::Box<dyn GroupTransport> =
+            alloc::boxed::Box::new(Lent { _rx: CELLS.claim() });
         assert!(boxed.lends_until_next_receive());
-        let buf = boxed.give_back_rx().expect("the lent buffer");
-        assert!(boxed.give_back_rx().is_none(), "given back once");
-        assert_eq!(
-            CELLS.in_use(),
-            1,
-            "the buffer is the session's to let go of"
-        );
-        drop(buf);
-        assert_eq!(CELLS.in_use(), 0);
+        assert_eq!(CELLS.in_use(), 1, "the transport holds the buffer");
+        drop(boxed);
+        assert_eq!(CELLS.in_use(), 0, "its table has it again");
     }
-
     /// A transport that answers each call as the side it was made for: `Left` is up, takes a
     /// datagram whole and lends one, `Right` is down, full, and frames to 64 bytes.
     struct Sided {
@@ -2323,7 +2350,7 @@ mod tests {
         let group =
             wz_session_core::group_locator::parse_group_locator("udp/239.1.2.3:7447#iface=lo")
                 .expect("a group endpoint");
-        for rx in [GroupBuffer::Unsized, GroupBuffer::Sized(48)] {
+        for rx in [GroupBuffer::<ByteBuf>::Unsized, GroupBuffer::Sized(48)] {
             assert!(matches!(
                 NoGroups.join(&group, GroupOptions::default(), rx),
                 Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
