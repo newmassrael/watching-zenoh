@@ -11599,6 +11599,21 @@
       "carry_forward_bullets": [
         "The Windows code size of next_group_member is read from the release PDB of the hosted run after this lands; WR-3 moves down by what it shrank."
       ]
+    },
+    "Round 5899": {
+      "decision_summary": "The capi-c test helper group_endpoint is gated as its callers are, so the crate's tests build on Windows, where no caller is compiled.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/session/coop_engine.rs: the test helper's cfg matches its callers'."
+      ],
+      "verification_bullets": [
+        "pc3-win: before it, cargo test -p wz-capi-c --lib refuses to build, error: function group_endpoint is never used; with it the tests build and run (65 ok; 11 fail on the posted read count, a separate defect under diagnosis). Test-only cfg; no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz-capi-c Windows: 11 tests fail on the posted read slot count (posted.rs debug_assert, owed below 0); its cause is being diagnosed on pc3-win."
+      ]
     }
   },
   "inventory_entries": {
