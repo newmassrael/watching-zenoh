@@ -223,6 +223,11 @@
       "locked": true,
       "debt": null
     },
+    "key-wire-forms": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "keyexpr-declare": {
       "allocs_per_round": 0,
       "locked": true,
@@ -274,6 +279,11 @@
       "debt": null
     },
     "link-settings": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-tcp": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -833,6 +843,11 @@
         "key-set-closed"
       ]
     },
+    "key-wire-forms": {
+      "families": [
+        "key-wire-forms"
+      ]
+    },
     "keyexpr-on-links": {
       "families": [
         "keyexpr-on-links"
@@ -881,6 +896,11 @@
     "link-settings": {
       "families": [
         "link-settings"
+      ]
+    },
+    "link-tcp": {
+      "families": [
+        "link-tcp"
       ]
     },
     "link-tls": {

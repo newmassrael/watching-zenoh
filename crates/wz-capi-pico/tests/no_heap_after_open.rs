@@ -94,6 +94,7 @@ mod pipe_pair;
 use pipe_pair::GroupPair;
 // The socket pair's open is the one caller of a plain put.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -373,7 +374,9 @@ enum Round {
     InstanceKey,
     MessagePayload,
     SharedKeyIds,
+    KeyWireForms,
     LinkUdp,
+    LinkTcp,
     TimeBaseAdvanced,
     ClockSource,
     EventRing,
@@ -448,7 +451,7 @@ enum Round {
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 106] = [
+    const ALL: [Round; 108] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -484,7 +487,9 @@ impl Round {
         Round::InstanceKey,
         Round::MessagePayload,
         Round::SharedKeyIds,
+        Round::KeyWireForms,
         Round::LinkUdp,
+        Round::LinkTcp,
         Round::TimeBaseAdvanced,
         Round::ClockSource,
         Round::EventRing,
@@ -562,7 +567,9 @@ impl Round {
         match self {
             Round::GroupReceive => Stage::Group,
             Round::SharedKeyIds => Stage::SharedKeyIds,
+            Round::KeyWireForms => Stage::KeyWireForms,
             Round::LinkUdp => Stage::Udp,
+            Round::LinkTcp => Stage::Tcp,
             Round::TimeBaseAdvanced => Stage::TimeBase,
             Round::ClockSource
             | Round::EventRing
@@ -657,7 +664,9 @@ impl Round {
             Round::E2eSupervision => cfg!(feature = "e2e-supervision"),
             Round::MessagePayload => cfg!(feature = "message-payload"),
             Round::SharedKeyIds => cfg!(feature = "shared-key-ids"),
+            Round::KeyWireForms => cfg!(feature = "key-wire-forms"),
             Round::LinkUdp => cfg!(all(feature = "link-udp", feature = "udp-listen")),
+            Round::LinkTcp => cfg!(feature = "link-tcp"),
             Round::TimeBaseAdvanced => cfg!(feature = "time-base"),
             Round::ClockSource => cfg!(feature = "clock-source"),
             Round::EventRing => cfg!(feature = "event-ring"),
@@ -829,7 +838,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 115] = [
+const FAMILIES: [(&str, Round, Part); 117] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -911,8 +920,13 @@ const FAMILIES: [(&str, Round, Part); 115] = [
     // A put by a key's shared id and its reading by the listener that holds the dictionary, on
     // sessions opened with it.
     ("shared-key-ids", Round::SharedKeyIds, Part::All),
+    // A key expression declared, put by and retracted on a link that names every key whole, and
+    // the put's reading by the listener.
+    ("key-wire-forms", Round::KeyWireForms, Part::All),
     // A put over a unicast UDP link of the host's sockets and its delivery to the listener.
     ("link-udp", Round::LinkUdp, Part::All),
+    // The same over a TCP link of the host's sockets.
+    ("link-tcp", Round::LinkTcp, Part::All),
     // The program's word that its time moved on, to two sessions on its time base, and what their
     // read tasks do when it wakes them.
     ("time-base-advanced", Round::TimeBaseAdvanced, Part::All),
@@ -5055,8 +5069,12 @@ enum Stage {
     /// Two sessions over the program's pipe that hold one dictionary of key ids and name their
     /// keys by it.
     SharedKeyIds,
+    /// Two sessions over the program's pipe whose link names every key whole.
+    KeyWireForms,
     /// Two sessions over the host's UDP sockets on the loopback.
     Udp,
+    /// Two sessions over the host's TCP sockets on the loopback.
+    Tcp,
     /// Two sessions over the program's pipe whose timers run on a time base the program supplies.
     TimeBase,
     /// Two sessions over the program's pipe, and what the doors of the wz extensions a program
@@ -5123,11 +5141,13 @@ enum Stage {
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 29] = [
+    const ALL: [Stage; 31] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
+        Stage::KeyWireForms,
         Stage::Udp,
+        Stage::Tcp,
         Stage::TimeBase,
         Stage::Doors,
         Stage::Stated,
@@ -5181,6 +5201,20 @@ impl Stage {
                     None
                 }
             }
+            Stage::KeyWireForms => {
+                #[cfg(feature = "key-wire-forms")]
+                {
+                    Some(Open::KeyWireForms(Pair::open_shaped(
+                        true,
+                        state_keys_named_whole,
+                    )))
+                }
+                #[cfg(not(feature = "key-wire-forms"))]
+                {
+                    None
+                }
+            }
+            Stage::Tcp => Some(Open::Tcp(open_tcp())),
             Stage::Udp => {
                 #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
                 {
@@ -5544,6 +5578,10 @@ enum Open {
     Group(GroupPair),
     #[cfg(feature = "shared-key-ids")]
     SharedKeyIds(Pair),
+    #[cfg(feature = "key-wire-forms")]
+    KeyWireForms(Pair),
+    #[cfg(feature = "link-tcp")]
+    Tcp(SocketPair),
     #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
     Udp(SocketPair),
     #[cfg(feature = "time-base")]
@@ -5640,6 +5678,10 @@ impl Open {
             Open::Group(group) => group_put_and_hear(group),
             #[cfg(feature = "shared-key-ids")]
             Open::SharedKeyIds(pair) => pair_put_and_hear(pair),
+            #[cfg(feature = "key-wire-forms")]
+            Open::KeyWireForms(pair) => put_by_a_declared_key(pair),
+            #[cfg(feature = "link-tcp")]
+            Open::Tcp(pair) => pair.put_and_hear(),
             #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
             Open::Udp(pair) => pair.put_and_hear(),
             #[cfg(feature = "time-base")]
@@ -5739,6 +5781,10 @@ impl Open {
             Open::Group(group) => close_group(group),
             #[cfg(feature = "shared-key-ids")]
             Open::SharedKeyIds(pair) => pair.close(),
+            #[cfg(feature = "key-wire-forms")]
+            Open::KeyWireForms(pair) => pair.close(),
+            #[cfg(feature = "link-tcp")]
+            Open::Tcp(pair) => pair.close(),
             #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
             Open::Udp(pair) => pair.close(),
             #[cfg(feature = "time-base")]
@@ -5836,6 +5882,7 @@ impl Open {
 /// Whether every closure made with a context of `counts` was dropped within the bound.
 #[cfg(any(
     feature = "multicast-transport",
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -6137,6 +6184,61 @@ unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// State the pipe's endpoint `literal` in a config, so what its session sends over it names every
+/// key whole, a declared one among them.
+#[cfg(feature = "key-wire-forms")]
+#[cfg(feature = "link-tcp")]
+unsafe fn state_keys_named_whole(config: &mut wz_capi_pico::z_owned_config_t) {
+    assert_eq!(
+        wz_capi_pico::key_ids::zext_config_set_key_wire_form(
+            wz_capi_pico::z_config_loan_mut(config),
+            pipe_pair::LISTEN.as_ptr(),
+            c"literal".as_ptr()
+        ),
+        Z_OK,
+        "the pipe's endpoint names its keys whole"
+    );
+}
+
+/// Declare the key `pair`'s listener hears from its dialler, put by the declared key, wait for the
+/// listener to hear it, and retract the key.
+#[cfg(feature = "key-wire-forms")]
+unsafe fn put_by_a_declared_key(pair: &Pair) {
+    let ke = view(DATA_KEY);
+    let session = z_session_loan(pair.dialler());
+    let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_keyexpr(session, &mut declared, z_view_keyexpr_loan(&ke)),
+        Z_OK,
+        "a key expression is declared"
+    );
+    let counts = &pair.counts;
+    let heard = counts.heard.load(Ordering::SeqCst);
+    let mut bytes = payload();
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    assert_eq!(
+        z_put(
+            session,
+            wz_capi_pico::z_keyexpr_loan(&declared),
+            z_bytes_move(&mut bytes),
+            &options,
+        ),
+        Z_OK,
+        "a put is taken"
+    );
+    assert!(
+        wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
+        "a put by a key named whole did not cross within {WAIT_BOUND:?}"
+    );
+    assert_eq!(
+        z_undeclare_keyexpr(session, z_keyexpr_move(&mut declared)),
+        Z_OK,
+        "a key expression is undeclared"
+    );
+}
+
 /// The document both sessions of the protected pair open with: one node, which publishes the key
 /// the listener hears and subscribes to it, under a profile of a three-byte header, so the
 /// dialler's put is the frame that protects it and the listener judges that frame before its
@@ -6199,8 +6301,10 @@ unsafe fn pair_put_and_hear(pair: &Pair) {
 
 /// Two sessions over the host's sockets on the loopback, the listening one's subscriber counting
 /// what it hears: a link carried by the system's sockets, where the pipe pair's links are the
-/// program's transport. The UDP pair's, the TLS pair's and that of a dialler the program drives.
+/// program's transport. The TCP pair's, the UDP pair's, the TLS pair's and that of a dialler the
+/// program drives.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -6217,6 +6321,7 @@ struct SocketPair {
 
 /// What a config of a socket pair's session is given besides its endpoint.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -6224,6 +6329,7 @@ struct SocketPair {
 type Given<'a> = &'a dyn Fn(&mut wz_capi_pico::z_owned_config_t);
 
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -6428,6 +6534,7 @@ unsafe fn close_logging(pair: Pair) -> (bool, bool) {
 
 /// A config given nothing besides its endpoint.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     all(feature = "config-drive", feature = "session-step")
 ))]
@@ -6435,6 +6542,7 @@ fn nothing_given(_config: &mut wz_capi_pico::z_owned_config_t) {}
 
 /// A loopback endpoint of `scheme` on a free port.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -6451,6 +6559,12 @@ fn loopback(scheme: &str) -> std::ffi::CString {
 #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
 unsafe fn open_udp() -> SocketPair {
     SocketPair::open(&loopback("udp"), &nothing_given, &nothing_given, false)
+}
+
+/// Two sessions over TCP on the loopback.
+#[cfg(feature = "link-tcp")]
+unsafe fn open_tcp() -> SocketPair {
+    SocketPair::open(&loopback("tcp"), &nothing_given, &nothing_given, false)
 }
 
 /// Two sessions over TLS on the loopback: the listener presents the fixture's certificate for
