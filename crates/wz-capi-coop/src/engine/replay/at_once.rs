@@ -218,7 +218,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
 
 /// Tell the peer of the face at `at`, through `legs`, the rows that stand at the places `rows` in
 /// the order of the tables (`SessionTables::next_declared`), `most` of them at most, but no
-/// liveliness subscriber's ask unless `asks`: how the walk ended, and the place it goes on from.
+/// liveliness subscriber's ask unless `asks`: how the walk ended, the place it goes on from, and
+/// how many changes the link took.
 // Out of line: an operation's row and a link's replay are told by this one walk.
 #[inline(never)]
 fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
@@ -228,11 +229,11 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     rows: Range<usize>,
     most: usize,
     asks: bool,
-) -> (usize, Walked) {
+) -> (usize, Walked, usize) {
     #[cfg(not(feature = "liveliness"))]
     let _ = asks;
     let Some(place) = core.faces.place(at) else {
-        return (rows.end, Walked::Whole);
+        return (rows.end, Walked::Whole, 0);
     };
     let link = link_sets::face_link(place.row);
     let mut from = rows.start;
@@ -243,7 +244,7 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         let mut change: Option<Delta<'_>> = None;
         let next = tables(&core.app).next_declared(&mut past, link, |_, _| true, &mut change);
         let Some(row) = next.filter(|_| past <= rows.end) else {
-            return (rows.end, Walked::Whole);
+            return (rows.end, Walked::Whole, most.saturating_sub(left));
         };
         #[cfg(not(feature = "liveliness"))]
         let _ = row;
@@ -255,12 +256,12 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         let change = change.as_ref();
         if let Some(change) = change.filter(|change| !matches!(change, Delta::Unnamed)) {
             if left == 0 {
-                return (from, Walked::Spent);
+                return (from, Walked::Spent, most);
             }
             match send(core, at, legs, change) {
                 Sent::Took => left = left.saturating_sub(1),
-                Sent::Refused => return (from, Walked::Refused),
-                Sent::SendsEnded => return (from, Walked::SendsEnded),
+                Sent::Refused => return (from, Walked::Refused, most.saturating_sub(left)),
+                Sent::SendsEnded => return (from, Walked::SendsEnded, most.saturating_sub(left)),
             }
         }
         from = past;
@@ -306,7 +307,7 @@ pub(super) fn declared<
     for at in 0..core.faces.places() {
         if told_now(core, at, row) {
             let rows = row..row.saturating_add(1);
-            let (_, walked) = tell_rows(core, at, legs, rows, usize::MAX, true);
+            let (_, walked, _) = tell_rows(core, at, legs, rows, usize::MAX, true);
             #[cfg(feature = "declaration-refusal-excludes")]
             if matches!(walked, Walked::Refused)
                 // A client's one link refusing fails the declaration whole, which takes it back.
@@ -385,7 +386,7 @@ pub(super) fn transfer<
     };
     #[cfg(not(feature = "liveliness"))]
     let asks = true;
-    let (next, walked) = tell_rows(core, at, legs, from..usize::MAX, most, asks);
+    let (next, walked, sent) = tell_rows(core, at, legs, from..usize::MAX, most, asks);
     let Some(face) = core.engine.transport.links.face_mut(&mut core.faces, at) else {
         return TurnEnd::Kept;
     };
@@ -394,7 +395,14 @@ pub(super) fn transfer<
     let replay = &mut face.up.replay;
     replay.next = next;
     let told = next != from;
+    #[cfg(not(wz_initial_final))]
+    let _ = sent;
     match walked {
+        // The last declaration's turn spent the burst the end takes room in: the next sends it.
+        #[cfg(wz_initial_final)]
+        Walked::Whole if replay.end_waits_a_turn(sent, pacing) => {
+            replay.goes_on(told, now_ms, pacing);
+        }
         Walked::Whole => {
             replay.finish(&mut core.engine.replays_under_way);
             // The end of the transfer, its `DeclareFinal` where the link is owed one.

@@ -438,12 +438,15 @@ mod tests {
         assert_eq!(refused.limit, "DECLARATION_SYNC_TX_NO_PROGRESS_MS");
     }
 
-    /// A pace holds the burst, the interval and a word of each retry limit whose domain has more
-    /// than one value, and nothing else: a limit the build fixes takes no byte of it.
+    /// A pace holds the burst, the interval, a word of each retry limit whose domain has more
+    /// than one value and the value of `declaration-sync-final-in-burst` where its domain has two,
+    /// and nothing else: a limit or a policy the build fixes takes no byte of it.
     #[test]
     fn a_pace_holds_a_retry_limit_only_where_its_domain_has_two_values() {
         let held = (DeclarationSyncRetryIntervalMs::HELD + DeclarationSyncTxNoProgressMs::HELD)
-            * core::mem::size_of::<usize>();
+            * core::mem::size_of::<usize>()
+            + <DeclarationSyncFinalInBurst as PolicyValue>::HELD
+                * core::mem::size_of::<DeclarationSyncFinalInBurst>();
         let fields = core::mem::size_of::<usize>() + core::mem::size_of::<u64>() + held;
         assert_eq!(
             core::mem::size_of::<ReplayPacing>(),

@@ -40,8 +40,10 @@
 //! the `DeclareFinal` of the initial interest: upstream's peer sends it to a new face right after
 //! it has propagated what it holds to it
 //! (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), and a zenoh peer's
-//! open waits for it. It goes out once, in the turn that tells the last owed declaration, so a
-//! paced replay sends it only after its last turn and a replay given up on sends none. The Final
+//! open waits for it. It goes out once, after the last owed declaration and in that declaration's
+//! turn, as upstream sends it in the same call; where the session's
+//! `declaration-sync-final-in-burst` counts it in a burst that turn spent, the next turn sends it
+//! alone (`Replay::end_waits_a_turn`). A replay given up on sends none. The Final
 //! answers the Interest the peer hat acts as if the new face had sent, and a build that listens
 //! sends it whether or not it answers its peers' Interests (`interest-answer`), as zenoh-pico's
 //! peer ends its push to a new peer with it (`vendor/zenoh-pico/src/session/interest.c` @
@@ -422,6 +424,20 @@ impl Replay {
             self.held_back = false;
         }
         self.next_turn_ms = pacing.map(|pace| now_ms.saturating_add(pace.interval_ms()));
+    }
+
+    /// Whether the end of the transfer waits for a turn of its own after the turn that told the
+    /// replay's last owed declaration, `told` of them: where the replay under way owes the end and
+    /// its pace counts the end in a burst that turn spent (`ReplayPacing::final_fits`). That next
+    /// turn, an interval away and owed no declaration, sends the end alone. A replay paced by no
+    /// such rule ends in the turn of its last declaration, as upstream sends the Final in the call
+    /// that tells the last declaration (see the module's note).
+    #[cfg(wz_initial_final)]
+    fn end_waits_a_turn(&self, told: usize, pacing: Option<ReplayPacing>) -> bool {
+        ReplayPacing::REACHABLE
+            && self.under_way
+            && self.initial_final
+            && pacing.is_some_and(|pace| !pace.final_fits(told))
     }
 
     /// The link refused a change of a turn at `now_ms` paced by `pacing`, `told` whether it took
@@ -1167,7 +1183,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.up.facts.declare_to();
         #[cfg(feature = "interest-answer")]
         let mut asked = asked_by(asks, face.up.facts.get(), held.row);
-        let mut told = false;
+        // How many changes the link took this turn: what a turn's burst the end may take room in
+        // was spent by.
+        let mut sent = 0usize;
         // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
         let mut sends_ended = false;
         let ended = write_owed(tables, at, link, budget, &mut |read, owed, change| {
@@ -1184,7 +1202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             match took {
                 Some(true) => {
-                    told = true;
+                    sent = sent.saturating_add(1);
                     return Wrote::Took;
                 }
                 None => return Wrote::NoRoom,
@@ -1203,8 +1221,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Wrote::Took
             }
         });
+        let told = sent > 0;
         match ended {
             _ if sends_ended => {}
+            // The last declaration's turn spent the burst the end takes room in: the next sends it.
+            #[cfg(wz_initial_final)]
+            WriteEnd::Done if turn && face.up.replay.end_waits_a_turn(sent, pacing) => {
+                face.up.replay.goes_on(told, now_ms, pacing);
+            }
             WriteEnd::Done => {
                 face.up.replay.finish(&mut self.engine.replays_under_way);
                 if let Some(end) = face.up.replay.take_end() {
