@@ -22,6 +22,9 @@
  * the application does with a frame that failed is the program's choice.
  *
  * Built against the library with the e2e-sender and e2e-receiver capabilities.
+ *
+ * requires: e2e-receiver
+ * requires: e2e-sender
  */
 
 #define EXAMPLE_NAME "example-e2e"
