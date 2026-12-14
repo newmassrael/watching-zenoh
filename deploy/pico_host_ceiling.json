@@ -4,14 +4,14 @@
   "owed": {
     "WR-1": {
       "landing": "4280b1c118 (merge 1d5fa36a80): interfaces",
-      "x64": 11057,
-      "x86": 9969,
+      "x64": 7939,
+      "x86": 7971,
       "lane": "the interface rows read by one reader in place of three"
     },
     "WR-3": {
       "landing": "ceb534f30a, edda12d00a, ddb5c7d86d, bc24e9935b: the engine moved into its modules",
-      "x64": 5387,
-      "x86": 5798,
+      "x64": 4327,
+      "x86": 4906,
       "lane": "the open plan read in place (docs/design/control-plane-one-body.md CP-7)"
     },
     "WR-4": {

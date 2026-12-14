@@ -245,11 +245,20 @@ The bodies are read from three PDBs of the release DLL: run 48069704321 at `e940
 is paid. A body that was split or renamed is followed to its new names and read as their sum.
 Bytes here are x64; `owed` states both widths, read the same way off the x86 PDBs of the same runs.
 
-| step | still owed at `e79d4bd392` | paid by `e79d4bd392` |
-|---|---|---|
-| WR-1 | `apply_document`, now `apply_document`, `write_document` and `judge_document`, +2,703 of +3,498; `open_on_coop`, now `place_session` and its closure, `session_links` and `open_placed`, +2,409; `open_request` +1,045 of +2,377; `DocumentRows::read`, now `read` and `read_e2e`, +1,818; `IpLinks::open_group` +1,407; a face's `Debug` form 745 of 865; the unnamed rest 930 | an address's text form 1,779 and the Windows socket's `Debug` form 1,573 (neither has a body), `open_request` 1,332, `apply_document` 795, a face's `Debug` form 120 |
-| WR-3 | `OpenHold::face_slots` and `group_table` 1,043 of 2,051, `SessionState::look` +1,060, `next_group_member`, now `Session::next_group_member`, +1,059; the unnamed rest 2,225 | `face_slots` and `group_table` 1,008; `end_links` +33 (now `end_links` and `region::lend_links`, 2,289 against 4,163) |
-| WR-4 | `message_catalog` moved to `wz-app-frame`, +239 of +879 net; the bodies of the table below | drop glue +1,652 (25,019 against 26,115); `message_catalog` 640 |
+| step | still owed at `e79d4bd392` | paid by `e79d4bd392` | a door's, by its pair |
+|---|---|---|---|
+| WR-1 | `apply_document`, now `apply_document`, `write_document` and `judge_document`, +2,435 of +3,498; `open_on_coop`, now `place_session` and its closure, `session_links` and `open_placed`, +2,409; `DocumentRows::read`, now `read` and `read_e2e`, +758; `IpLinks::open_group` +1,407; the unnamed rest 930 | an address's text form 1,779 and the Windows socket's `Debug` form 1,573 (neither has a body), `open_request` 1,332, `apply_document` 795, a face's `Debug` form 120 | a face's `Debug` form 745 (`log-sink`: 0 to 745); `open_request` 1,045 (`session-groups`: 2,335 to 4,481, +2,146, more than the 1,045 it still grew by); `DocumentRows::read` 1,060 (`config-e2e`: 7,689 to 8,749); `apply_document` 268 (`config-e2e`: 6,777 to 7,045) |
+| WR-3 | `OpenHold::face_slots` and `group_table` 1,043 of 2,051, `next_group_member`, now `Session::next_group_member`, +1,059; the unnamed rest 2,225 | `face_slots` and `group_table` 1,008; `end_links` +33 (now `end_links` and `region::lend_links`, 2,289 against 4,163) | `SessionState::look` 1,060 (`log-sink`: 6,284 to 7,686, +1,402, more than the 1,060 it grew by, so all of it) |
+| WR-4 | `message_catalog` moved to `wz-app-frame`, +239 of +879 net; the bodies of the table below | drop glue +1,652 (25,019 against 26,115); `message_catalog` 640 | |
+
+A door's pair is the like-for-like library and the same library with the door on, whose readings
+are `pico-api-windows-x64` and `pico-api-windows-x64-with-DOOR` (2026-12-14); the column gives the
+body's code in each of their two PDBs. What a pair shows a body gains with the door on is held by
+that door's `door_bytes` and leaves `owed`, at most what the body still owes; the body's source is
+the same, the door pulls the code in. No x86 pair has been read: where the pair covers the whole
+of what a body still owes at x64 (a face's `Debug` form, `open_request`, `look`) the body's x86
+bytes leave as well; where it covers part (`DocumentRows::read`, `apply_document`) the x86 bytes
+stay in `owed` until an x86 pair is read.
 
 WR-2 is no step. `TransportRefusal`'s text form (899) has no body at `e79d4bd392`. The four
 `diag` bodies (`diag::log<ToRing>` 477, `diag::flush<ToRing>` 478, `diag::__write` 132,
