@@ -38,12 +38,17 @@ crate-type = ["rlib"]
 # process's (`wz-platform`'s `std`), and the cancellation token (whose cancel blocks on a condition
 # variable) is built. Without it the port is `no_std` with `alloc`, its lock is the critical section
 # an MCU image links, and the token waits for the MCU host layer.
-default = ["std", "push"]
+default = ["std", "push", "face-record"]
 std = ["wz-platform/std"]
 # The publishes an engine's sessions write (`SessionApi::publish_on_wire_all`, the declared and
 # filtered puts): an engine built without the Push has none of them, so a door that puts names
 # this. On by default, as every ABI over the port puts.
 push = []
+# The faces of an engine that tells them by their snapshots, as its watchers were last told them
+# (`face_record`), whose rows hold each locator whole (`wz-session-core`'s `link-end-names`). On by
+# default, for the engine that keeps snapshots; the cooperative engine tells its faces a row at a
+# time and takes the port without it.
+face-record = ["wz-session-core/link-end-names"]
 # An in-memory network of multicast groups over the program's transport (`test_groups`), shared by
 # the tests of both engines: turned on by their dev-dependencies alone, never by a library build.
 test-groups = ["std", "wz-session-core/app-link"]

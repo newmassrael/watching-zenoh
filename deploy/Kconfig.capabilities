@@ -1189,7 +1189,7 @@ config WZ_CAP_MULTICAST_LOCATOR_KEYS
 	bool "multicast-locator-keys"
 	default n
 	help
-	  A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends (wz-own). Off, each is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone.
+	  A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends; and an #iface= that is an address the interface holds, for a group and for a scout (wz-own). Off, each of the three is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone, and iface is an interface's name.
 	  Exported by: pico.
 
 config WZ_CAP_QUERY_REPLIES_WITH_FINAL

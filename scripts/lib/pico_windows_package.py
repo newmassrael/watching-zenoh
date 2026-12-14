@@ -10,9 +10,10 @@ width of Windows: x64 and x86.
                             [--ext-header NAME] [--ext-library NAME] [--run-text LIST]
                             --license-file PATH [--license-file PATH ...] --notice-name NAME
                             --spdx-id EXPRESSION --copyright TEXT [--license-grants PATH]
+                            [--rust-toolchain RELEASE]
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
-                            [--run-text LIST]
+                            [--run-text LIST] [--rust-toolchain RELEASE]
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --type-check-release
     pico_windows_package.py --dll-check-release
@@ -45,6 +46,16 @@ The builds write in cargo's target directory of the building workspace (`CARGO_T
 is set), under `pico-nostd` and `pico-split`; one whose deepest path, a CMake check under the OUT_DIR
 of a crate that builds C with CMake, would pass Windows' limit of 260 characters is refused before
 it starts (`path_budget_refusal`), naming the directory: set `CARGO_TARGET_DIR` to a shorter one.
+
+`--rust-toolchain RELEASE` builds the package with that release of the Rust toolchain (`1.97.1`) in the
+place of the one `rust-toolchain.toml` pins, to judge a library of another compiler. It must be
+installed, with the standard library of each width built, and one that is not is refused by its name:
+no other is taken in its place and none is installed (`toolchain_refusal`). The manifest then states
+both, `toolchain.rustc` that built it and `toolchain.rustc_of_tree` that `rust-toolchain.toml` pins, and
+what the package is for, `toolchain.made_for`: `judging` where they differ, which its release notes say
+too and `--release` refuses, else `release`. The option is the one way to name another: with it
+`RUSTUP_TOOLCHAIN` is not read, and without it a build whose compiler is not the pinned release is
+refused whatever chose that compiler, that variable too.
 
 `--type-check ID [ID ...]` compiles, without linking and on any host, what `--build` would build of
 each registered profile for each width `--arch` names in each form `--form` names (both when
@@ -223,6 +234,12 @@ from the run that built it; each failed row of a feature
 prints the two `size_ledger_gate.py --explain --dll` runs that read, from those files, where the bytes
 it adds are (`explain_lines`): a red row is read function by function from the run that found it, as
 the release DLL's is from its symbols, and no build is made again to find its bytes.
+The libraries are built side by side, as many at once as the run's cores and memory hold
+(`build_width`), each in a target directory no other build is in (`build_places`), and their lines
+are printed in one order whatever order they end in. The most memory a build held is printed as it
+ends, so a run ended at its reservation says what the builds before it took. Each library built is
+kept in the user cache by what it was built from (`library_key`), so a run of the same sources takes
+it from there and builds the ones it lacks.
 
 `--pinned-toolchain` holds a Windows host to the MSVC toolset and the CMake every build this lane
 grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): a Visual Studio installation whose default
@@ -371,11 +388,15 @@ Exit 0 on success, 1 on a failed verify, test or runtime check, 2 on a refusal.
 from __future__ import annotations
 
 import ast
+import concurrent.futures
+import contextlib
+import ctypes
 import dataclasses
 import hashlib
 import json
 import os
 import pathlib
+import queue
 import re
 import secrets
 import shutil
@@ -384,8 +405,10 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Mapping
+import zlib
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from typing import TypeVar
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import wz_config  # noqa: E402
@@ -400,6 +423,7 @@ import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each revision of the ABI says, which no shipped text holds)
 import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
+import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -415,6 +439,7 @@ ARM_READS = {
         "configs/**",
         "bx.toml",
         "scripts/requirements-*.txt",
+        "Cargo.toml",
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",
@@ -715,11 +740,32 @@ SIZE_READING = "reading.json"
 REFERENCE_DLL = "zenohpico.dll"
 REFERENCE_HEADER = "config.h"
 # Where `--size-features` keeps, in the reading directory, the DLL and the PDB of each library a row
-# it failed reads, a directory each (`kept_library_dir`). Every library is built into one target
-# directory, so the next build writes over the one before: without these copies the bytes of a red
+# it failed reads, a directory each (`kept_library_dir`). A target directory builds several libraries
+# in turn, so the next build writes over the one before: without these copies the bytes of a red
 # row could be found only by building its libraries again. The twin's are kept whatever its rows
 # read (`kept_after`): its DLL and PDB are the like-for-like library's by area, which no Linux run reads.
 SIZE_LIBRARIES = "libraries"
+# The memory one library's build is counted at (`build_width`), of what Windows commits, the measure a
+# reservation there is held to. The most one took, beside every other program of its run, is 4,242 MB,
+# over two runs of the whole table one library at a time with 16 and 18 cargo jobs (4,343,796 and
+# 4,308,100 KB, 2026-12-13): the crates beneath it, compiled together into an empty target directory.
+# The link alone, with them in place, took 2,286 MB. A run prints what each build took (`tree_memory`),
+# from which this is read again.
+LIBRARY_BUILD_READ_MB = 4242
+# What is above the most is room for a library that grows.
+LIBRARY_BUILD_MB = LIBRARY_BUILD_READ_MB * 13 // 12
+# The most target directories `build_places` names beside the first, each with a number of two digits.
+MOST_PLACES = 100
+# Where a machine keeps the libraries `--size-features` built, under its user cache, each named by what
+# it was built from (`library_key`), and the bytes they may hold: both widths of a few commits, about
+# 120 libraries a width, each a DLL and its compressed PDB.
+LIBRARY_CACHE = "watching-zenoh/pico-windows-libraries"
+LIBRARY_CACHE_LIMIT = 4 << 30
+# The directories at the top of the tree no build of the library reads: what a run writes, what git and
+# the forge keep, and the documents and captures only tests read. Every other file counts as read.
+UNBUILT_DIRS = frozenset({".git", ".github", ".githooks", ".claude", "build", "captures", "docs", "target"})
+# The variables that say how a run is made and reach no build.
+RUN_VARIABLES = frozenset({"WZ_BUILD_SOURCE", wz_jobs.JOBS_ENV, "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"})
 # zenoh-pico built as the same build, besides its switches: its own Release build (its CMake gives
 # an MSVC build of another type `/Od`), shared, without examples and tests, and linked as rustc links
 # every optimized DLL, unreferenced code and data removed and identical functions folded. Neither
@@ -811,6 +857,11 @@ BUILTINS_MEMBER = "compiler_builtins-"
 # The options of `--build` that name its build: a registered profile, a profile kept outside this
 # tree (a file), or an original's preset.
 BUILD_OPTIONS = ("--profile", "--profile-file", "--preset")
+# The option that names the release of Rust a package is built with in the place of the pinned one, and
+# what the manifest of such a package says it is made for (`toolchain_record`).
+TOOLCHAIN_OPTION = "--rust-toolchain"
+MADE_FOR_RELEASE = "release"
+MADE_FOR_JUDGING = "judging"
 # The capability whose door answers the build's conformance digest to a program.
 DIGEST_DOOR = "conformance-digest"
 FORMAT = "pico-windows-package"
@@ -2493,7 +2544,10 @@ def release_notes(template: str, facts: dict) -> str:
         *file_name,
         *abi,
         f"- Source: commit `{facts['commit']}`" + ("" if facts["tree_clean"] else " with changes not committed"),
-        f"- Toolchain: `{facts['rustc']}`, target `{facts['target']}`",
+        f"- Toolchain: `{facts['toolchain']['rustc']}`, target `{facts['target']}`",
+        *([f"- Made for judging, not for release: wz is built with `{facts['toolchain']['rustc_of_tree']}`, which "
+           "its rust-toolchain.toml pins"]
+          if facts["toolchain"].get("made_for") == MADE_FOR_JUDGING else []),
         built,
         f"- Conformance digest: `{statement['digest']}`" + (" (what `zext_conformance_digest()` answers)" if answers
                                                         else " (the build has no `zext_conformance_digest()`)"),
@@ -3171,6 +3225,184 @@ def kept_after(red: set[tuple[str, ...]]) -> set[tuple[str, ...]]:
     return set(red) | {()}
 
 
+def build_width(libraries: int, env: Mapping[str, str], given: wz_jobs.Limits) -> tuple[int, int]:
+    """How many of `libraries` builds run at once in a run given `given`, and the cargo jobs of each:
+    the cores and the memory the run was given bound them (`wz_jobs.derive`, `LIBRARY_BUILD_MB` a
+    build), and the cores are shared among them. A library's link is one thread, so builds side by
+    side are what keeps the cores busy."""
+    at_once, _, _ = wz_jobs.derive(env.get(wz_jobs.JOBS_ENV), env.get(wz_jobs.GRANT_ENV), given, LIBRARY_BUILD_MB)
+    width = max(1, min(libraries, at_once, MOST_PLACES))
+    return width, max(1, -(-wz_jobs.cores(env, given) // width))
+
+
+def memory_lines(memory: Mapping[tuple[str, ...], int | None]) -> list[str]:
+    """The most one of a run's builds held (`memory`, by library) against what one is counted at
+    (`LIBRARY_BUILD_MB`)."""
+    read = [(held, library_name(library)) for library, held in memory.items() if held is not None]
+    if not read:
+        return [f"what its {len(memory)} builds held was not read"] if memory else []
+    most, by = max(read)
+    return [f"a build is counted at {LIBRARY_BUILD_MB} MB and the most one of {len(read)} held is {most} MB ({by})"
+            + (", which is more: a run of several may pass its reservation" if most > LIBRARY_BUILD_MB else "")]
+
+
+def build_places(first: pathlib.Path, width: int) -> list[pathlib.Path]:
+    """The target directories `width` builds run in at once: `first`, and others beside it. Two cargos
+    never share one, since the second would wait for the first. Each name is as long as `first`'s: the
+    path of a file a build script wrote is in the library's constants, so a library measured in a
+    directory of a longer name would read larger."""
+    return [first, *(first.with_name(f"{first.name[:-2]}{at:02d}") for at in range(1, width))]
+
+
+class Places:
+    """The target directories of a run, each lent to one build at a time."""
+
+    def __init__(self, directories: list[pathlib.Path]) -> None:
+        self._free: queue.SimpleQueue[pathlib.Path] = queue.SimpleQueue()
+        for directory in directories:
+            self._free.put(directory)
+
+    @contextlib.contextmanager
+    def one(self) -> Iterator[pathlib.Path]:
+        """A directory no other build has, until the caller is done with it. There is one for each build
+        a run makes at once, so asking for one more is the run's own mistake, and `queue.Empty`."""
+        directory = self._free.get_nowait()
+        try:
+            yield directory
+        finally:
+            self._free.put(directory)
+
+
+Item = TypeVar("Item")
+Made = TypeVar("Made")
+
+
+@contextlib.contextmanager
+def side_by_side(items: list[Item], places: Places, make: Callable[[Item, pathlib.Path], Made],
+                 pool: concurrent.futures.Executor | wz_jobs.SerialPool
+                 ) -> Iterator[dict[Item, concurrent.futures.Future[Made]]]:
+    """`make(item, place)` of each item on `pool`, which runs no more at once than `places` has; every
+    item's future, which holds what `make` returned or raised, so the caller reads them in its own order.
+    Leaving it starts no further item and waits for the ones running."""
+    def one(item: Item) -> Made:
+        with places.one() as place:
+            return make(item, place)
+
+    try:
+        yield {item: pool.submit(one, item) for item in items}
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def whole_path(path: pathlib.Path, windows: bool = sys.platform == "win32") -> pathlib.Path:
+    """The absolute `path` as a program on Windows opens it whatever its length: one of more than
+    `PATH_LIMIT` characters is not found there by its plain name on a host that does not turn long paths
+    on, and a submodule's documents are named that long under a build machine's checkout."""
+    return type(path)(f"\\\\?\\{path}") if windows else path
+
+
+def source_word(path: pathlib.Path) -> str:
+    """What `sources_digest` counts of the file or link `path`: a file's content; a link's text, with the
+    content of the file it leads to. One that leads to a directory, or to nothing, has its text alone:
+    opening a directory is refused on every system, as another error on each."""
+    link = os.readlink(path) if path.is_symlink() else None
+    said = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            while block := f.read(1 << 20):
+                said.update(block)
+    except OSError:
+        if link is None:
+            raise
+        return f"a link to {link}, no file"
+    return said.hexdigest() if link is None else f"a link to {link}, {said.hexdigest()}"
+
+
+def sources_digest(root: pathlib.Path, products: pathlib.Path) -> str:
+    """One SHA-256 over every file under `root` a build of the library may read, by its path
+    (`source_word`): all of them but those of `UNBUILT_DIRS`, cargo's `products` and the bytecode Python
+    writes. A build script reads files of the tree cargo is told nothing of, so no file is left out
+    because no crate names it. The files a link to a directory leads to are counted where they stand in
+    the tree. Such a link is listed among the directories or among the files, by system."""
+    digest = hashlib.sha256()
+    root, products = whole_path(root), whole_path(products)
+    for directory, names, files in os.walk(root):
+        here = pathlib.Path(directory)
+        left_out = {"__pycache__"} | (UNBUILT_DIRS if here == root else frozenset())
+        names[:] = sorted(name for name in names if name not in left_out and here / name != products)
+        links = [name for name in names if (here / name).is_symlink()]
+        names[:] = [name for name in names if name not in links]
+        for name in sorted([*files, *links]):
+            path = here / name
+            digest.update(f"{path.relative_to(root).as_posix()}\0{source_word(path)}\n"
+                          .encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+def library_key(sources: str, command: list[str], place: pathlib.Path, env: Mapping[str, str],
+                toolchain: str) -> str:
+    """The name a library is kept under (`LibraryCache`), one SHA-256 of what its build reads: the tree's
+    `sources_digest`, the cargo `command` with no target directory, the directory `place` the target
+    directories are in (a path of it is in the library), the settings of `env` that reach the code and
+    each variable of wz's own but `RUN_VARIABLES`, and what built it (`toolchain`)."""
+    reach = {name: value for name, value in env.items()
+             if build_normalization.codegen_setting(name) or name in ("CARGO_HOME", "VCToolsVersion")
+             or (name.startswith("WZ_") and name not in RUN_VARIABLES)}
+    return hashlib.sha256(json.dumps([sources, command, str(place), reach, toolchain],
+                                     sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def library_cache_root(env: Mapping[str, str], home: pathlib.Path) -> pathlib.Path:
+    """`LIBRARY_CACHE` under the user cache: `$XDG_CACHE_HOME` where it is absolute, else `~/.cache`."""
+    xdg = pathlib.Path(env.get("XDG_CACHE_HOME", ""))
+    return (xdg if xdg.is_absolute() else home / ".cache") / LIBRARY_CACHE
+
+
+@dataclass(frozen=True)
+class LibraryCache:
+    """The libraries kept in `root` by their `library_key`, at most `limit` bytes of them: the DLL and
+    the PDB of each in one zip, written whole under another name and renamed, whose own checksums say
+    it is what was written. Nothing here fails a run: a library that cannot be kept, or read back whole, is
+    one that is built again."""
+    root: pathlib.Path
+    limit: int
+
+    def take(self, key: str, directory: pathlib.Path) -> bool:
+        """Whether the library of `key` was kept, its files written into `directory`."""
+        path = self.root / f"{key}.zip"
+        try:
+            with zipfile.ZipFile(path) as kept:
+                directory.mkdir(parents=True, exist_ok=True)
+                for name in (f"{LIBRARY}.dll", f"{LIBRARY}.pdb"):
+                    with kept.open(name) as held, open(directory / name, "wb") as out:
+                        shutil.copyfileobj(held, out)
+            os.utime(path)
+        except (OSError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
+            return False
+        return True
+
+    def keep(self, key: str, directory: pathlib.Path) -> None:
+        """Keep the library in `directory` as `key`'s, then let go of the ones used longest ago past
+        `limit`. One another run is reading is let go by a later run, where the system refuses it now."""
+        part = self.root / f"{key}.{os.getpid()}.part"
+        with contextlib.suppress(OSError):
+            self.root.mkdir(parents=True, exist_ok=True)
+            try:
+                with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as kept:
+                    for name in (f"{LIBRARY}.dll", f"{LIBRARY}.pdb"):
+                        kept.write(directory / name, name)
+                os.replace(part, self.root / f"{key}.zip")
+            finally:
+                part.unlink(missing_ok=True)
+            held = 0
+            for used, size, path in sorted(((at.st_mtime, at.st_size, path) for path in self.root.glob("*.zip")
+                                            for at in (path.stat(),)), reverse=True):
+                held += size
+                if held > self.limit:
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+
+
 def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> list[str]:
     """The runs that read where the bytes of the row `case` are, from the libraries `--size-features`
     kept (`SIZE_LIBRARIES`, relative to the reading directory): `size_ledger_gate.py --explain
@@ -3297,15 +3529,77 @@ def trace(cmd: list[str]) -> None:
     print("+ " + " ".join(cmd), file=sys.stderr, flush=True)
 
 
-def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) -> str:
+class JobLimits(ctypes.Structure):
+    """Windows' JOBOBJECT_EXTENDED_LIMIT_INFORMATION, each member by its size: the first eight are its
+    JOBOBJECT_BASIC_LIMIT_INFORMATION, `io` its IO_COUNTERS."""
+
+    _fields_ = (("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", ctypes.c_uint32),
+                ("least_set", ctypes.c_size_t), ("most_set", ctypes.c_size_t), ("processes", ctypes.c_uint32),
+                ("affinity", ctypes.c_size_t), ("priority", ctypes.c_uint32), ("scheduling", ctypes.c_uint32),
+                ("io", ctypes.c_uint64 * 6), ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+                ("process_peak", ctypes.c_size_t), ("job_peak", ctypes.c_size_t))
+
+
+# JobObjectExtendedLimitInformation, and JOB_OBJECT_LIMIT_JOB_MEMORY of its flags.
+JOB_LIMITS = 9
+JOB_MEMORY_FLAG = 0x200
+
+
+@contextlib.contextmanager
+def tree_memory(process: subprocess.Popen) -> Iterator[Callable[[], int | None]]:
+    """The most memory, in MB, `process` and every program it starts have committed at once, asked until it
+    is left: None where the system does not say, which is every system but Windows. They run in a job of
+    their own, inside whatever job this process is in, whose limit, past any machine's memory, is what has
+    Windows count it. It is a reading of a build, so nothing here fails one."""
+    if sys.platform != "win32" or ctypes.sizeof(ctypes.c_size_t) < 8:
+        yield lambda: None
+        return
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    job = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+    limits = JobLimits(flags=JOB_MEMORY_FLAG, job_memory=1 << 40)
+    counted = bool(job.value) and bool(kernel.SetInformationJobObject(
+        job, JOB_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits))) and bool(
+        kernel.AssignProcessToJobObject(job, ctypes.c_void_p(int(process._handle))))
+
+    def most() -> int | None:
+        read = JobLimits()
+        if not counted or not kernel.QueryInformationJobObject(job, JOB_LIMITS, ctypes.byref(read),
+                                                               ctypes.sizeof(read), None):
+            return None
+        return read.job_peak >> 20
+
+    try:
+        yield most
+    finally:
+        if job.value:
+            kernel.CloseHandle(job)
+
+
+def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None, held: bool = False,
+        took: Callable[[int | None], None] | None = None) -> str:
+    """What `cmd` printed on standard output; a failure is refused. `held`: what it says on standard
+    error is printed in one piece once it ends, so commands run side by side are read apart. `took` is
+    told the most memory it held, failed or not (`tree_memory`)."""
     trace(cmd)
     # The tools read here (cargo, git) write UTF-8; without `encoding` Python decodes a pipe with the
     # host's code page (cp1252 on a hosted Windows runner) and a single byte of another script ends
     # the build (2026-11-21: `cargo metadata`, byte 0x81).
-    proc = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, encoding="utf-8")
+    # A compiler a build script runs may say its own words in that code page, which are only shown.
+    with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE if held else None,
+                          encoding="utf-8", errors="replace" if held else "strict") as proc, tree_memory(proc) as most:
+        try:
+            said, complained = proc.communicate()
+        except BaseException:
+            proc.kill()
+            raise
+        if took is not None:
+            took(most())
+    if complained:
+        print(complained, end="", file=sys.stderr, flush=True)
     if proc.returncode != 0:
         raise Refusal(f"`{' '.join(cmd[:3])}` failed with exit status {proc.returncode}")
-    return proc.stdout
+    return said
 
 
 def members_metadata_command(manifest: pathlib.Path) -> list[str]:
@@ -3534,6 +3828,69 @@ def ordered_link(target: str, run_text_list: pathlib.Path, link_map: pathlib.Pat
         return capi_library_build.ordered_link_args(target, run_text_list, link_map, scratch)
     except capi_library_build.Refusal as err:
         raise Refusal(str(err)) from err
+
+
+def toolchain_selection(options: list[str]) -> tuple[list[str], str | None]:
+    """`--build`'s options without `--rust-toolchain RELEASE` (at most once), and the release it names,
+    None when it is not given. A name that moves (`stable`, `1.97`) or is of no release is refused: the
+    manifest states one compiler, and the build is held to it."""
+    rest: list[str] = []
+    named: str | None = None
+    words = list(options)
+    while words:
+        word = words.pop(0)
+        if word != TOOLCHAIN_OPTION:
+            rest.append(word)
+            continue
+        if named is not None or not words:
+            raise Refusal(f"`{TOOLCHAIN_OPTION}` is given once, with the release it names ({TOOLCHAIN_OPTION} 1.97.1)")
+        named = words.pop(0)
+        if re.fullmatch(r"\d+\.\d+\.\d+", named) is None:
+            raise Refusal(f"`{TOOLCHAIN_OPTION} {named}` names no one release of Rust (MAJOR.MINOR.PATCH)")
+    return rest, named
+
+
+def rustup_run(release: str, words: list[str]) -> tuple[int, str]:
+    """The exit status and the output of `words` run by the toolchain `release`, which rustup is kept from
+    installing."""
+    try:
+        done = subprocess.run(["rustup", "run", release, *words], cwd=CRATES, encoding="utf-8", errors="replace",
+                              env={**os.environ, "RUSTUP_AUTO_INSTALL": "0"},
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except FileNotFoundError as err:
+        raise Refusal(f"no rustup is found, which `{TOOLCHAIN_OPTION}` is run by") from err
+    return done.returncode, done.stdout
+
+
+def toolchain_refusal(release: str, arches: list[str],
+                      runs: Callable[[str, list[str]], tuple[int, str]] = rustup_run) -> str | None:
+    """Why the toolchain `release` cannot build a package of each width of `arches`, or None: it is not
+    installed, is not that release, or lacks a width's standard library."""
+    targets = [ARCHES[arch][0] for arch in arches]
+    install = (f"rustup toolchain install {release} --profile minimal "
+               + " ".join(f"--target {target}" for target in targets))
+    status, said = runs(release, ["rustc", "-vV"])
+    if status != 0:
+        return (f"rustc {release} is not installed, and the package is built with no other in its place: "
+                f"`{install}`")
+    finding = capi_library_build.toolchain_finding(said, release, release)
+    if finding:
+        return finding
+    for target in targets:
+        status, said = runs(release, ["rustc", "--print", "target-libdir", "--target", target])
+        if status != 0 or not pathlib.Path(said.strip()).is_dir():
+            return f"rustc {release} has no standard library of {target}: `{install}`"
+    return None
+
+
+def toolchain_record(rustc: str, asked: str | None, pinned: str) -> dict[str, str]:
+    """What a manifest states of the toolchain that built it, `rustc` (`rustc 1.97.1`): that alone for a
+    build that `asked` for none, and for one that did also the release rust-toolchain.toml pins and what
+    the package is made for."""
+    if asked is None:
+        return {"rustc": rustc}
+    return {"rustc": rustc, "rustc_of_tree": f"rustc {pinned}",
+            "made_for": MADE_FOR_RELEASE if asked == pinned else MADE_FOR_JUDGING}
 
 
 def build_selection(options: list[str], made: tuple[str, ...] = tuple(FORMS)) -> tuple[list[str], list[str]]:
@@ -4387,11 +4744,12 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
           licensing: Licensing, run_text_list: pathlib.Path = RUN_TEXT_LIST,
-          grants: Grants | None = None) -> pathlib.Path:
+          grants: Grants | None = None, rust_toolchain: str | None = None) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
     to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
     the packages `grants` cover under their agreements (`grant_contracts`), the one library's code
-    laid out by `run_text_list`, written to `out`; its zip."""
+    laid out by `run_text_list`, written to `out`; its zip. `rust_toolchain` is the release the caller
+    named, which the commands here are run by already (`main`), None for the pinned one."""
     if sys.platform != "win32":
         raise Refusal("the package is built on a Windows host: its DLL, import library and symbols are "
                       "the MSVC toolchain's")
@@ -4422,7 +4780,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # holds what a build can bring.
     workspace = naming.manifest.parent
     try:
-        lib_crate = capi_library_build.library_crate(naming.manifest, naming.crate, target, naming.library)
+        lib_crate = capi_library_build.library_crate(naming.manifest, naming.crate, target, naming.library,
+                                                     rust_toolchain)
     except capi_library_build.Refusal as err:
         raise Refusal(str(err)) from err
     metadata = lib_crate.metadata
@@ -4630,10 +4989,13 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                              for crate_name, _, _ in graphs), named, naming.ext_header),
         encoding="utf-8", newline="\n")
 
+    toolchain = toolchain_record(rust["release"], rust_toolchain, capi_library_build.pinned_channel(
+        capi_library_build.TOOLCHAIN_FILE.read_text(encoding="utf-8")))
+
     # Asked again: a build that changed a tracked file is not one of the commit.
     tree_clean = tree_source().clean
     facts = {"name": name, "version": version, "commit": commit, "tree_clean": tree_clean,
-             "rustc": rust["release"], "target": target, "profile": plan["profile"], "preset": plan["preset"],
+             "toolchain": toolchain, "target": target, "profile": plan["profile"], "preset": plan["preset"],
              "features": features,
              "statement": plan["statement"], "form": form, "libraries": libraries, "abi_major": abi,
              "abi_revision": revision,
@@ -4671,7 +5033,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             "covered": [{"name": n, "version": v, "contract": c} for (n, v), c in sorted(covered.items())],
         }} if grants is not None else {}),
         "built_from": {"commit": commit, "tree_clean": tree_clean},
-        "toolchain": {"rustc": rust["release"]},
+        "toolchain": toolchain,
         "statement_digest": plan["statement"]["digest"],
         "features": features,
         # The features added to a preset (`--with`), stated only when there are any, so the manifest of
@@ -4923,7 +5285,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     pinned = toolchain_findings(instances, cmake_said)
     if pinned:
         raise Refusal("; ".join(pinned))
-    toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
+    toolchain, date, reference_cache = reading["toolchain"], reading["date"], reading["reference_cache"]
     arch, release = plan.get("arch"), plan.get("features")
     if arch not in ARCHES:
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN} names no width a package is made for")
@@ -4950,13 +5312,22 @@ def size_features(reading_dir: pathlib.Path) -> int:
     pin = str(plan.get("reference_pin", ""))[:12]
     pico_text = pe_sizes(pico_image)["text"]
     say(f"{where}: zenoh-pico {pin} as the release DLL's same build {size_line(pico_image)}")
-    # Built as the package's release DLL is, in its target directory, so what the package's build
-    # compiled of the crates beneath is not compiled again.
+    # Built as the package's release DLL is, the first of them in its target directory, so what the
+    # package's build compiled of the crates beneath is not compiled again there.
     target = ARCHES[arch][0]
     metadata = json.loads(run(build_normalization.metadata_command(ROOT / "Cargo.toml", target), CRATES))
-    target_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
+    target_root = pathlib.Path(metadata["target_directory"])
     release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV, **toolset_env(instances)}
+    libraries = feature_builds(bases)
+    # What this process holds is not counted against the builds, which are programs of their own.
+    width, jobs = build_width(len(libraries), os.environ, wz_jobs.limits(room=lambda: None))
+    places = Places(build_places(target_root / NOSTD_DIR, width))
+    env["CARGO_BUILD_JOBS"] = str(jobs)
+    print(f"{where}: {len(libraries)} libraries, {width} at a time, {jobs} cargo job(s) each", flush=True)
+    sources = sources_digest(ROOT, target_root)
+    built_by = run(["rustc", "-vV"], CRATES, env) + str(toolchain)
+    cache = LibraryCache(library_cache_root(os.environ, pathlib.Path.home()), LIBRARY_CACHE_LIMIT)
     # The text of each library built whole over the like-for-like one, by its name (`held_closure`):
     # the twin's, each base a feature is read over and each base with its feature.
     texts: dict[tuple[str, ...], int] = {}
@@ -4967,51 +5338,74 @@ def size_features(reading_dir: pathlib.Path) -> int:
     # The libraries a failed row reads: their DLLs and PDBs stay kept, every other library's go.
     red: set[tuple[str, ...]] = set()
     like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
-    for library in feature_builds(bases):
-        features = like + list(library)
-        said = f"{where}: {library_name(library)}"
-        facts = reference_facts(arch, features, table, decl, like_limits)
-        differ = reference_mismatch(plan, facts)
-        if differ:
-            say(f"{said}: FAIL: its zenoh-pico differs from the reading's in {', '.join(differ)}, so the "
-                f"reading is no same build of it")
-            failed = True
-            continue
-        try:
-            ids = parse_tree(run(["cargo", "tree", "-p", LIB_CRATE, *library_args(features), "--target", target,
-                                  "-e", "normal", "--prefix", "none", "--format", "{p}"], CRATES, env))
-            budget = path_budget_refusal([target_dir], target, release_dirs, cmake_builders(ids, metadata))
-            if budget:
-                raise Refusal(budget)
-            report = run(["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", target,
-                          *library_args(features), *dict(NOSTD_BUILDS)["release"], "--target-dir", str(target_dir),
-                          "--message-format=json-render-diagnostics", "--", *LINK_ARGS], CRATES, env)
-        except Refusal as err:
-            say(f"{said}: FAIL: {err}")
-            failed = True
-            continue
-        try:
-            linked = reported_link(report, LIBRARY, library_name(library))
-            for path, suffix in ((linked.dll, ".dll"), (linked.pdb, ".pdb")):
-                copy(path, kept / kept_library_dir(library) / f"{LIBRARY}{suffix}")
-        except Refusal as err:
-            say(f"{said}: FAIL: {err}")
-            failed = True
-            continue
-        image = linked.dll.read_bytes()
-        found, notes = size_findings(facts, image, pico_image, header, cache)
-        wz_text = pe_sizes(image)["text"]
-        say(f"{said}: {size_line(image)}")
-        say(f"{said}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
-        for note in notes:
-            say(f"{said}: {note}")
-        for finding in found:
-            say(f"{said}: FAIL: {finding}")
-        if found:
-            red.add(library)
-            failed = True
-            continue
-        texts[library] = wz_text
+    facts = {library: reference_facts(arch, like + list(library), table, decl, like_limits)
+             for library in libraries}
+    differs = {library: reference_mismatch(plan, facts[library]) for library in libraries}
+
+    # The most memory each build made here held, None where the system did not say.
+    memory: dict[tuple[str, ...], int | None] = {}
+
+    def took(library: tuple[str, ...], held_mb: int | None) -> None:
+        memory[library] = held_mb
+        if held_mb is not None:
+            print(f"{where}: {library_name(library)}: its build held at most {held_mb} MB", flush=True)
+
+    def made(library: tuple[str, ...], place: pathlib.Path) -> bool:
+        """Put `library`'s DLL and PDB in its kept directory, built in the target directory `place`
+        unless a run before this one kept them: whether one did."""
+        features = library_args(like + list(library))
+        directory = kept / kept_library_dir(library)
+        command = ["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", target, *features,
+                   *dict(NOSTD_BUILDS)["release"], "--message-format=json-render-diagnostics"]
+        key = library_key(sources, [*command, *LINK_ARGS], target_root, env, built_by)
+        if cache.take(key, directory):
+            return True
+        ids = parse_tree(run(["cargo", "tree", "-p", LIB_CRATE, *features, "--target", target,
+                              "-e", "normal", "--prefix", "none", "--format", "{p}"], CRATES, env, held=True))
+        budget = path_budget_refusal([place], target, release_dirs, cmake_builders(ids, metadata))
+        if budget:
+            raise Refusal(budget)
+        report = run([*command, "--target-dir", str(place), "--", *LINK_ARGS], CRATES, env, held=True,
+                     took=lambda held_mb: took(library, held_mb))
+        linked = reported_link(report, LIBRARY, library_name(library))
+        for path, suffix in ((linked.dll, ".dll"), (linked.pdb, ".pdb")):
+            copy(path, directory / f"{LIBRARY}{suffix}")
+        cache.keep(key, directory)
+        return False
+
+    reused = 0
+    with side_by_side([library for library in libraries if not differs[library]], places, made,
+                      concurrent.futures.ThreadPoolExecutor(max_workers=width)) as builds:
+        for library in libraries:
+            said = f"{where}: {library_name(library)}"
+            if differs[library]:
+                say(f"{said}: FAIL: its zenoh-pico differs from the reading's in {', '.join(differs[library])}, "
+                    f"so the reading is no same build of it")
+                failed = True
+                continue
+            try:
+                reused += builds[library].result()
+            except Refusal as err:
+                say(f"{said}: FAIL: {err}")
+                failed = True
+                continue
+            image = (kept / kept_library_dir(library) / f"{LIBRARY}.dll").read_bytes()
+            found, notes = size_findings(facts[library], image, pico_image, header, reference_cache)
+            wz_text = pe_sizes(image)["text"]
+            say(f"{said}: {size_line(image)}")
+            say(f"{said}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
+            for note in notes:
+                say(f"{said}: {note}")
+            for finding in found:
+                say(f"{said}: FAIL: {finding}")
+            if found:
+                red.add(library)
+                failed = True
+                continue
+            texts[library] = wz_text
+    print(f"{where}: {reused} of {len(libraries)} libraries are of an earlier run of the same sources", flush=True)
+    for line in memory_lines(memory):
+        print(f"{where}: {line}", flush=True)
     # Each case graded once every library it reads is built: the twin on its own text, a feature on
     # the most it adds over any of its bases, the text of the library it adds that much in.
     for case, (width, feature) in FEATURE_CASES.items():
@@ -5050,7 +5444,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
             for line in explain_lines(case, base, over):
                 say(f"{said}: where its bytes are, read from the libraries this run kept: {line}")
         failed = failed or bool(graded)
-    for library in feature_builds(bases):
+    for library in libraries:
         if library not in kept_after(red):
             shutil.rmtree(kept / kept_library_dir(library), ignore_errors=True)
     say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
@@ -5653,6 +6047,10 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
         if form not in RELEASE_FORMS:
             findings.append(f"{archive.name}: the {form} form, which no release carries "
                             f"({', '.join(RELEASE_FORMS)})")
+            continue
+        if manifest.get("toolchain", {}).get("made_for") == MADE_FOR_JUDGING:
+            findings.append(f"{archive.name}: built with {manifest['toolchain']['rustc']}, where rust-toolchain.toml "
+                            f"pins {manifest['toolchain']['rustc_of_tree']}: made for judging, and no release carries it")
             continue
         if preset is not None:
             findings.append(f"{archive.name}: {preset}'s preset, a build the performance matrix measures "
@@ -6561,7 +6959,7 @@ def selftest() -> int:
 
     statement = built_statement(["query"], {"PICO_UNICAST_BATCH_BYTES": 4096}, {"tx-no-progress-deadline": "on"})
     notes = release_notes("# Notes\n\nwritten\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": False, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": False, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "i686-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std", "a"],
         "statement": statement, "abi_major": 1})
     expect("the release notes keep the written part first", notes.startswith("# Notes\n\nwritten\n\n## This build"))
@@ -6571,25 +6969,35 @@ def selftest() -> int:
            "PICO_UNICAST_BATCH_BYTES = 4096 (default 2048)" in notes and "MAX_KEYEXPR_BYTES" not in notes
            and "tx-no-progress-deadline = on (upstream off)" in notes)
     expect("a tree with changes says so", "with changes not committed" in notes)
+    judged_notes = release_notes("# Notes\n", {
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
+        "toolchain": toolchain_record("rustc 1.0.0", "1.0.0", "1.1.0"),
+        "target": "i686-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std", "a"],
+        "statement": statement, "abi_major": 1})
+    expect("the notes of a package built with another compiler than the pinned one say it is for judging, "
+           "and no other package's do",
+           "- Toolchain: `rustc 1.0.0`, target" in judged_notes
+           and "Made for judging, not for release: wz is built with `rustc 1.1.0`" in judged_notes
+           and "judging" not in notes)
     expect("a build that states no form is the one library, its DLL named with the ABI major",
            "- Form: one library, `wz_capi_pico-1.dll`" in notes)
     expect("the notes say the library links no standard library and name its engine",
            "- Rust standard library: `wz_capi_pico-1.dll` links none: `core` and `alloc` over the system's "
            "own calls (`os-host`)" in notes)
     split_notes = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "split"})
     expect("the split form's notes name both libraries",
            "`wz_capi_pico.dll`, `zext_pico.dll` (a program links both)" in split_notes)
     named_split = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "split", "libraries": ("pinned_pico", "pinned_more")})
     expect("a split package of other names' notes name its two libraries",
            "`pinned_pico.dll`, `pinned_more.dll` (a program links both)" in named_split)
     named_notes = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "single", "libraries": ("pinned_pico",), "abi_major": 2})
     expect("a package of another name's notes name its library and not wz's",
@@ -6599,7 +7007,7 @@ def selftest() -> int:
            "- File name: `pinned_pico-2.dll`, of the ABI major 2" in named_notes
            and "- ABI: major 2\n" in named_notes)
     product_notes = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "single", "libraries": ("pinned_pico",), "abi_major": 1,
         "abi_revision": 7, "product_version": "0.1.0"})
@@ -6884,7 +7292,7 @@ def selftest() -> int:
            "- Profile: `host-peer-ext-admin`" in notes and "configs/" not in notes
            and "(the build has no `zext_conformance_digest()`)" in notes and "- Preset:" not in notes)
     preset_notes = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": None, "preset": "zenoh-pico", "features": ["os-host"],
         "statement": built_statement(["os-host", DIGEST_DOOR]), "abi_major": 1})
     expect("a preset's notes name the preset and no profile, and a build with the "
@@ -7218,6 +7626,53 @@ def selftest() -> int:
             expect(f"{options} is refused", False)
         except Refusal as err:
             expect(f"{options} is refused, saying why ({err})", why in str(err))
+    expect("--rust-toolchain is taken out of --build's options with the release it names, and none is named when "
+           "it is not given",
+           toolchain_selection(["--arch", "x64"]) == (["--arch", "x64"], None)
+           and toolchain_selection(["--rust-toolchain", "1.97.1", "--form", "single"])
+           == (["--form", "single"], "1.97.1"))
+    for options, why in ((["--rust-toolchain"], "given once"),
+                         (["--rust-toolchain", "1.97.1", "--rust-toolchain", "1.97.1"], "given once"),
+                         (["--rust-toolchain", "stable"], "names no one release"),
+                         (["--rust-toolchain", "1.97"], "names no one release"),
+                         (["--rust-toolchain", "nightly-2026-10-08"], "names no one release")):
+        try:
+            toolchain_selection(options)
+            expect(f"{options} is refused", False)
+        except Refusal as err:
+            expect(f"{options} is refused, saying why ({err})", why in str(err))
+    expect("a manifest of a build that named no toolchain states the compiler alone",
+           toolchain_record("rustc 1.1.0", None, "1.1.0") == {"rustc": "rustc 1.1.0"})
+    expect("one of a build that named a toolchain states the compiler and the pinned one, for judging where "
+           "they differ and for release where they do not",
+           toolchain_record("rustc 1.0.0", "1.0.0", "1.1.0")
+           == {"rustc": "rustc 1.0.0", "rustc_of_tree": "rustc 1.1.0", "made_for": "judging"}
+           and toolchain_record("rustc 1.1.0", "1.1.0", "1.1.0")
+           == {"rustc": "rustc 1.1.0", "rustc_of_tree": "rustc 1.1.0", "made_for": "release"})
+    with tempfile.TemporaryDirectory() as tmp:
+        def installed(release: str, targets: tuple[str, ...]) -> Callable[[str, list[str]], tuple[int, str]]:
+            """rustup with the toolchain `release` alone, which has the standard library of `targets`."""
+            def runs(asked: str, words: list[str]) -> tuple[int, str]:
+                if asked != release:
+                    return 1, f"error: toolchain '{asked}-x86_64-pc-windows-msvc' is not installed\n"
+                if words == ["rustc", "-vV"]:
+                    return 0, f"rustc {release} (x)\nrelease: {release}\n"
+                return 0, f"{tmp if words[-1] in targets else pathlib.Path(tmp) / 'none'}\n"
+            return runs
+
+        both = tuple(target for target, _ in ARCHES.values())
+        expect("an installed toolchain with the standard library of every width asked is taken",
+               toolchain_refusal("1.97.1", list(ARCHES), installed("1.97.1", both)) is None)
+        absent = toolchain_refusal("1.97.1", ["x86"], installed("1.100.0", both)) or ""
+        expect(f"one that is not installed is refused by its name, whatever else is installed ({absent})",
+               absent.startswith("rustc 1.97.1 is not installed") and "1.100.0" not in absent
+               and "rustup toolchain install 1.97.1 --profile minimal --target i686-pc-windows-msvc" in absent)
+        short = toolchain_refusal("1.97.1", list(ARCHES), installed("1.97.1", both[:1])) or ""
+        expect(f"one with no standard library of a width asked is refused, naming the width's target ({short})",
+               short.startswith(f"rustc 1.97.1 has no standard library of {both[1]}"))
+        linked = toolchain_refusal("1.97.1", ["x64"], lambda _release, _words: (0, "release: 1.97.0\n"))
+        expect(f"a toolchain of that name that is another release is refused ({linked})",
+               linked == "the toolchain is rustc 1.97.0, and the build asks for 1.97.1")
     with tempfile.TemporaryDirectory() as tmp:
         try:
             ordered_link("x86_64-pc-windows-msvc", RUN_TEXT_LIST, pathlib.Path(tmp) / "none.map", pathlib.Path(tmp))
@@ -8433,6 +8888,143 @@ def selftest() -> int:
                    for feature, feature_bases in bases.items() for base in feature_bases)
            and with_feature(("switch-doors",), "keyexpr-on-links") in libraries
            and with_feature(("instance-key",), "proto-text") in libraries)
+    def given(cpus: int, memory_mb: int | None) -> wz_jobs.Limits:
+        return wz_jobs.Limits(cpus, None, memory_mb, "a grant")
+
+    per = LIBRARY_BUILD_MB
+    expect("as many libraries are built at once as the cores and the memory given hold, no more than there are, the "
+           "cores shared among them",
+           [build_width(112, {}, given(18, 18 * per)), build_width(112, {}, given(18, 6 * per - 1)),
+            build_width(3, {}, given(18, 18 * per)), build_width(112, {wz_jobs.GRANT_ENV: "4"}, given(18, 18 * per)),
+            build_width(112, {}, given(4, None)), build_width(112, {}, given(18, 100))]
+           == [(18, 1), (5, 4), (3, 6), (4, 1), (4, 1), (1, 18)])
+    expect("the most one build of a run held is said, and one past what a build is counted at is named",
+           memory_lines({(): per, ("a",): per + 1, ("b",): None})
+           == [f"a build is counted at {per} MB and the most one of 2 held is {per + 1} MB ({LIKE_PROFILE} with a), "
+               "which is more: a run of several may pass its reservation"]
+           and memory_lines({(): None}) == ["what its 1 builds held was not read"] and memory_lines({}) == [])
+    wide = ctypes.sizeof(ctypes.c_size_t) == 8
+    expect("a job's limits are laid out as Windows reads them",
+           not wide or (ctypes.sizeof(JobLimits), JobLimits.flags.offset, JobLimits.io.offset,
+                        JobLimits.job_memory.offset, JobLimits.job_peak.offset) == (144, 16, 64, 120, 136))
+    told: list[int | None] = []
+    expect("a command's memory is told, or that the system does not say it, and its output is read all the same",
+           run([sys.executable, "-c", "print('said')"], ROOT, held=True, took=told.append) == "said\n"
+           and len(told) == 1 and (told[0] is None) == (sys.platform != "win32"))
+    places = build_places(pathlib.Path("/t/target") / NOSTD_DIR, MOST_PLACES)
+    expect("the builds that run at once each have a target directory of their own, the package's first, every "
+           "name as long as its",
+           places[0] == pathlib.Path("/t/target") / NOSTD_DIR and len(set(places)) == MOST_PLACES
+           and {len(str(place)) for place in places} == {len(str(places[0]))}
+           and build_places(places[0], 1) == places[:1])
+    lent = Places(places[:2])
+    with lent.one() as one:
+        with lent.one() as other:
+            try:
+                with lent.one():
+                    expect("a third build at once in two directories is refused", False)
+            except queue.Empty:
+                expect("a third build at once in two directories is refused", True)
+        with lent.one() as returned:
+            expect("a directory is lent to one build at a time, and to the next one once it is given back",
+                   {one, other} == set(places[:2]) and returned == other)
+
+    def make(item: int, _place: pathlib.Path) -> int:
+        if item == 1:
+            raise Refusal("the second")
+        return item * 10
+
+    with side_by_side([0, 1, 2], lent, make, wz_jobs.SerialPool()) as runs:
+        expect("each item is read by its own name, and one that is refused keeps no other from being made",
+               (runs[0].result(), str(runs[1].exception()), runs[2].result()) == (0, "the second", 20))
+    with lent.one(), lent.one():
+        expect("a build that is refused gives its directory back", True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp) / "tree"
+        for name in ("crates/a/src/lib.rs", "crates/a/docs/x.md", "deploy/d.toml", "docs/d.md", "target/o", "built/o"):
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(name, encoding="utf-8")
+        first = sources_digest(tree, tree / "built")
+        for name in ("docs/d.md", "target/o", "built/o"):
+            (tree / name).write_text("moved", encoding="utf-8")
+        unmoved = sources_digest(tree, tree / "built")
+        moves = []
+        for name in ("crates/a/src/lib.rs", "crates/a/docs/x.md", "deploy/d.toml"):
+            (tree / name).write_text("moved", encoding="utf-8")
+            moves.append(sources_digest(tree, tree / "built"))
+        (tree / "deploy" / "d.toml").rename(tree / "deploy" / "e.toml")
+        moves.append(sources_digest(tree, tree / "built"))
+        expect("a tree's digest moves with each file a build may read and with its name, and with none of the "
+               "documents or the products", unmoved == first and len({first, *moves}) == 5)
+        wide = whole_path(pathlib.PureWindowsPath("C:\\r\\0"), windows=True)
+        expect("a long path is opened on Windows by the name that has no limit, and its place in the tree is the same",
+               (str(wide), (wide / "a" / "b").relative_to(wide).as_posix()) == ("\\\\?\\C:\\r\\0", "a/b")
+               and whole_path(tree, windows=False) == tree)
+        # The links as git checks them out, one to a directory and one to a file.
+        led = {}
+        for at, (name, to) in enumerate((("dir", "src"), ("dir", "docs"), ("dir", "gone"),
+                                         ("file", "docs/x.md"), ("file", "../../docs/d.md"))):
+            link = tree / "crates" / "a" / name
+            link.unlink(missing_ok=True)
+            link.symlink_to(to, target_is_directory=name == "dir")
+            led[at] = sources_digest(tree, tree / "built")
+        (tree / "docs" / "d.md").write_text("moved again", encoding="utf-8")
+        led["read"] = sources_digest(tree, tree / "built")
+        # Red when a link to a directory is opened as a file, or passed over where the walk lists it apart.
+        expect("a tree's digest moves with where a link to a directory, to a file and to nothing leads, and with "
+               "the file one leads to", len({moves[-1], *led.values()}) == 7)
+
+        base = {"sources": "s", "command": ["cargo", "a"], "place": pathlib.Path("/t"),
+                "env": {"WZ_POLICY_X": "on", "PATH": "/bin"}, "toolchain": "r"}
+        same = [{**base, "env": {**base["env"], **more}} for more in (
+            {"PATH": "/other"}, {"WZ_BUILD_SOURCE": "c"}, {"WZ_JOBS": "3"}, {"CARGO_BUILD_JOBS": "3"})]
+        others = [{**base, **more} for more in (
+            {"sources": "t"}, {"command": ["cargo", "b"]}, {"place": pathlib.Path("/u")}, {"toolchain": "q"},
+            {"env": {**base["env"], "WZ_POLICY_X": "off"}}, {"env": {**base["env"], "RUSTFLAGS": "-C x"}},
+            {"env": {**base["env"], "VCToolsVersion": "14"}})]
+        key = library_key(**base)
+        expect("a library is of the sources, the command, the place, the toolchain and the settings that reach the "
+               "code, and of nothing that only says how the run is made",
+               {library_key(**words) for words in same} == {key}
+               and len({key, *(library_key(**words) for words in others)}) == 1 + len(others))
+
+        made = pathlib.Path(tmp) / "made"
+        made.mkdir()
+        (made / f"{LIBRARY}.dll").write_bytes(b"dll" * 100)
+        (made / f"{LIBRARY}.pdb").write_bytes(b"pdb" * 100)
+        store = LibraryCache(pathlib.Path(tmp) / "store", 1 << 20)
+        before = store.take(key, pathlib.Path(tmp) / "again")
+        store.keep(key, made)
+        again = pathlib.Path(tmp) / "again"
+        expect("a library kept by its key is given back byte for byte, and none of another key",
+               not before and store.take(key, again)
+               and [(again / f"{LIBRARY}{end}").read_bytes() for end in (".dll", ".pdb")] == [b"dll" * 100, b"pdb" * 100]
+               and not store.take("0" * 64, again)
+               and [path.name for path in store.root.iterdir()] == [f"{key}.zip"])
+        whole = (store.root / f"{key}.zip").read_bytes()
+        taken = []
+        # The second: the library's own bytes, right after the header zip writes before them.
+        stored = 30 + len(f"{LIBRARY}.dll")
+        for damaged in (whole[:-30], whole[:stored] + b"\0" * 4 + whole[stored + 4:], b""):
+            (store.root / f"{key}.zip").write_bytes(damaged)
+            taken.append(store.take(key, again))
+        expect(f"one that is not read back whole is none ({taken})", taken == [False] * 3)
+        small = LibraryCache(pathlib.Path(tmp) / "small", 2 * len(whole))
+        for at, name in enumerate(("a", "b")):
+            small.keep(name, made)
+            os.utime(small.root / f"{name}.zip", (1000 + at, 1000 + at))
+        small.take("a", again)
+        small.keep("c", made)
+        expect("past its limit the cache lets go of the library used longest ago, which a reading moves",
+               sorted(path.name for path in small.root.iterdir()) == ["a.zip", "c.zip"])
+        blocked = pathlib.Path(tmp) / "file"
+        blocked.write_text("", encoding="utf-8")
+        LibraryCache(blocked / "store", 1).keep(key, made)
+        expect("a cache that cannot be written keeps nothing and ends no run", True)
+    expect("the cache is in the user's, where XDG_CACHE_HOME says when it names a place",
+           library_cache_root({}, pathlib.Path("/h")) == pathlib.Path("/h/.cache") / LIBRARY_CACHE
+           and library_cache_root({"XDG_CACHE_HOME": "x"}, pathlib.Path("/h")) == pathlib.Path("/h/.cache") / LIBRARY_CACHE
+           and library_cache_root({"XDG_CACHE_HOME": "/x"}, pathlib.Path("/h")) == pathlib.Path("/x") / LIBRARY_CACHE)
     expect("each library is kept under a directory of its own, the like-for-like profile and the "
            "features over it",
            len({kept_library_dir(library) for library in libraries}) == len(libraries)
@@ -8649,7 +9241,8 @@ def selftest() -> int:
                             "licence": {"files": [], "notice_name": "n", "spdx_id": "MIT", "copyright": "c"},
                             "features": features,
                             **({"statement_digest": named} if named is not None else {}),
-                            **({"libraries": libraries} if "libraries" in differs else {})}
+                            **({"libraries": libraries} if "libraries" in differs else {}),
+                            **({"toolchain": differs["toolchain"]} if "toolchain" in differs else {})}
                 (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8", newline="\n")
                 archive = out / f"{name}.zip"
                 write_zip(stage, archive, 1700000000)
@@ -8766,6 +9359,16 @@ def selftest() -> int:
                                        commit, "v0.1.0")
         expect(f"a package of the one library whose manifest states no ABI major is a finding ({findings})",
                findings == [f"{no_major}.zip: the manifest states no ABI major of its library (None)"])
+        of_another = toolchain_record("rustc 1.0.0", "1.0.0", "1.1.0")
+        findings, _ = release_in_major(release_dir([(arch, form, {**differs, "toolchain": of_another})
+                                                    for arch, form, differs in every]), commit, "v0.1.0")
+        judged = [f for f in findings if "built with rustc 1.0.0" in f]
+        expect(f"packages built with another compiler than the pinned one are each refused of a release ({judged[:1]})",
+               len(judged) == len(every) and all(f.endswith("made for judging, and no release carries it") for f in judged))
+        findings, _ = release_in_major(release_dir(
+            [(arch, form, {**differs, "toolchain": toolchain_record("rustc 1.1.0", asked, "1.1.0")})
+             for (arch, form, differs), asked in zip(every, [None, "1.1.0"] * len(every))]), commit, "v0.1.0")
+        expect(f"and built with the pinned one, named or not, they are a release ({findings})", findings == [])
         other = "f" * 40
         findings, _ = release_in_major(good, other, "v0.1.0")
         expect("packages of another commit are each a finding",
@@ -9004,15 +9607,23 @@ def main(argv: list[str]) -> int:
             options, run_text_list = run_text_selection(options)
             options, licensing = licensing_selection(options)
             options, grants = grants_selection(options)
+            options, rust_toolchain = toolchain_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
+            if rust_toolchain is not None:
+                refused = toolchain_refusal(rust_toolchain, arches)
+                if refused:
+                    raise Refusal(refused)
+                # Every command of the build is one of this process's, and rustup takes this variable
+                # before the rust-toolchain.toml of the directory a command runs in.
+                os.environ["RUSTUP_TOOLCHAIN"] = rust_toolchain
             out = pathlib.Path(argv[2]).resolve()
             out.mkdir(parents=True, exist_ok=True)
             for arch in arches:
                 for form in forms:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
-                          run_text_list=run_text_list, grants=grants)
+                          run_text_list=run_text_list, grants=grants, rust_toolchain=rust_toolchain)
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
             names, arches, forms = type_check_selection(argv[2:])

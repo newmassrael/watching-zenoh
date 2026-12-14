@@ -1865,28 +1865,29 @@ impl SessionDrive {
         // the link poll). `Some((abs_ms, Some(event)))` = handshake
         // timeout to raise; `Some((abs_ms, None))` = lease / keepalive
         // deadline (-> run both checks, each self-guarded).
-        let deadline = match self
-            .deadline_tracker
-            .poll(engine.get_current_state(), loop_now_ms)
-        {
-            Some((deadline_ms, event)) => {
-                // A handshake phase: the armed steady-state wake is not this
-                // iteration's wake and must not outlive the phase it was armed in.
-                self.armed_ms = None;
-                Some((deadline_ms, Some(event)))
-            }
-            None if self.revisable && self.armed_ms.is_some() => {
-                self.armed_ms.map(|armed_ms| (armed_ms, None))
-            }
-            // R311y296 — the caller's extra deadline joins the same `min`.
-            // With the default `|| None` source this is the two-way `min` of
-            // the lease and keepalive deadlines (and `None` when both are absent).
-            None => [liveness_deadline(actions), (hooks.next_extra_deadline)()]
-                .into_iter()
-                .flatten()
-                .min()
-                .map(|d| (d, None)),
-        };
+        let deadline =
+            match self
+                .deadline_tracker
+                .poll_link(engine.get_current_state(), loop_now_ms, actions)
+            {
+                Some((deadline_ms, event)) => {
+                    // A handshake phase: the armed steady-state wake is not this
+                    // iteration's wake and must not outlive the phase it was armed in.
+                    self.armed_ms = None;
+                    Some((deadline_ms, Some(event)))
+                }
+                None if self.revisable && self.armed_ms.is_some() => {
+                    self.armed_ms.map(|armed_ms| (armed_ms, None))
+                }
+                // R311y296 — the caller's extra deadline joins the same `min`.
+                // With the default `|| None` source this is the two-way `min` of
+                // the lease and keepalive deadlines (and `None` when both are absent).
+                None => [liveness_deadline(actions), (hooks.next_extra_deadline)()]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .map(|d| (d, None)),
+            };
         let Some((deadline_ms, kind)) = deadline else {
             return Head::Wait(Wait::Link);
         };

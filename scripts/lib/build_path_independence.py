@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -181,15 +182,21 @@ def build_in(tree: Path, case: str, env: dict[str, str]) -> tuple[Path, Path]:
     return Path(said["LIB"]), Path(said["PRODUCTS"])
 
 
-def compare(case: str, a: Path, b: Path) -> tuple[bool, list[str]]:
-    """Whether the libraries `a` and `b` are the same bytes, and the lines that say so."""
+def listed_by_readelf(library: Path) -> str:
+    """What `readelf -SW` says of `library`."""
+    return subprocess.run(["readelf", "-SW", str(library)], capture_output=True, text=True,
+                          check=False).stdout
+
+
+def compare(case: str, a: Path, b: Path, listing: Callable[[Path], str]) -> tuple[bool, list[str]]:
+    """Whether the libraries `a` and `b` are the same bytes, and the lines that say so; `listing` is
+    what `readelf -SW` says of one (`listed_by_readelf`), asked only where they differ."""
     x, y = a.read_bytes(), b.read_bytes()
     where = first_difference(x, y)
     digest = hashlib.sha256(x).hexdigest()[:16]
     if where is None:
         return True, [f"  path-independence: same  {case}  {len(x)} bytes  sha256 {digest}"]
-    listed = sections(subprocess.run(["readelf", "-SW", str(a)], capture_output=True, text=True,
-                                     check=False).stdout)
+    listed = sections(listing(a))
     differ = differing_sections(x, y, listed) or ["none of the listed sections"]
     return False, [f"  path-independence: DIFFERS  {case}  {len(x)} and {len(y)} bytes, first at "
                    f"offset {where:#x}, in {', '.join(differ)}",
@@ -246,7 +253,7 @@ def run(cases: list[str], parent: Path | None, keep: bool) -> int:
                       f"{there_products}, outside the copy, so the two libraries are not two builds",
                       file=sys.stderr)
                 return 2
-            ok, lines = compare(case, here_lib, there_lib)
+            ok, lines = compare(case, here_lib, there_lib, listed_by_readelf)
             same &= ok
             for line in lines:
                 print(line)
@@ -344,13 +351,14 @@ def selftest() -> int:
         one, two = Path(tmp) / "one.so", Path(tmp) / "two.so"
         one.write_bytes(b"same")
         two.write_bytes(b"same")
-        ok, lines = compare("c", one, two)
+        ok, lines = compare("c", one, two, lambda _: readelf)
         expect("two libraries of the same bytes are the same", ok and "same  c  4 bytes" in lines[0], lines)
-        two.write_bytes(b"sbme")
-        ok, lines = compare("c", one, two)
+        one.write_bytes(a)
+        two.write_bytes(b)
+        ok, lines = compare("c", one, two, lambda _: readelf)
         # Red if a difference passes, or is reported without where it is.
-        expect("two libraries that differ differ, from their first offset",
-               not ok and "DIFFERS  c  4 and 4 bytes, first at offset 0x1" in lines[0], lines)
+        expect("two libraries that differ differ, from their first offset and in the section it is in",
+               not ok and "DIFFERS  c  24 and 24 bytes, first at offset 0x15, in .rodata" in lines[0], lines)
     for line in failures:
         print(f"  path-independence selftest FAIL: {line}")
     if failures:
@@ -374,4 +382,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

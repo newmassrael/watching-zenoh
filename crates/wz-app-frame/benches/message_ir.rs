@@ -48,7 +48,9 @@ use wz_app_frame::proto_decode::SchemaSet;
 use wz_app_frame::proto_schema::ProtoFile;
 use wz_app_frame::replay_pieces::{Joined, PieceJoiner};
 use wz_app_frame::segment_sender::{Rollover as SegmentRollover, SegmentSender};
-use wz_app_frame::transfer_endpoint::{Endpoint, Event, Options, Outcome, Receiver, Storage};
+use wz_app_frame::transfer_endpoint::{
+    Endpoint, Event, Options, Outcome, PlaceSlot, Receiver, Storage,
+};
 use wz_app_frame::transfer_protocol::TransferProtocol;
 
 /// How many messages, or pieces, each path runs.
@@ -342,7 +344,10 @@ fn endpoint(
     let storage = Storage {
         messages: (0..2).map(|_| None).collect::<Vec<_>>().leak(),
         receivers: (0..2).map(|_| None).collect::<Vec<_>>().leak(),
-        places: (0..places).map(|_| None).collect::<Vec<_>>().leak(),
+        places: (0..places)
+            .map(|_| PlaceSlot::default())
+            .collect::<Vec<_>>()
+            .leak(),
         room: vec![0; places * place_bytes].leak(),
     };
     Endpoint::new(protocol.plan(), options, storage).expect("an endpoint")
@@ -401,7 +406,7 @@ fn segments() {
         })
         .expect("split");
     }
-    let mut joiner = PieceJoiner::new(SEGMENT_PROFILE, "bench/pieces").expect("a joiner");
+    let mut joiner = PieceJoiner::new(SEGMENT_PROFILE).expect("a joiner");
     assert_eq!(measured_join(&mut joiner, &pieces), ROUNDS);
     println!("measured_join\t{} pieces", ROUNDS * PIECES);
 }

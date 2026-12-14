@@ -47,13 +47,23 @@ host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `test
 diagnosis. `--list` prints every scenario and every program left out, with its reason; given a
 library (`--host-library`, whose header is rendered with nothing built, or `--prebuilt`), only the
 ids of the scenarios a run on it plays, one a line: those of its arm in the sets and ids asked, less
-each whose gate its header leaves to a stub (`played_by_header`). Each scenario it prints ends with the
-most seconds its turn can take (`turn_bound`), the time a deadline (`--until`) is to leave it for its
-verdict not to want for time, and with the seconds it took in a run whose log was read
-(`pico_upstream_seconds.json`, which `--record-seconds` writes from the log of a run, or of its parts, and
-which names that run); narrowed, `--seconds` adds the two to the id, each after a tab, the second empty
-where no run was read. The most are its plays' alone: building the programs comes on top, and the pairs
-past the fewest that can decide a scenario are played in what the deadline leaves and never past it.
+each whose gate its header leaves to a stub (`played_by_header`). Each scenario it prints ends with two
+bounds, each the sum of the limits its plays are held to (`play_limits`), and with the seconds it took:
+
+- `turn_s` (`turn_bound`): the most its turn can take, a control that fails and the fewest pairs that can
+  decide it among them; a further pair is played only where those leave it undecided;
+- `worst_s` (`worst_bound`): the most until its verdict with no deadline to stop it, every pair up to the cap
+  played to its limits, with those limits named;
+- measured: what it took in a run whose log was read (`pico_upstream_seconds.json`, which `--record-seconds`
+  writes from the log of a run, or of its parts, and which names that run).
+
+Narrowed, `--seconds` puts them after the id, each after a tab: `turn_s`, measured (empty where no run was
+read), `worst_s` and its limits. Both bounds are its plays' alone: building the programs comes on top (none
+with `--prebuilt`), and so do the other scenarios of the run, which play before its further pairs.
+
+To split a run: fill each part by `turn_s` with `--until` at the part's end, then play each scenario the
+deadline left NOT-MEASURED again in a run of its own (`--only ID`), its `--until` `worst_s` away, since its
+pairs start again from none.
 
 `--host-program-env` prints the `WZ_LIMIT_<NAME>=<n>` words of the counts zenoh-pico's own tests hold
 a host session to (`HOST_PROGRAM_LIMITS`), which `scripts/lib/wz-builds.sh` hands the build of the
@@ -131,7 +141,11 @@ program fixes in its text is held by nobody else. Where there is none (a Windows
 runner, a host that cannot make one, `--host-network`), a scenario plays on this process's network at
 addresses of its own (`PlayAddresses`), so any number of runs play on one host at once and none hears
 another: the router listens on ports the system gives it and scouts on a group of the play, and each port
-and group a program or a script fixes stands for one the play holds. The programs' text is as upstream
+and group a program or a script fixes stands for one the play holds. Nothing is chosen and then used: the
+port that holds a play's block is bound until the play ends, which the host refuses to any other run, and
+the play's groups are on ports of that block. A caller that has ports or groups of its own to give says them
+(`--ports 21000-21999`, `--groups 239.200.0.0/16`); the router and the proxy then listen on ports of the
+block too, and runs given the same range still hold a block each. The programs' text is as upstream
 wrote it. Every address of a program is handed to its session by `zp_config_insert`, but the group a
 default config scouts on, which `z_config_default` puts there, and the port the tests with a TCP proxy
 hand it (`tcp_proxy_create`): those are the places upstream takes only a constant, and the units
@@ -302,6 +316,7 @@ import concurrent.futures
 import contextlib
 import hashlib
 import io
+import ipaddress
 import json
 import math
 import os
@@ -3286,15 +3301,6 @@ def export_pico(into: pathlib.Path, pico: pathlib.Path = PICO) -> pathlib.Path:
     return into
 
 
-# A switch the reference is built with otherwise than the declaration answers, because at the pinned
-# version zenoh-pico is wrong with it on in a way its own programs find: with `Z_FEATURE_RX_CACHE` a
-# sample received before any matching subscriber caches the empty lookup, a subscriber registered
-# after it does not invalidate the cache, and `z_api_advanced_pubsub_test`'s history cases receive
-# nothing (eclipse-zenoh/zenoh-pico PR 1243, open at 1.10.2). Its default and its own CI build have it
-# off, and the reference is the program's judge, so it is built as zenoh-pico is right. wz keeps its
-# receive memo (`MatchMemo`) on, so a pass of the library there is also the case pico gets wrong.
-REFERENCE_CORRECTIONS = {"Z_FEATURE_RX_CACHE": 0}
-
 # zenoh-pico's GNUmakefile: what its `make` builds, which upstream's CI builds every test script's
 # programs with (`.github/workflows/ci.yml`, `integration.yaml`).
 MAKEFILE = PICO / "GNUmakefile"
@@ -3584,7 +3590,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
         enabled = wz_config.enabled_features(table, features)
     except KeyError as err:
         raise Refusal(f"the library names a feature this tree's wz-capi-pico does not have: {err}") from None
-    switches = {**wz_config.pico_reference(wz_config.load_decl(), enabled, target), **REFERENCE_CORRECTIONS}
+    switches = wz_config.pico_reference(wz_config.load_decl(), enabled, target)
     tls_prefix = tls() if switches.get("Z_FEATURE_LINK_TLS") == 1 else None
     src = export_pico(scratch / "pico-src")
     build = scratch / "pico-build"
@@ -3719,6 +3725,55 @@ class NoAddresses(RuntimeError):
     """This host had no free addresses for a play, so the play says nothing of the library."""
 
 
+@dataclass(frozen=True)
+class AddressRange:
+    """What the plays of a run take their addresses from: the ports from the first to the last of `ports`,
+    where its caller gave them (`--ports`; None: this host's `port_blocks`), and the multicast groups of
+    `groups` (`--groups`). Every block of every range starts at a multiple of `PORT_BLOCK`, so two ranges
+    that overlap name the same blocks, and the port that holds a block holds it against both."""
+
+    ports: tuple[int, int] | None = None
+    groups: ipaddress.IPv4Network = ipaddress.IPv4Network("239.192.0.0/14")
+
+    def blocks(self) -> list[int]:
+        if self.ports is None:
+            return port_blocks(ephemeral_ports())
+        first, last = self.ports
+        return list(range(math.ceil(first / PORT_BLOCK) * PORT_BLOCK, last + 2 - PORT_BLOCK, PORT_BLOCK))
+
+    def drawn_group(self, port: int) -> str:
+        """A group of the range on `port`, which is the play's alone and so keeps the group the play's."""
+        return f"{self.groups[random.SystemRandom().randrange(self.groups.num_addresses)]}:{port}"
+
+
+# The range of a run whose caller names none: the organisation-local groups, and any port.
+ANY_ADDRESSES = AddressRange()
+
+
+def addresses_asked(ports: str | None, groups: str | None) -> AddressRange:
+    """The range `--ports` and `--groups` name (`ANY_ADDRESSES`' where one is not given); refused where it
+    could hold no play."""
+    asked = ANY_ADDRESSES
+    if ports is not None:
+        found = re.fullmatch(r"(\d+)-(\d+)", ports)
+        first, last = (int(found.group(1)), int(found.group(2))) if found else (0, 0)
+        if not 1024 <= first <= last <= 65535:
+            raise Refusal(f"--ports names a first and a last port from 1024 to 65535, as 21000-21999, not '{ports}'")
+        asked = replace(asked, ports=(first, last))
+        if not asked.blocks():
+            raise Refusal(f"--ports {ports} holds no block of {PORT_BLOCK} ports that starts at a multiple of "
+                          f"{PORT_BLOCK}, and each play takes one")
+    if groups is not None:
+        try:
+            network = ipaddress.IPv4Network(groups)
+        except ValueError:
+            network = None
+        if network is None or not network.is_multicast:
+            raise Refusal(f"--groups names a range of IPv4 multicast addresses, as 239.200.0.0/16, not '{groups}'")
+        asked = replace(asked, groups=network)
+    return asked
+
+
 def port_blocks(ephemeral: tuple[int, int]) -> list[int]:
     """The first port of each block a play may hold: those clear of the host's `ephemeral` range, or every
     one where that range covers them all."""
@@ -3748,11 +3803,12 @@ def bound_alone(kind: int, port: int) -> socket.socket:
     return held
 
 
-def held_ports() -> tuple[socket.socket, int]:
-    """A block of ports held for a play, as the socket that holds it and the block's first port: the first
-    stays bound while the play lasts, so no other run of this host takes the block, and each of the rest
-    was free, over TCP and UDP, when the block was taken. The programs bind the rest themselves."""
-    blocks = port_blocks(ephemeral_ports())
+def held_ports(given: AddressRange = ANY_ADDRESSES) -> tuple[socket.socket, int]:
+    """A block of ports of `given` held for a play, as the socket that holds it and the block's first port:
+    the first stays bound while the play lasts, so no other run of this host takes the block, and each of the
+    rest was free, over TCP and UDP, when the block was taken. The programs bind the rest themselves."""
+    blocks = given.blocks()
+    low, high = min(blocks), max(blocks) + PORT_BLOCK - 1
     random.SystemRandom().shuffle(blocks)
     for first in blocks:
         try:
@@ -3767,7 +3823,8 @@ def held_ports() -> tuple[socket.socket, int]:
             holder.close()
             continue
         return holder, first
-    raise NoAddresses(f"this host has no {PORT_BLOCK} free ports together between {PORTS_FROM} and {PORTS_END}")
+    raise NoAddresses(f"this host has none of the blocks of {PORT_BLOCK} ports from {low} to {high} free: each is held "
+                      "by another play or has a port in use")
 
 
 class PlayAddresses:
@@ -3779,23 +3836,23 @@ class PlayAddresses:
     (`own`), a program replacing it where it hands it to its session. Those are the groups
     (`FIXED_GROUPS`), each one of the block's ports on an address of the organisation-local scope drawn at
     random; the loopback ports the programs listen on (`listens`), each another of the block; the ports of
-    the router and the proxy, which the system gives them (`router_listener`, `names`) and which are known
-    once they listen; and the interface `lo`, where `adapter` names the one of this host in its place. A
+    the router and the proxy, which the system gives them or, of a run whose caller gave its ports
+    (`AddressRange`), the block (`open_port`), and which are known once they listen; and the interface `lo`, where `adapter` names the one of this host in its place. A
     play in a network of its own is not mapped: every address stands as the text has it."""
 
-    def __init__(self, mapped: bool, listens: tuple[int, ...] = (), adapter: str | None = None):
+    def __init__(self, mapped: bool, listens: tuple[int, ...] = (), adapter: str | None = None,
+                 given: AddressRange = ANY_ADDRESSES):
         self.mapped = mapped
-        self.holder, first = held_ports()
-        ports = iter(range(first + 1, first + PORT_BLOCK))
-        self.listen = next(ports)
+        self.given = given
+        self.holder, first = held_ports(given)
+        self.ports = iter(range(first + 1, first + PORT_BLOCK))
+        self.listen = next(self.ports)
         self.own: dict[str, str] = {}
         if mapped:
-            drawn = random.SystemRandom()
             for group in FIXED_GROUPS:
-                self.own[group] = f"239.{drawn.randint(192, 195)}.{drawn.randint(0, 255)}.{drawn.randint(1, 254)}:" \
-                                  f"{next(ports)}"
+                self.own[group] = given.drawn_group(next(self.ports))
             for port in listens:
-                self.own[f"127.0.0.1:{port}"] = f"127.0.0.1:{next(ports)}"
+                self.own[f"127.0.0.1:{port}"] = f"127.0.0.1:{next(self.ports)}"
             if adapter is not None:
                 self.own[IFACE_LO] = f"#iface={adapter}"
 
@@ -3814,15 +3871,20 @@ class PlayAddresses:
         if self.mapped and text != own:
             self.own[text] = own
 
+    def open_port(self) -> int:
+        """The port a router's listener or the proxy is started on: 0, for one the system gives, which nothing
+        else can hold; or, of a run whose caller gave its ports, the next of the play's block."""
+        return 0 if self.given.ports is None else next(self.ports)
+
     def router_listener(self, locator: str) -> str:
         """What the router is asked to listen on for `locator` of a script or a scenario: a group's own, and
-        any port the system gives, which nothing else can hold."""
+        else `open_port`."""
         link, host, port, rest = locator_parts(locator)
         if not self.mapped:
             return locator
         if f"{host}:{port}" in self.own:
             return f"{link}/{self.own[f'{host}:{port}']}{rest}"
-        return f"{link}/{host}:0{rest}"
+        return f"{link}/{host}:{self.open_port()}{rest}"
 
     def router_listens(self, locator: str, bound: str) -> None:
         """The router asked for `locator` listens on `bound`: a program that dials the first dials the
@@ -4219,7 +4281,7 @@ def play_sandboxed(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], zen
                                 "group_batch": group_batch, "bound_s": sc.bound_s,
                                 "fed_by": getattr(sc, "fed_by", None)}),
                     encoding="utf-8")
-    bound = sc.bound_s + ROUTER_READY_S + SANDBOX_GRACE_S
+    bound = plays_bound(sc, True, False)
     try:
         done = subprocess.run(["bash", str(SANDBOX), sys.executable, str(pathlib.Path(__file__).resolve()), "--play",
                                str(spec)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
@@ -4595,9 +4657,9 @@ class RestorePlay:
         findings = []
         try:
             try:
-                self.proxy = Proxy(0 if self.addresses.mapped else RESTORE_PROXY_PORT)
+                self.proxy = Proxy(self.addresses.open_port() if self.addresses.mapped else RESTORE_PROXY_PORT)
             except OSError as err:
-                return PlayResult(f"the proxy could not listen on port {RESTORE_PROXY_PORT}: {err}", [], None, None)
+                return PlayResult(f"the proxy could not listen: {err}", [], None, None)
             self.addresses.names(RESTORE_DIAL, f"tcp/127.0.0.1:{self.proxy.port}")
             test = self.case.test[len("test_"):]
             if test in ("connection_drop", "router_restart", "pub_sub_survive_router_restart",
@@ -4641,11 +4703,12 @@ def batch_unplayable(case: ScriptCase, group_batch: int | None) -> str | None:
 
 
 def play_at(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path, work: pathlib.Path,
-            mapped: bool, adapter: str | None, group_batch: int | None = None) -> PlayResult:
+            mapped: bool, adapter: str | None, group_batch: int | None = None,
+            given: AddressRange = ANY_ADDRESSES) -> PlayResult:
     """The scenario or script case played once on the network this process stands on, with the addresses
-    of that play held around it (`PlayAddresses`)."""
+    of that play, of the range `given`, held around it (`PlayAddresses`)."""
     try:
-        addresses = PlayAddresses(mapped, sc.listens if isinstance(sc, Scenario) else (), adapter)
+        addresses = PlayAddresses(mapped, sc.listens if isinstance(sc, Scenario) else (), adapter, given)
     except NoAddresses as err:
         return PlayResult(str(err), [], None, None)
     with addresses:
@@ -4741,10 +4804,11 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
 class Network:
     """Where the scenarios play: each in a namespace sandbox of its own (`sandbox`), at the addresses its
     programs' texts name; or on this process's network, whatever else runs there, each play at addresses
-    of its own in their place (`PlayAddresses`), `why` saying why there is no sandbox."""
+    of its own in their place (`PlayAddresses`), taken of `addresses`, `why` saying why there is no sandbox."""
 
     sandbox: bool
     why: str = ""
+    addresses: AddressRange = ANY_ADDRESSES
 
 
 def linux_network(on_host: bool = False, environ: dict[str, str] | None = None) -> Network:
@@ -4766,6 +4830,23 @@ def linux_network(on_host: bool = False, environ: dict[str, str] | None = None) 
         return Network(True)
     why = probe.stdout.strip().splitlines()[-1] if probe.stdout.strip() else f"probe rc {probe.returncode}"
     return Network(False, f"this host makes no namespace sandbox ({why})")
+
+
+def network_at(network: Network, addresses: AddressRange) -> Network:
+    """`network` with its plays at the addresses the run's caller gave; refused of a sandbox, where a play
+    keeps the addresses of its programs' text and would leave what was given unused."""
+    if network.sandbox and addresses != ANY_ADDRESSES:
+        raise Refusal("--ports and --groups are of plays on the host's own network (--host-network): here each play "
+                      "has a network of its own, at the addresses its programs' texts name")
+    return replace(network, addresses=addresses)
+
+
+def network_of(args: argparse.Namespace, host_name: str) -> Network:
+    """Where a run plays: on a Windows host, which has no namespace to give a scenario, on its own network; on
+    a Linux one where `linux_network` says; at the addresses of `--ports` and `--groups` where they are given."""
+    asked = addresses_asked(getattr(args, "ports", None), getattr(args, "groups", None))
+    return network_at(Network(False) if host_name == "windows"
+                      else linux_network(getattr(args, "host_network", False)), asked)
 
 
 # ---------------------------------------------------------------------------
@@ -4895,11 +4976,32 @@ def deciding_pairs(declared: bool) -> int:
     return _DECIDING_PAIRS[declared]
 
 
+def play_limits(sc: Scenario | ScriptCase, sandboxed: bool) -> list[tuple[float, str]]:
+    """The limits one play of a scenario runs into at the longest, each with its name, one after another:
+    the scenario's bound; the router's start, where it starts one; and, of a pair of a script, the pause after
+    its first program ended and the time the program it then stops is given. A sandbox is given the bound, a
+    router's start and its grace whatever its scenario does (`play_sandboxed`)."""
+    limits = [(sc.bound_s, "the scenario's bound")]
+    if sandboxed or sc.router:
+        limits.append((ROUTER_READY_S, "the router's start"))
+    if sandboxed:
+        limits.append((SANDBOX_GRACE_S, "the sandbox's grace"))
+    elif isinstance(sc, ScriptCase) and sc.kind == "pair":
+        limits.append((sc.after_s, "the script's pause before its stop"))
+        if sc.stopped_as != "none":
+            limits.append((SCRIPT_STOP_S, "the stopped program's end"))
+    return [limit for limit in limits if limit[0]]
+
+
 def plays_bound(sc: Scenario | ScriptCase, sandboxed: bool, paired: bool) -> float:
-    """The longest one play of a scenario can take, or, `paired`, the two of a pair, the control's and
-    the library's: each its bound, the router's start and, in a sandbox, the sandbox's grace."""
-    one = sc.bound_s + ROUTER_READY_S + (SANDBOX_GRACE_S if sandboxed else 0.0)
-    return one * (2 if paired else 1)
+    """The longest one play of a scenario can take (`play_limits`), or, `paired`, the two of a pair, the
+    control's and the library's."""
+    return sum(seconds for seconds, _ in play_limits(sc, sandboxed)) * (2 if paired else 1)
+
+
+def judged_on_pairs(host_name: str, sc: Scenario | ScriptCase, control: bool) -> bool:
+    """Whether a run may judge a scenario on pairs: with the control, where the host has one for it."""
+    return control and not (host_name == "windows" and needs_tls(sc))
 
 
 def turn_bound(host_name: str, sc: Scenario | ScriptCase, sandboxed: bool, control: bool) -> tuple[int, float]:
@@ -4908,15 +5010,32 @@ def turn_bound(host_name: str, sc: Scenario | ScriptCase, sandboxed: bool, contr
     once its control failed; without it, or where the host has no control for it, the library's one play,
     and none of a scenario the host, or some machine of it, is declared not to carry."""
     declared = (host_name, sc.id) in HOST_CANNOT_CARRY
-    if control and not (host_name == "windows" and needs_tls(sc)):
+    if judged_on_pairs(host_name, sc, control):
         return deciding_pairs(declared), plays_bound(sc, sandboxed, True)
     unplayed = not control and (declared or sc.id in MACHINE_CANNOT_CARRY)
     return (0 if unplayed else 1), plays_bound(sc, sandboxed, False)
 
 
+def worst_bound(host_name: str, sc: Scenario | ScriptCase, sandboxed: bool, control: bool) -> tuple[int, float]:
+    """`turn_bound` of a scenario no deadline stops until its verdict: where it may be judged on pairs, every
+    pair up to the cap (`SEQUENTIAL_PAIRS`), each play as long as its limits let it."""
+    times, each = turn_bound(host_name, sc, sandboxed, control)
+    return (SEQUENTIAL_PAIRS if judged_on_pairs(host_name, sc, control) else times), each
+
+
 def seconds_of(bound: tuple[int, float]) -> int:
-    """The whole seconds that hold a `turn_bound`."""
+    """The whole seconds that hold a `turn_bound` or a `worst_bound`."""
     return math.ceil(bound[0] * bound[1])
+
+
+def basis_of(bound: tuple[int, float], host_name: str, sc: Scenario | ScriptCase, sandboxed: bool,
+             control: bool) -> str:
+    """The limits a bound of a scenario's plays is the sum of, by name."""
+    if not bound[0]:
+        return "not played without the control"
+    paired = judged_on_pairs(host_name, sc, control)
+    return ((f"{bound[0]} pair(s) of 2 plays" if paired else f"{bound[0]} play(s)") + " of "
+            + " + ".join(f"{seconds:g} s {name}" for seconds, name in play_limits(sc, sandboxed)))
 
 
 class Builder:
@@ -5085,7 +5204,7 @@ class Runner:
             if adapter is None:
                 return PlayResult(f"{', '.join(named)} names the interface lo, and this host has no adapter that is "
                                   f"up and sends {PICO_GROUP[0]} to name in its place", [], None, None)
-        return play_at(sc, exes, self.zenohd, work, True, adapter, self.group_batch)
+        return play_at(sc, exes, self.zenohd, work, True, adapter, self.group_batch, self.network.addresses)
 
     def reported(self, records: list[Record], roles: set[str]) -> list[str]:
         """The sanitizer's reports among what the processes of `roles`, each built against the library
@@ -5473,6 +5592,7 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
         refusal = windows_run_refusal(args, sanitizer)
         if refusal:
             raise Refusal(refusal)
+    network = network_of(args, host_name)
     provisions = Provisions(pathlib.Path(args.zenohd) if args.zenohd else None,
                             pathlib.Path(args.mbedtls) if args.mbedtls else None,
                             None if host_name == "windows" else run)
@@ -5488,19 +5608,15 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
             subject, features, arch = package_library(pathlib.Path(args.package), scratch)
             target = pwp.ARCHES[arch][0]
             host = Windows(pwp.ARCHES[arch][1], arch)
-            network = Network(False)
         elif host_name == "windows":
             target = host_triple()
             arch = pwp.arch_of_target(target)
             host = Windows(pwp.ARCHES[arch][1], arch)
             subject, features = windows_host_library(args.host_library, scratch, sanitizer, host)
-            # A Windows host has no namespace to give a scenario: each plays at addresses of its own.
-            network = Network(False)
         else:
             host = Linux()
             target = host_triple()
             subject, features = host_library(args.host_library, scratch, sanitizer)
-            network = linux_network(getattr(args, "host_network", False))
         say_sanitizer(host, subject)
         scenarios = played_part(args, host, subject, arm_scenarios(host, subject, sets, only))
         refusal = timing_refusal(args, scenarios)
@@ -5544,6 +5660,8 @@ def say_arm(host, subject: Library, network: Network, played: int) -> None:
     say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
         + ("each in a network namespace of its own" if network.sandbox
            else "on this process's network, each at ports and multicast groups of its own"
+           + (f" from {network.addresses.ports[0]} to {network.addresses.ports[1]}" if network.addresses.ports else "")
+           + (f" in {network.addresses.groups}" if network.addresses.groups != ANY_ADDRESSES.groups else "")
            + (f" ({network.why})" if network.why else "")))
 
 
@@ -5949,11 +6067,12 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
     zenohd = Provisions(pathlib.Path(args.zenohd) if args.zenohd else None, None, None if on_windows else run).router()
     if not zenohd.is_file():
         raise Refusal(f"no zenohd at {zenohd}")
+    network = network_of(args, host_name)
     if on_windows:
         arch = manifest["inputs"]["width"]
-        host, network = Windows(pwp.ARCHES[arch][1], arch), Network(False)
+        host = Windows(pwp.ARCHES[arch][1], arch)
     else:
-        host, network = Linux(), linux_network(getattr(args, "host_network", False))
+        host = Linux()
     with tempfile.TemporaryDirectory(prefix="pico-upstream-", ignore_cleanup_errors=True) as tmp:
         scratch = pathlib.Path(tmp)
         say_sanitizer(host, subject)
@@ -6173,10 +6292,11 @@ def cmd_list(args: argparse.Namespace | None = None,
              run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
     """Every scenario of each host and arm and every program left out, with its reason; narrowed to a
     library (`--host-library` or `--prebuilt`, with `--sets`, `--only` and `--part`), the ids of the
-    scenarios a run on it plays alone, one a line (`played_ids`), each with the most seconds its turn can
-    take when asked (`--seconds`, `seconds_of`) and the seconds it took in the run the record holds of
-    that host, width and arm (`SECONDS`), empty where it holds none. The whole list states both of every
-    scenario, a Linux host's most as in a sandbox, where a play is given the longest."""
+    scenarios a run on it plays alone, one a line (`played_ids`), each, when asked (`--seconds`), with its
+    `turn_s` (`turn_bound`), the seconds it took in the run the record holds of that host, width and arm
+    (`SECONDS`), empty where it holds none, its `worst_s` (`worst_bound`) and the limits that is the sum of.
+    The whole list states them of every scenario, a Linux host's as in a sandbox, where a play is given the
+    longest."""
     record = seconds_record()
     control = args is None or not getattr(args, "no_control", False)
     if args is not None and (getattr(args, "host_library", None) or getattr(args, "prebuilt", None)):
@@ -6194,8 +6314,12 @@ def cmd_list(args: argparse.Namespace | None = None,
         if getattr(args, "seconds", False):
             asked = {sc.id: sc for sc in selected(host_name, sets, only, multi)}
             sandboxed = host_name == "linux" and linux_network(getattr(args, "host_network", False)).sandbox
-            ids = [f"{i}\t{seconds_of(turn_bound(host_name, asked[i], sandboxed, control))}"
-                   f"\t{measured_seconds(record, host_name, multi, i).get(width, '')}" for i in ids]
+            rows = []
+            for i in ids:
+                turn, worst = (bound_of(host_name, asked[i], sandboxed, control) for bound_of in (turn_bound, worst_bound))
+                rows.append(f"{i}\t{seconds_of(turn)}\t{measured_seconds(record, host_name, multi, i).get(width, '')}"
+                            f"\t{seconds_of(worst)}\t{basis_of(worst, host_name, asked[i], sandboxed, control)}")
+            ids = rows
         for line in ids:
             print(line)
         return 0
@@ -6207,9 +6331,10 @@ def cmd_list(args: argparse.Namespace | None = None,
         for multi in BOTH_ARMS:
             where = f"{host} {ARM_WORDS[multi]}"
             for sc in selected(host, None, None, multi):
-                bound = turn_bound(host, sc, host == "linux", control)
+                turn, worst = (bound_of(host, sc, host == "linux", control) for bound_of in (turn_bound, worst_bound))
                 took = measured_seconds(record, host, multi, sc.id)
-                most = (f": at most {seconds_of(bound)} s ({bound[0]} of {bound[1]:.0f} s), measured "
+                most = (f": turn_s {seconds_of(turn)}, worst_s {seconds_of(worst)} "
+                        f"({basis_of(worst, host, sc, host == 'linux', control)}), measured "
                         + (", ".join(f"{s:g} s on {width}" for width, s in sorted(took.items())) or "in no run"))
                 if isinstance(sc, ScriptCase):
                     print(f"{where}: {sc.id} with {', '.join(sc.programs)}{most}")
@@ -6426,6 +6551,56 @@ def addresses_selftest(expect, refused) -> None:
                one.environment()[PLAY_ADDRESSES_ENV] == one.text() and "#iface=lo>#iface={A}" in one.text()
                and {k: v for k, v in one.environment().items() if k != PLAY_ADDRESSES_ENV}
                == {k: v for k, v in os.environ.items() if k != PLAY_ADDRESSES_ENV})
+    asked = addresses_asked("21001-21999", "239.200.0.0/16")
+    expect("a range a caller gives holds whole blocks on the grid every range's are on, and no other port",
+           asked.blocks()[0] == 21024 and asked.blocks()[-1] + PORT_BLOCK - 1 <= 21999
+           and all(b % PORT_BLOCK == 0 for b in [*asked.blocks(), *port_blocks((1024, 65535))])
+           and addresses_asked("21024-21055", None).blocks() == [21024]
+           and addresses_asked(None, None) == ANY_ADDRESSES)
+    expect("ports and groups that could hold no play are refused",
+           all(refused(lambda ports=ports: addresses_asked(ports, None))
+               for ports in ("21000", "21999-21000", "80-2000", "65000-70000", "21025-21086"))
+           and all(refused(lambda groups=groups: addresses_asked(None, groups))
+                   for groups in ("10.0.0.0/8", "239.200.0.1/16", "ff05::/16", "near")))
+    expect("a run in namespaces of its own refuses addresses given to it, and one on the host's network takes them",
+           refused(lambda: network_at(Network(True), asked))
+           and network_at(Network(True), ANY_ADDRESSES) == Network(True)
+           and network_at(Network(False, "why"), asked) == Network(False, "why", asked)
+           and network_of(argparse.Namespace(ports="21001-21999", groups="239.200.0.0/16"), "windows")
+           == Network(False, "", asked))
+    # As wide as the range of a run that is given none, so a busy host leaves it a block as surely.
+    given = addresses_asked(f"{PORTS_FROM}-{PORTS_END - 1}", "239.200.0.0/16")
+    with PlayAddresses(True, (7448,), None, given) as one, PlayAddresses(True, (7448,), None, given) as other:
+        ports = []
+        for held in (one, other):
+            opened = [int(locator_parts(held.router_listener("tcp/0.0.0.0:7447"))[2]), held.open_port()]
+            ports.append({int(own.rsplit(":", 1)[1]) for own in held.own.values()} | {held.listen, *opened})
+        expect("two plays given one range hold none of its ports in common, the router's and the proxy's among them, "
+               "and their groups are of the range given",
+               all(len(taken) == 7 and taken <= set(range(PORTS_FROM, PORTS_END)) for taken in ports)
+               and not ports[0] & ports[1]
+               and all(ipaddress.IPv4Address(held.own[group].split(":")[0]) in given.groups
+                       for held in (one, other) for group in FIXED_GROUPS), ports)
+        first = one.holder.getsockname()[1]
+        full = addresses_asked(f"{first}-{first + PORT_BLOCK - 1}", None)
+        try:
+            PlayAddresses(True, (), None, full)
+            expect("a play given a range another play holds whole gets no addresses", False)
+        except NoAddresses as err:
+            expect("a play given a range another play holds whole gets no addresses",
+                   f"from {first} to {first + PORT_BLOCK - 1}" in str(err), str(err))
+        unheld = play_at(SCENARIO_BY_ID["c11/z_pub"], {}, pathlib.Path("zenohd"), pathlib.Path("."), True, None, None, full)
+        expect("a scenario that has no addresses of the range given is not measured, and starts nothing",
+               "free: each is held by another play" in unheld.unmeasured and unheld.records == [], unheld)
+    # Red when a play could ask its block for more ports than it has: the holder, the listener, a port for each group
+    # and each port its programs listen on, and one for each listener of each router and the proxy.
+    asks = {sc.id: 2 + len(FIXED_GROUPS) + (
+        len(sc.listens) + 2 if isinstance(sc, Scenario) else
+        1 + max(1, len(sc.router.listen) if sc.router is not None else 0)
+        * (RESTORE_STEPS[sc.test][0] if sc.kind == "restore" else 1))
+        for multi in BOTH_ARMS for host in HOSTS for sc in selected(host, None, None, multi)}
+    expect("a block of ports is enough for every scenario", max(asks.values()) <= PORT_BLOCK,
+           max(asks.items(), key=lambda ask: ask[1]))
     with PlayAddresses(False, (7448,)) as alone:
         alone.router_listens("tcp/0.0.0.0:7447", "tcp/0.0.0.0:7447")
         expect("a play in a network of its own keeps every address its programs' texts name",
@@ -6510,14 +6685,15 @@ def addresses_selftest(expect, refused) -> None:
                shown("nothing")[0] == -signal.SIGABRT and shown(">x")[0] == -signal.SIGABRT)
         program = "tests/z_test_fragment_tx.c"
 
-        def at_once(sc: Scenario, mapped: bool, names: tuple[str, str]) -> list[PlayResult]:
+        def at_once(sc: Scenario, mapped: bool, names: tuple[str, str],
+                    of: AddressRange = ANY_ADDRESSES) -> list[PlayResult]:
             """Two plays of the probe at the same time, as two runs on one host make them."""
             out: list[PlayResult | None] = [None, None]
 
             def one_play(i: int) -> None:
                 work = top / names[i]
                 work.mkdir()
-                out[i] = play_at(sc, {"subject": exe}, zenohd, work, mapped, None)
+                out[i] = play_at(sc, {"subject": exe}, zenohd, work, mapped, None, None, of)
 
             threads = [threading.Thread(target=one_play, args=(i,)) for i in (0, 1)]
             for thread in threads:
@@ -6527,15 +6703,19 @@ def addresses_selftest(expect, refused) -> None:
             return [played for played in out if played is not None]
 
         routed = Scenario(Proc(program, ("routed",)), router_port=FIXED_ROUTER_PORT, scouts=True, bound_s=30.0)
-        apart = at_once(routed, True, ("one", "other"))
-        texts = [played.records[0].text if played.records else played.unmeasured for played in apart]
-        mine = [said_by(text, "I am") for text in texts]
-        routers = [said_by(text, "router") for text in texts]
-        expect("two plays at once on one host's network each hear their own program alone and dial their own router",
-               all(played.records and played.records[0].status == 0 for played in apart)
-               and all(said_by(text, "heard") == me and len(me) == 1 for text, me in zip(texts, mine))
-               and mine[0] != mine[1] and len(routers[0]) == len(routers[1]) == 1 and routers[0] != routers[1]
-               and apart[0].port != apart[1].port, texts)
+        for of, names, whose in ((ANY_ADDRESSES, ("one", "other"), "addresses the runner picks"),
+                                 (given, ("one-given", "other-given"), "addresses of one range given to both")):
+            apart = at_once(routed, True, names, of)
+            texts = [played.records[0].text if played.records else played.unmeasured for played in apart]
+            mine = [said_by(text, "I am") for text in texts]
+            routers = [said_by(text, "router") for text in texts]
+            expect("two plays at once on one host's network each hear their own program alone and dial their own "
+                   f"router, at {whose}",
+                   all(played.records and played.records[0].status == 0 for played in apart)
+                   and all(said_by(text, "heard") == me and len(me) == 1 for text, me in zip(texts, mine))
+                   and mine[0] != mine[1] and len(routers[0]) == len(routers[1]) == 1 and routers[0] != routers[1]
+                   and apart[0].port != apart[1].port
+                   and (of is ANY_ADDRESSES or all(PORTS_FROM <= played.port < PORTS_END for played in apart)), texts)
         # The same two with no addresses of their own meet, so the arm above reads the addresses and not a host
         # that carries no group.
         met = at_once(Scenario(Proc(program, ("alone",)), router=False, bound_s=30.0), False, ("a", "b"))
@@ -7269,10 +7449,60 @@ def selftest() -> int:
                    len(waiting) == 1 and waiting[0].pairs == times == deciding_pairs(sc is uncarried)
                    and whole.spent == times * each and len(short.played) < len(whole.played),
                    (sc.id, times, each, whole.played, short.played))
-        tls_sc = next(sc for sc in by_id.values() if needs_tls(sc))
+        routed_sc, tls_alone = by_id["c11/z_sub"], by_id["tests/z_tls_config_test"]
+        stopped = replace(next(sc for sc in SCRIPT_CASES if sc.kind == "pair" and sc.stopped_as == "q" and sc.router
+                               and not needs_tls(sc)), after_s=0.0)
+        # Red when the worst leaves a pair, a play or a limit of one out, or counts one no play runs into.
+        for sc, results, what in (
+                (by_id["tests/z_perf_tx"], {"control": "the peer did not end", "subject": "the peer did not end"}, "the cap of pairs"),
+                (tls_alone, {"subject": ""}, "the library's one play")):
+            worst = worst_bound("windows", sc, False, True)
+            paired = judged_on_pairs("windows", sc, True)
+            longest = Clocked(results, 10 * seconds_of(worst), worst[1] / (2 if paired else 1))
+            longest.host = types.SimpleNamespace(name="windows", width="w")
+            longest.libs[REFERENCE].tls = False
+            longest.libs[LIBRARY].tls = True
+            longest.scenario(sc)
+            expect(f"plays that each take all their limits let them, to {what}, take the seconds of the worst",
+                   math.ceil(longest.spent) == seconds_of(worst), (sc.id, longest.spent, worst, longest.lines[-1:]))
+
+        def worst_s(sc, sandboxed: bool = False, control: bool = True, **limits: float) -> int:
+            """The worst of a scenario on Windows with each limit named that much longer."""
+            stood = {name: globals()[name] for name in limits}
+            globals().update({name: stood[name] + more for name, more in limits.items()})
+            try:
+                return seconds_of(worst_bound("windows", sc, sandboxed, control))
+            finally:
+                globals().update(stood)
+
+        both_plays = 2 * SEQUENTIAL_PAIRS
+        expect("the worst follows each limit it is the sum of by as much as the limit moves for every play",
+               worst_s(routed_sc, ROUTER_READY_S=1.0) - worst_s(routed_sc) == both_plays
+               and worst_s(replace(carried, bound_s=carried.bound_s + 1.0)) - worst_s(carried) == both_plays
+               and worst_s(carried, True, SANDBOX_GRACE_S=1.0) - worst_s(carried, True) == both_plays
+               and worst_s(stopped, SCRIPT_STOP_S=1.0) - worst_s(stopped) == both_plays
+               and worst_s(replace(stopped, after_s=stopped.after_s + 1.0)) - worst_s(stopped) == both_plays
+               and worst_s(routed_sc, SEQUENTIAL_PAIRS=1) - worst_s(routed_sc)
+               == 2 * (routed_sc.bound_s + ROUTER_READY_S))
+        expect("the worst counts no router a scenario starts none of, no stop of a program that ends by itself, and no "
+               "play of a scenario not played without the control",
+               worst_s(tls_alone, ROUTER_READY_S=1.0) == worst_s(tls_alone) == tls_alone.bound_s
+               and worst_s(replace(stopped, stopped_as="none"), SCRIPT_STOP_S=1.0)
+               == worst_s(replace(stopped, stopped_as="none")) and worst_s(uncarried, control=False) == 0)
+        bound = worst_bound("windows", stopped, False, True)
+        expect("the basis of a worst names the pairs and every limit of a play",
+               basis_of(bound, "windows", stopped, False, True)
+               == f"{SEQUENTIAL_PAIRS} pair(s) of 2 plays of {stopped.bound_s:g} s the scenario's bound + "
+                  f"{ROUTER_READY_S:g} s the router's start + {SCRIPT_STOP_S:g} s the stopped program's end"
+               and basis_of((1, 60.0), "windows", tls_alone, False, True)
+               == f"1 play(s) of {tls_alone.bound_s:g} s the scenario's bound"
+               and "not played" in basis_of((0, 1.0), "windows", uncarried, False, False),
+               basis_of(bound, "windows", stopped, False, True))
+        tls_sc = next(sc for sc in by_id.values() if needs_tls(sc) and sc.router)
         expect("a turn without the control is the library's one play, none of a scenario the host is declared not "
                "to carry, and one where zenoh-pico has no control on the host",
-               turn_bound("windows", carried, False, False) == (1, carried.bound_s + ROUTER_READY_S)
+               turn_bound("windows", carried, False, False) == (1, carried.bound_s)
+               and turn_bound("windows", routed_sc, False, False) == (1, routed_sc.bound_s + ROUTER_READY_S)
                and turn_bound("windows", uncarried, False, False)[0] == 0
                and turn_bound("windows", tls_sc, False, True) == (1, tls_sc.bound_s + ROUTER_READY_S)
                and turn_bound("linux", tls_sc, True, True)[1] == 2 * (tls_sc.bound_s + ROUTER_READY_S
@@ -7280,12 +7510,14 @@ def selftest() -> int:
         whole_list = io.StringIO()
         with contextlib.redirect_stdout(whole_list):
             cmd_list()
-        most = seconds_of(turn_bound("windows", carried, False, True))
+        turn, worst = (bound_of("windows", carried, False, True) for bound_of in (turn_bound, worst_bound))
         listed_lines = whole_list.getvalue().splitlines()
-        expect("the whole list ends each scenario's line with the most seconds its turn can take",
-               any(l.startswith(f"windows {ARM_WORDS[True]}: {carried.id}") and f": at most {most} s (" in l
-                   for l in listed_lines)
-               and all(": at most " in l for l in listed_lines if l.startswith(tuple(f"{h} " for h in HOSTS))),
+        expect("the whole list ends each scenario's line with the seconds of its turn, its worst and the worst's limits",
+               any(l.startswith(f"windows {ARM_WORDS[True]}: {carried.id}")
+                   and f": turn_s {seconds_of(turn)}, worst_s {seconds_of(worst)} "
+                       f"({basis_of(worst, 'windows', carried, False, True)}), measured " in l for l in listed_lines)
+               and all(re.search(r": turn_s \d+, worst_s \d+ \([^)]", l) for l in listed_lines
+                       if l.startswith(tuple(f"{h} " for h in HOSTS))),
                listed_lines[:3])
         expect("seconds are refused of a list no library narrows, which states them itself",
                refused(lambda: cmd_list(argparse.Namespace(host_library=None, prebuilt=None, seconds=True))))
@@ -8146,9 +8378,15 @@ def selftest() -> int:
            and {PROGRAMS[sc.subject.program].name for sc in SCENARIOS
                 if sc.scouts and PROGRAMS[sc.subject.program].set == "tests"}
            == {"z_multi_pubsub_test", "z_multi_queryable_test"})
-    config_in = (PICO / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
-    expect("every correction of the reference names a switch zenoh-pico's config has",
-           all(f"#define {name} @{name}@" in config_in for name in REFERENCE_CORRECTIONS))
+    # At 1.10.2 zenoh-pico with this cache on answers a key from a lookup older than a subscriber
+    # registered after it, and `z_api_advanced_pubsub_test`'s history cases receive nothing
+    # (eclipse-zenoh/zenoh-pico PR 1243): the judge of the programs is built without it.
+    decl = wz_config.load_decl()
+    pico_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    expect("the reference is built without the receive cache zenoh-pico leaves off",
+           all(wz_config.pico_reference(decl, wz_config.enabled_features(pico_table, named), target)
+               .get("Z_FEATURE_RX_CACHE", 0) == 0
+               for named in (["default"], ["default", "advanced"]) for target in (None, "x86_64-pc-windows-msvc")))
     expect("a Hello is read as zenoh-pico renders a router, \"Router\"",
            missing_witnesses(scout, {"subject": hello.replace('"Router"', '"Peer"')}, 7447) != [])
     expect("the programs that listen on a loopback port of their text are scenarios of their own, each saying the "
@@ -8645,10 +8883,10 @@ def selftest() -> int:
             halves.append(half.getvalue().splitlines())
         expect("a narrowed list asked for each part gives every id of the whole once between them",
                all(halves) and sorted(halves[0] + halves[1]) == sorted(want_ids), halves)
-        expect("a list narrowed to a host library, asked for seconds, gives each id, the most its turn can take "
-               "and what it took in the run the record holds",
+        expect("a list narrowed to a host library, asked for seconds, gives each id, the most its turn can take, "
+               "what it took in the run the record holds, its worst and the limits of that",
                [row[0] for row in rows] == want_ids
-               and all(len(row) == 3 and (int(row[1]) > 0) == (("linux", row[0]) not in HOST_CANNOT_CARRY
+               and all(len(row) == 5 and int(row[3]) >= int(row[1]) and (" of " in row[4]) == (int(row[3]) > 0) and (int(row[1]) > 0) == (("linux", row[0]) not in HOST_CANNOT_CARRY
                                                                 and row[0] not in MACHINE_CANNOT_CARRY)
                        and row[2] == str(measured_seconds(seconds_record(), "linux", True, row[0]).get(Linux.width, ""))
                        for row in rows) and any(row[2] for row in rows), rows)
@@ -8750,7 +8988,7 @@ def arguments_refused(args: argparse.Namespace) -> bool:
     """Whether a run's arguments name no single library, or a package with no router: a host
     library's run provides its router where it is handed none (`Provisions`); or a sanitizer for
     a package, whose DLL is run as it ships. A build into a directory (`--build-into`) is of one library
-    and plays nothing, so it takes no router, no ids, no part, no deadline, no timing, no outputs to keep and no `--no-control` (its
+    and plays nothing, so it takes no router, no addresses, no ids, no part, no deadline, no timing, no outputs to keep and no `--no-control` (its
     replays split and time the run); a replay (`--prebuilt`) is of the tree it reads, so it names no
     host library, no sanitizer and no Mbed TLS to build over, and a package or a width only to hold the
     tree to (`read_asked`). A width is asked of nothing else."""
@@ -8760,6 +8998,7 @@ def arguments_refused(args: argparse.Namespace) -> bool:
                 or (bool(args.package) and bool(getattr(args, "sanitizer", None)))
                 or bool(getattr(args, "width", None)) or bool(getattr(args, "host_network", False))
                 or bool(getattr(args, "only", None)) or getattr(args, "part", None) is not None
+                or getattr(args, "ports", None) is not None or getattr(args, "groups", None) is not None
                 or getattr(args, "until", None) is not None
                 or getattr(args, "measure", None) is not None or bool(getattr(args, "keep_output", None))
                 or bool(getattr(args, "no_control", False)))
@@ -8779,6 +9018,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--prebuilt")
     parser.add_argument("--width", choices=sorted(pwp.ARCHES))
     parser.add_argument("--host-network", action="store_true")
+    parser.add_argument("--ports")
+    parser.add_argument("--groups")
     parser.add_argument("--record-seconds", nargs="+", metavar="LOG")
     parser.add_argument("--source")
     parser.add_argument("--zenohd")

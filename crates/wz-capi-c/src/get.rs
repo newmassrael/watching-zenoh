@@ -1452,14 +1452,6 @@ pub(crate) unsafe fn get_with_selector(
             return Z_EINVAL;
         }
         let opts = with_session_timeout(opts, held.queries_default_timeout_ms());
-        // The node asks by its own tables and reads neither a set of links nor a node to address:
-        // it does not carry the call, and asks nothing.
-        #[cfg(wz_tokio_node)]
-        if matches!(held, crate::session::SessionHandle::Node(_))
-            && stated != QueryStatement::default()
-        {
-            return Z_EUNAVAILABLE;
-        }
         let opts = stated.apply(opts);
         // A large value the session copies into its provider, so that a peer that negotiated
         // shared memory is sent its descriptor.

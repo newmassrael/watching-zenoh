@@ -125,16 +125,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "the host's interface list read from Linux's routing socket, the host runtime's feature of "
         "the same name; that crate's leg with it holds its walk to the `getifaddrs` table",
     ),
-    ("wz-session-mcu", "listen"): Exemption(
-        "lane",
-        "a node that takes the sessions its clients open is a process: Layer Z packages the "
-        "declared listening node (slot-server, built with it) and holds it against stock clients",
-        (
-            ("scripts/run-ci.sh", "_runci_guarded_test Zsrv"),
-            ("deploy/nodes/slot-server.toml", 'role = "listen"'),
-            ("deploy/host-slot-node/Cargo.toml", 'listen = ["wz-session-mcu/listen"]'),
-        ),
-    ),
     ("wz-capi-pico", "os-zephyr"): Exemption(
         "lane",
         "the library of a Zephyr image, which a host cannot link: Layer Qzp builds the image in "
@@ -193,19 +183,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             (
                 "scripts/lib/nondefault_test_legs.toml",
                 '"wz-capi-coop:tests::group:::65bc6508 group" = ""',
-            ),
-        ),
-    ),
-    ("wz-runtime-coop", "query"): Exemption(
-        "lane",
-        "the faces a get asks, read off a session's transport state, which the "
-        "cooperative engine forwards its `query` to; the engine's legs with it run "
-        "the get tests",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/query"'),
-            (
-                "scripts/lib/nondefault_test_legs.toml",
-                '"wz-capi-coop:tests::group:::5925a59e query" = ""',
             ),
         ),
     ),

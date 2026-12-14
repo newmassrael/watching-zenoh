@@ -179,6 +179,7 @@ default = [
     "tx-held-wait",
     "dial-in-flight",
     "dial-address-reader",
+    "endpoint-metadata",
     "handshake-regions",
     "lease-expiry-close",
     "ext-body-rules",
@@ -339,13 +340,15 @@ scout = ["scout-datagram", "dep:wz-runtime-posix"]
 # A scout that asks again, as zenoh's does (`scout::survey`): a Scout each window, the windows
 # doubling, each Hello handed over as it arrives, for the caller's whole budget. zenoh-pico's scout
 # asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
-# calling thread between windows, which takes `std`.
-scout-survey = ["scout", "std"]
+# calling thread between windows, which takes `std`. Its interfaces are named by address too, as
+# zenoh reads `scouting/multicast/interface`.
+scout-survey = ["scout", "std", "wz-runtime-posix/interface-by-address"]
 # A session's autoconnect (`scout::autoconnect`): for its life it scouts for the roles its ABI
 # names and opens a face beside the dial role's to each node that answers and is admitted, as
 # zenoh's runtime connects a peer to the nodes it scouts. The faces are the listening role's
-# (`listen`). zenoh-pico connects to no node it scouts, so its ABI leaves it off.
-scout-autoconnect = ["scout-survey", "listen"]
+# (`listen`), and a locator a node answers with is dialled as it states it, its metadata read.
+# zenoh-pico connects to no node it scouts, so its ABI leaves it off.
+scout-autoconnect = ["scout-survey", "listen", "endpoint-metadata"]
 # `scout-answer`: a node that is found. The session answers each Scout of its scouting group
 # that asks for its role with a Hello naming its zid, its role and where its listeners are reached
 # (`scout_answer`), as zenoh's node answers under `scouting/multicast/listen`: the group's socket
@@ -796,6 +799,11 @@ dial-address-reader = [
     "wz-runtime-coop/dial-address-reader",
     "wz-session-core/carries-dial-address-reader",
 ]
+# The `?metadata` span of an IP endpoint handed over as written (the runtime's
+# `endpoint-metadata`): each key a link reads taken and every other passed over. Without it such an
+# endpoint is refused, so a door that hands an endpoint over with its span names it; zenoh-pico's
+# leaves the span out of the text it hands over, as its link never reads one.
+endpoint-metadata = ["wz-runtime-coop/endpoint-metadata"]
 # `listen-host-names`: an endpoint to listen on may name its host, bound on the first of the
 # addresses the host's resolver answers that takes the port, as zenoh's listener binds one. The
 # runtime's feature of the same name. Without it a listener's endpoint names an address.
@@ -815,6 +823,12 @@ handshake-regions = [
 # lets the link go, the session core's feature of the same name, as zenoh-pico's lease task does.
 # Without it the expiry ends the link with nothing on the wire, as zenoh's receive task does.
 lease-expiry-close = ["wz-session-core/lease-expiry-close"]
+# `close-tells-peers`: sessions that tell each link's peer their end
+# (`TxQueueConf::tells_its_end`, as zenoh's dialect does) in a build whose links hold one record
+# (`tx-lend-only` with one conduit): a Close sent while the stream holds part of a frame is written
+# behind it, the runtime's feature of the same name. A build without it ends such a stream with no
+# Close; one whose links hold several records has room for it either way.
+close-tells-peers = ["wz-runtime-coop/close-tells-peers"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
 # the session core's feature of the same name: the reserved encoding refused, a timestamp stack
 # read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
@@ -847,9 +861,14 @@ declaration-refusal-excludes = []
 # name. Without it such a retraction tells nothing, as zenoh-pico's session drops it.
 unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
-# core's feature of the same name and given to the group's sockets (`host_group`). Without it the
-# three are refused when the group's endpoint is read, and no send socket is marked.
-multicast-locator-keys = ["wz-session-core/multicast-locator-keys"]
+# core's feature of the same name and given to the group's sockets (`host_group`), and an interface
+# named by an address it holds (`wz-runtime-posix`'s `interface-by-address`): a host group's
+# `#iface=` and a scout's. Without it the three are refused when the group's endpoint is read, no
+# send socket is marked, and an interface is named by its name alone, as zenoh-pico names one.
+multicast-locator-keys = [
+    "wz-session-core/multicast-locator-keys",
+    "wz-runtime-posix?/interface-by-address",
+]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in the face's open frame
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does
 # not have, named as the send's are. Without it each reply leaves as it is made, and the Final
@@ -1249,7 +1268,6 @@ push = [
 # to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.
 query = [
     "engine-rows",
-    "wz-runtime-coop/query",
     "wz-session-core/declare-queryable",
     "wz-session-core/query-get",
     "wz-session-core/query-reply",
@@ -1576,6 +1594,7 @@ transport-shm = [
 open-plan = [
     "std",
     "dep:wz-open-plan",
+    "endpoint-metadata",
     "retry-schedule",
     "transport-qos",
     "wz-session-core/declaration-aggregation",
@@ -1708,6 +1727,7 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # installs.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
+    "link-end-names",
     "test-doors",
     "policy-selection",
     "rx-path-counts",
