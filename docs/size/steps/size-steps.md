@@ -239,12 +239,65 @@ in one place, the table-level `owed` of `deploy/pico_host_ceiling.json` (schema 
 `scripts/lib/pico_host_ceiling.py --view --json`), and each release row names the steps it owes by
 id in its `owes`; this table names the bodies.
 
-| step | bodies |
-|---|---|
-| WR-1 | `apply_document` +3,498, `open_on_coop` +2,409, `open_request` +2,377, `DocumentRows::read` +1,818, an address's text form +1,779, `IpLinks::open_group` +1,407, two `Debug` forms 2,438 |
-| WR-2 | `TransportRefusal`'s text form 899, `diag` 1,101 |
-| WR-3 | `OpenHold::face_slots` and `group_table` 2,051, `SessionState::look` +1,060, `end_links` +33, `next_group_member` +1,059 |
-| WR-4 | `message_catalog` moved to `wz-app-frame` (+879 net), drop glue +1,652, text forms and small bodies |
+The bodies are read from three PDBs of the release DLL: run 48069704321 at `e940ec1b2a`, run
+48121151063 at `04501dcc43` and run 49127693343 at `e79d4bd392`. A body owes what it carries at
+`e79d4bd392` over `e940ec1b2a`, at most what it grew by at `04501dcc43`; the rest of its growth
+is paid. A body that was split or renamed is followed to its new names and read as their sum.
+Bytes here are x64; `owed` states both widths, read the same way off the x86 PDBs of the same runs.
+
+| step | still owed at `e79d4bd392` | paid by `e79d4bd392` |
+|---|---|---|
+| WR-1 | `apply_document`, now `apply_document`, `write_document` and `judge_document`, +2,703 of +3,498; `open_on_coop`, now `place_session` and its closure, `session_links` and `open_placed`, +2,409; `open_request` +1,045 of +2,377; `DocumentRows::read`, now `read` and `read_e2e`, +1,818; `IpLinks::open_group` +1,407; a face's `Debug` form 745 of 865; the unnamed rest 930 | an address's text form 1,779 and the Windows socket's `Debug` form 1,573 (neither has a body), `open_request` 1,332, `apply_document` 795, a face's `Debug` form 120 |
+| WR-3 | `OpenHold::face_slots` and `group_table` 1,043 of 2,051, `SessionState::look` +1,060, `next_group_member`, now `Session::next_group_member`, +1,059; the unnamed rest 2,225 | `face_slots` and `group_table` 1,008; `end_links` +33 (now `end_links` and `region::lend_links`, 2,289 against 4,163) |
+| WR-4 | `message_catalog` moved to `wz-app-frame`, +239 of +879 net; the bodies of the table below | drop glue +1,652 (25,019 against 26,115); `message_catalog` 640 |
+
+WR-2 is no step. `TransportRefusal`'s text form (899) has no body at `e79d4bd392`. The four
+`diag` bodies (`diag::log<ToRing>` 477, `diag::flush<ToRing>` 478, `diag::__write` 132,
+`diag::enabled<ToRing>` 14 at `04501dcc43`; 545, 570, 131 and 14, 1,260 in all, at `e79d4bd392`)
+are the `log-sink` door's: the like-for-like library `pico-api-windows-x64` reads has none of them,
+and the same library with `log-sink` on has all four (477, 478, 131, 14), so the door's
+`door_bytes` (`pico-api-windows-x64-with-log-sink`, 23,228 on 2026-12-14) holds them, and they
+entered the release with the door in `a724fba5e0`.
+
+The growth no step names a body of is +19,337 net on x64 (+11,934 on x86) between `e940ec1b2a`
+and `04501dcc43`: WR-4's rest, the unnamed rests of WR-1 and WR-3, and door bodies outside the
+four named above. Each body of it over 500 B, with the landing it is owed to. A body whose source no
+landing of the range changed, and which compiles only with a door on (it holds `diag_*!` calls,
+which `log-sink` compiles, or the door's fields), is the door's; a body that went out of line
+beside a caller that shrank is the landing that changed either.
+
+| body | x64 (x86) | at `e79d4bd392` | landing | how it is read |
+|---|---:|---|---|---|
+| `JoinedPorts::port_of` | +2,027 (+1,358) | 1,990 | `4280b1c118` (WR-1) | out of line from `AppLinks::open_group`, which fell by 2,161 (1,455): net -134; the one landing that changed `group_transport.rs` |
+| `AppLinks::open_group` | -2,161 (-1,455) | 1,900 | `4280b1c118` (WR-1) | the caller `port_of` left |
+| the engine's `link_wait` | +1,258 (+1,530) | 4,650 | `ddb5c7d86d` (WR-3) | its source changed there |
+| `ScoutWindow::datagram` | +874 (+700) | no body | `a724fba5e0`, `log-sink` | source unchanged; inlines `not_taken`'s five `diag_*!` calls |
+| the engine's `group_leg` | +816 (+749) | no body | WR-3 | source unchanged; out of line as `engine/direct.rs` moved |
+| `wireexpr_resolve::resolve_rows` | +805 (+736) | 747 | `d86c451920` | source changed there; the module nets -873 (-677) with the bodies it replaced |
+| `ScoutMembers::open` | +787 (+5,165) | no body (`open_asker` 3,430) | `a724fba5e0`, `log-sink` | source unchanged; `diag_warn!`, `diag_debug!` |
+| `ScoutMembers::drain` | +669 (+503) | no body | `a724fba5e0`, `log-sink` | source unchanged; two `diag_debug!` |
+| `DocumentRows`'s `Clone` | +662 (+675) | 1,508 | `a724fba5e0`, `config-e2e` and `session-groups` | source unchanged; its fields under those two features |
+| the scout's `send` | +648 (+614) | no body | `a724fba5e0`, `log-sink` | source unchanged; inlines `ScoutMembers::send`'s `diag_debug!` |
+| `fmt::builders`' `write_str` | +646 (+525) | no body | `a724fba5e0`, `log-sink` | absent in the like-for-like library, 646 with `log-sink` |
+| the open's `state_parts` | +624 (+701) | no body | `ceb534f30a` (WR-3) | its source changed there |
+| the engine's `open_links` | +618 (+389) | 1,810 | `ddb5c7d86d` (WR-3) | its source changed there |
+| the engine's `declare_row` | +612 (+88) | 3,937 | `b0ca5ef6d3`, `ddb5c7d86d` | its source changed in both |
+| `char::escape_debug_ext` | +602 (+554) | 566 | `a724fba5e0`, `log-sink` | absent in the like-for-like library, 589 with `log-sink` |
+| the multicast group's `Debug` form | +573 (+413) | 531 | `a724fba5e0`, `log-sink` | absent in the like-for-like library, 523 with `log-sink` |
+| `direct::lend_face_rows` | -853 (-953) | no body | WR-3 | inlined as the engine moved |
+| `GroupTable::lent_in` | -985 (-761) | no body | WR-3 | inlined as the engine moved |
+| the engine's `dues` | -1,033 (-1,109) | no body | `ddb5c7d86d`, `edda12d00a` (WR-3) | its source changed in both |
+
+These sum to +6,593: `log-sink` +4,799, `config-e2e` and `session-groups` +662, WR-1 -134,
+WR-3 +445, `b0ca5ef6d3` and `ddb5c7d86d` +612, `d86c451920` +209. The other +12,744 are 223
+bodies under 500 B each; by module over 300 B: the engine +3,270 (690 of it in bodies that grow
+with `log-sink`), `wireexpr_resolve` -1,082 (`d86c451920`), `core::fmt` +1,063 (`log-sink`), the
+pico session +805 (`4280b1c118`, `dd482188e4`, `b455ed02d8`), `config_policy` +597 (`4280b1c118`,
+`b455ed02d8`), the faces +583 (`35dfdb4f29`, `dd482188e4`), `declare` +525, the pico `pubsub`
++445 (`b0ca5ef6d3`), `scouting_host` +443 (382 with `log-sink`), `driver_loop` +435,
+`advanced_cache` +408, `json5_lex` +405, `link_settings` +377, `multicast` +363, `core::option`
++345 (`log-sink`), `group_transport` +334 (`4280b1c118`), `raw_vec` +321, the pico `config` +320
+(`4280b1c118`, `b455ed02d8`). A module no landing of the range changed grew by what it inlines.
 
 Each step lands with the release rows locked again lower from a reading of the same statement and
 its id taken out of `owed` and of the rows' `owes`; until then the rows' grade prints, beside the bound, the ratio each
