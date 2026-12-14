@@ -6560,9 +6560,10 @@ pub unsafe extern "C" fn zp_start_read_task(
 /// opened on the calling thread as its open would have opened them, or handed on to its read
 /// task's first run under `link-activation` `at-first-run`, and then its read task started where
 /// the open's options asked for it. `Z_OK`; `Z_ERR_NULL` for no session; `Z_EINVAL` for one not
-/// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one;
-/// for links refused, the code `z_open` answers them with, the session closed; for a read task
-/// that did not start, `zp_start_read_task`'s code, the links open.
+/// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one,
+/// or one whose close began before the start took it; for links refused, the code `z_open`
+/// answers them with, the session closed; for a read task that did not start,
+/// `zp_start_read_task`'s code, the links open.
 ///
 /// # Safety
 /// `zs` is null or a loaned session of this library.
