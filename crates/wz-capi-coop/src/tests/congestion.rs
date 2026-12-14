@@ -855,6 +855,62 @@ fn a_send_passed_over_that_stands_once_the_one_ahead_left_has_no_sleeper_served(
     assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
 }
 
+/// A send held back on one of its faces at a stand serves its generation at its next stand on no
+/// face where a sleeper counts beside it, though none is ahead of it there: the line keeps one flag
+/// of whether its pass looked, not one for each face. CONTROL: once it stood with none ahead of it
+/// on any face, its next stand serves its generation there, and a later send is held back. Turned
+/// red by a look kept face by face, or a send held back on every face it waits on taken as looking.
+#[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_send_held_back_on_one_face_serves_no_sleeper_beside_it_on_another() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    let mut both = only(0);
+    both.insert(1);
+    let ahead = waiting_on(&rooms, &only(0));
+    let gone = waiting_on(&rooms, &only(1));
+    let asleep = waiting_on(&rooms, &only(1));
+    let mut held = waiting_on(&rooms, &both);
+    drop(gone);
+    assert_eq!(counted(&rooms, 1), (0, 2), "it counts beside the sleeper");
+    assert!(
+        !held.stand(&both),
+        "no send is ahead of it on its other face"
+    );
+    assert!(!held.stand(&both), "nor at its next stand");
+    assert_eq!(
+        rooms.line_of(1),
+        (0, 2, false),
+        "held back on the first face, it serves no generation on the other"
+    );
+    assert!(
+        !rooms.behind(1, None),
+        "so no sleeper there holds back a later send"
+    );
+    drop(ahead);
+    assert!(
+        !held.stand(&both),
+        "CONTROL: no send is ahead of it on any face"
+    );
+    assert!(!held.stand(&both));
+    assert_eq!(
+        rooms.line_of(1),
+        (0, 2, true),
+        "and its next stand serves its generation"
+    );
+    assert!(
+        rooms.behind(1, None),
+        "CONTROL: a later send is held back there"
+    );
+    drop(held);
+    drop(asleep);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
+    assert_eq!(counted(&rooms, 1), (0, 0));
+}
+
 /// A send asks the lines of the faces with no read of the table of rooms where no send stands in
 /// any line, and reads the table where one does. No send waits: a send in no line is behind none
 /// and no face is waited on, with the table not read; a send waits on the first face (the
