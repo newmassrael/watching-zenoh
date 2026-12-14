@@ -12543,6 +12543,11 @@
       "status": "deprecated",
       "reason": "CLOSED (c7 integration round): re-dialling a configured connect list is base behaviour of routing-peer (loop_peers, PeerRetryDue, the peers machine), not of router-connect-reconcile, which keeps only the reconcile channel; the rendered cadence (connect_retry) is the one every peer loop runs. Witness: a_configured_endpoint_is_dialled_again_until_its_listener_comes_up without router-connect-reconcile."
     },
+    "debt-perf-reserve-cell-drops-its-map": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-14): the reserve cell of the performance matrix drops the mapping lines its probe prints. Under PERF_RESERVE_MAP=1 scripts/host-bench/perf_probe.c prints the listener's and the first dialler's map at open, but Matrix.reserve in scripts/host-bench/perf_matrix.py keeps only reserve_figures and puts no reserve_map_* in the cell, and there is no link-time step for the listener. The message cells carry reserve_map_client/server since 3370709cce, which rewrote 728ec968ee for them and left the reserve cell out. Closed by a round that decides whether the reserve cell keeps the map (listener as server, first dialler as client) and, if it does, prints the map after the open figures are read so reading the map does not enter vsz_kib_open/commit_kib_open."
+    },
     "debt-pf-5": {
       "status": "deprecated",
       "source": "open-debt register",
