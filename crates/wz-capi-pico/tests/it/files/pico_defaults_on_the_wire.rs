@@ -292,7 +292,9 @@ unsafe extern "C" fn no_sample(
 /// `commons/zenoh-protocol/src/network/interest.rs` @
 /// `const NAMED: InterestOptions = InterestOptions::options(1 << 5);`), in the future mode with
 /// its QoS (header 0xd9, as upstream's `ext_qos: interest::ext::QoSType::INTEREST,`). A key that
-/// opens wild has no prefix to declare and goes whole under both. Turned red by
+/// opens wild has no prefix to declare and goes whole under both. A build whose
+/// `liveliness-interest-keyexprs` is `omit` leaves K out of the Interest and nothing else, the
+/// key named as the build's `entity-key-declaration` names it. Turned red by
 /// a door that reads its kind's rule from anything but the build's value (`door::own_key`).
 #[cfg(feature = "liveliness")]
 #[test]
@@ -306,7 +308,9 @@ fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
         z_owned_subscriber_t, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan,
         z_view_keyexpr_t,
     };
-    use wz_session_core::policy::{EntityKeyDeclaration, Original};
+    use wz_session_core::policy::{
+        EntityKeyDeclaration, LivelinessInterestKeyexprs, Original, SessionPolicy,
+    };
 
     let _program = crate::programs::admit();
     let world = World::new();
@@ -377,8 +381,14 @@ fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
     });
 
     let told = keys_told(&streams);
-    let want: &[&str] = match EntityKeyDeclaration::of_original(Original::ZenohPico) {
-        EntityKeyDeclaration::ZenohPico => &[
+    let asked = match SessionPolicy::of_original(Original::ZenohPico).liveliness_interest_keyexprs()
+    {
+        LivelinessInterestKeyexprs::Ask => 0x01,
+        LivelinessInterestKeyexprs::Omit => 0x00,
+    };
+    let interest = |options: u8, key: &str| format!("interest 0xd9 {:#04x} {key}", options | asked);
+    let want: Vec<String> = match EntityKeyDeclaration::of_original(Original::ZenohPico) {
+        EntityKeyDeclaration::ZenohPico => [
             "keyexpr demo/ek/sub",
             "subscriber demo/ek/sub",
             "keyexpr demo/ek",
@@ -387,17 +397,21 @@ fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
             "keyexpr demo/ek/token",
             "token [demo/ek/token]",
             "keyexpr demo/ek/alive/**",
-            "interest 0xd9 0x59 [demo/ek/alive/**]",
-        ],
-        EntityKeyDeclaration::Zenoh => &[
+            interest(0x58, "[demo/ek/alive/**]").as_str(),
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        EntityKeyDeclaration::Zenoh => [
             "keyexpr demo/ek/sub",
             "subscriber [demo/ek/sub]",
             "keyexpr demo/ek",
             "subscriber [demo/ek]/*/w",
             "subscriber **/demo/ek/x",
             "token demo/ek/token",
-            "interest 0xd9 0x79 demo/ek/alive/**",
-        ],
+            interest(0x78, "demo/ek/alive/**").as_str(),
+        ]
+        .map(str::to_owned)
+        .to_vec(),
     };
     assert_eq!(told, want, "what the dialler told of its entities' keys");
 

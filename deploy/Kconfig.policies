@@ -2950,10 +2950,13 @@ choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
 	  peer's key expression declarations too, so the peer may declare an id for a
 	  key before it names a token by it. `omit` asks for the tokens alone, for a
 	  deployment whose nodes name keys by the key-id dictionary they all hold, where
-	  the peer needs no declaration to shorten a key. A session opened with `omit`
-	  is refused unless its `key-wire-form` and the value stated for each of its
-	  endpoints are all `shared`, and a build without the shared-key-ids capability
-	  and a router node refuse `omit` always.
+	  the peer needs no declaration to shorten a key. A session of the cooperative
+	  engine opens under `omit` whatever its `key-wire-form`: on a link that does not
+	  name keys by that dictionary the peer, asked for no declaration, answers each
+	  token by its whole key, which costs the key's bytes in every answer. The engine
+	  of the zenoh-c ABI keeps `omit` to a session whose `key-wire-form` and the
+	  value stated for each of its endpoints are all `shared`, and its router node
+	  refuses `omit` always.
 	  Upstream: Asks the peer for its key expression declarations with its tokens in
 	  the Interest of a liveliness subscriber and of a liveliness get
 	  (`zenoh/src/api/session.rs` @

@@ -6942,13 +6942,14 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_the_forms() {
     assert_eq!(open(KeyWireForm::Declared), Some(OpenError::NoEndpoint));
 }
 
-/// A build without the shared key ids has no link that names keys by the dictionary, so a session
-/// that would leave the key expressions out of its liveliness interests is refused before it
-/// dials, and `ask` opens on (and fails here for the endpoint the config does not name).
+/// A build without the shared key ids opens a session that leaves the key expressions out of its
+/// liveliness interests as it opens one that asks for them: each goes on (and fails here for the
+/// endpoint the config does not name). Turned red by an open that refuses `omit` where no link
+/// names keys by a dictionary.
 #[cfg(not(feature = "shared-key-ids"))]
 #[test]
-fn omitting_the_key_expressions_is_refused_in_a_build_without_shared_key_ids() {
-    use crate::{KeyWireFormRefused, OpenError};
+fn omitting_the_key_expressions_opens_in_a_build_without_shared_key_ids() {
+    use crate::OpenError;
     use wz_session_core::policy::{LivelinessInterestKeyexprs, SessionPolicy};
 
     let open = |keyexprs: LivelinessInterestKeyexprs| {
@@ -6967,11 +6968,12 @@ fn omitting_the_key_expressions_is_refused_in_a_build_without_shared_key_ids() {
     };
     assert_eq!(
         open(LivelinessInterestKeyexprs::Omit),
-        Some(OpenError::KeyWireForm(KeyWireFormRefused::KeyexprsOmitted))
+        Some(OpenError::NoEndpoint)
     );
     assert_eq!(
         open(LivelinessInterestKeyexprs::Ask),
-        Some(OpenError::NoEndpoint)
+        Some(OpenError::NoEndpoint),
+        "CONTROL: ask"
     );
 }
 

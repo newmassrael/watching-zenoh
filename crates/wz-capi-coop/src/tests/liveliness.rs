@@ -376,6 +376,42 @@ fn a_liveliness_subscriber_hears_the_routers_tokens_on_its_key() {
     });
 }
 
+/// A session that names keys as declared opens under `liveliness-interest-keyexprs` = `omit`:
+/// leaving the key expressions out of its liveliness Interests asks the peer for its tokens alone,
+/// which the peer then names by their whole key, and the session reads a token named whole as it
+/// reads any other. Turned red by an open that refuses `omit` where a link does not name keys by
+/// a dictionary.
+#[test]
+fn under_omit_a_declared_session_opens_and_hears_tokens_named_whole() {
+    use super::sim::SESSION_HOST;
+    use wz_session_core::policy::{KeyWireForm, LivelinessInterestKeyexprs};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let mut policy = crate::engine::resolve_policy(&config);
+        assert_eq!(
+            policy.key_wire_form(),
+            KeyWireForm::Declared,
+            "CONTROL: declared"
+        );
+        policy
+            .select_liveliness_interest_keyexprs(LivelinessInterestKeyexprs::Omit)
+            .expect("a host build allows every value");
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("a declared session opens under omit");
+        let (_, heard) = subscribe(&engine, "demo/**", false);
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests >= 1)
+        });
+        router.send(Command::DeclareToken(1, "demo/whole"));
+        sim.reads_until(&engine, "the token named whole to be heard", || {
+            *heard.lock().unwrap() == [put("demo/whole")]
+        });
+    });
+}
+
 /// A subscriber that asks for history is told the tokens alive when it asked, which the router
 /// only answers and never announced; one that does not ask is told none of them, by session-core's
 /// rule, which is zenoh's (`dispatch_declare_historical`: pico keeps no history bit and would tell

@@ -2648,9 +2648,6 @@ pub enum KeyWireFormRefused {
     NoDictionary,
     /// The form of one endpoint is stated twice.
     LinkStatedTwice,
-    /// `liveliness-interest-keyexprs` is `omit`, and the session or one of its endpoints does not
-    /// name keys by the dictionary (`shared`), or the build has none.
-    KeyexprsOmitted,
 }
 
 impl From<TransportRefusal> for OpenError {
@@ -2744,7 +2741,6 @@ impl OpenKeyIds {
             OpenError::KeyWireForm(match refused {
                 KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
                 KeyIdsRefused::OnUseNotCarried => KeyWireFormRefused::NotInBuild,
-                KeyIdsRefused::KeyexprsOmittedUnshared => KeyWireFormRefused::KeyexprsOmitted,
                 _ => KeyWireFormRefused::NoDictionary,
             })
         })?;
@@ -2771,17 +2767,15 @@ impl OpenKeyIds {
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
-    /// key as upstream does, in a build that has no other, and so only with the key expressions a
-    /// liveliness interest asks for (`liveliness-interest-keyexprs` = `ask`). Comparisons the open
-    /// makes in line, and nothing at all where the build's domain of each policy is that one value.
+    /// key as upstream does, in a build that has no other. Either value of
+    /// `liveliness-interest-keyexprs` opens: under `omit` the session reads the peer's answers
+    /// named whole. A comparison the open makes in line, and nothing at all where the build's
+    /// domain of the policy is that one value.
     #[cfg(not(feature = "key-wire-forms"))]
     #[inline(always)]
     fn admit(&self, policy: &SessionPolicy) -> Result<(), OpenError> {
         if policy.key_wire_form() != KeyWireForm::Declared {
             return Err(OpenError::KeyWireForm(KeyWireFormRefused::NotInBuild));
-        }
-        if !policy.liveliness_interest_keyexprs().admitted(false) {
-            return Err(OpenError::KeyWireForm(KeyWireFormRefused::KeyexprsOmitted));
         }
         Ok(())
     }

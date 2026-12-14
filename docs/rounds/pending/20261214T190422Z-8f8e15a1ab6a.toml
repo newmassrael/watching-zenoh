@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+liveliness-interest-keyexprs = omit opens in the cooperative engine under every key form: asking a liveliness Interest for tokens only (options TOKENS, no KEYEXPRS) needs no shared key dictionary for correctness, since the receiver reads a token answered with its whole key as well as by id; it costs, on a link that does not name keys by the dictionary, the peer's answers told whole, which the policy help now says. The cooperative engine and the pico door drop their omit refusals and the forms judgement no longer weighs omit. The zenoh-c ABI engine and the router keep refusing it, as that engine's liveliness Interest builders always ask for key expressions and could not keep the value; its every-link-shared check moves into its key id plan.
+'''
+changes = '''
+wz-session-core shared_key_ids.rs forms_under; wz-capi-coop engine.rs KeyWireFormRefused; wz-capi-pico key_ids.rs admit_at_open; wz-capi-core faces.rs KeyIdPlan::new; deploy/wz-config.toml help and generated files; tests.
+'''
+verification = '''
+Red at f0f21fdb63: coop open refused KeyexprsOmitted under the declared form; pico z_open refused with WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS=omit. Green at 8f8e15a1ab: coop 2 + 1, session-core 1, pico omit wire test 1 (Interest options 0x58, the key by declared id; default still 0x59), config_policy readings 1; clippy -D warnings on eight crate forms. Size against d32eba2699: nostd 0, pdef 0, api 0, ship -416.
+'''
+carry = '''
+The omit form has no leg (the shard census refused a new env leg). Debt candidate, unverified: the zenoh-c ABI engine admits omit under shared-key-ids while its Interest builder always asks for key expressions.
+'''
