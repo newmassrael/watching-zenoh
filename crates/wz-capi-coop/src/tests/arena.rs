@@ -2937,7 +2937,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     // links are datagrams alone.
     let kept = |row: &crate::arena::ArenaRow| KEPT_PARTS.contains(&row.part());
     assert_eq!(client.rows().filter(kept).count(), 0);
-    let keeps = cfg!(all(feature = "queryable", not(wz_on_use)));
+    let keeps = cfg!(all(wz_owes_answers, not(wz_on_use)));
     assert_eq!(
         peer.rows().filter(kept).count(),
         KEPT_PARTS.len() * usize::from(keeps)

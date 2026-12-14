@@ -298,27 +298,46 @@ impl ArenaRow {
     }
 }
 
-/// A count or a size as a list of rows keeps it ([`ListedRows`]): the address space's where a
-/// config states the limits of a plan, and 32 bits where the build does, whose regions each carry
-/// a list of their own in the image.
-#[cfg(all(
-    any(feature = "runtime-plan", wz_rows_held, test),
-    feature = "runtime-plan"
-))]
-type ListedWord = usize;
-#[cfg(all(any(wz_rows_held, test), not(feature = "runtime-plan")))]
-type ListedWord = u32;
+/// A count or a size as a list of rows keeps it ([`ListedRows`]): as it is, where a config states
+/// the limits of a plan.
+#[cfg(feature = "runtime-plan")]
+mod listed_word {
+    pub(super) type ListedWord = usize;
 
-/// `value` as a list keeps it, `None` past what it can state.
-#[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-const fn listed_word(value: usize) -> Option<ListedWord> {
-    let word = value as ListedWord;
-    if word as usize == value {
-        Some(word)
-    } else {
-        None
+    /// `value` as a list keeps it.
+    pub(super) const fn kept(value: usize) -> Option<ListedWord> {
+        Some(value)
+    }
+
+    /// The count or the size a list keeps as `word`.
+    pub(super) const fn stated(word: ListedWord) -> usize {
+        word
     }
 }
+
+/// A count or a size as a list of rows keeps it ([`ListedRows`]): in 32 bits, where the build states
+/// the limits, whose regions each carry a list of their own in the image.
+#[cfg(all(any(wz_rows_held, test), not(feature = "runtime-plan")))]
+mod listed_word {
+    pub(super) type ListedWord = u32;
+
+    /// `value` as a list keeps it, `None` past what it can state.
+    pub(super) const fn kept(value: usize) -> Option<ListedWord> {
+        let word = value as ListedWord;
+        if stated(word) == value {
+            Some(word)
+        } else {
+            None
+        }
+    }
+
+    /// The count or the size a list keeps as `word`.
+    pub(super) const fn stated(word: ListedWord) -> usize {
+        word as usize
+    }
+}
+#[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+use listed_word::{kept, stated, ListedWord};
 
 /// The rows a plan lists, a column for each of their parts, so a row takes no padding: a build that
 /// reports its sessions' memory carries a list for each region it lays out. A table's record and
@@ -350,7 +369,7 @@ impl<const ROWS: usize> ListedRows<ROWS> {
         ) else {
             return true;
         };
-        match (listed_word(row.count), listed_word(row.entry_bytes)) {
+        match (kept(row.count), kept(row.entry_bytes)) {
             (Some(items), Some(bytes)) => {
                 *name = row.name;
                 *count = items;
@@ -369,8 +388,8 @@ impl<const ROWS: usize> ListedRows<ROWS> {
             .zip(&self.entry_bytes)
             .map(|((name, count), entry_bytes)| ArenaRow {
                 name: *name,
-                count: *count as usize,
-                entry_bytes: *entry_bytes as usize,
+                count: stated(*count),
+                entry_bytes: stated(*entry_bytes),
             })
     }
 
@@ -378,7 +397,7 @@ impl<const ROWS: usize> ListedRows<ROWS> {
     /// laid out; a size past what the list states leaves the plan's.
     #[cfg(all(feature = "app-transport", wz_rows_held))]
     pub(crate) fn resize(&mut self, name: ArenaPart, entry_bytes: usize) {
-        let Some(entry_bytes) = listed_word(entry_bytes) else {
+        let Some(entry_bytes) = kept(entry_bytes) else {
             return;
         };
         for (listed, bytes) in self.names.iter().zip(&mut self.entry_bytes) {
@@ -679,9 +698,10 @@ const ABI_PLACE_ROWS: usize = MOST_PLACE_ROWS * !cfg!(wz_on_use) as usize;
 /// open.
 const LOOKUP_ROWS: usize = cfg!(all(feature = "lookup-walk", not(wz_on_use))) as usize;
 /// The place of the Requests a session that may open a stream keeps while its links owe answers
-/// (`SessionRows::kept_bytes`): none where the tables take their memory on use, whose Requests lie
-/// in a place of their own taken at the open.
-const KEPT_REQUEST_ROWS: usize = cfg!(all(feature = "queryable", not(wz_on_use))) as usize;
+/// (`SessionRows::kept_bytes`): none where each send waits in place and owes none
+/// (`wz_owes_answers`), nor where the tables take their memory on use, whose Requests lie in a
+/// place of their own taken at the open.
+const KEPT_REQUEST_ROWS: usize = cfg!(all(wz_owes_answers, not(wz_on_use))) as usize;
 /// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
 /// faces and the span it owes in. None where the tables take their memory on use, whose gossip
 /// takes its rows of the allocator at the open.
