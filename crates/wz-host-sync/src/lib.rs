@@ -1217,9 +1217,9 @@ pub fn env_var<R>(name: &core::ffi::CStr, read: impl FnOnce(Option<&[u8]>) -> R)
 }
 
 /// Keep what a timed wait of any thread sleeps on, so that the wait itself never fails: on Windows
-/// the first run of waiters, each with its event and timer of high resolution, and the place a
-/// thread this crate starts finds its own in; nothing once kept. The system's code where it gives
-/// none, which a session's open answers with its refusal. Nothing to keep on another host, whose
+/// the first run of waiters, each with its timer of high resolution, and the place a thread this
+/// crate starts finds its own in; nothing once kept. The system's code where it gives none, which a
+/// session's open, or a thread's start, answers with its refusal. Nothing to keep on another host, whose
 /// timed waits are its own calls.
 #[cfg(windows)]
 pub fn keep_timed_waits() -> Result<(), u32> {
@@ -1860,8 +1860,8 @@ mod tests {
     }
 
     /// A wake from another thread ends a timed wait long before its deadline. Turned red by a timed
-    /// wait that sleeps where a wake of its word does not reach (Windows' waiter whose event the
-    /// wake does not set).
+    /// wait that sleeps where a wake of its word does not reach (Windows' waiter whose timer the
+    /// wake does not set due).
     #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_wake_ends_a_timed_wait_long_before_its_deadline() {

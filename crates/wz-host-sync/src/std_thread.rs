@@ -65,9 +65,9 @@ pub fn spawn(
     // as it ends, or here, with the body, where the system starts none.
     #[cfg(windows)]
     let body = {
-        let waiter = crate::host::ThreadWaiter::bound()
-            .map_err(|code| io::Error::from_raw_os_error(code as i32))?;
-        move || waiter.run(body)
+        let lent =
+            crate::host::Lent::bound().map_err(|code| io::Error::from_raw_os_error(code as i32))?;
+        move || lent.run(body)
     };
     let builder = if cfg!(feature = "thread-names") {
         role.builder()
