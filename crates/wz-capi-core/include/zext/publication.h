@@ -326,7 +326,7 @@ typedef struct zext_send_report_t {
  * zero. Since revision @abi-revision(get-link-report).
  *
  * result: the code the operation answers for a send that came to outcome, as
- * its door answers it for the whole operation: Z_OK for _SENT;
+ * its function answers it for the whole operation: Z_OK for _SENT;
  * ZEXT_ERR_TRANSPORT_NOT_AVAILABLE for _NO_ROUTE, and for a get's _DROPPED;
  * ZEXT_ERR_TRANSPORT_TX_FAILED for a write's _DROPPED; for _REFUSED,
  * ZEXT_ERR_UNSUPPORTED where the link cannot carry the send out as stated

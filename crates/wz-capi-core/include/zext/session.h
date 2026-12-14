@@ -285,15 +285,15 @@ zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
 #endif
 
 /* Since revision @abi-revision(task-attributes): what a thread the library
- * starts for a task of a session is started with, keyed as the doors above key
- * the task. Sized by the program as zext_link_settings_t is; zero is the
+ * starts for a task of a session is started with, keyed as the functions above
+ * key the task. Sized by the program as zext_link_settings_t is; zero is the
  * host's default for every member. stack_bytes: the bytes of the thread's
  * stack. affinity: the CPUs it may run on, bit n CPU n, those of the thread
  * that starts it with 0; on Linux and Android those that thread may run on, on
- * Windows those of the process's mask, on another host none. priority_stated
- * 1: it runs at priority under policy, ZEXT_TASK_POLICY_SYSTEM the host's
- * time-sharing scheduler on its own scale (the thread's nice value on Linux
- * and Android, -20 the highest and 19 the lowest; a SetThreadPriority level on
+ * Windows those of the process's mask, on another host none. priority_stated 1:
+ * it runs at priority under policy, ZEXT_TASK_POLICY_SYSTEM the host's
+ * time-sharing scheduler on its own scale (the thread's nice value on Linux and
+ * Android, -20 the highest and 19 the lowest; a SetThreadPriority level on
  * Windows: -15, -2 to 2, 15), ZEXT_TASK_POLICY_FIFO and
  * ZEXT_TASK_POLICY_ROUND_ROBIN POSIX's SCHED_FIFO and SCHED_RR between the
  * host's least and most level, none on Windows; 0: at the priority of the
@@ -307,12 +307,12 @@ zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
  * the read task's alone: a path's task starts and stops with it.
  *
  * Since revision @abi-revision(task-names): name, the name each thread of the
- * task is given, copied by the door: at most ZEXT_TASK_NAME_BYTES - 1 bytes of
- * printable ASCII and a NUL, empty for the library's own. It is shown where
+ * task is given, copied by the function: at most ZEXT_TASK_NAME_BYTES - 1 bytes
+ * of printable ASCII and a NUL, empty for the library's own. It is shown where
  * the host names a thread (Linux and Android, as the kernel's 16 bytes; Apple's
  * hosts; Windows, as the thread's description) and left out elsewhere, never
- * refused. A program built before it sizes the struct short of it and states
- * no name. */
+ * refused. A program built before it sizes the struct short of it and states no
+ * name. */
 typedef uint8_t zext_task_policy_t;
 #define ZEXT_TASK_POLICY_SYSTEM ((zext_task_policy_t)0)
 #define ZEXT_TASK_POLICY_FIFO ((zext_task_policy_t)1)
