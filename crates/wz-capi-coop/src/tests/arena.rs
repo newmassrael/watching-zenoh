@@ -3888,7 +3888,10 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &AllocatorMemory,
-                    plan: PlanFrom::Regions(region),
+                    plan: PlanFrom::Regions {
+                        regions: region,
+                        at: 0,
+                    },
                 },
             )
         };
@@ -3974,7 +3977,10 @@ fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory,
-                    plan: PlanFrom::Regions(own),
+                    plan: PlanFrom::Regions {
+                        regions: own,
+                        at: 0,
+                    },
                 },
             )
             .expect("the session opens by its region");
@@ -4021,7 +4027,10 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &BLOCKS,
-                    plan: PlanFrom::Regions(own),
+                    plan: PlanFrom::Regions {
+                        regions: own,
+                        at: 0,
+                    },
                 },
             )
         };
@@ -4037,13 +4046,14 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     }
 }
 
-/// A set of regions admits a config by the first region whose shape admits it, the config's limits
-/// held to the set's once that region is found; a config no region admits is refused under what
-/// the first region refused it for, the refusal a shape kept where the build could not lay it out
-/// among them. Turned red by a set that takes a later region over the first that admits, that
-/// skips a region's refusal for a later one's, or that admits a config of other limits.
+/// A set of regions admits a config by the region at the place the open names, the config's limits
+/// held to the set's: a config of another region's shape is refused there, though another region
+/// of the set would admit it; a place whose shape the build could not lay out refuses under that
+/// refusal, and a place past the set as of another shape. Turned red by a set that searches its
+/// regions for one that admits, that answers another place's refusal, or that admits a config of
+/// other limits.
 #[test]
-fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
+fn a_set_of_regions_admits_a_config_by_the_region_at_its_place() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet};
 
     let client = |batch| {
@@ -4056,7 +4066,7 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
     assert_eq!(
         dialer_client(1).batch_size,
         1024,
-        "CONTROL: the dialer advertises the first region's batch"
+        "CONTROL: the dialer advertises the second region's batch"
     );
     let kept = SimEngine::open_regions(
         SessionLimits::BUILD,
@@ -4065,33 +4075,36 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
     );
     assert_eq!(kept.refused(), Some(ArenaRefused::TooLarge));
     let kept: &OpenRegions = &kept;
-    let batch_of =
-        |set: &OpenRegions, config: &CoopConfig| set.admitted(config).map(|r| r.shape().batch);
-    assert_eq!(batch_of(kept, &dialer_client(1)), Ok(1024));
+    let batch_of = |at, config: &CoopConfig| kept.admitted(at, config).map(|r| r.shape().batch);
+    let half = CoopConfig {
+        batch_size: 512,
+        ..dialer_client(caps::MAX_STATIC_CONNECT)
+    };
+    let other_shape = Err(ArenaRefused::Limit {
+        limit: ArenaLimit::ShapeDiffersFromBuild,
+        why: UnlentRows::NoCeiling,
+    });
+    assert_eq!(batch_of(1, &dialer_client(1)), Ok(1024));
+    assert_eq!(batch_of(2, &half), Ok(512));
     assert_eq!(
-        batch_of(
-            kept,
-            &CoopConfig {
-                batch_size: 512,
-                ..dialer_client(caps::MAX_STATIC_CONNECT)
-            }
-        ),
-        Ok(512)
+        batch_of(1, &half),
+        other_shape,
+        "the region at the place alone, not a later one that admits"
     );
     assert_eq!(
-        batch_of(
-            kept,
-            &CoopConfig {
-                batch_size: 256,
-                ..dialer_client(1)
-            }
-        ),
+        batch_of(2, &dialer_client(1)),
+        other_shape,
+        "the region at the place alone, not an earlier one that admits"
+    );
+    assert_eq!(
+        batch_of(0, &dialer_client(1)),
         Err(ArenaRefused::TooLarge),
-        "refused under the first region's refusal"
+        "refused under the place's own refusal"
     );
+    assert_eq!(batch_of(3, &dialer_client(1)), other_shape, "past the set");
     assert_eq!(
         batch_of(
-            kept,
+            1,
             &CoopConfig {
                 limits: other_than_build(),
                 ..dialer_client(1)
@@ -4102,29 +4115,15 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
             why: UnlentRows::NoCeiling,
         })
     );
-    let laid = SimEngine::open_regions(
-        SessionLimits::BUILD,
-        [client(1024), client(512)],
-        HeldPlaces::NONE,
-    );
-    assert_eq!(laid.refused(), None);
-    let laid: &OpenRegions = &laid;
     assert_eq!(
-        batch_of(
-            laid,
-            &CoopConfig {
-                batch_size: 512,
-                ..dialer_client(caps::MAX_STATIC_CONNECT + 1)
-            }
-        ),
+        batch_of(1, &dialer_client(caps::MAX_STATIC_CONNECT + 1)),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::MaxStaticConnect,
             why: UnlentRows::OverCeiling {
                 value: caps::MAX_STATIC_CONNECT + 1,
                 ceiling: caps::MAX_STATIC_CONNECT,
             },
-        }),
-        "refused under the first region's refusal, not the second's"
+        })
     );
 }
 
@@ -4153,8 +4152,9 @@ fn a_set_of_regions_holds_what_each_region_alone_holds() {
 
 /// A set of regions admits a session by the same region whether its type states their number (an
 /// array, as a build's set is) or not (a slice), and a region alone admits as a set of its one
-/// shape: the open is made for the type of the regions it is handed, and every form asks the
-/// shape, then the limits. Turned red by a form that admits by another rule than the others.
+/// shape, at its one place and at none past it: the open is made for the type of the regions it
+/// is handed, and every form asks the region at the place, its shape, then the limits. Turned red
+/// by a form that admits by another rule than the others.
 #[test]
 fn every_form_of_a_set_of_regions_admits_by_one_rule() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
@@ -4168,9 +4168,13 @@ fn every_form_of_a_set_of_regions_admits_by_one_rule() {
     let shape_of =
         |admitted: Result<&ShapeRegion, ArenaRefused>| admitted.map(|region| *region.shape());
     assert_eq!(
-        shape_of(sized.admitted(&dialer_client(1))),
+        shape_of(sized.admitted(0, &dialer_client(1))),
         Ok(shape),
         "CONTROL: the set admits a session of its own shape"
+    );
+    assert!(
+        alone.admitted(1, &dialer_client(1)).is_err(),
+        "a region alone holds no second place"
     );
     let sessions = [
         dialer_client(1),
@@ -4185,20 +4189,21 @@ fn every_form_of_a_set_of_regions_admits_by_one_rule() {
             ..dialer_client(1)
         },
     ];
-    for config in &sessions {
-        let by_set = shape_of(sized.admitted(config));
-        assert_eq!(shape_of(unsized_set.admitted(config)), by_set);
-        assert_eq!(shape_of(alone.admitted(config)), by_set);
+    for at in [0, 1] {
+        for config in &sessions {
+            let by_set = shape_of(sized.admitted(at, config));
+            assert_eq!(shape_of(unsized_set.admitted(at, config)), by_set);
+            assert_eq!(shape_of(alone.admitted(at, config)), by_set);
+        }
     }
 }
 
-/// A set of several regions whose type states their number admits every session by the region,
-/// or the refusal, the same set read as a slice admits it by, the first region it admits a session
-/// of a shape in, a later one where an earlier refuses, and the first refusal where none admits.
-/// Turned red by a walk of a set of several that takes a later region over the first that admits
-/// it, or one that answers a later region's refusal over the first's.
+/// A set of several regions whose type states their number admits every session at every place,
+/// one past the set among them, by the region or the refusal the same set read as a slice admits
+/// it by. Turned red by a set of several whose admission at a place differs with the type it is
+/// read as.
 #[test]
-fn a_set_of_several_regions_admits_as_its_walk_over_a_slice() {
+fn a_set_of_several_regions_admits_at_each_place_as_the_same_set_over_a_slice() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
 
     let client = |batch| {
@@ -4217,28 +4222,9 @@ fn a_set_of_several_regions_admits_as_its_walk_over_a_slice() {
     let batch_of =
         |admitted: Result<&ShapeRegion, ArenaRefused>| admitted.map(|region| region.shape().batch);
     assert_eq!(
-        batch_of(sized.admitted(&dialer_client(1))),
+        batch_of(sized.admitted(0, &dialer_client(1))),
         Ok(1024),
         "CONTROL: the first region admits a session of its shape"
-    );
-    assert_eq!(
-        batch_of(sized.admitted(&CoopConfig {
-            batch_size: 512,
-            ..dialer_client(1)
-        })),
-        Ok(512),
-        "a later region admits what the earlier ones refuse"
-    );
-    assert_eq!(
-        batch_of(sized.admitted(&CoopConfig {
-            batch_size: 256,
-            ..dialer_client(1)
-        })),
-        Err(ArenaRefused::Limit {
-            limit: ArenaLimit::ShapeDiffersFromBuild,
-            why: UnlentRows::NoCeiling,
-        }),
-        "refused under the first region's refusal, not the refused shape's"
     );
     let sessions = [
         dialer_client(1),
@@ -4256,20 +4242,24 @@ fn a_set_of_several_regions_admits_as_its_walk_over_a_slice() {
             ..dialer_client(1)
         },
     ];
-    for config in &sessions {
-        assert_eq!(
-            batch_of(sized.admitted(config)),
-            batch_of(unsized_set.admitted(config))
-        );
+    for at in 0..=3 {
+        for config in &sessions {
+            assert_eq!(
+                batch_of(sized.admitted(at, config)),
+                batch_of(unsized_set.admitted(at, config))
+            );
+        }
     }
 }
 
-/// An open handed a set of regions takes the region of its config's shape and reserves the plan
-/// that config lays out, and refuses a config of other limits before it dials; an open by the
+/// An open handed a set of regions takes the region at the place it is handed, of its config's
+/// shape, and reserves the plan that config lays out; it refuses a config of other limits, and one
+/// whose region lies at another place, before it dials; an open by the
 /// config's rows alone (`runtime-plan`) reserves the region's plan for the set's own config and
 /// opens one of other limits by its rows. A stand-in serves one session, so each open that dials
 /// has one of its own at the address. Turned red by an open by a set that reserves another
-/// region's arena, opens a config of other limits by a region, or an open by the rows that
+/// region's arena, opens a config of other limits by a region or by a region at another place than
+/// the one named, or an open by the rows that
 /// reserves other than the region's for the region's own config.
 #[test]
 fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
@@ -4305,8 +4295,29 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
             )
         };
         let router = sim.stand_in(CatchAll::None);
-        let engine =
-            open_by(sim.config(), PlanFrom::Regions(own)).expect("the session opens by its region");
+        assert_eq!(
+            open_by(
+                sim.config(),
+                PlanFrom::Regions {
+                    regions: own,
+                    at: 0
+                }
+            )
+            .err(),
+            Some(OpenError::Arena(ArenaRefused::Limit {
+                limit: ArenaLimit::ShapeDiffersFromBuild,
+                why: UnlentRows::NoCeiling,
+            })),
+            "the region at the place named, not the later one of the config's shape"
+        );
+        let engine = open_by(
+            sim.config(),
+            PlanFrom::Regions {
+                regions: own,
+                at: 1,
+            },
+        )
+        .expect("the session opens by its region");
         let own_plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
         drop(engine);
@@ -4317,7 +4328,14 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
             ..sim.config()
         };
         assert_eq!(
-            open_by(other(), PlanFrom::Regions(own)).err(),
+            open_by(
+                other(),
+                PlanFrom::Regions {
+                    regions: own,
+                    at: 1
+                }
+            )
+            .err(),
             Some(OpenError::Arena(ArenaRefused::Limit {
                 limit: ArenaLimit::LimitsDifferFromBuild,
                 why: UnlentRows::NoCeiling,

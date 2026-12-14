@@ -14503,11 +14503,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the allocator where the tables take their memory on use.
         let tables = RuntimeTables;
         let from = match plan {
-            // The first region that admits the config, the regions asked once here, its shape
-            // read over the links it opens on: a stack of datagrams alone opens no stream its
-            // config names.
-            PlanFrom::Regions(regions) => Self::by_region(
-                regions.region_of(planned.shape, &config.limits)?,
+            // The region the build named for the open's kind of session, asked once here whether
+            // it admits the config, whose shape is read over the links it opens on: a stack of
+            // datagrams alone opens no stream its config names.
+            PlanFrom::Regions { regions, at } => Self::by_region(
+                regions.region_at(at, planned.shape, &config.limits)?,
                 #[cfg(not(wz_on_use))]
                 &links,
             ),
