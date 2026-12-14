@@ -24,6 +24,13 @@ use crate::{CoopConfig, DialSet, OpenPersistence, OpenRetry};
 /// The hosts of the three nodes, `10.0.0.{last}`.
 const HOSTS: [u8; 3] = [3, 4, 5];
 
+/// The lease of every link, short enough that a link the session cut goes within the watch.
+const LEASE_MS: u64 = 2_000;
+
+/// The gaps between the opens, in milliseconds of the session's clock: none, and around the
+/// first waits between the tries of an endpoint that refused its dial.
+const GAPS_MS: [u64; 6] = [0, 50, 100, 150, 250, 500];
+
 /// How long the nodes are watched once all three are open, on the session's clock.
 const WATCHED_US: u64 = 5_000_000;
 
@@ -63,6 +70,7 @@ fn node(sim: &Sim, last: u8, id: u8, policy: SessionPolicy, connect: OpenRetry) 
                 ..OpenPersistence::default()
             };
             config.redial_ms = core::num::NonZeroU64::new(1_000);
+            config.lease_ms = LEASE_MS;
         },
         |_| policy,
     );
@@ -70,13 +78,22 @@ fn node(sim: &Sim, last: u8, id: u8, policy: SessionPolicy, connect: OpenRetry) 
 }
 
 /// The dials each node made to each other node, by the hosts' order in [`HOSTS`], once the
-/// three opened in that order and the world was watched for [`WATCHED_US`].
-fn three_peers(sim: &Sim, policy: SessionPolicy, connect: OpenRetry) -> [[DialCount; 3]; 3] {
-    let nodes: Vec<HandedSession> = HOSTS
-        .into_iter()
-        .zip([0x11, 0x55, 0x99])
-        .map(|(last, id)| node(sim, last, id, policy, connect))
-        .collect();
+/// three opened in that order, `gap_ms` of the clock apart, and the world was watched for
+/// [`WATCHED_US`]. A gap near the wait before a dial is tried again has the first node try its
+/// endpoints again while the later ones dial it, so the dials cross in their handshakes.
+fn three_peers(
+    sim: &Sim,
+    policy: SessionPolicy,
+    connect: OpenRetry,
+    gap_ms: u64,
+) -> [[DialCount; 3]; 3] {
+    let mut nodes: Vec<HandedSession> = Vec::new();
+    for (last, id) in HOSTS.into_iter().zip([0x11, 0x55, 0x99]) {
+        if !nodes.is_empty() {
+            sim.advance_ms(gap_ms);
+        }
+        nodes.push(node(sim, last, id, policy, connect));
+    }
     let since = sim.clock().now_us();
     sim.turns_with_time(10, "the nodes to be watched", || {
         sim.clock().now_us() - since >= WATCHED_US
@@ -106,12 +123,14 @@ fn policies() -> Vec<(&'static str, SessionPolicy)> {
 fn three_peers_that_dial_once_dial_each_endpoint_once() {
     each_seed(|seed| {
         for (named, policy) in policies() {
-            let sim = Sim::new(seed);
-            let dialled = three_peers(&sim, policy, OpenRetry::Once);
-            assert!(
-                dialled.iter().flatten().all(|dials| dials.begun <= 1),
-                "seed {seed:#x}, {named}: dials, from by to: {dialled:?}"
-            );
+            for gap_ms in GAPS_MS {
+                let sim = Sim::new(seed);
+                let dialled = three_peers(&sim, policy, OpenRetry::Once, gap_ms);
+                assert!(
+                    dialled.iter().flatten().all(|dials| dials.begun <= 1),
+                    "seed {seed:#x}, {named}, gap {gap_ms} ms: dials, from by to: {dialled:?}"
+                );
+            }
         }
     });
 }
@@ -124,12 +143,14 @@ fn three_peers_that_dial_once_dial_each_endpoint_once() {
 fn three_peers_that_dial_until_answered_link_each_endpoint_once() {
     each_seed(|seed| {
         for (named, policy) in policies() {
-            let sim = Sim::new(seed);
-            let dialled = three_peers(&sim, policy, OpenRetry::For { ms: 10_000 });
-            assert!(
-                dialled.iter().flatten().all(|dials| dials.made <= 1),
-                "seed {seed:#x}, {named}: dials, from by to: {dialled:?}"
-            );
+            for gap_ms in GAPS_MS {
+                let sim = Sim::new(seed);
+                let dialled = three_peers(&sim, policy, OpenRetry::For { ms: 10_000 }, gap_ms);
+                assert!(
+                    dialled.iter().flatten().all(|dials| dials.made <= 1),
+                    "seed {seed:#x}, {named}, gap {gap_ms} ms: dials, from by to: {dialled:?}"
+                );
+            }
         }
     });
 }
