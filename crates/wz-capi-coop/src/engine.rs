@@ -23823,9 +23823,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .groups
             .placed()
-            .flat_map(|(at, _)| faces.peers_of(at))
-            .map(|(id, facts)| (id.arrival(), facts.zid))
-            .filter(|(key, _)| *key >= from);
+            .filter_map(|(at, _)| faces.peer_from(at, from))
+            .map(|(id, facts)| (id.arrival(), facts.zid));
         members.min_by_key(|(key, _)| *key)
     }
 
