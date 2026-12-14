@@ -1831,6 +1831,24 @@ abis = ["core", "pico"]
 implies = []
 help = "A session opened and closed with its declarations (zext_open, zext_close, wz-own doors)."
 
+# A close that waits for its session's threads under one deadline (zext_close with
+# ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0), on session-state's close that leaves the
+# session closing: the first call that finds nothing to refuse the close sets the deadline, which
+# every later call shares, ends the session's threads and waits that long for them and its
+# callbacks, and leaves the session closing where they have not ended, so a later call goes on from
+# there. Off by default: zenoh-pico's close waits for the session's threads however long they take
+# and has no form that answers before. Off, zext_close answers that form ZEXT_ERR_UNSUPPORTED. The
+# cooperative engine waits so (wz-capi-coop's held-close).
+[[capability]]
+id = "close-keep-closing"
+kconfig = "WZ_CAP_CLOSE_KEEP_CLOSING"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["open-declared", "session-state"]
+help = "A close that waits for its session's threads under one deadline over every call of it and leaves the session closing where they have not ended (ZEXT_CLOSE_STAY_CLOSING with a timeout_ms of zext_close, a wz-own door)."
+
 # The node at the far end of the link each sample, query and reply came over, as the link's
 # handshake named it. Off by default: without it the views of a message keep no room for it, so the
 # objects keep zenoh-pico's sizes; zenoh-pico says of a message only the source its publisher

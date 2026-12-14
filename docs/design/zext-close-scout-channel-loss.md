@@ -58,6 +58,50 @@ compiled before them states neither and keeps today's behaviour):
   inside the session's; a Request that arrives from a peer after the reading is ended by the
   close as every query is.
 
+**A close that waits for the session's threads under a deadline.** `KEEP_OPEN` leaves a session
+that failed to close in use, and every way above waits for the session's threads and callbacks for as
+long as they take. `ZEXT_CLOSE_STAY_CLOSING` (`session-state`) marks the session closing before its
+first step and leaves it so where a step fails or something is still owed, for a later call to
+close. Its `timeout_ms` (`close-keep-closing`, on `session-state`) adds a deadline to that close:
+0, the value of a program sized before the member, is the close that waits as `z_close` does. Two
+members more are read with it: `timeout_ms`, and a value of `pending`,
+`ZEXT_CLOSE_PENDING_REFUSE_KEPT`, which refuses the close while the program keeps a query and lets
+it end the gets still waiting. Either with another `on_failure`, and the second with a `timeout_ms`
+of 0, is `Z_EINVAL`, so what the other ways do is untouched. A build with `session-state` and
+without `close-keep-closing` answers both `ZEXT_ERR_UNSUPPORTED`, nothing undeclared or closed.
+
+The order, each stage's failure leaving the session at the stage
+(`crates/wz-capi-coop/src/engine/held_close.rs` @ `pub fn hold_close(`):
+
+1. The questions that refuse the close with nothing done: a call from a callback of the session's
+   own, or from the thread that drives it, is `ZEXT_ERR_BUSY`, since the close would wait for its
+   own caller; so is a call while another thread's call of the same close is under way, and it
+   waits for none.
+2. The session is marked closing as `ZEXT_CLOSE_STAY_CLOSING` marks it, under the hold where every
+   get begins, and on the call that finds no deadline set, what `pending` refuses is
+   `ZEXT_ERR_CLOSE_PENDING`, the session left closing with its threads running, as the close
+   without a deadline leaves it at what is still owed. Otherwise that call sets the close's one
+   deadline, `timeout_ms` on from now on the session's clock (`ZEXT_CLOSE_WAIT_FOREVER` for none),
+   and ends the session's runs; a later call finds it set and moves it not. From the mark a write,
+   a get and a declaration are refused as on a closed session, each door answering its own code
+   for one; from the deadline a keep of a query and an arm or a start of a reader are too. The
+   deadline lies in a word of its own beside the session's closing mark, so the arms and the keep
+   read it with no take of the session's lock.
+3. The session's threads are told to end, and the call waits until the deadline for them, for the
+   callbacks in flight on any thread and for a start under way on another thread; a callback begun
+   before the threads end still runs, and a query kept before is still answered. Past the deadline
+   the answer is `ZEXT_ERR_SESSION_CLOSING` (-13). It is not `ZEXT_ERR_CLOSE_PENDING`, which says
+   that something the program asked for is still owed.
+4. The entities are undeclared, the last first, which sends their undeclarations behind what the
+   session still staged; the first that fails is the answer, and the session stays closing.
+5. The session is closed as `z_close` closes it.
+
+A later call with the same array asks stage 1 again and goes on from where the session is; one made
+after the deadline looks once and waits for nothing. The deadline bounds the wait of stage 3, the
+only one a program's own code can hold without end. It does not bound the sends of stages 4 and 5,
+which wait as any send does, for as long as the session's queue settings let a blocking message wait
+on a link that takes nothing.
+
 **The product's part.** A product whose own close is a state machine (a closing state that
 refuses its data plane, a generation counter, a busy answer while its own executors run) maps
 it onto these two members and its own bookkeeping; its state names, codes and the order of its

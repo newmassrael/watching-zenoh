@@ -1136,6 +1136,11 @@
 "wz-capi-coop:engine::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::group:::65bc6508 group" = ""
 
+# The stop of a session's read task with a close that waits for its threads (`held-close`): a stop
+# ends the run that close ended ahead of it too.
+"wz-capi-coop:engine::held:::7f5c1497" = "wz-capi-coop|hook|engine::held::|"
+"wz-capi-coop:engine::held:::7f5c1497 held-close" = ""
+
 # The phase a hold of a session's links reads as (`session-state`).
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120" = "wz-capi-coop|hook|engine::held::tests::a_hold_is_read_as_the_phase_of_its_session|"
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120 session-state" = ""
@@ -2251,6 +2256,11 @@
 "wz-capi-coop:tests::handshake_axes:::11e4169d handshake-offer" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d listen" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
+
+# Two closes that wait for the session's threads asked at once on two threads (`held-close`): one
+# closes it, and the session is marked closing after both.
+"wz-capi-coop:tests::held_close:::7f5c1497" = "wz-capi-coop|hook|tests::held_close::|"
+"wz-capi-coop:tests::held_close:::7f5c1497 held-close" = ""
 
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the
@@ -4686,6 +4696,19 @@
 "wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 session-step" = ""
 "wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 time-base" = ""
 
+# A close that waits for its session's threads under a deadline (`close-keep-closing`) while a call
+# of the session's own queryable runs on another thread (`files::local_delivery::closing::`).
+"wz-capi-pico:files::local_delivery::closing:::80880267" = "wz-capi-pico|hook|files::local_delivery::closing::|"
+"wz-capi-pico:files::local_delivery::closing:::80880267 app-transport" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 close-keep-closing" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 config-drive" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 config-policy" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 local-queryable" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 local-subscriber" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 object-pool" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 session-step" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 time-base" = ""
+
 # A matching listener past the table a document lowered, refused with pico's out of memory and
 # its slot left null (`files::matching_listener_refused::`, its test behind `config-document`).
 "wz-capi-pico:files::matching_listener_refused:::6775da02" = "wz-capi-pico|hook|files::matching_listener_refused::|"
@@ -4719,6 +4742,17 @@
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 peer" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 session-step" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 time-base" = ""
+
+# The same with the close that waits for its session's threads under a deadline
+# (`close-keep-closing`).
+"wz-capi-pico:files::open_declared_sessions:::06d64013" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::06d64013 app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 close-keep-closing" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 time-base" = ""
 
 # A session read prepared until its start and a close left closing at a failed step
 # (`session-state`, `files::open_declared_sessions::`), beside the doors it reads.
@@ -5177,6 +5211,11 @@
 "wz-capi-pico:open_declared:::a5884c1a" = "wz-capi-pico|hook|open_declared::|"
 "wz-capi-pico:open_declared:::a5884c1a open-declared" = ""
 "wz-capi-pico:open_declared:::a5884c1a session-state" = ""
+
+# The ways of `zext_close` with the close that waits for its session's threads under a deadline
+# (`close-keep-closing`).
+"wz-capi-pico:open_declared:::d38d1d07" = "wz-capi-pico|hook|open_declared::|"
+"wz-capi-pico:open_declared:::d38d1d07 close-keep-closing" = ""
 
 # The pico ABI's single-threaded arm stated (`single-thread`), as the release client is built:
 # the feature reaches the host's locks, so a thread the library would start is refused. One

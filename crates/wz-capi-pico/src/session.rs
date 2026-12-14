@@ -6434,6 +6434,58 @@ pub(crate) unsafe fn is_settled(zs: *const z_loaned_session_t) -> bool {
     session_handle(zs).is_none_or(|handle| handle.drive.is_settled())
 }
 
+/// Begin, or go on with, the close of the session `zs` that waits for its threads under one
+/// deadline ([`wz_capi_coop::Session::hold_close`]): `ZEXT_ERR_BUSY` while another call of it is
+/// under way, and from a callback of the session's own, nothing done; `ZEXT_ERR_CLOSE_PENDING`
+/// where the session owes its program what `refusing` names, the session left closing. The
+/// refusals of a handle a close is asked of are [`z_close`]'s.
+///
+/// # Safety
+/// As [`z_close`]'s, the session standing while what this answers does.
+#[cfg(feature = "close-keep-closing")]
+pub(crate) unsafe fn hold_close<'a>(
+    zs: *const z_loaned_session_t,
+    refusing: wz_capi_coop::CloseRefusing,
+    within: wz_capi_coop::CloseWithin,
+) -> Result<wz_capi_coop::HeldClose<'a, PicoLinks, SessionClockOf, Callbacks>, ZResult> {
+    use wz_capi_coop::HoldCloseRefused;
+
+    engine_ref(closing_handle::<'a>(zs)?)
+        .hold_close(refusing, within)
+        .map_err(|refused| match refused {
+            HoldCloseRefused::UnderWay | HoldCloseRefused::Inside => crate::result::ZEXT_ERR_BUSY,
+            HoldCloseRefused::Unsettled => crate::result::ZEXT_ERR_CLOSE_PENDING,
+        })
+}
+
+/// The handle of the session `zs` a close is asked of: `Z_ERR_NULL` for a null or gravestone
+/// loan, `Z_ERR_SESSION_CLOSED` for a copy of a session kept past its drop, which finds its place
+/// vacant, and the refusal of a thread that is not the drive thread of a session the application
+/// drives, which is closed there alone, where its links are called.
+///
+/// # Safety
+/// As [`session_handle`].
+// Out of line where the close that waits for its session's threads asks it too.
+#[cfg_attr(feature = "close-keep-closing", inline(never))]
+#[cfg_attr(not(feature = "close-keep-closing"), inline(always))]
+unsafe fn closing_handle<'a>(
+    zs: *const z_loaned_session_t,
+) -> Result<&'a PicoSessionHandle, ZResult> {
+    if zs.is_null() || (*zs)._val.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    let handle = session_handle::<'a>(zs).ok_or(Z_ERR_SESSION_CLOSED)?;
+    #[cfg(feature = "multi-thread")]
+    if let Some(code) = handle
+        .drive_thread
+        .as_ref()
+        .and_then(crate::drive_mode::DriveThread::refuses_call)
+    {
+        return Err(code);
+    }
+    Ok(handle)
+}
+
 /// The one body of the doors that close a session: `close` closes its engine and answers whether
 /// it did, `ZEXT_ERR_CLOSE_PENDING` where it did not.
 ///
@@ -6442,23 +6494,10 @@ pub(crate) unsafe fn is_settled(zs: *const z_loaned_session_t) -> bool {
 #[inline(always)]
 unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -> bool) -> ZResult {
     guarded(|| {
-        if zs.is_null() || (*zs)._val.is_null() {
-            return Z_ERR_NULL;
-        }
-        // A copy of a session kept past its drop finds its place vacant.
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_SESSION_CLOSED;
+        let handle = match closing_handle(zs) {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
-        // A session the application drives is closed on its drive thread alone, where its links
-        // are called.
-        #[cfg(feature = "multi-thread")]
-        if let Some(code) = handle
-            .drive_thread
-            .as_ref()
-            .and_then(crate::drive_mode::DriveThread::refuses_call)
-        {
-            return code;
-        }
         if !close(&handle.drive) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }

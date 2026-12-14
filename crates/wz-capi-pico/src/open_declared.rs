@@ -40,6 +40,8 @@ use crate::query::{z_owned_queryable_t, z_queryable_options_t};
 use unbuilt::{z_liveliness_token_options_t, z_owned_liveliness_token_t};
 #[cfg(not(feature = "queryable"))]
 use unbuilt::{z_owned_queryable_t, z_queryable_options_t};
+#[cfg(feature = "close-keep-closing")]
+use wz_capi_coop::{CloseRefusing, CloseWithin};
 
 /// The types of a kind this build does not declare, which an element of that kind still points
 /// at: the layout of `zext_declaration_t` is the same in every build, and such an element is
@@ -234,7 +236,9 @@ pub const ZEXT_CLOSE_CONTINUE: zext_close_failure_t = 0;
 pub const ZEXT_CLOSE_KEEP_OPEN: zext_close_failure_t = 1;
 /// The session is marked closing before the first step (`ZEXT_SESSION_CLOSING`), and the first
 /// step that fails stops the close: the session stays closing, refusing a declaration or a get,
-/// for a later call to close.
+/// for a later call to close. With a `timeout_ms` other than 0 (`close-keep-closing`) the close
+/// also waits for the session's threads under one deadline, and stays closing where they have not
+/// ended by then.
 #[cfg(feature = "session-state")]
 pub const ZEXT_CLOSE_STAY_CLOSING: zext_close_failure_t = 2;
 
@@ -244,6 +248,14 @@ pub type zext_close_pending_t = u32;
 pub const ZEXT_CLOSE_PENDING_END: zext_close_pending_t = 0;
 /// The close is refused while a get waits for its end or a query for its Final.
 pub const ZEXT_CLOSE_PENDING_REFUSE: zext_close_pending_t = 1;
+/// The close is refused while the program keeps a query it has not let go of; a get still waiting
+/// is ended. Of a close under `ZEXT_CLOSE_STAY_CLOSING` with a `timeout_ms` other than 0 alone.
+#[cfg(feature = "session-state")]
+pub const ZEXT_CLOSE_PENDING_REFUSE_KEPT: zext_close_pending_t = 2;
+
+/// The `timeout_ms` of a close that waits for the session's threads for as long as they take.
+#[cfg(feature = "session-state")]
+pub const ZEXT_CLOSE_WAIT_FOREVER: u32 = u32::MAX;
 
 /// What `zext_close` adds to `z_close`: the declarations, an array of `count` elements, whose
 /// entities are undeclared before the session is closed, and what a failed step and what is still
@@ -262,16 +274,23 @@ pub struct zext_close_options_t {
     pub on_failure: zext_close_failure_t,
     /// What a get or a query the session still owes its program does.
     pub pending: zext_close_pending_t,
+    /// Under `ZEXT_CLOSE_STAY_CLOSING`, how many milliseconds from the call that sets the close's
+    /// deadline the close waits, over every call of it, for the session's threads and callbacks to
+    /// end; `ZEXT_CLOSE_WAIT_FOREVER` for as long as they take, 0 for the close that waits as
+    /// `z_close` does.
+    pub timeout_ms: u32,
+    /// Zero.
+    pub reserved_timeout: u32,
 }
 
-// The header's layout: the two members after the three words, with no padding on either width.
+// The header's layout: the four members after the three words, with no padding on either width.
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(zext_close_options_t, on_failure) == size_of::<[usize; 3]>());
     #[cfg(target_pointer_width = "64")]
-    assert!(size_of::<zext_close_options_t>() == 32);
+    assert!(size_of::<zext_close_options_t>() == 40);
     #[cfg(target_pointer_width = "32")]
-    assert!(size_of::<zext_close_options_t>() == 20);
+    assert!(size_of::<zext_close_options_t>() == 28);
 };
 
 impl zext_open_options_t {
@@ -293,6 +312,8 @@ impl zext_close_options_t {
         count: 0,
         on_failure: ZEXT_CLOSE_CONTINUE,
         pending: ZEXT_CLOSE_PENDING_END,
+        timeout_ms: 0,
+        reserved_timeout: 0,
     };
 }
 
@@ -321,14 +342,26 @@ impl OnFailure {
 struct CloseWay {
     /// What the first step that fails does.
     on_failure: OnFailure,
-    /// What the session still owes its program refuses the close (`ZEXT_CLOSE_PENDING_REFUSE`).
+    /// What the session still owes its program refuses the close (`ZEXT_CLOSE_PENDING_REFUSE`),
+    /// read by the close itself; a close that waits for the session's threads reads it in
+    /// `waits`.
     refuse_pending: bool,
+    /// What the close refuses for and how long it waits for the session's threads, under one
+    /// deadline over every call of it (`ZEXT_CLOSE_STAY_CLOSING` with a `timeout_ms`); `None` for
+    /// a close that waits for them as `z_close` does.
+    #[cfg(feature = "close-keep-closing")]
+    waits: Option<(CloseRefusing, CloseWithin)>,
 }
 
 impl CloseWay {
     /// The way `ext` states; `None` for a member whose value no `ZEXT_CLOSE_*` of this build
-    /// names.
+    /// names, a reserved byte set, and a `timeout_ms` or a `ZEXT_CLOSE_PENDING_REFUSE_KEPT` but of
+    /// a close under `ZEXT_CLOSE_STAY_CLOSING` that waits for the session's threads, which a build
+    /// without `close-keep-closing` reads none of: [`Self::refused`] says with what.
     fn of(ext: &zext_close_options_t) -> Option<Self> {
+        if ext.reserved_timeout != 0 {
+            return None;
+        }
         let on_failure = match ext.on_failure {
             ZEXT_CLOSE_CONTINUE => OnFailure::Continue,
             ZEXT_CLOSE_KEEP_OPEN => OnFailure::KeepOpen,
@@ -336,15 +369,92 @@ impl CloseWay {
             ZEXT_CLOSE_STAY_CLOSING => OnFailure::StayClosing,
             _ => return None,
         };
-        let refuse_pending = match ext.pending {
-            ZEXT_CLOSE_PENDING_END => false,
-            ZEXT_CLOSE_PENDING_REFUSE => true,
+        #[cfg(feature = "close-keep-closing")]
+        if on_failure == OnFailure::StayClosing && ext.timeout_ms != 0 {
+            return Self::waiting(ext);
+        }
+        // A deadline is a close's that waits for the session's threads.
+        let refuse_pending = match (ext.pending, ext.timeout_ms) {
+            (ZEXT_CLOSE_PENDING_END, 0) => false,
+            (ZEXT_CLOSE_PENDING_REFUSE, 0) => true,
             _ => return None,
         };
         Some(Self {
             on_failure,
             refuse_pending,
+            #[cfg(feature = "close-keep-closing")]
+            waits: None,
         })
+    }
+
+    /// What a close whose options `of` reads no way of is refused with, from their `on_failure`,
+    /// `pending` and `reserved_timeout`: `ZEXT_ERR_UNSUPPORTED` in a build with
+    /// `session-state` and without `close-keep-closing` for a close under
+    /// `ZEXT_CLOSE_STAY_CLOSING` that waits for the session's threads, each member's value named
+    /// and no reserved byte set; `Z_EINVAL` else.
+    // Out of line where it reads the members again: no close such a build reads comes here, so
+    // the common one carries a call alone. The members, not the options, so the options' address
+    // escapes to no call and the caller keeps them in registers.
+    #[cfg_attr(
+        all(feature = "session-state", not(feature = "close-keep-closing")),
+        cold,
+        inline(never)
+    )]
+    #[cfg_attr(
+        any(not(feature = "session-state"), feature = "close-keep-closing"),
+        inline(always)
+    )]
+    fn refused(
+        on_failure: zext_close_failure_t,
+        pending: zext_close_pending_t,
+        reserved_timeout: u32,
+    ) -> ZResult {
+        // Each value named and `of` still refused: a deadline, or a refusal for a kept query.
+        #[cfg(all(feature = "session-state", not(feature = "close-keep-closing")))]
+        if reserved_timeout == 0
+            && on_failure == ZEXT_CLOSE_STAY_CLOSING
+            && matches!(
+                pending,
+                ZEXT_CLOSE_PENDING_END | ZEXT_CLOSE_PENDING_REFUSE | ZEXT_CLOSE_PENDING_REFUSE_KEPT
+            )
+        {
+            return crate::result::ZEXT_ERR_UNSUPPORTED;
+        }
+        #[cfg(any(not(feature = "session-state"), feature = "close-keep-closing"))]
+        let _ = (on_failure, pending, reserved_timeout);
+        Z_EINVAL
+    }
+
+    /// The way of a close under `ZEXT_CLOSE_STAY_CLOSING` with a `timeout_ms` that `ext` states.
+    #[cfg(feature = "close-keep-closing")]
+    fn waiting(ext: &zext_close_options_t) -> Option<Self> {
+        let refusing = match ext.pending {
+            ZEXT_CLOSE_PENDING_END => CloseRefusing::Nothing,
+            ZEXT_CLOSE_PENDING_REFUSE => CloseRefusing::Unsettled,
+            ZEXT_CLOSE_PENDING_REFUSE_KEPT => CloseRefusing::KeptQueries,
+            _ => return None,
+        };
+        let within = match ext.timeout_ms {
+            ZEXT_CLOSE_WAIT_FOREVER => CloseWithin::Forever,
+            ms => CloseWithin::Ms(ms),
+        };
+        Some(Self {
+            on_failure: OnFailure::StayClosing,
+            refuse_pending: false,
+            waits: Some((refusing, within)),
+        })
+    }
+
+    /// Whether the close waits for the session's threads under a deadline of its own.
+    fn waits_for_threads(&self) -> bool {
+        #[cfg(feature = "close-keep-closing")]
+        {
+            self.waits.is_some()
+        }
+        #[cfg(not(feature = "close-keep-closing"))]
+        {
+            false
+        }
     }
 }
 
@@ -843,11 +953,24 @@ unsafe fn consume_config(config: *mut z_moved_config_t) {
 /// `ZEXT_CLOSE_STAY_CLOSING` (`session-state`) the session is marked closing once the array is
 /// read and before anything else, and a failed step or what is still owed stops the close as
 /// under `ZEXT_CLOSE_KEEP_OPEN`, the session left closing: a declaration or a get is refused,
-/// what it declared is served and what it asked goes on, so a later call closes it. `ext`
-/// NULL, or a count of 0 with neither member set, is `z_close`. `Z_ERR_NULL` for a null
+/// what it declared is served and what it asked goes on, so a later call closes it.
+///
+/// With a `timeout_ms` other than 0 (`close-keep-closing`) that close also waits for the
+/// session's threads under one deadline before the first step: the first call that finds nothing
+/// to refuse it sets the deadline, which every later call shares, ends the session's runs, so no
+/// read task is armed or started and no query kept from there on, and waits until the deadline for
+/// the threads and the calls of the session in flight. Refused with nothing done: `ZEXT_ERR_BUSY`
+/// from a callback of the session's own and while another call of the close is under way. Refused
+/// with the session left closing and no deadline set: `ZEXT_ERR_CLOSE_PENDING` where it owes what
+/// `pending` refuses for, `ZEXT_CLOSE_PENDING_REFUSE_KEPT` refusing for a query the program keeps
+/// alone. The session left closing past the deadline: `ZEXT_ERR_SESSION_CLOSING` where the
+/// deadline passed first; a later call goes on.
+///
+/// `ext` NULL, or a count of 0 with no member set, is `z_close`. `Z_ERR_NULL` for a null
 /// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
-/// the struct or whose member no `ZEXT_CLOSE_*` names, or an array whose sizes `zext_open`
-/// refuses; `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a byte set past this build's;
+/// the struct, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
+/// refuses; `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a byte set past this build's, and for
+/// a close that waits for the session's threads in a build without `close-keep-closing`;
 /// nothing undeclared or closed on these. An element whose handle is null is passed over.
 ///
 /// # Safety
@@ -869,9 +992,9 @@ pub unsafe extern "C" fn zext_close(
         }
     };
     let Some(way) = CloseWay::of(&ext) else {
-        return Z_EINVAL;
+        return CloseWay::refused(ext.on_failure, ext.pending, ext.reserved_timeout);
     };
-    if ext.count == 0 && !way.refuse_pending {
+    if ext.count == 0 && !way.refuse_pending && !way.waits_for_threads() {
         return z_close(session, options.cast());
     }
     crate::ffi::guarded(|| {
@@ -881,6 +1004,19 @@ pub unsafe extern "C" fn zext_close(
         let elements = match elements(ext.declarations, ext.count) {
             Ok(elements) => elements,
             Err(code) => return code,
+        };
+        // Held until the session is closed or this call answers, so another call is refused
+        // meanwhile. The hold marks the session closing as the line below does.
+        #[cfg(feature = "close-keep-closing")]
+        let _held = match way.waits {
+            Some((refusing, within)) => {
+                match crate::session::hold_close(session, refusing, within) {
+                    Ok(held) if held.quiet() => Some(held),
+                    Ok(_) => return crate::result::ZEXT_ERR_SESSION_CLOSING,
+                    Err(code) => return code,
+                }
+            }
+            None => None,
         };
         // Marked before what is owed is read, so no get begins between that reading and the
         // close, whichever of the two stops it.
@@ -1138,17 +1274,37 @@ mod tests {
         assert!(parts.takes_closure());
     }
 
-    /// The close's two members name a way each, a program sized before them is read with
-    /// `z_close`'s, and a value no `ZEXT_CLOSE_*` names is `Z_EINVAL` before the session is read.
-    /// The CONTROL is a known way, which reaches the session and finds it null. Turned red by an
-    /// unknown value read as a way, or a base that takes in the new members.
+    /// The close's members name a way each, a program sized before them is read with `z_close`'s,
+    /// and a value no `ZEXT_CLOSE_*` names is `Z_EINVAL` before the session is read, as a reserved
+    /// byte set is, and a deadline or the refusal for a kept query of a close that does not wait
+    /// for the session's threads. The close that leaves the session closing is named in a build
+    /// with `session-state` alone; one of a build without `close-keep-closing` answers that close
+    /// with a deadline or the refusal for a kept query `ZEXT_ERR_UNSUPPORTED`. The CONTROL is a
+    /// known way, which reaches the session and finds it null. Turned red by an unknown value read
+    /// as a way, a deadline taken where no close waits for it, a close with a deadline read as one
+    /// without, or a base that takes in the new members.
     #[test]
-    fn a_close_way_is_named_by_its_two_members_and_an_unknown_one_is_refused() {
+    fn a_close_way_is_named_by_its_members_and_an_unknown_one_is_refused() {
         use crate::sized_in::SizedIn;
         let with = |on_failure, pending| zext_close_options_t {
             on_failure,
             pending,
             ..zext_close_options_t::DEFAULT
+        };
+        let timed = |on_failure, pending, timeout_ms| zext_close_options_t {
+            timeout_ms,
+            ..with(on_failure, pending)
+        };
+        // The answer `zext_close` gives of the options, before it reads the session.
+        let way_of = |ext: &zext_close_options_t| {
+            CloseWay::of(ext)
+                .ok_or_else(|| CloseWay::refused(ext.on_failure, ext.pending, ext.reserved_timeout))
+        };
+        let way = |on_failure, refuse_pending| CloseWay {
+            on_failure,
+            refuse_pending,
+            #[cfg(feature = "close-keep-closing")]
+            waits: None,
         };
         assert_eq!(
             <zext_close_options_t as SizedIn>::BASE,
@@ -1156,34 +1312,104 @@ mod tests {
             "the struct a program compiled before the members"
         );
         assert_eq!(
-            CloseWay::of(&with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END)),
-            Some(CloseWay {
-                on_failure: OnFailure::Continue,
-                refuse_pending: false
-            })
+            way_of(&with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END)),
+            Ok(way(OnFailure::Continue, false))
         );
         assert_eq!(
-            CloseWay::of(&with(ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE)),
-            Some(CloseWay {
-                on_failure: OnFailure::KeepOpen,
-                refuse_pending: true
-            })
+            way_of(&with(ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE)),
+            Ok(way(OnFailure::KeepOpen, true))
         );
+        assert!(!OnFailure::Continue.stops() && OnFailure::KeepOpen.stops());
+        for refused in [
+            with(3, ZEXT_CLOSE_PENDING_END),
+            with(ZEXT_CLOSE_CONTINUE, 3),
+            with(ZEXT_CLOSE_CONTINUE, 2),
+            zext_close_options_t {
+                reserved_timeout: 1,
+                ..with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END)
+            },
+            timed(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END, 1),
+            timed(ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE, u32::MAX),
+        ] {
+            assert_eq!(way_of(&refused), Err(Z_EINVAL), "{refused:?}");
+        }
         // The way that leaves the session closing is named in the build that reads its state
         // alone, and unknown in any other.
-        #[cfg(feature = "session-state")]
-        assert_eq!(
-            CloseWay::of(&with(ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_REFUSE)),
-            Some(CloseWay {
-                on_failure: OnFailure::StayClosing,
-                refuse_pending: true
-            })
-        );
         #[cfg(not(feature = "session-state"))]
-        assert_eq!(CloseWay::of(&with(2, ZEXT_CLOSE_PENDING_END)), None);
-        assert_eq!(CloseWay::of(&with(3, ZEXT_CLOSE_PENDING_END)), None);
-        assert!(!OnFailure::Continue.stops() && OnFailure::KeepOpen.stops());
-        assert_eq!(CloseWay::of(&with(ZEXT_CLOSE_CONTINUE, 2)), None);
+        for unknown in [
+            with(2, ZEXT_CLOSE_PENDING_END),
+            timed(2, ZEXT_CLOSE_PENDING_REFUSE, 250),
+        ] {
+            assert_eq!(way_of(&unknown), Err(Z_EINVAL), "{unknown:?}");
+        }
+        #[cfg(feature = "session-state")]
+        {
+            assert_eq!(
+                way_of(&with(ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_REFUSE)),
+                Ok(way(OnFailure::StayClosing, true)),
+                "CONTROL: with no deadline, the close that waits as z_close does"
+            );
+            for refused in [
+                with(ZEXT_CLOSE_STAY_CLOSING, 3),
+                zext_close_options_t {
+                    reserved_timeout: 1,
+                    ..timed(ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_END, 250)
+                },
+                with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_REFUSE_KEPT),
+                with(ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE_KEPT),
+            ] {
+                assert_eq!(way_of(&refused), Err(Z_EINVAL), "{refused:?}");
+            }
+            let waiting = [
+                timed(ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_END, 1),
+                timed(ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_REFUSE, 250),
+                timed(
+                    ZEXT_CLOSE_STAY_CLOSING,
+                    ZEXT_CLOSE_PENDING_REFUSE_KEPT,
+                    ZEXT_CLOSE_WAIT_FOREVER,
+                ),
+            ];
+            #[cfg(feature = "close-keep-closing")]
+            {
+                let ways = [
+                    (CloseRefusing::Nothing, CloseWithin::Ms(1)),
+                    (CloseRefusing::Unsettled, CloseWithin::Ms(250)),
+                    (CloseRefusing::KeptQueries, CloseWithin::Forever),
+                ];
+                for (ext, waits) in waiting.iter().zip(ways) {
+                    let read = way_of(ext);
+                    assert_eq!(
+                        read,
+                        Ok(CloseWay {
+                            on_failure: OnFailure::StayClosing,
+                            refuse_pending: false,
+                            waits: Some(waits),
+                        }),
+                        "{ext:?}"
+                    );
+                    assert!(read.is_ok_and(|way| way.waits_for_threads()));
+                }
+                // A refusal for a kept query is a close's that waits.
+                assert_eq!(
+                    way_of(&with(
+                        ZEXT_CLOSE_STAY_CLOSING,
+                        ZEXT_CLOSE_PENDING_REFUSE_KEPT
+                    )),
+                    Err(Z_EINVAL)
+                );
+            }
+            #[cfg(not(feature = "close-keep-closing"))]
+            for ext in waiting.iter().chain(&[with(
+                ZEXT_CLOSE_STAY_CLOSING,
+                ZEXT_CLOSE_PENDING_REFUSE_KEPT,
+            )]) {
+                assert_eq!(
+                    way_of(ext),
+                    Err(crate::result::ZEXT_ERR_UNSUPPORTED),
+                    "{ext:?}"
+                );
+            }
+        }
         // SAFETY: the options are a live value of this frame; a null session is never read.
         unsafe {
             assert_eq!(
@@ -1202,6 +1428,16 @@ mod tests {
                 ),
                 Z_ERR_NULL,
                 "CONTROL: a known way reaches the session"
+            );
+            #[cfg(feature = "close-keep-closing")]
+            assert_eq!(
+                zext_close(
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    &timed(ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_END, 1)
+                ),
+                Z_ERR_NULL,
+                "CONTROL: so does one that waits for the session's threads"
             );
         }
     }
@@ -1422,6 +1658,8 @@ mod tests {
                     && a.count == b.count
                     && a.on_failure == b.on_failure
                     && a.pending == b.pending
+                    && a.timeout_ms == b.timeout_ms
+                    && a.reserved_timeout == b.reserved_timeout
             },
             // SAFETY: as above.
             |at| unsafe { zext_close_options_default(at) },

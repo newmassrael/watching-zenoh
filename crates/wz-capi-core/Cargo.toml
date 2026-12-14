@@ -877,6 +877,10 @@ tls-empty-roots-refused = []
 testing-doors = []
 transmit-hold = ["multi-thread", "testing-doors"]
 open-declared = []
+# A close that waits for its session's threads under one deadline and leaves the session closing
+# where they have not ended, on `session-state`'s close, which the cooperative engine of the pico
+# ABI keeps and the model answers unsupported.
+close-keep-closing = ["open-declared", "session-state"]
 # The node at the far end of each message's link, which the cooperative engine of the pico ABI
 # names and the model answers unsupported.
 link-peer = []

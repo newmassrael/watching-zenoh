@@ -1516,6 +1516,12 @@ transmit-hold = ["multi-thread", "testing-doors", "wz-capi-coop?/transmit-hold"]
 # the whole set, and closed with them. Off by default, as zenoh-pico has no such door; the
 # engine opens such a session.
 open-declared = []
+# `close-keep-closing`: `zext_close` with `ZEXT_CLOSE_STAY_CLOSING` (`session-state`) and a
+# `timeout_ms` other than 0, a close that waits for its session's threads under one deadline over
+# every call of it and leaves the session closing where they have not ended (`wz-capi-coop`'s
+# `held-close`). Off by default, as zenoh-pico's close has no such form; without it `zext_close`
+# answers that form `ZEXT_ERR_UNSUPPORTED`.
+close-keep-closing = ["open-declared", "session-state", "wz-capi-coop?/held-close"]
 # `link-peer`: `zext_sample_get_link_peer`, `zext_query_get_link_peer` and `zext_reply_get_link_peer`, the node
 # at the far end of the link each message came over, as its handshake named it. Off by default:
 # without it the views of a message keep no room for it, so the sample, query and reply objects keep
@@ -1906,6 +1912,7 @@ pinning-lock = [
     "testing-doors",
     "transmit-hold",
     "open-declared",
+    "close-keep-closing",
     "declaration-refusal-excludes",
     "unheld-token-retraction",
     "link-peer",

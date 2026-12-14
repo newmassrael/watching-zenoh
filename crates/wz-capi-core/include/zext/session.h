@@ -397,18 +397,36 @@ typedef uint32_t zext_close_failure_t;
 typedef uint32_t zext_close_pending_t;
 #define ZEXT_CLOSE_PENDING_END ((zext_close_pending_t)0)    /* ended, as z_close */
 #define ZEXT_CLOSE_PENDING_REFUSE ((zext_close_pending_t)1) /* the close refused */
+#if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
+/* refused while the program keeps a query, a get ended; with
+   ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0 alone. Since revision
+   @abi-revision(close-waits-for-threads) */
+#define ZEXT_CLOSE_PENDING_REFUSE_KEPT ((zext_close_pending_t)2)
+
+/* The timeout_ms of a close that waits for the session's threads and
+ * callbacks for as long as they take. Since revision
+ * @abi-revision(close-waits-for-threads). */
+#define ZEXT_CLOSE_WAIT_FOREVER ((uint32_t)0xFFFFFFFFu)
+#endif
 
 /* What zext_close adds to z_close, sized by the program: the entities of
  * declarations, an array of count elements, are undeclared before the
  * session is closed; on_failure and pending say what a failed step and what
- * is still pending do. A program sized before on_failure states neither and
- * has z_close's behaviour. */
+ * is still pending do, and timeout_ms how long a close under
+ * ZEXT_CLOSE_STAY_CLOSING waits for the session's threads and the callbacks
+ * in flight, 0 for the close that waits as z_close does. timeout_ms does not
+ * bound the sends of the undeclarations and of the CLOSE message, which the
+ * session's queue settings bound as any other. A program sized before
+ * on_failure states none and has z_close's behaviour. */
 typedef struct zext_close_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
   zext_close_failure_t on_failure;
   zext_close_pending_t pending;
+  uint32_t timeout_ms;       /* milliseconds; since revision
+                                @abi-revision(close-waits-for-threads) */
+  uint32_t reserved_timeout; /* zero */
 } zext_close_options_t;
 
 #if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
@@ -486,12 +504,36 @@ zext_session_start(const z_loaned_session_t *session);
  * ZEXT_ERR_CLOSE_PENDING: read before the first step, nothing undone; and
  * again at the close, under the hold every get begins in, so a get begun
  * between is never ended by the close (the steps made, the session open).
- * ext NULL, or a count of 0 with neither member set, is z_close.
+ * With ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0
+ * (close-keep-closing) the close also waits for the session's threads under
+ * one deadline before the first step: the first call that finds nothing to
+ * refuse it sets the deadline, timeout_ms from then on the session's clock,
+ * which every later call shares whatever its timeout_ms says; it has the
+ * session's threads end, so no read task is armed or started and no query
+ * kept (z_query_clone) from there on, while a callback already begun, or one
+ * the threads begin before they end, still runs and a query kept before is
+ * still answered; and it waits until the deadline for the threads, the
+ * callbacks in flight on any thread and a start under way. Then it undeclares
+ * the entities and closes the session. ZEXT_ERR_SESSION_CLOSING where the
+ * deadline passed first: the session stays closing with what it holds, and a
+ * later call with the same array goes on, looking once where the deadline has
+ * passed. Refused with nothing done: ZEXT_ERR_BUSY from a callback of the
+ * session's own, and while another call of the close is under way on another
+ * thread (it waits for none). Refused with the session left closing and no
+ * deadline set: ZEXT_ERR_CLOSE_PENDING where pending refuses it,
+ * ZEXT_CLOSE_PENDING_REFUSE_KEPT refusing for a query the program keeps
+ * alone. The deadline bounds no send of the close's own. A timeout_ms other
+ * than 0 and ZEXT_CLOSE_PENDING_REFUSE_KEPT require close-keep-closing:
+ * ZEXT_ERR_UNSUPPORTED in a build without it, nothing undeclared or closed.
+ * ext NULL, or a count of 0 with no member set, is z_close.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct
- * before on_failure), a member no ZEXT_CLOSE_* names, or an array whose sizes
- * zext_open refuses; ZEXT_ERR_UNSUPPORTED for an ext longer than this
- * library's with a byte set past it; nothing undeclared or closed on these.
+ * before on_failure), a member no ZEXT_CLOSE_* names, a reserved byte set, a
+ * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
+ * ZEXT_CLOSE_STAY_CLOSING, a ZEXT_CLOSE_PENDING_REFUSE_KEPT with a timeout_ms
+ * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for an
+ * ext longer than this library's with a byte set past it; nothing undeclared
+ * or closed on these.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const z_close_options_t *options,
