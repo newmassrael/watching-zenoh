@@ -277,7 +277,7 @@ fn a_peer_whose_first_dials_ended_unanswered_dials_no_endpoint_past_its_answer()
 /// node, so a cut there is no answer of a node the session holds, and the node dials that
 /// endpoint again while its retry lasts; the other peer's endpoint, whose node the session holds,
 /// it dials up to the answer and not past it. Turned red by a reading that takes every cut at a
-/// node as an answer, held or not (`LinkSupervisor::cut_reads_node`), which leaves a node that
+/// node as an answer, held or not (`LinkSupervisor::read_node`), which leaves a node that
 /// lost or never had its session with a peer dialling it no more.
 #[test]
 fn a_peer_dials_again_an_endpoint_whose_node_it_does_not_hold() {

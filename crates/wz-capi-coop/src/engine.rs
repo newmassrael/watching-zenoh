@@ -16586,8 +16586,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `self.task_controller.terminate_all_async().await;`), and zenoh-pico's close stops its
     /// runtime, whose tasks add its peers, first (`vendor/zenoh-pico/src/session/utils.c` @
     /// `_Z_RETURN_IF_ERR(_z_runtime_stop(&zn->_runtime));`).
+    ///
+    /// Only a build in which a look can run on a session closing and not yet closed reads the
+    /// mark: one whose read runs on another thread while a close stops it (`threads`), or whose
+    /// close can leave the session closing past the call that marked it (`session-state`).
+    /// Elsewhere a close marks the session and closes it in one call, and no look takes a closed
+    /// session (`Self::live`), so the mark could answer nothing else there.
     pub(crate) fn begins_dials(&self) -> bool {
-        !self.is_closing()
+        #[cfg(any(feature = "threads", feature = "session-state"))]
+        {
+            !self.is_closing()
+        }
+        #[cfg(not(any(feature = "threads", feature = "session-state")))]
+        {
+            true
+        }
     }
 
     /// Whether a close that waits for the session's threads began ([`Self::hold_close`]): its

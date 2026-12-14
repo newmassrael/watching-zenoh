@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Takes back the release growth of the closing check (dial_besides +811, where Session::dial_face is inlined): the check leaves the endpoint loop, asked once before dial_besides takes its lock and at attach's entry; DirectIo::dial answers a closing session with DialRefused alone, as the open that would take a reason has ended; read_node reads a cut on any face from a node the session holds as HeldElsewhere (cut_up or over), regardless of role or keep-each, so cut_reads_node goes and a taken face leaves the same way; begins_dials reads closing only in builds with threads or session-state, as without both close sets closing and closed in one call and look never enters a closed session.
+'''
+changes = '''
+wz-capi-coop engine (begins_dials, dial_besides, attach, direct dial), wz-runtime-coop faces.rs read_node; unit test expectations HeldElsewhere with the face gone and not dialled again.
+'''
+verification = '''
+coop module set ran 143 and runtime-coop faces::tests ran 117 and 121 at d822893fa3; peer_dials and close ran 56 at 0a62e0298d (the closing and answered-cut tests among them); clippy -D warnings in coop's forms (with --no-default-features --features std) and runtime-coop's. Size against d01b3b5c3d, the main before the defect 9 landing: nostd 0, pdef -48, api -16, ship -16 (dial_besides -2): the defect 9 fix now costs no image.
+'''
+carry = '''
+none
+'''
