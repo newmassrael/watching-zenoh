@@ -4755,23 +4755,28 @@ impl RoomTable {
             for (at, place) in self.held_rows() {
                 let asked = line.lined && set.contains(at);
                 // The line's places are moved where they lie: a place is read and moved once, and
-                // one let go of since is read by no one (`Line::behind_at`).
-                if place.since <= mark && line.joined.contains(at) != asked {
-                    if asked {
-                        match place.line.join() {
-                            Some(second) => {
-                                line.joined.set(at, true);
-                                line.second.set(at, second);
-                            }
-                            None => full = true,
+                // one let go of since is read by no one (`Line::generation`).
+                let mut own = line.generation(at, place);
+                if let Some(second) = own.filter(|_| !asked) {
+                    place.line.leave(second);
+                    line.joined.set(at, false);
+                } else if asked && own.is_none() && place.since <= mark {
+                    own = place.line.join();
+                    match own {
+                        Some(second) => {
+                            line.joined.set(at, true);
+                            line.second.set(at, second);
                         }
-                    } else {
-                        place.line.leave(line.second.contains(at));
-                        line.joined.set(at, false);
+                        None => full = true,
                     }
                 }
-                if asked && line.behind_at(at, place) {
-                    behind = behind.saturating_add(1);
+                if asked {
+                    if place.line.holds_back(own) {
+                        behind = behind.saturating_add(1);
+                    } else if let Some(second) = own {
+                        // It looked and found no room: its generation is the one served.
+                        place.line.joins = !second;
+                    }
                 }
                 lined |= place.line.counts();
             }
@@ -4855,20 +4860,26 @@ pub(crate) type LineCount = u8;
 pub(crate) const LINE_SENDS: LineCount = LineCount::MAX;
 
 /// The line of the blocking sends that wait for one face's room with nothing of the session held:
-/// two generations, each a count of its sends, and the one served. A send that joins while the
-/// served one counts sends joins the other, and is passed over on the face until every send of
-/// the served one has gone, by its send, its expiry or the session's end in whatever order, when
-/// the other is served. So a send that came later never takes the room a waiting one is owed, and
-/// none waits past more than the one generation before its own, which never takes a send in while
-/// another waits behind it, nor past its own wait, at whose end it leaves every line
+/// two generations, each a count of its sends, and the one served. A send joins the one not served,
+/// and is passed over on the face until every send of the served one has gone, by its send, its
+/// expiry or the session's end in whatever order. So a send that came later never takes the room a
+/// waiting one is owed, and none waits past more than the one generation before its own, which takes
+/// no send in, nor past its own wait, at whose end it leaves every line
 /// (`WaitingOnSet::leave_every_line`).
+///
+/// The other generation is served once a send of it found no room (`RoomTable::stand`), and not as
+/// the served one empties: until then its sends sleep the tick they were passed over for, on a link
+/// that may have room, and hold back no send. Held back by those alone, the sends of threads that
+/// put one after another would each sleep a tick behind the others', for as long as they put. A
+/// send that comes meanwhile and finds no room joins that generation, so the room its sends are owed
+/// is taken ahead of them for that one tick at most.
 #[cfg(wz_behind_waiters)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FaceLine {
     first: LineCount,
     second: LineCount,
-    /// Whether the second generation is served.
-    second_served: bool,
+    /// The generation a send joins (`true`: the second); the other is the one served.
+    joins: bool,
 }
 
 #[cfg(wz_behind_waiters)]
@@ -4882,14 +4893,20 @@ impl FaceLine {
         }
     }
 
-    /// Whether a send waits in the line: the served generation is never empty while the other
-    /// counts a send.
+    /// Whether a send that comes now is held back in the line: the served generation counts one.
     const fn waited(&self) -> bool {
-        if self.second_served {
-            self.second != 0
-        } else {
+        if self.joins {
             self.first != 0
+        } else {
+            self.second != 0
         }
+    }
+
+    /// Whether the line holds back a send that counts in the generation `own` (`true`: the second),
+    /// `None` for one it does not count: while the served generation counts a send, every send but
+    /// that one's own.
+    fn holds_back(&self, own: Option<bool>) -> bool {
+        self.waited() && own != Some(!self.joins)
     }
 
     /// Whether the line counts a send in either generation.
@@ -4897,11 +4914,10 @@ impl FaceLine {
         self.first != 0 || self.second != 0
     }
 
-    /// Count a send in: in the served generation where no send waits, else in the other. The
-    /// generation it joined (`true`: the second), or `None` where that one counts
-    /// [`LINE_SENDS`] already.
+    /// Count a send in, in the generation not served. The one it joined (`true`: the second), or
+    /// `None` where that one counts [`LINE_SENDS`] already.
     fn join(&mut self) -> Option<bool> {
-        let second = self.second_served != self.waited();
+        let second = self.joins;
         let count = self.count(second);
         if *count == LINE_SENDS {
             return None;
@@ -4910,20 +4926,10 @@ impl FaceLine {
         Some(second)
     }
 
-    /// Count a send of the generation `second` names out; the other is served once the served one
-    /// is empty.
+    /// Count a send of the generation `second` names out.
     fn leave(&mut self, second: bool) {
         let count = self.count(second);
         *count = count.saturating_sub(1);
-        let emptied = *count == 0;
-        if second == self.second_served && emptied {
-            self.second_served = !second;
-        }
-    }
-
-    /// Whether the generation `second` names is served.
-    const fn serves(&self, second: bool) -> bool {
-        second == self.second_served
     }
 }
 
@@ -4955,18 +4961,17 @@ impl Line {
     };
 
     /// Whether the send is passed over on the face at place `at`, whose place is `place`, for
-    /// another's wait ahead of it: in the face's line, behind the served generation where its own
-    /// is the other; in no line of the face, behind any send that waits there; outside every line,
-    /// behind none.
+    /// another's wait ahead of it (`FaceLine::holds_back`); outside every line, behind none.
     fn behind_at(&self, at: usize, place: &RoomPlace) -> bool {
-        if !self.lined {
-            return false;
-        }
-        if self.joined.contains(at) && self.mark.is_some_and(|mark| place.since <= mark) {
-            !place.line.serves(self.second.contains(at))
-        } else {
-            place.line.waited()
-        }
+        self.lined && place.line.holds_back(self.generation(at, place))
+    }
+
+    /// The generation the send counts in on the face at place `at`, whose place is `place`
+    /// (`true`: the second), or `None` where it counts in none: a place whose face came after the
+    /// send's mark holds none of its counts.
+    fn generation(&self, at: usize, place: &RoomPlace) -> Option<bool> {
+        (self.joined.contains(at) && self.mark.is_some_and(|mark| place.since <= mark))
+            .then(|| self.second.contains(at))
     }
 }
 
@@ -5468,11 +5473,7 @@ impl<W: LinkWaits> LinkRooms<W> {
             .place(at)
             .flatten()
             .map_or((0, 0, false), |place| {
-                (
-                    place.line.first,
-                    place.line.second,
-                    place.line.second_served,
-                )
+                (place.line.first, place.line.second, !place.line.joins)
             })
     }
 
