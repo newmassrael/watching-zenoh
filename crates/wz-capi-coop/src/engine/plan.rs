@@ -205,6 +205,18 @@ impl Leg {
         })
     }
 
+    /// The leg of an answer decided with no plan (`Session::answer_after_take`): its one entry,
+    /// the operation's own message, on the link of generation `link`, and no ticket, as an answer
+    /// takes no turn of its face.
+    #[cfg(feature = "queryable")]
+    pub(super) const fn own_on(link: u16) -> Self {
+        Self {
+            ticket: 0,
+            link,
+            entries: 1,
+        }
+    }
+
     /// Whether it was decided on the link of generation `link`, as the face's gate holds it now.
     pub(super) fn is_on(self, link: u16) -> bool {
         self.link == link

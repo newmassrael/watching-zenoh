@@ -20459,7 +20459,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let hold = !raised.get();
         let held = core::cell::Cell::new(false);
         // The session's reader, and every caller of a session its program drives, waits for no
-        // room (`Self::write_plan`): a reply it makes that its link has no room for is held for
+        // room (`Self::waits_for_no_room`): a reply it makes that its link has no room for is held for
         // the link (`owed`), and the read of that link stops until it left, its query's Final
         // after it (`Self::answer`); one past the places held is refused to its callback, which
         // answers more from a query it takes and replies to outside the read. A form that writes
@@ -20475,8 +20475,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let to =
             wz_session_core::query_plane::UnsentFinal::of(generation, answer.rid, at, answer.qos);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {
-            // A reply the link had no room for is written again by the plan's write once it has:
-            // the hold an earlier try raised stands, and is not raised twice.
+            // A reply the link had no room for is written again by the write's next pass once it
+            // has (`Self::answer_after_take`): the hold an earlier try raised stands, and is not
+            // raised twice.
             if hold && !held.get() {
                 held.set(actions.hold_replies());
             }
@@ -20528,7 +20529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where it writes nothing. A query that came in on a group is written through the group's
     /// row's send place (`Legs::own_group`), one on a link through its face's. A reply
     /// ([`Self::send_reply`]) and a turn's end ([`Self::answer`]) both write through this one
-    /// body, so the session's plan is taken in one place for both. `Some(true)` where the place
+    /// body, so both are decided and written in one place. `Some(true)` where the place
     /// holds another session than the query came on, which is sent nothing, its Final left for the
     /// walk that drops it and counts it (`Self::send_owed_at`); `None` once the session is
     /// closed.
@@ -20577,9 +20578,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(false)
     }
 
+    /// The legs of one operation on the answer to a query, where the build writes plans: decided
+    /// under one hold of the session's lock with no slot of the session's plans taken, then written
+    /// once that hold is let go of, under the send place of the face or the group's row the
+    /// decision names (`Self::answer_after_take`). An answer has one leg, its row known at the
+    /// decision, so it needs no plan's walk of the faces, no ticket of a face and no entry, as a
+    /// get's request written after its take needs none (`Self::own_after_take`).
+    #[cfg(all(feature = "queryable", wz_plans))]
+    #[inline(never)]
+    fn write_at_query_place(
+        &self,
+        generation: u64,
+        own: &dyn SendTo<C, SinkOf<L>>,
+        place: &mut QueryPlace<'_, L, C, Abi>,
+    ) -> Option<bool> {
+        let held = self.live()?;
+        let Some(at) = place(&held.0) else {
+            return Some(false);
+        };
+        #[cfg(feature = "group")]
+        let group = group_at(&held.0.faces, &held.0.engine.groups, at);
+        #[cfg(feature = "group")]
+        if group.is_some_and(|group| !group.answers_as(generation)) {
+            return Some(true);
+        }
+        #[cfg(feature = "group")]
+        let (at, on_link) = group.map_or((at, true), |group| (group.at(), false));
+        #[cfg(not(feature = "group"))]
+        let on_link = true;
+        if on_link && held.0.answer_wire(at, generation).is_none() {
+            return Some(true);
+        }
+        let leg = self.answer_leg(at);
+        drop(held);
+        if let Some(leg) = leg {
+            self.answer_after_take(leg, own);
+        }
+        Some(false)
+    }
+
     /// The legs of one operation on the answer to a query, as the send-lock form whose sends end in
     /// their calls has them, written through the hold an operation takes (`Self::planned_with`).
-    #[cfg(all(feature = "queryable", not(all(wz_send_lock, wz_in_place))))]
+    #[cfg(all(
+        feature = "queryable",
+        not(all(wz_send_lock, wz_in_place)),
+        not(wz_plans)
+    ))]
     #[inline(never)]
     fn write_at_query_place(
         &self,
@@ -20703,8 +20747,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // message, written to the query's face. Whether the Final is owed, and the place it goes
         // to, are read at the decision.
         let owed_at = core::cell::Cell::new(None);
-        // A leg the link had no room for is written again by the plan's write once it has: the
-        // hold is let go of by the first try, so the replies it held leave, and only once.
+        // A leg the link had no room for is written again by the write's next pass once it has
+        // (`Self::answer_after_take`): the hold is let go of by the first try, so the replies it
+        // held leave, and only once.
         let released = core::cell::Cell::new(false);
         // Whether the link took the Final, sent as whatever else its place is owed is
         // (`Self::write_owed`): one the link had no room for stays in its query's row to be sent
