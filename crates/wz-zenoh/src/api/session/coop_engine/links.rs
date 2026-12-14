@@ -78,41 +78,17 @@ type FamilyPlace = wz_capi_coop::OneOf<
     <Secured as wz_capi_coop::ComposedLinks>::Place,
     wz_runtime_posix::sock_stream::PosixSockStream,
 >;
-#[cfg(all(
-    not(any(
-        all(feature = "transport_unixsock-stream", not(windows)),
-        all(feature = "transport_vsock", target_os = "linux")
-    )),
-    any(
-        feature = "transport_serial",
-        all(
-            feature = "transport_unixpipe",
-            any(target_os = "linux", target_os = "android", target_os = "macos")
-        ),
-        feature = "transport_quic",
-        all(feature = "transport_unixsock-stream", not(windows)),
-        all(feature = "transport_vsock", target_os = "linux")
-    )
-))]
+#[cfg(not(any(
+    all(feature = "transport_unixsock-stream", not(windows)),
+    all(feature = "transport_vsock", target_os = "linux")
+)))]
 type FamilyPlace = <Secured as wz_capi_coop::ComposedLinks>::Place;
 
 /// [`FamilyPlace`], and the line a `serial/` link holds beside it where the build has serial
 /// links. A `ws/` link runs over the host's own TCP stream, so it adds no place.
 #[cfg(feature = "transport_serial")]
 type TtyPlace = wz_capi_coop::host_serial::SerialPlace<FamilyPlace>;
-#[cfg(all(
-    not(feature = "transport_serial"),
-    any(
-        feature = "transport_serial",
-        all(
-            feature = "transport_unixpipe",
-            any(target_os = "linux", target_os = "android", target_os = "macos")
-        ),
-        feature = "transport_quic",
-        all(feature = "transport_unixsock-stream", not(windows)),
-        all(feature = "transport_vsock", target_os = "linux")
-    )
-))]
+#[cfg(not(feature = "transport_serial"))]
 type TtyPlace = FamilyPlace;
 
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens them.
@@ -121,68 +97,31 @@ type TtyPlace = FamilyPlace;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 type PipePlace = wz_capi_coop::host_unixpipe::PipePlace<TtyPlace>;
-#[cfg(all(
-    not(all(
-        feature = "transport_unixpipe",
-        any(target_os = "linux", target_os = "android", target_os = "macos")
-    )),
-    any(
-        feature = "transport_serial",
-        all(
-            feature = "transport_unixpipe",
-            any(target_os = "linux", target_os = "android", target_os = "macos")
-        ),
-        feature = "transport_quic",
-        all(feature = "transport_unixsock-stream", not(windows)),
-        all(feature = "transport_vsock", target_os = "linux")
-    )
-))]
+#[cfg(not(all(
+    feature = "transport_unixpipe",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+)))]
 type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the QUIC connection a `quic/` link holds beside it where the build has QUIC
 /// links: every stream the stacks wrapping [`Secured`] place, so a link of any of them is one
 /// body.
 #[cfg(feature = "transport_quic")]
-type Place = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::quic::QuicConnection<Udp>>;
-#[cfg(all(
-    not(feature = "transport_quic"),
-    any(
-        feature = "transport_serial",
-        all(
-            feature = "transport_unixpipe",
-            any(target_os = "linux", target_os = "android", target_os = "macos")
-        ),
-        feature = "transport_quic",
-        all(feature = "transport_unixsock-stream", not(windows)),
-        all(feature = "transport_vsock", target_os = "linux")
-    )
-))]
-type Place = PipePlace;
+type WrappedPlace = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::quic::QuicConnection<Udp>>;
+#[cfg(not(feature = "transport_quic"))]
+type WrappedPlace = PipePlace;
 
-/// [`Secured`] holding their sockets in [`Place`] where a stack wraps them, which they place for
-/// the links beside them.
-#[cfg(any(
-    feature = "transport_serial",
-    all(
-        feature = "transport_unixpipe",
-        any(target_os = "linux", target_os = "android", target_os = "macos")
-    ),
-    feature = "transport_quic",
-    all(feature = "transport_unixsock-stream", not(windows)),
-    all(feature = "transport_vsock", target_os = "linux")
-))]
+/// The place every link of the build holds its socket in: [`WrappedPlace`], and with
+/// `app-transport` the sockets of the program's transport beside it, so the links of both stacks
+/// are one body and one type (`EitherLinks`).
+#[cfg(feature = "app-transport")]
+type Place = wz_capi_coop::OneOf<WrappedPlace, wz_capi_coop::app_link::AppSockets>;
+#[cfg(not(feature = "app-transport"))]
+type Place = WrappedPlace;
+
+/// [`Secured`] holding their sockets in [`Place`], which they place for the links of the stacks
+/// that wrap them.
 type Placed = <Secured as wz_capi_coop::ComposedLinks>::PlacedIn<Place>;
-#[cfg(not(any(
-    feature = "transport_serial",
-    all(
-        feature = "transport_unixpipe",
-        any(target_os = "linux", target_os = "android", target_os = "macos")
-    ),
-    feature = "transport_quic",
-    all(feature = "transport_unixsock-stream", not(windows)),
-    all(feature = "transport_vsock", target_os = "linux")
-)))]
-type Placed = Secured;
 
 /// [`Placed`], and links over the host's Unix-domain stream sockets beside them where the build has
 /// them on a POSIX host, which `unixsock-stream/` locators are dialled and listened on with.
@@ -232,7 +171,7 @@ type HostLinks = Pipe;
 /// The program's transport as a session's links (`Config::set_transport`), counted as the
 /// engine's sessions count a link's parts.
 #[cfg(feature = "app-transport")]
-type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>;
+type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, Place>;
 
 /// The links a session reads: the host's, or with `app-transport` whichever of the host's and the
 /// program's transport its configuration chose. One type either way, so the engine over them is
@@ -264,16 +203,17 @@ pub(super) fn made(
             ),
         )
         .counted_by::<wz_capi_coop::LinkCount>()
+        .placed_in::<Place>()
         .waited_by_owner();
         // An open over the program's transport waits on the session's clock: the program's time
         // where the configuration hands a time base, which the host's clock does not move.
         #[cfg(feature = "time-base")]
-        let app = match wz_capi_coop::time_base::open_bound(
+        let app = match wz_capi_coop::time_base::link_clock(
             time_base.map(crate::api::time_base::TimeBase::hold),
         )
         .map_err(|_| zerror!("the heap refused the room of the session's time base"))?
         {
-            Some(bound) => app.with_open_bound(bound),
+            Some(clock) => app.counted_on(clock),
             None => app,
         };
         return Ok(wz_capi_coop::either_links::EitherLinks::Right(app));
@@ -347,16 +287,6 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
     // Every link the session reads is the one type the host's links are: a socket of another
     // family, a line, a FIFO pair or a QUIC connection is placed as their variant where the build
     // opens it.
-    #[cfg(any(
-        feature = "transport_serial",
-        all(
-            feature = "transport_unixpipe",
-            any(target_os = "linux", target_os = "android", target_os = "macos")
-        ),
-        feature = "transport_quic",
-        all(feature = "transport_unixsock-stream", not(windows)),
-        all(feature = "transport_vsock", target_os = "linux")
-    ))]
     let links: Placed = links.placed_in::<Place>();
     // A Unix-domain stream listener holds its path by a lock file, as zenoh's holds it.
     #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]

@@ -71,12 +71,12 @@ use wz_session_core::face_table::FaceKind;
 use wz_session_core::filter_verdicts::FilterWays;
 /// The put each write filter's plan prepared, the faces it goes to a set of the session's places:
 /// read by a put under its face's own place alone.
-#[cfg(wz_face_places)]
+#[cfg(all(wz_prepared_puts, wz_face_places))]
 type PreparedPuts =
     wz_session_core::filter_verdicts::PreparedPuts<{ crate::arena::FACE_SLOT_WORDS }>;
 /// The put each write filter's plan prepared, as above, where every send is made under the
 /// session's send lock: kept and read under it.
-#[cfg(wz_send_lock)]
+#[cfg(all(wz_prepared_puts, wz_send_lock))]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
 /// One of them, as a put reads it.
 #[cfg(wz_prepared_puts)]
@@ -3303,6 +3303,13 @@ pub(crate) struct Takes {
     /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     #[cfg(any(feature = "push", all(feature = "listen", wz_face_places)))]
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
+    /// The reads of what a link kept of a send's chain before a pass sent to it again
+    /// (`Session::kept_before`).
+    #[cfg(all(
+        wz_send_waits,
+        any(all(wz_send_legs, wz_send_lock), all(feature = "push", wz_face_places))
+    ))]
+    pub(crate) chain_reads: core::sync::atomic::AtomicUsize,
     /// The waits between the passes of a publish that states an admission retry, each followed by
     /// a write of what every link owes (`Session::retry_on_faces`).
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
@@ -3342,9 +3349,10 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "query", feature = "std"))]
     pub(crate) mid_issue: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Set by a test: what the first pass of a droppable put judged on every face
-    /// (`held-publish-drop = every-face`), or a put to a set every face of which promised it room
-    /// (`Session::nodes_on_faces`), runs once, every face found to take the put and none sent it
-    /// yet, with nothing held, as another thread's send may take a face's place then.
+    /// (`held-publish-drop = every-face`), every face past the first found to take the put
+    /// (`Session::legs_unheld`), or a put to a set every face of which promised it room
+    /// (`Session::nodes_on_faces`), runs once, with none sent the put yet and nothing held, as
+    /// another thread's send may take a face's place then.
     #[cfg(all(feature = "std", wz_face_places, wz_drops_whole))]
     pub(crate) judged_whole: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The steps of a group's session that owe its beacon, each of which waited for the group's
@@ -3390,9 +3398,18 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
-    /// (`LinkLeg::joins`), which a build that does not name `window-joins` makes none of.
+    /// (`LinkLeg::in_one_step`), which a build that does not name `window-joins` makes none of.
     #[cfg(wz_prepared_puts)]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
+    /// Of those, the sends written and handed over in one step on a link at rest
+    /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes, over links
+    /// that lend their one ring record.
+    #[cfg(wz_prepared_puts)]
+    pub(crate) at_rest: core::sync::atomic::AtomicUsize,
+    /// Of the sends in one step, those of a prepared put to one face, made before any pass of the
+    /// put's faces was (`Session::on_one_face`).
+    #[cfg(wz_prepared_puts)]
+    pub(crate) unpassed: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     #[cfg(feature = "push")]
     pub(crate) plans: core::sync::atomic::AtomicUsize,
@@ -5516,7 +5533,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// Whether a send stands in the line of any face (`Self::lined`), read without the table's
     /// lock: what a droppable send judged on every face is dropped by
     /// (`BehindWaiters::judges_whole`).
-    #[cfg(wz_drops_whole)]
+    #[cfg(any(wz_drops_whole, all(wz_behind_waiters, wz_rest_puts)))]
     #[inline]
     pub(crate) fn any_lined(&self) -> bool {
         self.lined.load(Ordering::Acquire)
@@ -5813,7 +5830,7 @@ enum LegFate {
 impl LegFate {
     /// The fate of a send its link answered `sent`, read before `leg_outcome` folds a link that
     /// is down into a skip.
-    #[cfg(any(feature = "push", test))]
+    #[cfg(any(feature = "push", all(test, wz_send_waits, not(wz_one_link))))]
     fn of(sent: &Result<(), SendWireError>) -> Self {
         if sent.is_ok() {
             Self::Took
@@ -17893,12 +17910,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 #[cfg(all(test, feature = "std", feature = "push"))]
                 self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
-                // What the link kept of the send's chain before this pass: nothing on a send's
-                // first, whose name (`Self::chain_sender`) no link has kept a chain under but the
-                // program's own, which waits for no room and so reads none of it.
-                let kept = again
-                    .and(wait)
-                    .and_then(|_| actions.kept_chain_sent(sender));
+                let kept =
+                    wait.and_then(|_| self.kept_before(again, || actions.kept_chain_sent(sender)));
                 let sent = leg.send_on(at, actions, how, sender);
                 if let Some(wait) = wait {
                     wait.answered(sent.fate, kept, || actions.kept_chain_sent(sender));

@@ -1087,11 +1087,11 @@ a name of 8.3 did not land as written, the name main has is given.
 | T3 | done | `d1732ab21f` | a group's endpoint is read through the view, its config keys by one out-of-line reader | nothing |
 | T4 | done | `2e72b6409e` | `crates/wz-runtime-posix/src/interfaces.rs` @ `fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {` | nothing |
 | T5 | done | `13722732e0`, `39b3fe7622` | the key text's reader is `crates/wz-session-core/src/credential_identity.rs` @ `pub fn zid_from_key_text`; every writer goes through `text_out::hexadecimal` (`zid_hex.rs` @ `pub fn write_zenoh_hex`, `pub fn wide_hex`; `crates/wz-capi-pico/src/zid.rs` @ `pub(crate) fn zid_hex`). No function is named `zid_hex::read` or `zid_hex::write` | not of this row: `zid_hex.rs` @ `pub fn zid_from_wide_text` (`7b25868280`, zenoh-pico's 32-digit text in an advanced publisher's key) reads its digits by `u128::from_str_radix`, the body the key text's reader was taken off |
-| J | open | | `deploy/size_ledger.json`: the links rule is `"owner": "wz_runtime_coop\|wz_runtime_posix"` still, and no rule names `pump_rows`, `sync`, `runtime_impl`, `executor`, `gates` or `held_gates`, each a module of `crates/wz-runtime-coop/src/` | the rules; the main session's, and it waits on nothing |
+| J | done | `ab2cafabce` | `deploy/size_ledger.json`: before the links rule, `executor`, `runtime_impl`, `local` and `session_runtime` are tasks, `sync` is system, `once_rows`, `pump_rows` and `transport` are unicast. Moved at `9cb130d8cc`: api links -3,276 (tasks +588, unicast +1,774, system +914), client links -694 (tasks +597, unicast +15, system +82); the ceilings moved by the same bytes | `gates` and `held_gates` place no byte in either case and have no rule |
 
-Totals: 14 done, 0 partly, 1 open (J), 0 withdrawn. With 4.1 the note holds 22 done, 0 partly, 1
-open and 2 withdrawn. What can start now: J, by its owner; and, outside the rows, the wide zid
-text's reader onto the byte loop of `zid_from_key_text`.
+Totals: 15 done, 0 partly, 0 open, 0 withdrawn. With 4.1 the note holds 23 done, 0 partly, 0
+open and 2 withdrawn. What can start now: outside the rows, the wide zid text's reader onto the
+byte loop of `zid_from_key_text`.
 
 ### 8.6 Where it meets the other lanes
 

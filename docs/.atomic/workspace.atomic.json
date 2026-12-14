@@ -11218,6 +11218,83 @@
       "carry_forward_bullets": [
         "The first real Windows package built from this tip runs config_off_findings and reference_findings on a real zip; the consumer reads the generated notes there."
       ]
+    },
+    "Round 5874": {
+      "decision_summary": "Both stacks' sessions are handed links of one type: the app-transport link and the host stack's links meet in one link type instead of a pump of either kind (AT1, first step).",
+      "changes_bullets": [
+        "either_links.rs: EitherPump removed; sessions on both stacks take links of one type; main's lend/read_on on EitherPump folded into the one type and its lend assertion moved to the new test."
+      ],
+      "verification_bullets": [
+        "size-verdict --base 99efd05f83: nostd/pdef/api +0, ship -18,252 (text -15,568, rodata -2,684), RAM +0; cargo check in 7 forms, named tests (runtime-coop 72, pico 21+23, capi-coop 33), clippy -D warnings per crate, 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AT1 rest: take EitherLinks out from around the engine body (program link as one kind of the host stack), then AT3 and CD1."
+      ]
+    },
+    "Round 5875": {
+      "decision_summary": "Declarations are counted in one doors/declare family on both sides: pico's declare functions and wz's one declare body pair by export name and body, instead of sitting in pubsub, other, keyexpr and liveliness.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: doors/declare rows for pico and wz; ceilings moved by the bytes moved only, family sums kept (api 57,659, client 26,341)."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --explain on 9b6c2f6877 for case-pico-api-coop-nostd and case-pico-client-coop-nostd; 14 static gates rc 0 on the rule and ceiling commits."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Over-ceiling debts unchanged by this move: api payload 115 and connectivity 18; client other 646, pubsub 3, payload, session, advanced, doors. D-P2 pays payload next."
+      ]
+    },
+    "Round 5876": {
+      "decision_summary": "Land put-rest (put-rest-row-1214, f5f89b566c): a put at rest takes one step, and the rest-puts row states the flash its verdict reads.",
+      "changes_bullets": [
+        "put-rest commits up to b085f46299: the rest step of a put in one walk",
+        "deploy/ship_capabilities.toml: the rest-puts row states flash 2,028 and ram 0, as read"
+      ],
+      "verification_bullets": [
+        "size-verdict of b085f46299 against 3e706b2fbd: nostd -144, pdef -96, ship -1,828; rest-puts reads flash 2,028 (the row now states it). Ir per op, package profile: put 1,909.9 (pico 2,548), put-batched 1,196.0 (pico 1,820.1); preset put 2,587.9 (pico about 2,549, still lost: the one-body put lane pays it)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Preset put still 1.02x of pico: send_put as the one put body (put-one-body-1214) is built next. put-batched +13 Ir against 7ef31999d2 is being attributed."
+      ]
+    },
+    "Round 5877": {
+      "decision_summary": "The runtime's executor, sync and transport rows are counted in the tasks, system and unicast jobs they do, not in the links catch-all (J, an accounting move with conserved ceilings).",
+      "changes_bullets": [
+        "deploy/size_ledger.json: three wz jobs rows ahead of the links catch-all; Size-Move of ceilings with each case's sum kept.",
+        "edge-parity-2 8.14 posix sockets read by line and register row edge-PX1; u3 8.5.1 J done; docs/size/README.md rendered again."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --explain on ab2cafabce for case-pico-api-coop-nostd and case-pico-client-coop-nostd; size_register_gate --check rc 0 and --render byte-equal after merging fddad795a7; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "edge-PX1 (posix sockets, not started) is the next step of the links job; client session and links ceilings were already exceeded before J."
+      ]
+    },
+    "Round 5878": {
+      "decision_summary": "The app schema's proto descriptor reader lives in its own crate and reads a proto text by tokens; a payload's path is walked over its bytes once.",
+      "changes_bullets": [
+        "The app schema's proto descriptor reader lives in its own crate and reads a proto text by tokens; a payload's path is walked over its bytes once."
+      ],
+      "verification_bullets": [
+        "size-verdict --base bfa2e5beed: ship -40,436 (text -39,264, rodata -1,172); nostd/pdef/api 0. The lane's per-crate check, named tests and clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
