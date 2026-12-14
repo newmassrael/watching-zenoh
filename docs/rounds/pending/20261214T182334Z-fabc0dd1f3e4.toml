@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The package's DLL is built byte-for-byte the same from the same commit: two builds of one source give the same DLL, import library and symbols. A Linux --dll-repro check builds a profile twice and compares; on Windows the declared bx command pico-dll-repro-windows builds the release package twice in one run, emptying the no_std target between them, and judges with --compare-builds, for the width WZ_PICO_ARCH names. It takes a clean commit tree only (WZ_BUILD_SOURCE).
+'''
+changes = '''
+scripts/lib/pico_windows_package.py (--dll-repro, --compare-builds), scripts/lib/pico_upstream_windows_run.py (--run-repro), bx.toml [commands.pico-dll-repro-windows], .gitignore, the DLL build's path remapping for reproducible bytes.
+'''
+verification = '''
+Linux --dll-repro host-peer-ext-admin and host-peer-ext-admin-st x64: same bytes OK. pc3-win pico-dll-repro-windows at fabc0dd1f3: x64 OK, x86 OK. pico_upstream_windows_run.py --selftest 98/98, pico_windows_package.py --selftest OK. Size against 6274f80756: nostd, pdef, api, ship all +0.
+'''
+carry = '''
+none
+'''
