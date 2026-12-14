@@ -29,16 +29,31 @@ pub(super) enum Besides {
     /// The dial role's face is up or held: the endpoints besides the one it settled on are owed
     /// their faces now, dialled where the session's own entry is served (`Session::dial_besides`).
     Due,
-    /// They were dialled: `dialled` of them, of whose faces `up` came up.
+    /// They were dialled, every endpoint but the one in row `settled`, of whose faces `up` came up.
     Dialled {
-        /// How many endpoints were owed a face.
-        dialled: u16,
+        /// The row of the endpoint the dial role's face settled on, the one it dials from then on.
+        settled: u16,
         /// How many of their faces came up.
         up: u16,
     },
 }
 
 impl Besides {
+    /// Whether the dial role's face dials the session's endpoint in `row`: any while the endpoints
+    /// besides the one it settled on have not been dialled, and that one alone once they were.
+    /// Each of the others is then a face of its own that had its dial, so a dial role that lost
+    /// its link, or stood by for a node now free, dials again only the endpoint of the session it
+    /// lost, as zenoh's runtime dials again only the endpoints of the session that closed
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `peers.retain(|p| endpoints.contains(p));`)
+    /// and zenoh-pico's peer adds no connect locator again once it was added
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `peer->_state = _Z_PENDING_PEER_STATE_DONE;`).
+    pub(super) fn dial_role_dials(self, row: usize) -> bool {
+        match self {
+            Self::Dialled { settled, .. } => usize::from(settled) == row,
+            Self::Unowed | Self::Owed | Self::Due => true,
+        }
+    }
+
     /// Where a session that dials `dials` endpoints, held as `set` says, stands at its open.
     pub(super) fn at_open(set: DialSet, dials: usize) -> Self {
         if set == DialSet::Every && dials > 1 {
@@ -242,7 +257,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn besides_short(&self) -> bool {
         self.engine.config.persistence.connect_required
-            && matches!(self.engine.besides, Besides::Dialled { dialled, up } if up < dialled)
+            && matches!(self.engine.besides, Besides::Dialled { up, .. }
+                if usize::from(up) < self.engine.transport.endpoints.dials().saturating_sub(1))
     }
 
     fn besides_dialled(&mut self) -> Option<(usize, OpenRetry)> {
@@ -252,9 +268,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = self.now_us();
         let life = &self.faces.get(0)?.row.life;
         let (settled, retry) = (life.endpoint_row(), life.retry_left(now_us));
-        let dials = self.engine.transport.endpoints.dials();
-        let dialled = u16::try_from(dials.saturating_sub(1)).unwrap_or(u16::MAX);
-        self.engine.besides = Besides::Dialled { dialled, up: 0 };
+        // A row is below MAX_STATIC_CONNECT, far below the bound.
+        let row = u16::try_from(settled).unwrap_or(u16::MAX);
+        self.engine.besides = Besides::Dialled {
+            settled: row,
+            up: 0,
+        };
         Some((settled, retry))
     }
 
@@ -718,11 +737,34 @@ mod tests {
         besides.look_at(LinkPhase::Held);
         assert_eq!(besides, Besides::Due, "a face held stands settled");
 
-        let mut dialled = Besides::Dialled { dialled: 1, up: 0 };
+        let mut dialled = Besides::Dialled { settled: 1, up: 0 };
         dialled.look_at(LinkPhase::Up);
-        assert_eq!(dialled, Besides::Dialled { dialled: 1, up: 0 });
+        assert_eq!(dialled, Besides::Dialled { settled: 1, up: 0 });
         let mut unowed = Besides::Unowed;
         unowed.look_at(LinkPhase::Up);
         assert_eq!(unowed, Besides::Unowed);
+    }
+
+    /// The dial role's face dials any of the session's endpoints until the endpoints besides the
+    /// one it settled on were dialled, and that one alone after. Turned red by a dial role that
+    /// walks on to an endpoint dialled as a face of its own (the `Dialled` arm of
+    /// `dial_role_dials`), or one refused an endpoint before they were dialled (its other arm).
+    #[test]
+    fn the_dial_role_dials_only_its_settled_endpoint_once_the_besides_were_dialled() {
+        for besides in [Besides::Unowed, Besides::Owed, Besides::Due] {
+            assert!(
+                (0..3).all(|row| besides.dial_role_dials(row)),
+                "{besides:?} dials every endpoint"
+            );
+        }
+        let dialled = Besides::Dialled { settled: 1, up: 1 };
+        assert!(
+            dialled.dial_role_dials(1),
+            "the settled endpoint is dialled"
+        );
+        assert!(
+            !dialled.dial_role_dials(0) && !dialled.dial_role_dials(2),
+            "an endpoint dialled as a face of its own is not the dial role's"
+        );
     }
 }
