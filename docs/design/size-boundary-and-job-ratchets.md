@@ -249,6 +249,14 @@ only moves down, and ceilings per family of the doors job. They are one mechanis
 - **Taken.** "A ceiling moved up fails, moved down passes": `--check` compares each ceiling with
   the ledger at `WZ_SIZE_LEDGER_BASE` (`origin/main` when unset) and fails one raised, unfilled or
   dropped; a base git cannot read is printed and compares nothing.
+- **Taken, 2026-12-14.** Like work in like rows where the doors meet a plane. A line of another
+  door module inlined into an advanced body is that module's family on wz, where zenoh-pico's call
+  of the same function out of line counts it, so `doors/advanced` holds wz's lent history doors
+  alone (`history_storage`, `history_queryables`), which zenoh-pico has none of. zenoh-pico's open
+  of a session (`_z_open`, `_z_open_locators*`, `_z_session_init`), the work wz's door does in
+  `wz_capi_pico::session`, is `doors/session`; its dial (`_z_open_inner`,
+  `_z_open_connect_locator`, `_z_open_bind_listener`) stays `session`, as wz's dial is the
+  engine's.
 - **Taken, as targets.** The design's family ceilings (query and get 5,000, pubsub 4,100, payload
   values 9,850 with 9,250 its low end, key expressions 1,750, ownership 3,700, session 2,250,
   liveliness 1,000, connectivity lines 800, advanced lines 2,400, other 948; 31,798 together) are
