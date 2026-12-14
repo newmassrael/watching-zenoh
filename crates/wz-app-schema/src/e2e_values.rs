@@ -423,21 +423,22 @@ mod tests {
     use super::{check_fits, ExpectedField, Pointer, Profile, Values};
 
     /// `ident` is split into `sys` (12 bits) and the derived `tail` (8 bits), 4 bits of it left
-    /// to neither; `counter` is 2 bytes of which a node states at most 999.
+    /// to neither; `kind` is 2 bytes of which a node states at most 999.
     const PROFILE: &str = r#"{
         "name": "syn-values",
         "fields": [
-            {"name": "counter", "bytes": 2, "max": 999},
+            {"name": "kind", "bytes": 2, "max": 999},
             {"name": "ident", "bytes": 3, "split": [
                 {"name": "sys", "lsb": 12, "width": 12},
                 {"name": "tail", "lsb": 0, "width": 8,
                  "derive": {"from": "address", "mask": "0xFF"}}]},
             {"name": "length", "bytes": 2},
+            {"name": "counter", "bytes": 2},
             {"name": "crc", "bytes": 4}
         ],
         "crc": {"field": "crc", "width": 32, "poly": "0x04C11DB7", "init": "0xFFFFFFFF",
                 "refin": true, "refout": true, "xorout": "0xFFFFFFFF",
-                "cover": ["counter", "ident", "length", "@payload"]},
+                "cover": ["kind", "ident", "length", "counter", "@payload"]},
         "length": {"field": "length", "counts": "frame"},
         "counter": {"field": "counter", "max_gap": 2, "timeout_ms": 100}
     }"#;
@@ -487,7 +488,8 @@ mod tests {
     fn a_frame_resolves_to_each_fields_value_and_parts() {
         let values = Values::new()
             .parts("ident", &[("sys", 0xABC)])
-            .whole("counter", 7)
+            .whole("kind", 7)
+            .whole("counter", 9)
             .address(0x1234);
         assert_eq!(values.check_names(&profile()), Ok(()));
         assert_eq!(
@@ -496,6 +498,7 @@ mod tests {
                 (7, vec![]),
                 (0xAB_C034, vec![0xABC, 0x34]),
                 (40, vec![]),
+                (9, vec![]),
                 (0, vec![]),
             ])
         );
@@ -507,16 +510,16 @@ mod tests {
     fn a_value_is_refused_above_its_max_and_past_its_bytes() {
         let profile = profile();
         let field = &profile.fields()[0];
-        let at = Pointer::text("/counter");
+        let at = Pointer::text("/kind");
         let said = |value| check_fits(&at, value, field, None).map_err(|e| format!("{e}"));
         assert_eq!(said(999), Ok(()));
         assert_eq!(
             said(1000),
-            Err("/counter: 1000 is above the max 999 of the field `counter`".into())
+            Err("/kind: 1000 is above the max 999 of the field `kind`".into())
         );
         assert_eq!(
             said(0x1_0000),
-            Err("/counter: 65536 does not fit the 2-byte field `counter`".into())
+            Err("/kind: 65536 does not fit the 2-byte field `kind`".into())
         );
     }
 }

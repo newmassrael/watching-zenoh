@@ -56,25 +56,14 @@ impl Numbers {
         self.held[role as usize]
     }
 
-    /// The roles that say which transfer a message is of, a bit for each.
-    const TRANSFER: u32 = (1 << Role::Id as u32)
-        | (1 << Role::Sender as u32)
-        | (1 << Role::Target as u32)
-        | (1 << Role::Key as u32);
-
     /// Whether they are of the transfer `other` are of: an id none states is 0, and any other
     /// number one of them does not state tells nothing apart.
     #[inline]
     pub fn same_transfer(&self, other: &Self) -> bool {
-        let mut told = ((self.stated & other.stated) | (1 << Role::Id as u32)) & Self::TRANSFER;
-        while told != 0 {
-            let at = told.trailing_zeros() as usize;
-            if self.held.get(at) != other.held.get(at) {
-                return false;
-            }
-            told &= told - 1;
-        }
-        true
+        let both = self.stated & other.stated;
+        let equal = |role: Role| self.or_zero(role) == other.or_zero(role);
+        let told = |role: Role| both & (1 << role as u32) == 0 || equal(role);
+        equal(Role::Id) && told(Role::Sender) && told(Role::Target) && told(Role::Key)
     }
 
     /// Those that say which transfer they are of and how many bytes it moves, without the rest.
