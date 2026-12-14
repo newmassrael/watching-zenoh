@@ -11689,6 +11689,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5905": {
+      "decision_summary": "The Windows DLL carries Control Flow Guard as an MSVC /guard:cf DLL does: the C runtime the DLL links in Visual Studio's place defines the load configuration (cookie, CFG check and dispatch pointers, the linker's guard tables, the x86 safe exception handler table), Rust is compiled with control-flow-guard checks from the one Windows config every DLL path reads, and the DLL's C (Mbed TLS and its shim) takes /guard:cf from the same decision. The package build refuses a DLL without GUARD_CF, a load configuration or its CFG table. Residue ship +13760 (0.8%): the guard calls at indirect call sites and the table of functions they may reach; the other images do not change.",
+      "changes_bullets": [
+        "crates/wz-msvc-runtime load_config and its symbols; crates/.cargo/capi-nostd.toml Windows rustflags; crates/wz-cdylib-build target_c_control_flow_guard; crates/wz-tls-mbedtls C flags; scripts/lib/pico_windows_package.py guard_findings in the release check, the build and the test, with selftest."
+      ],
+      "verification_bullets": [
+        "pc3-win --dll-check-release: red 1ae2448799 (check only) FAIL on all four arms, x64 and x86, multi and single thread: no GUARD_CF, no load configuration directory; green 6f62d53d62 OK on all four. load_config tests pin the winnt.h offsets (2/2), guard tests 2/2, clippy clean for both Windows triples. Size against ebe201d898: nostd 0, pdef 0, api 0, ship +13760. Merge 8c1cac40f6 resolves only the package module's docstring (both sentences kept); its selftest and check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Deterministic link (two builds in different target directories byte-identical) is not in this item: it needs two full links per arm and an audit of the PDB GUID and the C objects' paths."
+      ]
     }
   },
   "inventory_entries": {
