@@ -819,27 +819,20 @@ fn judge_entry(
     carrier: ExtCarrier,
     entry: JudgedEntry<'_>,
 ) -> Option<ExtAdmission> {
+    let Some(declared) = declared_identities(carrier) else {
+        return Some(ExtAdmission::Unjudged);
+    };
+    if let Some(refusal) = judge_header(rules, carrier, declared, entry.header) {
+        return Some(refusal);
+    }
+    // A header judged alone, the transport chains' case, has no body to look a rule up for.
+    if matches!(entry.body, JudgedBody::Unread) {
+        return None;
+    }
     let eid = ext_eid(entry.header);
-    // Asked first: an extension whose body its reader can refuse is one the message declares and
-    // the build reads, mandatory or not, so the declared identities are looked up for no such
-    // entry.
-    let reads = if let Some(rule) = body_rule(carrier, eid) {
-        if let Some(refusal) = rules.header(eid) {
-            return Some(refusal);
-        }
-        body_reads(rules, rule, entry.body)
-    } else {
-        let Some(declared) = declared_identities(carrier) else {
-            return Some(ExtAdmission::Unjudged);
-        };
-        if let Some(refusal) = judge_header(rules, carrier, declared, entry.header) {
-            return Some(refusal);
-        }
-        // A header judged alone, the transport chains' case, has no body to judge.
-        if matches!(entry.body, JudgedBody::Unread) {
-            return None;
-        }
-        rules.body(carrier, eid, entry.body)?
+    let reads = match body_rule(carrier, eid) {
+        Some(rule) => body_reads(rules, rule, entry.body),
+        None => rules.body(carrier, eid, entry.body)?,
     };
     (!reads).then_some(ExtAdmission::MalformedExt { eid })
 }
@@ -1164,36 +1157,109 @@ pub(crate) struct ChainAdmission<'k, 'a> {
             feature = "session-unicast",
             wz_group_frames
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    )
+))]
+/// What tells the codec a chain's site names from every other with a chain, in one word: the length
+/// of its name and its last two letters. A hook asks it of every entry, where the name itself is a
+/// string to compare with each it may be.
+// Inlined where the site is the read's constant, so it folds.
+#[inline(always)]
+const fn site_mark(site: &sce_forge_runtime::codec::ChainSite) -> u32 {
+    let name = site.codec.as_bytes();
+    match name {
+        [.., a, b] => ((name.len() as u32) << 16) | ((*a as u32) << 8) | *b as u32,
+        _ => 0,
+    }
+}
+
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "codec-response-final",
+        feature = "rx-response",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "rx-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "codec-response",
+        feature = "rx-response",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "codec-request",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
     )
 ))]
 mod body_chain {
+    use super::site_mark;
     use sce_forge_runtime::codec::ChainSite;
 
+    /// The mark of the chain `codec` declares.
+    const fn mark(codec: &'static str) -> u32 {
+        site_mark(&ChainSite {
+            codec,
+            field: "extensions",
+        })
+    }
+
     /// The chain of a Put, and of a body of a tag no arm names that the codec reads as a Put's.
-    pub(super) const PUT_SITE: ChainSite = ChainSite {
-        codec: "msg_put",
-        field: "extensions",
-    };
+    pub(super) const PUT: u32 = mark("msg_put");
     /// The chain of a Del.
-    pub(super) const DEL_SITE: ChainSite = ChainSite {
-        codec: "msg_del",
-        field: "extensions",
-    };
+    pub(super) const DEL: u32 = mark("msg_del");
     /// The chain of a Reply, its own beside its Put's or Del's.
-    pub(super) const REPLY_SITE: ChainSite = ChainSite {
-        codec: "reply",
-        field: "extensions",
-    };
+    pub(super) const REPLY: u32 = mark("reply");
     /// The chain of an Err.
-    pub(super) const ERR_SITE: ChainSite = ChainSite {
-        codec: "err",
-        field: "extensions",
-    };
+    pub(super) const ERR: u32 = mark("err");
     /// The chain of a Query, and of a body of a tag no arm names that the codec reads as a Query.
-    pub(super) const QUERY_SITE: ChainSite = ChainSite {
-        codec: "query",
-        field: "extensions",
-    };
+    pub(super) const QUERY: u32 = mark("query");
 }
 
 #[cfg(any(
@@ -1562,24 +1628,25 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             )
         ))]
         {
-            if site == body_chain::PUT_SITE || site == body_chain::DEL_SITE {
+            let mark = site_mark(&site);
+            if mark == body_chain::PUT || mark == body_chain::DEL {
                 #[cfg(not(feature = "request-put-del"))]
                 if self.carrier == ExtCarrier::Network(NetworkEnvelope::Request) {
                     return None;
                 }
-                return Some(ExtCarrier::Zenoh(if site == body_chain::PUT_SITE {
+                return Some(ExtCarrier::Zenoh(if mark == body_chain::PUT {
                     ZenohBody::Put
                 } else {
                     ZenohBody::Del
                 }));
             }
-            if site == body_chain::REPLY_SITE {
+            if mark == body_chain::REPLY {
                 return Some(ExtCarrier::Zenoh(ZenohBody::Reply));
             }
-            if site == body_chain::ERR_SITE {
+            if mark == body_chain::ERR {
                 return Some(ExtCarrier::Zenoh(ZenohBody::Err));
             }
-            if site == body_chain::QUERY_SITE {
+            if mark == body_chain::QUERY {
                 return Some(ExtCarrier::Zenoh(ZenohBody::Query));
             }
         }
@@ -1830,9 +1897,9 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     }
 
     /// One entry of the chain of the declaration a Declare carries, read after the Declare's own:
-    /// judged against the space of the declaration whose codec `site` names. An entry the screen
-    /// passes is read on past before its site is looked at, and no entry is kept, since no reader
-    /// of a Declare asks the hook for one.
+    /// judged against the space of the declaration whose codec `mark` names ([`site_mark`]). An entry
+    /// the screen passes is read on past before the mark is looked at, and no entry is kept, since
+    /// no reader of a Declare asks the hook for one.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-declare",
@@ -1844,16 +1911,24 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         )
     ))]
     #[inline(never)]
-    fn show_declaration(
-        &mut self,
-        site: sce_forge_runtime::codec::ChainSite,
-        entry: &wz_codecs::ext_entry::ExtEntryView<'a>,
-    ) {
+    fn show_declaration(&mut self, mark: u32, entry: &wz_codecs::ext_entry::ExtEntryView<'a>) {
         if !may_refuse(self.rules, entry.header) {
             return;
         }
-        if let Some(refusal) = judge_entry(self.rules, declaration_at(site), JudgedEntry::of(entry))
-        {
+        let carrier = declaration_at(mark);
+        let judged = JudgedEntry::of(entry);
+        let eid = ext_eid(entry.header);
+        // The key an undeclaration carries, the one extension a well-formed declaration has that
+        // the screen does not pass: its reader is asked at once, as the rule asks it of an
+        // extension the message declares.
+        let refusal = match body_rule(carrier, eid) {
+            Some(rule) => self.rules.header(eid).or_else(|| {
+                (!body_reads(self.rules, rule, judged.body))
+                    .then_some(ExtAdmission::MalformedExt { eid })
+            }),
+            None => judge_entry(self.rules, carrier, judged),
+        };
+        if let Some(refusal) = refusal {
             // The last chain of its message: what it is refused for is the message's verdict,
             // unless the Declare's own chain or an entry before this one was refused first.
             let before = self.verdict();
@@ -2122,9 +2197,9 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     }
 }
 
-/// The carrier the chain of a Declare's declaration is judged against, by the codec its generated
-/// read names it by. A declaration of a tag no arm of the Declare names is read as a Final, so a
-/// codec not named here is one too.
+/// The carrier the chain of a Declare's declaration is judged against, by the mark ([`site_mark`])
+/// of the codec its generated read names it by. A declaration of a tag no arm of the Declare names
+/// is read as a Final, so a codec not named here is one too.
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-declare",
@@ -2135,39 +2210,45 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         wz_group_frames
     )
 ))]
-fn declaration_at(site: sce_forge_runtime::codec::ChainSite) -> ExtCarrier {
+fn declaration_at(mark: u32) -> ExtCarrier {
     use wz_codecs as codecs;
     use DeclarationKind as K;
-    // The name's length and its last letter tell the declarations' codecs apart, in one compare
-    // each where the names are two reads of a string a declaration.
-    const fn mark(site: &sce_forge_runtime::codec::ChainSite) -> usize {
-        let name = site.codec.as_bytes();
-        match name {
-            [.., last] => (name.len() << 8) | *last as usize,
-            [] => 0,
-        }
-    }
-    const KEYEXPR: usize = mark(&codecs::decl_kexpr::DECL_KEXPR_EXTENSIONS_SITE);
-    const UNDECL_KEYEXPR: usize = mark(&codecs::undecl_kexpr::UNDECL_KEXPR_EXTENSIONS_SITE);
-    const SUBSCRIBER: usize = mark(&codecs::decl_subscriber::DECL_SUBSCRIBER_EXTENSIONS_SITE);
-    const UNDECL_SUBSCRIBER: usize =
-        mark(&codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE);
-    const QUERYABLE: usize = mark(&codecs::decl_queryable::DECL_QUERYABLE_EXTENSIONS_SITE);
-    const UNDECL_QUERYABLE: usize =
-        mark(&codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE);
-    const TOKEN: usize = mark(&codecs::decl_token::DECL_TOKEN_EXTENSIONS_SITE);
-    const UNDECL_TOKEN: usize = mark(&codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE);
-    ExtCarrier::Declaration(match mark(&site) {
-        UNDECL_SUBSCRIBER => K::UndeclSubscriber,
-        UNDECL_QUERYABLE => K::UndeclQueryable,
-        UNDECL_TOKEN => K::UndeclToken,
-        SUBSCRIBER => K::Subscriber,
-        QUERYABLE => K::Queryable,
-        TOKEN => K::Token,
-        KEYEXPR => K::KeyExpr,
-        UNDECL_KEYEXPR => K::UndeclKeyExpr,
-        _ => K::Final,
-    })
+    const NAMED: [(u32, DeclarationKind); 8] = [
+        (
+            site_mark(&codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE),
+            K::UndeclSubscriber,
+        ),
+        (
+            site_mark(&codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE),
+            K::UndeclQueryable,
+        ),
+        (
+            site_mark(&codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE),
+            K::UndeclToken,
+        ),
+        (
+            site_mark(&codecs::decl_subscriber::DECL_SUBSCRIBER_EXTENSIONS_SITE),
+            K::Subscriber,
+        ),
+        (
+            site_mark(&codecs::decl_queryable::DECL_QUERYABLE_EXTENSIONS_SITE),
+            K::Queryable,
+        ),
+        (
+            site_mark(&codecs::decl_token::DECL_TOKEN_EXTENSIONS_SITE),
+            K::Token,
+        ),
+        (
+            site_mark(&codecs::decl_kexpr::DECL_KEXPR_EXTENSIONS_SITE),
+            K::KeyExpr,
+        ),
+        (
+            site_mark(&codecs::undecl_kexpr::UNDECL_KEXPR_EXTENSIONS_SITE),
+            K::UndeclKeyExpr,
+        ),
+    ];
+    let named = NAMED.iter().find(|(codec, _)| *codec == mark);
+    ExtCarrier::Declaration(named.map_or(K::Final, |(_, kind)| *kind))
 }
 
 /// The hook as the generated read shows it a chain's entries: each decoded, with the bytes it lies
@@ -2261,11 +2342,12 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryV
                 wz_group_frames
             )
         ))]
-        if self.carrier == ExtCarrier::Network(NetworkEnvelope::Declare)
-            && site != wz_codecs::declare::DECLARE_EXTENSIONS_SITE
-        {
-            self.show_declaration(site, entry);
-            return Ok(());
+        if self.carrier == ExtCarrier::Network(NetworkEnvelope::Declare) {
+            let mark = site_mark(&site);
+            if mark != const { site_mark(&wz_codecs::declare::DECLARE_EXTENSIONS_SITE) } {
+                self.show_declaration(mark, entry);
+                return Ok(());
+            }
         }
         let carrier = self.carrier_at(site);
         self.show(carrier, entry);
@@ -3323,6 +3405,64 @@ mod tests {
         );
     }
 
+    /// Every codec of the wire documents with an extension chain has a mark of its own, so a hook
+    /// told one by its mark is never shown another's chain as that one's. Turned red by a mark of
+    /// the name's length and last letter alone (`query` and `reply`).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+    ))]
+    #[test]
+    fn no_two_codecs_with_a_chain_share_a_mark() {
+        let codecs = [
+            "reply",
+            "transport_close",
+            "ext_envelope",
+            "transport_keep_alive",
+            "response_final",
+            "msg_del",
+            "transport_join",
+            "scouting_scout",
+            "request",
+            "transport_open",
+            "oam",
+            "undecl_kexpr",
+            "transport_fragment_header",
+            "interest",
+            "msg_put",
+            "decl_token",
+            "query",
+            "response",
+            "decl_kexpr",
+            "err",
+            "scouting_hello",
+            "push",
+            "transport_init",
+            "undecl_subscriber",
+            "decl_final",
+            "undecl_token",
+            "declare",
+            "transport_oam",
+            "decl_queryable",
+            "decl_subscriber",
+            "undecl_queryable",
+            "transport_frame_header",
+        ];
+        let mark = |codec| {
+            site_mark(&sce_forge_runtime::codec::ChainSite {
+                codec,
+                field: "extensions",
+            })
+        };
+        for (at, one) in codecs.iter().enumerate() {
+            for other in &codecs[at + 1..] {
+                assert_ne!(mark(one), mark(other), "{one} and {other}");
+            }
+        }
+    }
+
     /// Every chain the hook judges against a carrier other than its message's is a zenoh body's
     /// or a declaration's, and each of their spaces is named, so such a chain whose every entry
     /// is read past ends admissible: what `ChainAdmission::new` fixing the end verdict from the
@@ -3497,7 +3637,10 @@ mod tests {
             (wz_codecs::decl_final::DECL_FINAL_EXTENSIONS_SITE, K::Final),
         ];
         for (site, kind) in sites {
-            assert_eq!(declaration_at(site), ExtCarrier::Declaration(kind));
+            assert_eq!(
+                declaration_at(site_mark(&site)),
+                ExtCarrier::Declaration(kind)
+            );
         }
         let keyexpr_ext: [u8; 5] = [0x5F, 0x03, 0x01, 0x00, 0x61];
         let entry = wz_codecs::ext_entry::ExtEntryView::decode(
