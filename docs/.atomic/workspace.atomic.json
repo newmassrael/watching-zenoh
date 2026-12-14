@@ -11082,6 +11082,43 @@
       "carry_forward_bullets": [
         "No lane of this repository builds a release DLL with a read team, so the refusal was first seen in a pinning package."
       ]
+    },
+    "Round 5866": {
+      "decision_summary": "Make the Windows package once and run zenoh-pico's own programs against it in parts.",
+      "changes_bullets": [
+        "feat(scripts): Make the Windows package once for a split run.",
+        "feat(scripts): Refuse wrong arguments before a pico run builds."
+      ],
+      "verification_bullets": [
+        "On Windows x64 the release DLL passed 2 of 2 scenarios of part 1 and 15 of 19 of part 2, none failed; one needs openssl on the host and three are declared not to build there."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Parts 3 to 6 and x86 have not run."
+      ]
+    },
+    "Round 5867": {
+      "decision_summary": "Let a port state bounds for its links, with link-times turned on alone.",
+      "changes_bullets": [
+        "test(capi-coop): Hold a port's links to the bounds it states.",
+        "refactor(link-life): Keep the pace's shape in two twins again.",
+        "refactor(link-settings): Walk the members as a slice in const code.",
+        "refactor(link-times): Pace an endpoint's tries by the one pace.",
+        "refactor(link-times): Settle a spent link in the wait's one pass.",
+        "refactor(link-settings): Hold a statement's members in one table."
+      ],
+      "verification_bullets": [
+        "Ship image 3,932 B smaller than 45287eb97b; nostd, pdef and api flash and RAM unchanged.",
+        "clippy of session-core, runtime-coop, capi-coop, capi-pico per feature set rc 0; link and timeout tests 254, listen 42, capi-pico link_settings 13 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lock_form_gate, the capi-pico files::link_settings integration test, Windows and the model check did not run."
+      ]
     }
   },
   "inventory_entries": {

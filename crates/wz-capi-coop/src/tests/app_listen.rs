@@ -878,12 +878,10 @@ mod under_way {
             let sim = Sim::new(SEED);
             let (transport, asked, word) = bound_transport();
             let mut statements = LinkStatements::new();
-            let stated = LinkSettings {
-                lease_ms: Some(3_000),
-                join_interval_ms: Some(60_000),
-                group_keep_alive,
-                ..LinkSettings::default()
-            };
+            let stated = LinkSettings::default()
+                .with_lease_ms(Some(3_000))
+                .with_join_interval_ms(Some(60_000))
+                .with_group_keep_alive(group_keep_alive);
             statements
                 .state(group_at, stated)
                 .expect("a lease, a beacon and a count");
@@ -950,13 +948,10 @@ mod under_way {
             let sim = Sim::new(SEED);
             let (transport, asked, word) = bound_transport();
             let mut statements = LinkStatements::new();
-            let retry = LinkSettings {
-                retry: Some(LinkRetry {
-                    first_ms: 20,
-                    most_ms: 30,
-                }),
-                ..LinkSettings::default()
-            };
+            let retry = LinkSettings::default().with_retry(Some(LinkRetry {
+                first_ms: 20,
+                most_ms: 30,
+            }));
             statements
                 .state(&endpoint, retry)
                 .expect("waits of at least a millisecond");

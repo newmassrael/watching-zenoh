@@ -1452,7 +1452,11 @@ impl HandshakeFacts {
     #[cfg(feature = "link-settings")]
     pub(crate) fn stated_origin(&self) -> Option<u64> {
         #[cfg(feature = "session-unicast-accept")]
-        if let Some(origin) = self.answered_node.and_then(|node| node.initial_sn) {
+        if let Some(origin) = self
+            .answered_node
+            .as_ref()
+            .and_then(|node| node.initial_sn())
+        {
             return Some(origin);
         }
         self.stated_initial_sn
@@ -1463,7 +1467,7 @@ impl HandshakeFacts {
     #[cfg(feature = "link-settings")]
     pub(crate) fn stated_crossing_rule(&self) -> Option<crate::policy::CrossingLinks> {
         #[cfg(feature = "session-unicast-accept")]
-        if let Some(crossing) = self.answered_node.and_then(|node| node.crossing) {
+        if let Some(crossing) = self.answered_node.as_ref().and_then(|node| node.crossing()) {
             return Some(crossing);
         }
         self.stated_crossing
@@ -1491,11 +1495,11 @@ impl HandshakeFacts {
             return caps;
         };
         PeerInitCaps {
-            seq_num_res: node.sn_resolution.map_or(caps.seq_num_res, |width| {
+            seq_num_res: node.sn_resolution().map_or(caps.seq_num_res, |width| {
                 width.wire_code().min(caps.seq_num_res)
             }),
             batch_size: node
-                .batch_size
+                .batch_size()
                 .map_or(caps.batch_size, |batch| batch.min(caps.batch_size)),
             ..caps
         }
@@ -10778,13 +10782,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "link-times")]
     pub fn stated_send_wait_us(&self) -> Option<u64> {
         #[cfg(feature = "session-unicast-accept")]
-        if let Some(wait_us) = self
-            .answered_node()
-            .and_then(|node| node.send_wait_us(self.own_lease_ms()))
-        {
-            return Some(wait_us);
-        }
-        self.with_facts(|facts| facts.handshake.stated_send_wait_us)
+        let lease_ms = self.own_lease_ms();
+        self.with_facts(|facts| {
+            #[cfg(feature = "session-unicast-accept")]
+            if let Some(wait_us) = facts
+                .handshake
+                .answered_node
+                .as_ref()
+                .and_then(|node| node.send_wait_us(lease_ms))
+            {
+                return Some(wait_us);
+            }
+            facts.handshake.stated_send_wait_us
+        })
     }
 
     /// Hands this link, taken on a listener, the statements made for nodes: once its InitSyn names
@@ -16346,7 +16356,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the statement of the node it answers states (`link-settings`).
     fn own_lease_ms(&self) -> u64 {
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-        if let Some(lease) = self.with_facts(|f| f.handshake.answered_node?.lease_ms) {
+        if let Some(lease) = self.with_facts(|f| f.handshake.answered_node.as_ref()?.lease_ms()) {
             return lease;
         }
         self.params.lease_ms
@@ -16364,7 +16374,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
         if let Some(node) = self.with_facts(|f| f.handshake.answered_node) {
             let keep_alive = crate::session_init_params::KeepAliveConf {
-                per_lease: node.keep_alive.unwrap_or(self.params.keep_alive.per_lease),
+                per_lease: node
+                    .keep_alive()
+                    .unwrap_or(self.params.keep_alive.per_lease),
                 ..self.params.keep_alive
             };
             return keep_alive

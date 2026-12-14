@@ -587,22 +587,50 @@ paths = ["profile-input/*.conf"]
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
 # its regression test, zenoh-pico's own programs on it through the stock zenohd of the pin), on the
 # Windows machine bx places it on: `bx --command pico-upstream-windows`, with `WZ_PICO_ARCH` and
-# `WZ_PICO_PROGRAMS` (scenarios: `--only tests/c11/z_sub`). Its verdict is the programs' verdicts, and
+# `WZ_PICO_PROGRAMS` (scenarios: `--only c11/z_sub`). Its verdict is the programs' verdicts, and
 # it refuses `--measure`: a time is read by `pico-upstream-windows-measure` alone, which goes to a
 # measurement machine and nowhere else, as every measurement here does (`only_on`), and is refused
 # while the fleet has no Windows measurement machine. Runs of it share a machine, each play at ports and
-# a multicast group it holds (`PlayAddresses`), so a caller splits the scenarios across runs
-# (`--part K/N`, `--until`); the measurement holds its machine alone, since a time read beside another
-# run is none. The package, the router's and the programs' reports come back.
+# a multicast group it holds (`PlayAddresses`); the measurement holds its machine alone, since a time read
+# beside another run is none. The package, the router's and the programs' reports come back.
 [commands.pico-upstream-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run build/pico-upstream-windows"
 artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows/report"]
 network = "allow"
 keep = false
-# It builds the package `pico-size-windows` reads the sizes of, the same optimised build one rustc for
-# each core, which took 4.2 GB there.
-memory = { floor_mb = 8192, want_mb = 16384 }
+# What it holds at its peak is the build of the package, an optimised build of one rustc for each core: 4.2 GB in
+# `pico-size-windows` and 4.3 GB here (2026-12-14). The rest is room over that. It compiles as many of the programs
+# at once as the memory it is given counts (`jobs.programs`).
+memory = { floor_mb = 5120, want_mb = 6144 }
+
+# THE SAME RUN SPLIT: the package is made and tested once, with every program compiled, and any number of runs play
+# its scenarios, beside each other on a machine and on several, none of which builds or tests a package:
+#     bx --command pico-upstream-windows-programs
+#     WZ_PICO_PROGRAMS="--part K/N" bx --command pico-upstream-windows-play        (once for each K of N)
+# with the same WZ_PICO_ARCH and WZ_BUILD_SOURCE. The first brings back one file for the width, which bx sends to
+# the others as a declared input; a run is refused programs of another commit or width. A play's verdicts are its
+# output: runs side by side would land a report in one place, so none is brought back.
+[commands.pico-upstream-windows-programs]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --build-into build/pico-upstream-windows-programs"
+artifacts = ["build/pico-upstream-windows-programs/programs-*.zip", "build/pico-upstream-windows-programs/report"]
+network = "allow"
+keep = false
+memory = { floor_mb = 5120, want_mb = 6144 }
+
+[[untracked_input]]
+name = "pico-programs"
+paths = ["build/pico-upstream-windows-programs/programs-*.zip"]
+
+# It says no memory: it compiles nothing, so what it holds is the router's and the programs', which bx learns from its
+# runs.
+[commands.pico-upstream-windows-play]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run build/pico-upstream-windows-play --built build/pico-upstream-windows-programs"
+untracked_inputs = ["pico-programs"]
+network = "allow"
+keep = false
 
 # The release DLL's Windows size row, one command for each threading arm a release ships: the package and
 # zenoh-pico built as its same build, and nothing else. WZ_PICO_ARCH is x64 or x86; the row to write is
