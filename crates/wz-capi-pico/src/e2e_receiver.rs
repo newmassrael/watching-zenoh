@@ -19,9 +19,11 @@ use wz_app_frame::e2e_receiver::{Keying, Receiver};
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
+#[cfg(feature = "e2e-cell-expect")]
+use crate::e2e::read_cell;
 pub use crate::e2e::zext_e2e_cell_t;
 use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, locked, read_cell, release, utf8_arg, write_refusal,
+    adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ffi::{guard_val, guarded};
@@ -398,8 +400,11 @@ pub unsafe extern "C" fn zext_e2e_receiver_judge(
 /// address, one no field of `judge.expect` judges, a value that does not fit its part), the
 /// verdict zeroed and nothing moved; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of `cell` set.
 ///
+/// The door is `e2e-cell-expect`'s, wz's own.
+///
 /// # Safety
 /// As [`zext_e2e_receiver_judge`]; `cell` is null or a struct of `struct_size` readable bytes.
+#[cfg(feature = "e2e-cell-expect")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_e2e_receiver_judge_cell(
     this_: *const zext_loaned_e2e_receiver_t,
@@ -413,13 +418,13 @@ pub unsafe extern "C" fn zext_e2e_receiver_judge_cell(
     guarded(|| judge_door(this_, stream, Some(cell), frame, len, now_ms, out))
 }
 
-/// The one body of the two judging doors: `cell` is `None` for the door that states no expected
-/// part, and the program's pointer for the one that does.
+/// The one body of the judging doors: `cell` is `None` for the door that states no expected
+/// part, and the program's pointer for the one that does (`e2e-cell-expect`).
 ///
 /// # Safety
-/// As [`zext_e2e_receiver_judge_cell`].
-// Out of line: the two doors are one body, not two copies of it.
-#[inline(never)]
+/// As `zext_e2e_receiver_judge_cell`.
+// Out of line where two doors share it, so each holds no copy of it.
+#[cfg_attr(feature = "e2e-cell-expect", inline(never))]
 unsafe fn judge_door(
     this_: *const zext_loaned_e2e_receiver_t,
     stream: usize,
@@ -440,11 +445,19 @@ unsafe fn judge_door(
     if frame.is_null() && len != 0 {
         return Z_ERR_NULL;
     }
-    let expected = match read_cell(cell) {
-        Ok(values) => values,
+    let frame = bytes_arg(frame, len);
+    #[cfg(feature = "e2e-cell-expect")]
+    let judged = match read_cell(cell) {
+        Ok(expected) => locked(receiver).receive_expecting(stream, &expected, frame, now_ms),
         Err(code) => return code,
     };
-    match locked(receiver).receive_expecting(stream, &expected, bytes_arg(frame, len), now_ms) {
+    #[cfg(not(feature = "e2e-cell-expect"))]
+    let judged = match cell {
+        None => locked(receiver).receive(stream, frame, now_ms),
+        // No door of a build without the feature states a part.
+        Some(_) => return Z_EINVAL,
+    };
+    match judged {
         Ok(verdict) => {
             out.put(&to_c(&verdict));
             Z_OK

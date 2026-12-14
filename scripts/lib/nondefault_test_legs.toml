@@ -192,6 +192,12 @@
 "wz-app-frame:*:53dd6c90" = "wz-app-frame|hook||"
 "wz-app-frame:*:53dd6c90 replay" = ""
 
+# Parts of the message cell a caller states expected of one frame (`Receiver::receive_expecting`,
+# behind `e2e-cell-expect`): its model tests on a synthetic profile, what a stated part replaces
+# and the parts it refuses.
+"wz-app-frame:e2e_optional_rules_tests:::b67a9f39" = "wz-app-frame|hook|e2e_optional_rules_tests::|"
+"wz-app-frame:e2e_optional_rules_tests:::b67a9f39 e2e-cell-expect" = ""
+
 # The message payload (`wz_app_frame::message_payload`): the model tests of a message set and
 # read by path, its bytes laid by hand, decoded, merged and kept, on a synthetic schema.
 "wz-app-frame:message_payload_tests:::f3894933" = "wz-app-frame|hook|message_payload_tests::|"
@@ -3790,6 +3796,7 @@
 "wz-capi-pico:--test=config_plan_door:94cf3325 session-step" = ""
 "wz-capi-pico:--test=config_plan_door:94cf3325 time-base" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5" = "wz-capi-pico|hook|--test=e2e_doors|"
+"wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-cell-expect" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-receiver" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-sender" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5 object-pool" = ""

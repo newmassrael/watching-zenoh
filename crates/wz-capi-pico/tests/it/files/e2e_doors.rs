@@ -962,6 +962,7 @@ fn a_build_without_sender_slots_refuses_sender_keying_by_name() {
 }
 
 /// Judge `frame` on `stream` with the expected parts `cell` states: the code and the verdict.
+#[cfg(feature = "e2e-cell-expect")]
 unsafe fn judge_cell(
     rx: &zext_owned_e2e_receiver_t,
     stream: usize,
@@ -1052,6 +1053,7 @@ fn a_counter_that_is_not_judged_is_kept_and_never_an_error_through_the_doors() {
 /// judged as made, and a cell the receiver cannot take is a code, the verdict zeroed and nothing
 /// moved. Turned red by a door that does not hand the cell to the judge, reads a value whose
 /// flag is clear, or moves the stream on a refusal.
+#[cfg(feature = "e2e-cell-expect")]
 #[test]
 fn a_part_expected_of_one_frame_is_judged_through_its_door() {
     let _program = crate::programs::admit();

@@ -17,9 +17,11 @@ use crate::e2e_crc::Digest;
 use crate::e2e_frame::{body, build, expect, open, BuildError, OpenError, Values};
 use crate::e2e_judge::{CounterWidthError, Judge};
 use crate::e2e_profile::{DocError, FrameSpec, Profile};
+#[cfg(feature = "e2e-cell-expect")]
+use crate::e2e_receiver::CellRefused;
 use crate::e2e_receiver::{
-    CellRefused, Keying, NewError, ReceiveError, Receiver, Status, FAILED_CRC, FAILED_FIELD,
-    FAILED_IDENT, FAILED_LENGTH, FAILED_SHORT, FAILED_SIZE,
+    Keying, NewError, ReceiveError, Receiver, Status, FAILED_CRC, FAILED_FIELD, FAILED_IDENT,
+    FAILED_LENGTH, FAILED_SHORT, FAILED_SIZE,
 };
 use crate::e2e_stream_sender::{CellValues, SendError, SenderOptions, StreamSender};
 
@@ -516,6 +518,7 @@ fn a_counter_that_is_not_judged_takes_no_rule_of_a_judged_one() {
 // ---------------------------------------------------------------- parts expected of one frame
 
 /// The profile whose `judge.expect` lists the cell's kind and result.
+#[cfg(feature = "e2e-cell-expect")]
 fn kind_and_result_judged() -> Profile {
     Profile::parse(&judged_by(
         r#""judge": {"ident": "tag", "length": true, "expect": [{"field": "cell", "parts": ["what", "how"]}]}"#,
@@ -528,6 +531,7 @@ fn kind_and_result_judged() -> Profile {
 /// the length are judged as the receiver was made, and the next frame judged without it is judged
 /// by the made values again. Turned red by a stated part that is not read, that replaces more
 /// than its bits, that outlives its frame, or that lifts the identifier or the length.
+#[cfg(feature = "e2e-cell-expect")]
 #[test]
 fn a_part_expected_of_one_frame_replaces_the_receiver_s_for_that_frame_alone() {
     let p = kind_and_result_judged();
@@ -638,6 +642,7 @@ fn a_part_expected_of_one_frame_replaces_the_receiver_s_for_that_frame_alone() {
 /// one no listed field judges, a value above what its part holds, one the profile's cell does not
 /// name, and one derived from the node's address, as is a stream the receiver does not have.
 /// Turned red by a stated part read and ignored, or a refusal that moves the stream.
+#[cfg(feature = "e2e-cell-expect")]
 #[test]
 fn a_part_expected_of_one_frame_the_receiver_cannot_judge_is_refused() {
     let p = kind_and_result_judged();

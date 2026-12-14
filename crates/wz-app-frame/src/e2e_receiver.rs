@@ -45,10 +45,11 @@
 //!
 //! A caller whose check of each frame is told what the frame's message cell
 //! must carry (the kind, the result or the peer it waits for an answer from)
-//! hands those parts to [`Receiver::receive_expecting`]: each takes the place of
+//! hands those parts to `Receiver::receive_expecting`: each takes the place of
 //! the receiver's expected value for that frame alone, in the field of
 //! `judge.expect` that judges it. The identifier and the length are judged as
-//! the receiver was made, and a part no listed field judges is refused.
+//! the receiver was made, and a part no listed field judges is refused. It is
+//! wz's own and behind `e2e-cell-expect`.
 //!
 //! # A cycle with no frame
 //!
@@ -71,8 +72,7 @@ use wz_session_core::text_out::{show, PieceOut, Pieces};
 
 use crate::e2e_frame::{open_view, BuildError, OpenedView, Values};
 use crate::e2e_judge::{CounterReason, CounterWidthError, Judge, JudgeConfig, Judgment};
-use crate::e2e_profile::{CounterErrors, ExpectedField, Field, Profile};
-use crate::e2e_stream_sender::CellValues;
+use crate::e2e_profile::{CounterErrors, ExpectedField, Profile};
 
 /// The CRC did not match.
 pub const FAILED_CRC: u8 = 1;
@@ -200,82 +200,8 @@ pub enum ReceiveError {
     /// The counter did not fit the judge's width: a frame of another profile.
     Counter(CounterWidthError),
     /// A part of the message cell stated as expected that the receiver cannot take.
+    #[cfg(feature = "e2e-cell-expect")]
     Cell(CellRefused),
-}
-
-/// Why a part of the message cell stated as expected for one frame was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CellRefused {
-    /// The profile's message cell names no such part, or the profile names no
-    /// cell.
-    NoPart {
-        /// `kind`, `result` or `sender`.
-        part: &'static str,
-    },
-    /// The part is derived from the node's address, which gives its expected
-    /// value.
-    Derived {
-        /// `kind`, `result` or `sender`.
-        part: &'static str,
-    },
-    /// No field of the profile's `judge.expect` judges the part.
-    NotJudged {
-        /// `kind`, `result` or `sender`.
-        part: &'static str,
-    },
-    /// The value does not fit the part, or is above its `max`.
-    DoesNotFit {
-        /// `kind`, `result` or `sender`.
-        part: &'static str,
-        /// The value given.
-        value: u64,
-        /// The largest value a node states in the part.
-        max: u64,
-    },
-}
-
-wz_session_core::nested_pieces!(CellRefused);
-
-impl Pieces for CellRefused {
-    fn put_to(&self, out: &mut dyn PieceOut) {
-        match self {
-            Self::NoPart { part } => put_pieces!(
-                out,
-                "the profile's message cell names no ",
-                part,
-                " part, so no value of one is expected"
-            ),
-            Self::Derived { part } => put_pieces!(
-                out,
-                "the ",
-                part,
-                " part of the message cell is derived from the node's address, which gives \
-                 the value expected of it"
-            ),
-            Self::NotJudged { part } => put_pieces!(
-                out,
-                "no field of the profile's judge.expect judges the ",
-                part,
-                " part of the message cell"
-            ),
-            Self::DoesNotFit { part, value, max } => put_pieces!(
-                out,
-                "the ",
-                part,
-                " value ",
-                value,
-                " does not fit its part of the message cell (largest ",
-                max,
-                ")"
-            ),
-        }
-    }
-}
-
-impl core::fmt::Display for CellRefused {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        show(self, f)
-    }
 }
 
 wz_session_core::nested_pieces!(ReceiveError);
@@ -292,6 +218,7 @@ impl Pieces for ReceiveError {
                 " streams"
             ),
             Self::Counter(e) => put_pieces!(out, e),
+            #[cfg(feature = "e2e-cell-expect")]
             Self::Cell(e) => put_pieces!(out, e),
         }
     }
@@ -334,86 +261,275 @@ struct ExpectedBits {
 }
 
 /// The parts of the message cell a frame is expected to carry in place of the receiver's own
-/// expected values ([`Receiver::receive_expecting`]): the bits they clear in the field
-/// `expected_fields[entry]` judges, and the value they put there. A profile lists a field in
-/// `judge.expect` once, so every part of the cell is judged by one entry.
+/// expected values (`Receiver::receive_expecting`, `e2e-cell-expect`): the bits they clear in
+/// the field `expected_fields[entry]` judges, and the value they put there. A profile lists a
+/// field in `judge.expect` once, so every part of the cell is judged by one entry. Without the
+/// feature it holds nothing: every frame is judged as the receiver was made.
 #[derive(Debug, Clone, Copy)]
 struct Expecting {
+    #[cfg(feature = "e2e-cell-expect")]
     entry: usize,
+    #[cfg(feature = "e2e-cell-expect")]
     clear: u64,
+    #[cfg(feature = "e2e-cell-expect")]
     value: u64,
 }
 
 impl Expecting {
     /// The receiver's own expected values, no part in their place.
     const MADE: Self = Self {
+        #[cfg(feature = "e2e-cell-expect")]
         entry: usize::MAX,
+        #[cfg(feature = "e2e-cell-expect")]
         clear: 0,
+        #[cfg(feature = "e2e-cell-expect")]
         value: 0,
     };
-}
 
-/// The names of the cell's parts, in the order [`CellValues`] holds them, as a refusal names them.
-const CELL_PARTS: [&str; 3] = ["kind", "result", "sender"];
-
-/// Where one part of the message cell lies in the field `judge.expect` judges, for a frame that
-/// states the part expected ([`Receiver::receive_expecting`]): one row, the same for each part,
-/// so the parts a frame states are one walk.
-#[derive(Debug, Clone, Copy)]
-struct CellPlace {
-    /// Why no value of the part can be expected, when none can.
-    refused: Option<NoPlace>,
-    /// The part's bits in the field's logical value.
-    clear: u64,
-    /// The part's lowest bit.
-    lsb: u8,
-    /// The most a node states in the part.
-    largest: u64,
-}
-
-/// Why a part of the message cell takes no expected value.
-#[derive(Debug, Clone, Copy)]
-enum NoPlace {
-    /// The cell names no such part.
-    Unnamed,
-    /// The part is derived from the node's address.
-    Derived,
-    /// The entry of `judge.expect` for the cell's field does not judge the part's bits.
-    NotJudged,
-}
-
-impl CellPlace {
-    /// A part the profile's cell does not name.
-    const UNNAMED: Self = Self {
-        refused: Some(NoPlace::Unnamed),
-        clear: 0,
-        lsb: 0,
-        largest: 0,
-    };
-}
-
-/// The row of the part `at` of the cell's `field`, whose judged bits are `mask`.
-// Out of line: one body for the three parts, not one copy for each.
-#[inline(never)]
-fn cell_place(field: &Field, mask: u64, at: Option<usize>) -> CellPlace {
-    let Some(part) = at.and_then(|at| field.parts.get(at)) else {
-        return CellPlace::UNNAMED;
-    };
-    let clear = part.max_value() << part.lsb;
-    let refused = if part.derive.is_some() {
-        Some(NoPlace::Derived)
-    } else if mask & clear != clear {
-        Some(NoPlace::NotJudged)
-    } else {
-        None
-    };
-    CellPlace {
-        refused,
-        clear,
-        lsb: part.lsb,
-        largest: part.largest(),
+    /// What the entry `entry` of `judge.expect`, whose bits the receiver was made to expect
+    /// are `made`, must carry in this frame.
+    #[inline]
+    fn want(&self, entry: usize, made: u64) -> u64 {
+        #[cfg(feature = "e2e-cell-expect")]
+        if entry == self.entry {
+            return (made & !self.clear) | self.value;
+        }
+        let _ = entry;
+        made
     }
 }
+
+/// The parts of the message cell a caller states expected of one frame
+/// ([`Receiver::receive_expecting`]), wz's own and behind `e2e-cell-expect`: without it a
+/// frame is judged as the receiver was made, and none of this is linked.
+#[cfg(feature = "e2e-cell-expect")]
+mod cell_expect {
+    use wz_session_core::put_pieces;
+    use wz_session_core::text_out::{show, PieceOut, Pieces};
+
+    use super::{Expecting, ReceiveError, Receiver, Verdict};
+    use crate::e2e_profile::Field;
+    use crate::e2e_stream_sender::CellValues;
+
+    /// Why a part of the message cell stated as expected for one frame was refused.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CellRefused {
+        /// The profile's message cell names no such part, or the profile names no
+        /// cell.
+        NoPart {
+            /// `kind`, `result` or `sender`.
+            part: &'static str,
+        },
+        /// The part is derived from the node's address, which gives its expected
+        /// value.
+        Derived {
+            /// `kind`, `result` or `sender`.
+            part: &'static str,
+        },
+        /// No field of the profile's `judge.expect` judges the part.
+        NotJudged {
+            /// `kind`, `result` or `sender`.
+            part: &'static str,
+        },
+        /// The value does not fit the part, or is above its `max`.
+        DoesNotFit {
+            /// `kind`, `result` or `sender`.
+            part: &'static str,
+            /// The value given.
+            value: u64,
+            /// The largest value a node states in the part.
+            max: u64,
+        },
+    }
+
+    wz_session_core::nested_pieces!(CellRefused);
+
+    impl Pieces for CellRefused {
+        fn put_to(&self, out: &mut dyn PieceOut) {
+            match self {
+                Self::NoPart { part } => put_pieces!(
+                    out,
+                    "the profile's message cell names no ",
+                    part,
+                    " part, so no value of one is expected"
+                ),
+                Self::Derived { part } => put_pieces!(
+                    out,
+                    "the ",
+                    part,
+                    " part of the message cell is derived from the node's address, which gives \
+                     the value expected of it"
+                ),
+                Self::NotJudged { part } => put_pieces!(
+                    out,
+                    "no field of the profile's judge.expect judges the ",
+                    part,
+                    " part of the message cell"
+                ),
+                Self::DoesNotFit { part, value, max } => put_pieces!(
+                    out,
+                    "the ",
+                    part,
+                    " value ",
+                    value,
+                    " does not fit its part of the message cell (largest ",
+                    max,
+                    ")"
+                ),
+            }
+        }
+    }
+
+    impl core::fmt::Display for CellRefused {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            show(self, f)
+        }
+    }
+
+    /// The names of the cell's parts, in the order [`CellValues`] holds them, as a refusal names
+    /// them.
+    const CELL_PARTS: [&str; 3] = ["kind", "result", "sender"];
+
+    /// Where one part of the message cell lies in the field `judge.expect` judges, for a frame that
+    /// states the part expected ([`Receiver::receive_expecting`]): one row, the same for each part,
+    /// so the parts a frame states are one walk.
+    #[derive(Debug, Clone, Copy)]
+    struct CellPlace {
+        /// Why no value of the part can be expected, when none can.
+        refused: Option<NoPlace>,
+        /// The part's bits in the field's logical value.
+        clear: u64,
+        /// The part's lowest bit.
+        lsb: u8,
+        /// The most a node states in the part.
+        largest: u64,
+    }
+
+    /// Why a part of the message cell takes no expected value.
+    #[derive(Debug, Clone, Copy)]
+    enum NoPlace {
+        /// The cell names no such part.
+        Unnamed,
+        /// The part is derived from the node's address.
+        Derived,
+        /// The entry of `judge.expect` for the cell's field does not judge the part's bits.
+        NotJudged,
+    }
+
+    impl CellPlace {
+        /// A part the profile's cell does not name.
+        const UNNAMED: Self = Self {
+            refused: Some(NoPlace::Unnamed),
+            clear: 0,
+            lsb: 0,
+            largest: 0,
+        };
+    }
+
+    /// The row of the part `at` of the cell's `field`, whose judged bits are `mask`.
+    // Out of line: one body for the three parts, not one copy for each.
+    #[inline(never)]
+    fn cell_place(field: &Field, mask: u64, at: Option<usize>) -> CellPlace {
+        let Some(part) = at.and_then(|at| field.parts.get(at)) else {
+            return CellPlace::UNNAMED;
+        };
+        let clear = part.max_value() << part.lsb;
+        let refused = if part.derive.is_some() {
+            Some(NoPlace::Derived)
+        } else if mask & clear != clear {
+            Some(NoPlace::NotJudged)
+        } else {
+            None
+        };
+        CellPlace {
+            refused,
+            clear,
+            lsb: part.lsb,
+            largest: part.largest(),
+        }
+    }
+
+    impl Receiver {
+        /// [`Self::receive`] with each part of the message cell `expected` states expected of this
+        /// frame in place of the receiver's expected value: a caller whose check of each frame is
+        /// told the kind, the result or the peer it waits for, on one stream for every answer. A
+        /// stated part replaces its bits in the field of `judge.expect` that judges it, for this
+        /// frame alone; the identifier, the length and every other listed field or part are judged
+        /// as the receiver was made.
+        ///
+        /// Fails, and moves nothing, for a stream the receiver does not have, and for a stated
+        /// part the profile's cell does not name, one it derives from the node's address, one no
+        /// field of `judge.expect` judges, or a value above the most a node states in the part.
+        pub fn receive_expecting(
+            &mut self,
+            stream: usize,
+            expected: &CellValues,
+            frame: &[u8],
+            now_ms: u64,
+        ) -> Result<Verdict, ReceiveError> {
+            let stated = self.expecting(expected).map_err(ReceiveError::Cell)?;
+            self.judge_frame(stream, &stated, frame, now_ms)
+        }
+
+        /// What the parts `expected` states put in place of the receiver's expected values, or why
+        /// one of them cannot be.
+        // Out of line: one walk of the cell's rows, not a copy of it for each part in each caller.
+        #[inline(never)]
+        fn expecting(&self, expected: &CellValues) -> Result<Expecting, CellRefused> {
+            let cell = self.profile.cell();
+            let field = cell.and_then(|cell| self.profile.fields().get(cell.field));
+            let named = cell.map_or([None; 3], |cell| [cell.kind, cell.result, cell.sender]);
+            // A profile lists a field in `judge.expect` once, so one entry judges every part of the
+            // cell.
+            let entry = cell.and_then(|cell| {
+                self.expected_fields
+                    .iter()
+                    .position(|judged| judged.field == cell.field)
+            });
+            let mask = entry.map_or(0, |entry| self.expected_fields[entry].mask);
+            let given = [expected.kind, expected.result, expected.sender];
+            let mut stated = Expecting {
+                entry: entry.unwrap_or(Expecting::MADE.entry),
+                ..Expecting::MADE
+            };
+            // The stated parts as bits, walked by a loop as long as the data: a walk of a length
+            // the compiler sees would be unrolled into one copy of its body for each part.
+            let mut stating = given.iter().enumerate().fold(0u8, |bits, (at, value)| {
+                bits | (u8::from(value.is_some()) << at)
+            });
+            while stating != 0 {
+                let at = stating.trailing_zeros() as usize;
+                stating &= stating - 1;
+                let (Some(&part), Some(&Some(value)), Some(&named)) =
+                    (CELL_PARTS.get(at), given.get(at), named.get(at))
+                else {
+                    continue;
+                };
+                let place =
+                    field.map_or(CellPlace::UNNAMED, |field| cell_place(field, mask, named));
+                match place.refused {
+                    Some(NoPlace::Unnamed) => return Err(CellRefused::NoPart { part }),
+                    Some(NoPlace::Derived) => return Err(CellRefused::Derived { part }),
+                    Some(NoPlace::NotJudged) => return Err(CellRefused::NotJudged { part }),
+                    None if value > place.largest => {
+                        return Err(CellRefused::DoesNotFit {
+                            part,
+                            value,
+                            max: place.largest,
+                        })
+                    }
+                    None => {}
+                }
+                stated.clear |= place.clear;
+                stated.value |= value << place.lsb;
+            }
+            Ok(stated)
+        }
+    }
+}
+
+#[cfg(feature = "e2e-cell-expect")]
+pub use cell_expect::CellRefused;
 
 /// The streams a receiver keeps, as its keying asks and its build allows.
 enum Table {
@@ -751,31 +867,11 @@ impl Receiver {
         self.judge_frame(stream, &Expecting::MADE, frame, now_ms)
     }
 
-    /// [`Self::receive`] with each part of the message cell `expected` states expected of this
-    /// frame in place of the receiver's expected value: a caller whose check of each frame is
-    /// told the kind, the result or the peer it waits for, on one stream for every answer. A
-    /// stated part replaces its bits in the field of `judge.expect` that judges it, for this
-    /// frame alone; the identifier, the length and every other listed field or part are judged
-    /// as the receiver was made.
-    ///
-    /// Fails, and moves nothing, for a stream the receiver does not have, and for a stated part
-    /// the profile's cell does not name, one it derives from the node's address, one no field of
-    /// `judge.expect` judges, or a value above the most a node states in the part.
-    pub fn receive_expecting(
-        &mut self,
-        stream: usize,
-        expected: &CellValues,
-        frame: &[u8],
-        now_ms: u64,
-    ) -> Result<Verdict, ReceiveError> {
-        let stated = self.expecting(expected).map_err(ReceiveError::Cell)?;
-        self.judge_frame(stream, &stated, frame, now_ms)
-    }
-
-    /// The judgment of [`Self::receive`] and [`Self::receive_expecting`], with the parts of the
-    /// message cell `stated` puts in place of the receiver's expected values.
-    // Out of line: the two doors share one body rather than each holding a copy of it.
-    #[inline(never)]
+    /// The judgment of [`Self::receive`] and, with `e2e-cell-expect`, of
+    /// `Self::receive_expecting`, with the parts of the message cell `stated` puts in place of
+    /// the receiver's expected values.
+    // Out of line where two doors share it, so each holds no copy of it.
+    #[cfg_attr(feature = "e2e-cell-expect", inline(never))]
     fn judge_frame(
         &mut self,
         stream: usize,
@@ -895,60 +991,6 @@ impl Receiver {
         Ok(verdict)
     }
 
-    /// What the parts `expected` states put in place of the receiver's expected values, or why
-    /// one of them cannot be.
-    // Out of line: one walk of the cell's rows, not a copy of it for each part in each caller.
-    #[inline(never)]
-    fn expecting(&self, expected: &CellValues) -> Result<Expecting, CellRefused> {
-        let cell = self.profile.cell();
-        let field = cell.and_then(|cell| self.profile.fields().get(cell.field));
-        let named = cell.map_or([None; 3], |cell| [cell.kind, cell.result, cell.sender]);
-        // A profile lists a field in `judge.expect` once, so one entry judges every part of the
-        // cell.
-        let entry = cell.and_then(|cell| {
-            self.expected_fields
-                .iter()
-                .position(|judged| judged.field == cell.field)
-        });
-        let mask = entry.map_or(0, |entry| self.expected_fields[entry].mask);
-        let given = [expected.kind, expected.result, expected.sender];
-        let mut stated = Expecting {
-            entry: entry.unwrap_or(Expecting::MADE.entry),
-            ..Expecting::MADE
-        };
-        // The stated parts as bits, walked by a loop as long as the data: a walk of a length the
-        // compiler sees would be unrolled into one copy of its body for each part.
-        let mut stating = given.iter().enumerate().fold(0u8, |bits, (at, value)| {
-            bits | (u8::from(value.is_some()) << at)
-        });
-        while stating != 0 {
-            let at = stating.trailing_zeros() as usize;
-            stating &= stating - 1;
-            let (Some(&part), Some(&Some(value)), Some(&named)) =
-                (CELL_PARTS.get(at), given.get(at), named.get(at))
-            else {
-                continue;
-            };
-            let place = field.map_or(CellPlace::UNNAMED, |field| cell_place(field, mask, named));
-            match place.refused {
-                Some(NoPlace::Unnamed) => return Err(CellRefused::NoPart { part }),
-                Some(NoPlace::Derived) => return Err(CellRefused::Derived { part }),
-                Some(NoPlace::NotJudged) => return Err(CellRefused::NotJudged { part }),
-                None if value > place.largest => {
-                    return Err(CellRefused::DoesNotFit {
-                        part,
-                        value,
-                        max: place.largest,
-                    })
-                }
-                None => {}
-            }
-            stated.clear |= place.clear;
-            stated.value |= value << place.lsb;
-        }
-        Ok(stated)
-    }
-
     /// The `FAILED_*` bits of an opened frame, the parts of the message cell `stated` gives
     /// expected in place of the receiver's own.
     fn integrity(&self, opened: &OpenedView<'_>, stated: &Expecting) -> u8 {
@@ -967,12 +1009,8 @@ impl Receiver {
             .iter()
             .enumerate()
             .any(|(entry, judged)| {
-                let want = if entry == stated.entry {
-                    (judged.value & !stated.clear) | stated.value
-                } else {
-                    judged.value
-                };
-                opened.value(&self.profile, judged.field) & judged.mask != want
+                opened.value(&self.profile, judged.field) & judged.mask
+                    != stated.want(entry, judged.value)
             })
         {
             failed |= FAILED_FIELD;

@@ -2188,6 +2188,20 @@ implies = ["e2e-receiver"]
 help = "Judging state per sender for the receiving judge, keyed by a header field, in slots bound by a list or taken in arrival order (E2E_SENDER_SLOTS)."
 
 [[capability]]
+id = "e2e-cell-expect"
+kconfig = "WZ_CAP_E2E_CELL_EXPECT"
+# Off by default: zenoh-pico judges no frame, and a receiver whose expected values are fixed when it
+# is made does not need it. On, the program states, frame by frame, the parts of the profile's
+# message cell it expects (the kind, the result, the peer), each in place of the receiver's own
+# expected value for that frame alone, so one stream serves every answer it waits for.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["e2e-receiver"]
+help = "A frame judged with the parts of the profile's message cell the program states it expects of that frame alone, each in place of the receiver's expected value in the field of judge.expect that judges it: a check of each frame told the kind, the result or the peer it waits for (zext_e2e_receiver_judge_cell, wz-own door)."
+
+[[capability]]
 id = "instance-key"
 kconfig = "WZ_CAP_INSTANCE_KEY"
 # Off by default: neither zenoh-pico nor zenoh-c tells the instances of one message apart. On, a

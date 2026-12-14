@@ -601,11 +601,14 @@ zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
  * profile's cell does not name, one derived from the node's address, one no
  * field of judge.expect judges, a value that does not fit its part), out
  * zeroed and nothing moved; ZEXT_ERR_UNSUPPORTED for a reserved byte of cell
- * set. Since revision @abi-revision(e2e-expected-per-frame). */
+ * set. With e2e-cell-expect. Since revision
+ * @abi-revision(e2e-expected-per-frame). */
+#if defined(ZEXT_FEATURE_E2E_CELL_EXPECT) && ZEXT_FEATURE_E2E_CELL_EXPECT == 1
 ZEXT_API z_result_t ZEXT_CALL zext_e2e_receiver_judge_cell(
     const zext_loaned_e2e_receiver_t *this_, size_t stream,
     const zext_e2e_cell_t *cell, const uint8_t *frame, size_t len,
     uint64_t now_ms, zext_e2e_verdict_t *out);
+#endif
 
 /* The verdict on a cycle in which stream received no frame, at now_ms:
  * ZEXT_E2E_NO_NEW_DATA, with the stream's timeout and silence then; it moves

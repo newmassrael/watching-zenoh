@@ -160,7 +160,7 @@ unsafe impl crate::sized_in::SizedIn for zext_e2e_cell_t {
 /// # Safety
 /// `cell`, when given, is null or points at a struct the program laid out, its first word the
 /// size it declared.
-#[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
+#[cfg(any(feature = "e2e-sender", feature = "e2e-cell-expect"))]
 #[inline(never)]
 pub(crate) unsafe fn read_cell(
     cell: Option<*const zext_e2e_cell_t>,
@@ -173,7 +173,7 @@ pub(crate) unsafe fn read_cell(
 }
 
 /// The cell values a program's struct states; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
-#[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
+#[cfg(any(feature = "e2e-sender", feature = "e2e-cell-expect"))]
 fn cell_values(
     cell: &zext_e2e_cell_t,
 ) -> Result<wz_app_frame::e2e_stream_sender::CellValues, crate::result::ZResult> {
@@ -486,7 +486,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, any(feature = "e2e-sender", feature = "e2e-receiver")))]
+#[cfg(all(test, any(feature = "e2e-sender", feature = "e2e-cell-expect")))]
 mod cell_tests {
     use super::*;
 

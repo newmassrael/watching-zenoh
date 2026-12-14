@@ -104,6 +104,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("e2e-sender", &["core", "pico", "c"]),
     ("e2e-receiver", &["core", "pico"]),
     ("e2e-sender-demux", &["core", "pico"]),
+    ("e2e-cell-expect", &["core", "pico"]),
     ("instance-key", &["core", "pico"]),
     ("serialize-quota", &["core", "pico", "c"]),
     ("config-verdict", &["core", "c"]),
