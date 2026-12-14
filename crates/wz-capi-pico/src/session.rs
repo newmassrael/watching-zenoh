@@ -3171,22 +3171,22 @@ const INITIAL_FINAL: wz_capi_coop::InitialFinal =
 #[cfg(feature = "initial-final-every-peer-link")]
 const INITIAL_FINAL: wz_capi_coop::InitialFinal = wz_capi_coop::InitialFinal::EVERY_PEER_LINK;
 
-/// The sleep every open of a session's links over the program's transport waits on: its time
-/// base's, for a session on one (`time_base`), so an open the program has not reported up is given
+/// The clock every wait of a session's links over the program's transport counts on: its time
+/// base, for a session on one (`time_base`), so an open the program has not reported up is given
 /// up when the program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses
-/// the slot of that sleep, which the open sets aside in the time base.
+/// the slot of the clock's watch, which the open sets aside in the time base.
 #[cfg(all(feature = "app-transport", feature = "time-base"))]
-fn app_open_bound(
+fn app_clock(
     time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
-) -> Result<Option<wz_capi_coop::app_link::OpenBound>, ZResult> {
-    crate::time_base::open_bound(time_base).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+) -> Result<Option<wz_capi_coop::app_link::SharedClock>, ZResult> {
+    crate::time_base::link_clock(time_base).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
 }
 
-/// None: a session on the host's clock waits the wall clock's bound.
+/// None: a session on the host's clock waits on the wall clock.
 #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-fn app_open_bound<T>(
+fn app_clock<T>(
     _time_base: Option<&T>,
-) -> Result<Option<wz_capi_coop::app_link::OpenBound>, ZResult> {
+) -> Result<Option<wz_capi_coop::app_link::SharedClock>, ZResult> {
     Ok(None)
 }
 
@@ -5693,7 +5693,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // once into the links the open answers: no chain of their values lies in this frame.
     #[cfg(feature = "app-transport")]
     let app_links = {
-        let open_bound = app_open_bound(program_time)?;
+        let clock = app_clock(program_time)?;
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
         unsafe {
@@ -5703,7 +5703,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
                 wz_capi_coop::app_link::AppMaking {
                     rx_capacity: limits.pico_unicast_batch_bytes(),
                     owner_waits: true,
-                    open_bound,
+                    clock,
                 },
             );
             place.assume_init()

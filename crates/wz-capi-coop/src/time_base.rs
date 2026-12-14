@@ -94,89 +94,47 @@ pub fn clock_moves(
     Ok(Some(moves))
 }
 
-/// The sleep of its time base that the opens of a session over the program's transport wait on:
-/// one wait, in the slot the session set aside in the time base when it opened, armed again in
-/// this one place by each open, so an open after the session's (a dial again, a group joined
-/// again) takes no memory.
+/// The clock the links of a session over the program's transport count their waits on: its time
+/// base, and the one watch of it that wakes their waits at each move of the time, in the slot the
+/// session set aside in the time base when it opened.
 #[cfg(feature = "app-transport")]
-struct TimeBaseOpenSleep {
-    /// The armed wait, none between two opens. Declared before `room`, so that it leaves the time
-    /// base before the room gives its slot back.
-    sleep: Lock<Option<wz_node_time::time_base::ProgramSleep>>,
-    /// The watch that wakes the links' waits at each move of the time, in the room's one slot for
-    /// a watch; declared before `room` for the same reason.
-    watch: Lock<Option<MoveWatch>>,
-    room: TimeBaseRoom,
+struct TimeBaseLinkClock {
+    moves: TimeBaseMoves,
     time: TimeBaseRef,
 }
 
 #[cfg(feature = "app-transport")]
-impl crate::app_link::OpenSleep for TimeBaseOpenSleep {
-    fn arm(&self, ms: u64) {
-        let deadline_ns = self
-            .time
-            .now_ns()
-            .saturating_add(ms.saturating_mul(1_000_000));
-        let armed = self.room.sleep_until(deadline_ns);
-        // The wait this takes the place of goes after the lock: its drop takes the time base's.
-        let earlier = self.sleep.with(|sleep| sleep.replace(armed));
-        drop(earlier);
-    }
-
-    fn poll_armed(&self, cx: &mut core::task::Context<'_>) -> core::task::Poll<()> {
-        // Polled out of its place and put back, so that the time base's lock, which a poll takes,
-        // is never taken under this one.
-        let Some(mut sleep) = self.sleep.with(Option::take) else {
-            return core::task::Poll::Ready(());
-        };
-        let polled = core::future::Future::poll(core::pin::Pin::new(&mut sleep), cx);
-        let displaced = self.sleep.with(|place| place.replace(sleep));
-        drop(displaced);
-        polled
-    }
-
-    fn disarm(&self) {
-        let armed = self.sleep.with(Option::take);
-        drop(armed);
-    }
-
+impl crate::app_link::LinkClock for TimeBaseLinkClock {
     fn now_ns(&self) -> u64 {
         self.time.now_ns()
     }
 
     fn watch_moves(&self, waker: core::task::Waker) {
-        // As `TimeBaseMoves::watch`: the watch this takes the place of goes first, after the
-        // lock, so the room's one slot is free for this one.
-        let earlier = self.watch.with(Option::take);
-        drop(earlier);
-        let watch = self.room.watch(waker).ok();
-        let displaced = self.watch.with(|held| core::mem::replace(held, watch));
-        drop(displaced);
+        self.moves.watch(waker);
     }
 }
 
-/// What bounds an open over the program's transport for a session on `time_base`: the one sleep
-/// of it its opens arm, and the clock every other bounded wait of its links counts on, woken at
-/// each move of the time by a watch of its own, for a session on one; none for one on the host's
-/// clock, whose waits count on the wall clock.
+/// The clock every bounded wait over the program's transport counts on, an open's among them,
+/// for a session on `time_base`; none for one on the host's clock, whose waits count on the wall
+/// clock.
 ///
-/// The slots of that sleep and that watch are set aside in the time base here, at the open, as
-/// the watch of [`clock_moves`] is; `NoMemory` when the heap refuses them, which refuses the
-/// open.
+/// The slot of its watch is set aside in the time base here, at the open, as the watch of
+/// [`clock_moves`] is; `NoMemory` when the heap refuses it, which refuses the open.
 #[cfg(feature = "app-transport")]
-pub fn open_bound(
+pub fn link_clock(
     time_base: Option<&TimeBaseHold>,
-) -> Result<Option<crate::app_link::OpenBound>, RoomRefused> {
+) -> Result<Option<crate::app_link::SharedClock>, RoomRefused> {
     let Some(time_base) = time_base else {
         return Ok(None);
     };
-    let bound: crate::app_link::OpenBound = Arc::new(TimeBaseOpenSleep {
-        sleep: Lock::new(None),
-        watch: Lock::new(None),
-        room: time_base.reserve(1, 1)?,
+    let clock: crate::app_link::SharedClock = Arc::new(TimeBaseLinkClock {
+        moves: TimeBaseMoves {
+            watch: Lock::new(None),
+            room: time_base.reserve(0, 1)?,
+        },
         time: time_base.time(),
     });
-    Ok(Some(bound))
+    Ok(Some(clock))
 }
 
 #[cfg(all(test, feature = "std"))]

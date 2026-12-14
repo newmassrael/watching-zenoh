@@ -591,9 +591,9 @@ mod world_tests {
     /// listener and a datagram one alike: the open returns, a step lets the listener be, and once
     /// the program reports it up a session dials it, its face comes up on the listener, and
     /// samples cross both ways. The CONTROL is the step before the report. Turned red by an open
-    /// that refuses a listener under way (`app_link::open_port` waiting as `open_link` does),
-    /// and by a listener never asked for a connection once it listens
-    /// (`LinkSupervisor::accept_at` never marking it listening), whose dial finds no session.
+    /// that refuses a listener under way (`app_link::Held::opened`), and by a listener never asked
+    /// for a connection once it listens (`LinkSupervisor::accept_at` never marking it listening),
+    /// whose dial finds no session.
     #[test]
     fn a_listener_the_program_reports_up_after_the_open_takes_a_dial_and_carries_samples() {
         for world in worlds() {

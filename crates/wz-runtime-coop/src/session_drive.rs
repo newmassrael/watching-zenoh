@@ -1984,8 +1984,7 @@ impl DynLink for dyn SessionDatagramLink {
 }
 
 /// What a session's actions send through, as the owner of its cell, can be sent through behind the
-/// table of [`BoxedLinkDriver`]: what joins the sinks of two stacks into one type sends through
-/// them so (`crate::either_links::EitherLinks`).
+/// table of [`BoxedLinkDriver`], for a holder of sinks of more than one type.
 #[cfg(not(feature = "session-slot"))]
 pub trait DynSink: BoxedLinkDriver + 'static {
     /// `sink`, the one owner of the sink's cell, sent through behind the table of
