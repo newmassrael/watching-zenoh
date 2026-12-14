@@ -392,6 +392,15 @@ pub(super) struct StreamReset;
 /// listeners, the stream addresses held, and the peers the streams to which take no more
 /// (`Sim::withhold_room`). It holds the world's clock, which a wait for room that finds none
 /// spends.
+/// The stream dials one host made to one address ([`Sim::dialled`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct DialCount {
+    /// The dials begun, refused ones among them.
+    pub(super) begun: usize,
+    /// The dials a listener took: the links made.
+    pub(super) made: usize,
+}
+
 #[derive(Default)]
 struct NetState {
     clock: SetClock,
@@ -406,9 +415,9 @@ struct NetState {
     /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
     stream_claims: BTreeMap<usize, SocketAddr>,
     addressed: BTreeMap<SocketAddr, usize>,
-    /// The connections each host made to each listening address, by the pair: the links a node
-    /// dialled to another, its refused dials apart.
-    linked: BTreeMap<(IpAddr, SocketAddr), usize>,
+    /// The dials each host made to each stream address, by the pair: how many it began, and how
+    /// many of them a listener there took.
+    dialled: BTreeMap<(IpAddr, SocketAddr), DialCount>,
     writes_lost: BTreeSet<SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
@@ -723,6 +732,7 @@ impl NetState {
         to: SocketAddr,
     ) -> Result<(usize, SocketAddr), LinkOpenError> {
         *self.addressed.entry(to).or_default() += 1;
+        self.dialled.entry((host, to)).or_default().begun += 1;
         let Some(listener) = self
             .listeners
             .iter()
@@ -730,7 +740,7 @@ impl NetState {
         else {
             return Err(LinkOpenError::Refused);
         };
-        *self.linked.entry((host, to)).or_default() += 1;
+        self.dialled.entry((host, to)).or_default().made += 1;
         let local = self
             .address(Space::Stream, Claim::Ephemeral(host))
             .ok_or(LinkOpenError::Exhausted)?;
@@ -3921,21 +3931,20 @@ impl Sim {
         self.net.addressed_to(at)
     }
 
-    /// The connections `host` made to the listener at `to` since the simulation began: the
-    /// links it dialled there, a dial the address refused not counted.
+    /// The stream dials `host` made to `to` since the simulation began.
     #[cfg(all(
         feature = "listen",
         feature = "query",
         feature = "queryable",
         feature = "threads"
     ))]
-    pub(super) fn links_dialled(&self, host: IpAddr, to: SocketAddr) -> usize {
+    pub(super) fn dialled(&self, host: IpAddr, to: SocketAddr) -> DialCount {
         self.net
             .state()
-            .linked
+            .dialled
             .get(&(host, to))
             .copied()
-            .unwrap_or(0)
+            .unwrap_or_default()
     }
 
     /// From now on hold in flight what each end of every stream made so far is sent: neither end

@@ -18,7 +18,7 @@ use wz_session_core::policy::{CrossingLinks, SessionPolicy};
 
 use super::config_zid;
 use super::listen::{host, world_listener_under};
-use super::sim::{each_seed, HandedSession, Sim};
+use super::sim::{each_seed, DialCount, HandedSession, Sim};
 use crate::{CoopConfig, DialSet, OpenPersistence, OpenRetry};
 
 /// The hosts of the three nodes, `10.0.0.{last}`.
@@ -42,10 +42,10 @@ fn crossing(crossing: CrossingLinks) -> SessionPolicy {
 }
 
 /// A peer on `10.0.0.{last}` that listens on [`port_of`] as the node `id` under `policy` and
-/// dials the two other nodes of [`HOSTS`], each a peer of its own, again while none has
-/// answered, and again a second after a round of them failed once a link was lost, as a peer
-/// of the pico ABI does; handed to the world.
-fn node(sim: &Sim, last: u8, id: u8, policy: SessionPolicy) -> HandedSession {
+/// dials the two other nodes of [`HOSTS`], each a peer of its own, while `connect` lasts, and
+/// again a second after a round of them failed once a link was lost, as a peer of the pico ABI
+/// does; handed to the world.
+fn node(sim: &Sim, last: u8, id: u8, policy: SessionPolicy, connect: OpenRetry) -> HandedSession {
     let (engine, _) = world_listener_under(
         sim,
         host(last),
@@ -59,7 +59,7 @@ fn node(sim: &Sim, last: u8, id: u8, policy: SessionPolicy) -> HandedSession {
                 .collect();
             config.dial_set = DialSet::Every;
             config.persistence = OpenPersistence {
-                connect: OpenRetry::For { ms: 10_000 },
+                connect,
                 ..OpenPersistence::default()
             };
             config.redial_ms = core::num::NonZeroU64::new(1_000);
@@ -69,43 +69,66 @@ fn node(sim: &Sim, last: u8, id: u8, policy: SessionPolicy) -> HandedSession {
     sim.hand(engine)
 }
 
-/// The links each node dialled to each other node, by the hosts' order in [`HOSTS`], once the
+/// The dials each node made to each other node, by the hosts' order in [`HOSTS`], once the
 /// three opened in that order and the world was watched for [`WATCHED_US`].
-fn three_peers(sim: &Sim, policy: SessionPolicy) -> [[usize; 3]; 3] {
+fn three_peers(sim: &Sim, policy: SessionPolicy, connect: OpenRetry) -> [[DialCount; 3]; 3] {
     let nodes: Vec<HandedSession> = HOSTS
         .into_iter()
         .zip([0x11, 0x55, 0x99])
-        .map(|(last, id)| node(sim, last, id, policy))
+        .map(|(last, id)| node(sim, last, id, policy, connect))
         .collect();
     let since = sim.clock().now_us();
     sim.turns_with_time(10, "the nodes to be watched", || {
         sim.clock().now_us() - since >= WATCHED_US
     });
-    let dialled = HOSTS.map(|from| HOSTS.map(|to| sim.links_dialled(host(from), port_of(to))));
+    let dialled = HOSTS.map(|from| HOSTS.map(|to| sim.dialled(host(from), port_of(to))));
     drop(nodes);
     dialled
 }
 
-/// Under each way a node holds two links to one node, no node dials a link to an endpoint it
-/// stated a second time while the link its first dial made stands: each node dialled each other
-/// node once, at most, and itself never. Turned red by a dial of a stated endpoint made again
-/// while the session holds the node behind it.
-#[test]
-fn three_peers_that_dial_each_other_dial_each_endpoint_once() {
-    let policies = [
+/// The policies a node may hold two links to one node under.
+fn policies() -> Vec<(&'static str, SessionPolicy)> {
+    vec![
         ("defaults", SessionPolicy::defaults()),
         ("keep-each", crossing(CrossingLinks::KeepEach)),
         ("tie-by-zid", crossing(CrossingLinks::TieByZid)),
         #[cfg(feature = "link-admission")]
         ("admits", super::admitting()),
-    ];
+    ]
+}
+
+/// Three peers that dial each endpoint once at their open, as zenoh-pico's peer does by default,
+/// opened one after the other: a node dials each other node once, at its open, whether or not
+/// the other listened by then, and never again while it is watched, the links the later nodes
+/// dialled to it among what it holds; itself it never dials. Turned red by an endpoint dialled
+/// again once the open's dials were over, a node holding the node behind it or not.
+#[test]
+fn three_peers_that_dial_once_dial_each_endpoint_once() {
     each_seed(|seed| {
-        for (named, policy) in policies {
+        for (named, policy) in policies() {
             let sim = Sim::new(seed);
-            let dialled = three_peers(&sim, policy);
+            let dialled = three_peers(&sim, policy, OpenRetry::Once);
             assert!(
-                dialled.iter().flatten().all(|links| *links <= 1),
-                "seed {seed:#x}, {named}: links dialled, from by to: {dialled:?}"
+                dialled.iter().flatten().all(|dials| dials.begun <= 1),
+                "seed {seed:#x}, {named}: dials, from by to: {dialled:?}"
+            );
+        }
+    });
+}
+
+/// Three peers that dial their endpoints again while none answered, opened one after the
+/// other: a node makes at most one link to each other node, whichever answered first, and never
+/// another while the link that dial made stands. Turned red by a dial of a stated endpoint made
+/// again while the session holds the link its first dial made.
+#[test]
+fn three_peers_that_dial_until_answered_link_each_endpoint_once() {
+    each_seed(|seed| {
+        for (named, policy) in policies() {
+            let sim = Sim::new(seed);
+            let dialled = three_peers(&sim, policy, OpenRetry::For { ms: 10_000 });
+            assert!(
+                dialled.iter().flatten().all(|dials| dials.made <= 1),
+                "seed {seed:#x}, {named}: dials, from by to: {dialled:?}"
             );
         }
     });
