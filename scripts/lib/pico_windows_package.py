@@ -928,6 +928,10 @@ ASAN_RUNTIME = {"x64": "clang_rt.asan_dynamic-x86_64.dll", "x86": "clang_rt.asan
 # Release program, with the C runtime's DLL, and a Debug one, with its debug DLL and no optimisation,
 # which loads the same library since that library links no C runtime of Visual Studio's.
 PROGRAM_CONFIGURATIONS = (("release", "/MD /O2"), ("debug", "/MDd /Od"))
+# The warnings a package's examples are compiled under, after their configuration's switches
+# (`example_switches`): every warning of level 4, each an error, as a customer builds them, so an
+# example that compiles with a warning fails here rather than in the customer's build.
+EXAMPLE_WARNINGS = "/W4 /WX"
 # The example a package of the single-threaded arm ships in place of the others, which pair two
 # sessions in one process: a session of that arm that dials waits in `z_open` for an answer the other
 # session of the same thread could never give, so it is one program run as two processes, in the
@@ -6230,6 +6234,13 @@ def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: path
     return f'{sanitized_cl(sanitizer, exe.parent / f"{exe.stem}-cl.pdb")} {args} {SANITIZED_LINK}'
 
 
+def example_switches(switches: str) -> str:
+    """The switches of `cl` an example of the package is compiled with in the configuration of
+    `switches` (`PROGRAM_CONFIGURATIONS`): those, then the warnings a customer builds it under
+    (`EXAMPLE_WARNINGS`)."""
+    return f"{switches} {EXAMPLE_WARNINGS}"
+
+
 def compile_program(vs: pathlib.Path, vcvars: str, package: pathlib.Path, where: str, src: pathlib.Path,
                     work: pathlib.Path, libraries: tuple[str, ...], sanitizer: str | None = None,
                     switches: str = "") -> pathlib.Path | None:
@@ -6373,7 +6384,8 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
                  sanitizer: str | None = None, runtime: pathlib.Path | None = None) -> int:
     """How many of the package's programs, the examples and the check program, failed to compile,
     link or pass their run against each build's DLL, each compiled in every configuration of
-    `PROGRAM_CONFIGURATIONS`; compiled with `sanitizer` when one is named, each run then finding
+    `PROGRAM_CONFIGURATIONS`, an example under the warnings a customer builds it with
+    (`example_switches`); compiled with `sanitizer` when one is named, each run then finding
     the sanitizer's runtime in `runtime`."""
     failed = 0
     under = f" under {SANITIZER_NAMES[sanitizer]}" if sanitizer else ""
@@ -6383,13 +6395,13 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
         for configuration, switches in PROGRAM_CONFIGURATIONS:
             work = tmp / "-".join(["work", where, configuration, *([sanitizer] if sanitizer else [])])
             work.mkdir()
-            runs = [(src, stated_files(src)) for src in programs]
+            runs = [(src, stated_files(src), example_switches(switches)) for src in programs]
             # The check program as a program of this package includes wz's header by its name here.
             check = work / CHECK_PROGRAM.name
             copy_named(CHECK_PROGRAM, check, header)
-            runs.append((check, [statement["digest"], str(package / CATALOG_SAMPLE)]))
-            for src, args in runs:
-                exe = compile_program(vs, vcvars, package, where, src, work, libraries, sanitizer, switches)
+            runs.append((check, [statement["digest"], str(package / CATALOG_SAMPLE)], switches))
+            for src, args, compiled_with in runs:
+                exe = compile_program(vs, vcvars, package, where, src, work, libraries, sanitizer, compiled_with)
                 if exe is None:
                     verdict = "did not compile or link: FAIL"
                 elif src.name in PAIRED_EXAMPLES:
@@ -7003,6 +7015,14 @@ def selftest() -> int:
            [name for name, _ in PROGRAM_CONFIGURATIONS] == ["release", "debug"]
            and configured["release"].startswith('/MD /O2 /I"') and configured["debug"].startswith('/MDd /Od /I"')
            and all('"C:/p/release/lib/lib_a.lib"' in args.replace("\\", "/") for args in configured.values()))
+    examples = {name: program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
+                                   pathlib.Path(f"C:/w/{name}-a.exe"), ("lib_a",), switches=example_switches(switches))
+                for name, switches in PROGRAM_CONFIGURATIONS}
+    expect("an example is compiled in each configuration with every warning of level 4 an error, after "
+           "the configuration's switches, as a customer builds it; the check program is not",
+           examples["release"].startswith('/MD /O2 /W4 /WX /I"')
+           and examples["debug"].startswith('/MDd /Od /W4 /WX /I"')
+           and all("/W4" not in args and "/WX" not in args for args in configured.values()))
     sanitized_debug = program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
                                    pathlib.Path("C:/w/debug-a.exe"), ("lib_a",), "address", "/MDd /Od")
     expect("a sanitized program keeps its configuration's switches after the sanitizer's",
