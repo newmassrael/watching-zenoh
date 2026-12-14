@@ -58,9 +58,7 @@ use alloc::vec::Vec;
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
-use crate::e2e_frame::{
-    logical_value, no_field, open_view, part_value, BuildError, OpenedView, Values,
-};
+use crate::e2e_frame::{open_view, BuildError, OpenedView, Values};
 use crate::e2e_judge::{CounterReason, CounterWidthError, Judge, JudgeConfig, Judgment};
 use crate::e2e_profile::{CounterErrors, ExpectedField, Profile};
 
@@ -255,6 +253,8 @@ struct Plan {
 
 /// Read what a receiver of `profile` expects and keeps, refused in the order [`Receiver::new`]
 /// refuses: the identifier, the listed fields, the `max_gap`, then the keying.
+// Out of line: a receiver made and one only judged are read by one body.
+#[inline(never)]
 fn plan(
     profile: &Profile,
     expected: &Values,
@@ -268,7 +268,7 @@ fn plan(
                 field,
                 parts: Vec::new(),
             };
-            Some(expected_bits(profile, &whole, expected).map_err(NewError::Expected)?)
+            Some(expected_bits(profile, &whole, expected)?)
         }
         None => None,
     };
@@ -276,8 +276,7 @@ fn plan(
         .expected_fields()
         .iter()
         .map(|judged| expected_bits(profile, judged, expected))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(NewError::Expected)?;
+        .collect::<Result<Vec<_>, _>>()?;
     let limit = profile.max_gap_limit();
     if let Some(given) = max_gap {
         if given == 0 || given > limit {
@@ -762,38 +761,17 @@ impl Receiver {
     }
 }
 
-/// The bits of `judged`'s field a frame must carry under `expected`: the bits
-/// the field owns and its logical value, or the bits of the parts listed and
-/// their values.
+/// The bits of `judged`'s field a frame must carry under `expected` ([`Values::expected`]).
 fn expected_bits(
     profile: &Profile,
     judged: &ExpectedField,
     expected: &Values,
-) -> Result<ExpectedBits, BuildError> {
-    let Some(field) = profile.fields().get(judged.field) else {
-        return Err(no_field(judged.field));
-    };
-    if judged.parts.is_empty() {
-        let mask = field.owned_bits();
-        let value = logical_value(profile, judged.field, expected)? & mask;
-        return Ok(ExpectedBits {
-            field: judged.field,
-            mask,
-            value,
-        });
-    }
-    let mut bits = ExpectedBits {
+) -> Result<ExpectedBits, NewError> {
+    let bits = expected.expected(profile, judged);
+    let (mask, value) = bits.map_err(|refused| NewError::Expected(refused.into()))?;
+    Ok(ExpectedBits {
         field: judged.field,
-        mask: 0,
-        value: 0,
-    };
-    for &part in &judged.parts {
-        // Refused by name for a part the field does not have.
-        let value = part_value(profile, judged.field, part, expected)?;
-        if let Some(spec) = field.parts.get(part) {
-            bits.mask |= spec.max_value() << spec.lsb;
-            bits.value |= value << spec.lsb;
-        }
-    }
-    Ok(bits)
+        mask,
+        value,
+    })
 }

@@ -81,6 +81,7 @@ use wz_session_core::sentence;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
 use wz_app_schema::proto_descriptor;
+use wz_app_schema::proto_types::message_called;
 use wz_app_schema::proto_wire::{self, Raw, WIRE_I32, WIRE_I64, WIRE_LEN, WIRE_VARINT};
 pub use wz_app_schema::proto_wire::{WireError, MAX_DECODE_DEPTH};
 
@@ -276,7 +277,7 @@ pub struct SchemaSet {
 
 /// One message of a [`SchemaSet`], as [`SchemaSet::message`] found it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SchemaMessage(usize);
+pub struct SchemaMessage(pub(crate) usize);
 
 impl fmt::Debug for SchemaSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -343,17 +344,7 @@ impl SchemaSet {
     /// A sentence saying the name is an enum's, or that no file of the set
     /// defines it.
     pub fn message(&self, full_name: &str) -> Result<SchemaMessage, String> {
-        if let Some(at) = self.msgs.iter().position(|m| m.full_name == full_name) {
-            return Ok(SchemaMessage(at));
-        }
-        if self.enums.iter().any(|e| e.full_name == full_name) {
-            return Err(sentence!["`", full_name, "` is an enum, not a message"]);
-        }
-        Err(sentence![
-            "no declared schema file defines the message `",
-            full_name,
-            "` (the name is the full name, package included)"
-        ])
+        message_called(&self.msgs, &self.enums, full_name).map(SchemaMessage)
     }
 
     /// The full name of `message`.

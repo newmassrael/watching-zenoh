@@ -10820,6 +10820,62 @@
       "carry_forward_bullets": [
         "The prose-feature and facade-forward gates are read by their lane; the new leg has not run through its own script."
       ]
+    },
+    "Round 5852": {
+      "decision_summary": "Build the router interest reader for every test build that reads it.",
+      "changes_bullets": [
+        "fix(capi-coop): Read a router's held interests in every router build."
+      ],
+      "verification_bullets": [
+        "The coop tests compile in the two forms that were red, clippy of all targets green in both, and the named test runs and passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The nondefault leg of this form is read by its lane after the landing."
+      ]
+    },
+    "Round 5853": {
+      "decision_summary": "Compile the additional-door library where the sized read is built, so a build of the sender with it links again.",
+      "changes_bullets": [
+        "fix(capi-pico-ext): State the cfg the sized read is compiled by."
+      ],
+      "verification_bullets": [
+        "cargo clippy of every target green with the sender, with eight features together and by default; the sender form did not compile before."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5854": {
+      "decision_summary": "Read a transfer's pieces once, where they stay, through one body for its four handles.",
+      "changes_bullets": [
+        "fix(capture): Ask the protocol what a transfer's channel is called.",
+        "test(session-core): Write a byte before a digit in hex.",
+        "test(app-schema): Name what only an allocating build's tests use.",
+        "fix(app-schema): Read a shared reader's refusal as a conversion.",
+        "refactor(app-schema): Hand an endpoint's handlers what was heard.",
+        "refactor(app-schema): Keep a protocol's names and classes flat.",
+        "refactor(app-schema): Compare a transfer's names one after another.",
+        "refactor(app-schema): Read a segment profile where it stays.",
+        "refactor(app-schema): Read a keyer's fields in the crate read once.",
+        "refactor(app-schema): Judge a frame's values in the crate read once.",
+        "fix(session-core): Put a sentence's values between its texts.",
+        "refactor(app-schema): Look a protocol's words up in one body."
+      ],
+      "verification_bullets": [
+        "Release DLL -38,268 B, RAM 0; a transfer costs 18,142 instructions for 21,666, a piece received 892 for 1,173; app-schema 106, app-frame 133, session-core 27, capture 41 and C ABI 45 tests green, clippy of six crates and 16 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Writing a payload costs 0.5 % more and reading one 0.2 % more instructions than before the series; both stay with its next step."
+      ]
     }
   },
   "inventory_entries": {

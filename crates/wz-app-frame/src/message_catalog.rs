@@ -157,6 +157,7 @@ pub struct Catalog {
 
 /// The header values of a protected message for one node: the node's address in place of an
 /// `@address` the values do not state.
+#[inline(never)]
 fn values_for(tree: &Json5Value, node: &Node) -> Result<Values, DocError> {
     let values = Values::from_tree(tree, &[])?;
     Ok(match (values.stated_address(), node.address) {
@@ -183,6 +184,7 @@ fn keying(message: &Message) -> Keying {
 struct Judge;
 
 /// The header values refused for `node`.
+#[inline(never)]
 fn refused_for(node: &Node, error: &dyn Pieces) -> ProtectionRefusal {
     ProtectionRefusal::Values(sentence!["for `", node.name, "`: ", error])
 }
