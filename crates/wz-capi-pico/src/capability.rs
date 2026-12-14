@@ -103,23 +103,18 @@ mod tests {
         assert_eq!(table, declared);
     }
 
-    /// A capability held where its build is answers what the engine says of the form it was built
-    /// in, never a feature of its name, which the crate has not. Turned red by a held capability's
-    /// row answered from `cfg!(feature = ...)`, which is false in every build.
+    /// `rest-puts`, the capability held where its build is, answers what the engine says of the
+    /// form it was built in, never a feature of its name, which the crate has not. Turned red by
+    /// its row answered from `cfg!(feature = ...)`, which is false in every build.
     #[test]
     fn a_held_capability_answers_what_the_engine_says_of_its_build() {
-        for (name, built) in [("rest-puts", wz_capi_coop::CARRIES_REST_PUTS)] {
-            let row = NAMED
-                .iter()
-                .find(|&&(_, named, _)| named == name)
-                .expect("a held capability has an id");
-            assert_eq!(row.2, built, "{name}: the table's answer");
-            assert_eq!(
-                zext_capability_present(row.0),
-                built,
-                "{name}: the door's answer"
-            );
-        }
+        let built = wz_capi_coop::CARRIES_REST_PUTS;
+        let &(id, _, answer) = NAMED
+            .iter()
+            .find(|&&(_, named, _)| named == "rest-puts")
+            .expect("a held capability has an id");
+        assert_eq!(answer, built, "the table's answer");
+        assert_eq!(zext_capability_present(id), built, "the door's answer");
     }
 
     /// Each id answers whether its feature is in this build, this door's own among them; 0 and an
