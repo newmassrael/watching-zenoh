@@ -2391,7 +2391,7 @@ status = "not-started"
 families = ["doors"]
 cases = ["*"]
 owner = "unowned"
-measured = ["pico-api-coop-nostd=-5465", "pico-client-coop-nostd=-464"]
+measured = ["pico-api-coop-nostd=-7145", "pico-client-coop-nostd=-464"]
 
 [[step]]
 id = "left-advanced"
