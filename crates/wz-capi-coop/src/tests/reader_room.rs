@@ -931,10 +931,11 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
 }
 
 /// Two Interests of a peer, each in a frame of its own and both in the stream when the link has no
-/// room, are each answered whole once it has: the second waits in the stream until nothing of the
-/// first one's answer is owed. CONTROL: neither answer ended while the link had no room. Turned
-/// red by a read that goes on to the next frame with the rest of an answer owed
-/// (`DirectSink::reads_on`), whose Interest then takes the place the rest was kept in.
+/// room, are each answered whole once it has: the second, read while the rest of the first one's
+/// answer is owed, is kept owed in the rows of the peer's side and answered once nothing of the
+/// first is. CONTROL: neither answer ended while the link had no room. Turned red by a read that
+/// answers the second while the first's is owed (`Engine::read_link_interest`), which takes the
+/// place the rest was kept in.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn two_interests_in_two_frames_on_a_full_link_are_each_answered_whole() {

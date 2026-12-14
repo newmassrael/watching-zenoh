@@ -10435,7 +10435,7 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             repeats: push::repeats::PushRepeats::new(),
             // Nor of any answer owed it.
             #[cfg(feature = "interest-answer")]
-            owed_answer: None,
+            owed_answer: Default::default(),
         };
         (dispatch, LinkSession { actions })
     }

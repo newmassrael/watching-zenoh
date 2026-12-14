@@ -2466,6 +2466,123 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         stopped.map(|progress| owed.went(progress))
     }
 
+    /// A linked peer's Interest of face `face`, lent where its frame lies, read while the face
+    /// owes the answer to an earlier one: its end and its FUTURE half taken as
+    /// `Self::answer_link_interest` takes them, and its CURRENT half kept owed in the rows of the
+    /// peer's side from the entity id the session numbers next, nothing written
+    /// (`TableViewMut::owe_link_interest`). A face the face table no longer holds keeps nothing.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn owe_link_interest(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        keeps: bool,
+    ) {
+        let Some(interest) = record.interest() else {
+            return;
+        };
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            ..
+        } = &mut *self.state;
+        let Some(set) = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            faces,
+            face,
+        ) else {
+            return;
+        };
+        let made_from = app.tables.next_entity_id();
+        set.peer.subscribers_mut().owe_link_interest(
+            &mut app.tables,
+            interest,
+            record.sender(),
+            keeps,
+            made_from,
+        );
+    }
+
+    /// Answer the Interests of face `face` kept owed (`Self::owe_link_interest`), the first
+    /// first, through `sink` as one burst, each from the session's tables as
+    /// `Self::answer_link_interest` answers one it reads, from where the session's numbering stood
+    /// when it was read: until one stops where the link has no room, which is what is left. Where
+    /// another send holds the face's place (`held_off`), the first is kept from its start,
+    /// nothing written. Nothing for a face the face table no longer holds.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn answer_owed_link_interests<S: ResponseSink + DeclareReplySink>(
+        &mut self,
+        face: HeldFace,
+        sink: &S,
+        #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
+    ) -> Option<super::replay::OwedAnswer> {
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            ..
+        } = &mut *self.state;
+        let set = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            faces,
+            face,
+        )?;
+        let link = super::link_sets::face_link(set);
+        #[cfg(all(wz_plans, wz_face_places))]
+        let burst = (!held_off).then(|| sink.begin_burst());
+        #[cfg(not(all(wz_plans, wz_face_places)))]
+        let burst = Some(sink.begin_burst());
+        let mut owed = None;
+        while owed.is_none()
+            && set.peer.subscribers_mut().answer_owed_link_interest(
+                &app.tables,
+                &mut |tables, asked, made_from| {
+                    let start = super::replay::AnswerProgress::made_from(made_from);
+                    #[cfg(all(wz_plans, wz_face_places))]
+                    if held_off {
+                        owed = super::replay::OwedAnswer::of(asked, start)
+                            .map(|owed| owed.waiting_place(true));
+                        return false;
+                    }
+                    let (told_kept, stopped) =
+                        super::replay::answer_link(tables, asked, start, link, sink);
+                    owed =
+                        stopped.and_then(|progress| super::replay::OwedAnswer::of(asked, progress));
+                    told_kept
+                },
+            )
+        {}
+        if let Some(burst) = burst {
+            sink.end_burst(burst);
+        }
+        owed
+    }
+
+    /// Whether the rows of face `face`'s peer's side hold their quota, so that an Interest read
+    /// now could not be kept owed (`TableViewMut::link_interests_full`). A face the face table no
+    /// longer holds keeps none.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn link_interests_full(&mut self, face: HeldFace) -> bool {
+        let SessionState {
+            faces,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            ..
+        } = &mut *self.state;
+        face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            faces,
+            face,
+        )
+        .is_some_and(|set| set.peer.subscribers_mut().link_interests_full())
+    }
+
     /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:
     /// each that matches begins a call and holds the get's Final (`QueryPlane::arrive_own`), so none
     /// writes a reply into `replies`. How many matched.

@@ -411,11 +411,12 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// The Pushes the read keeps, known again by their bytes and handed as a run (`repeats`).
     #[cfg(wz_push_runs)]
     pub(super) repeats: super::push::repeats::PushRepeats<Abi>,
-    /// What is left of the answer to a peer's Interest the link had no room for, which the read
-    /// goes on with before it reads another record (`DirectSink::resume_answer`): its link's own,
-    /// made anew with it.
+    /// What the read owes its peer's Interests: the rest of the answer the link had no room for,
+    /// which the read goes on with before it reads another record (`DirectSink::resume_answer`),
+    /// and whether the Interests read after it fill the rows they are kept owed in: its link's
+    /// own, made anew with it.
     #[cfg(feature = "interest-answer")]
-    pub(super) owed_answer: Option<super::replay::OwedAnswer>,
+    pub(super) owed_answer: super::replay::OwedAnswers,
 }
 
 /// Whether a record of `kind` leaves standing what a link's read keeps of the Pushes before it
@@ -532,10 +533,9 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// (`Session::keep_refused_final`): the send place comes before the session's lock.
     #[cfg(feature = "queryable")]
     pub(super) refused: core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
-    /// What is left of the answer to a peer's Interest its link had no room for
-    /// (`FaceRecords::owed_answer`).
+    /// What the read owes its peer's Interests (`FaceRecords::owed_answer`).
     #[cfg(feature = "interest-answer")]
-    owed_answer: &'a mut Option<super::replay::OwedAnswer>,
+    owed_answer: &'a mut super::replay::OwedAnswers,
     /// The step's lend of the face's records and the read's answer type, which a build that
     /// answers no record and lends no query plane holds nothing else of.
     lent: core::marker::PhantomData<RecordsLend<'a, X, Abi>>,
@@ -1605,9 +1605,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(all(feature = "interest-answer", not(all(wz_plans, wz_face_places))))]
             RecordKind::Interest => {
                 let mut held = held;
+                let owed = core::mem::take(self.records.owed_answer);
                 *self.records.owed_answer =
                     self.engine
-                        .answer_link_interest(&mut held, &self.records, record);
+                        .read_link_interest(&mut held, &self.records, record, owed);
                 AfterRecord::NOTHING
             }
             // Returned before the session was taken.
@@ -1677,9 +1678,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         #[cfg(feature = "threads")]
         self.let_go();
-        self.answer_under_place(|sink, held, held_off| {
+        let owed = core::mem::take(self.records.owed_answer);
+        self.answer_under_place(move |sink, held, held_off| {
             sink.engine
-                .answer_link_interest(held, &sink.records, record, held_off)
+                .read_link_interest(held, &sink.records, record, owed, held_off)
         });
         AfterRecord::NOTHING
     }
@@ -1694,11 +1696,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "interest-answer")]
     fn answer_under_place(
         &mut self,
-        write: impl FnOnce(
-            &Self,
-            &mut LiveCore<'_, L, C, Abi>,
-            bool,
-        ) -> Option<super::replay::OwedAnswer>,
+        write: impl FnOnce(&Self, &mut LiveCore<'_, L, C, Abi>, bool) -> super::replay::OwedAnswers,
     ) {
         let engine = self.engine;
         #[cfg(all(wz_plans, wz_face_places))]
@@ -1715,7 +1713,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let held_off = false;
         let owed = engine
             .live()
-            .and_then(|mut held| write(self, &mut held, held_off));
+            .map(|mut held| write(self, &mut held, held_off))
+            .unwrap_or_default();
         *self.records.owed_answer = owed;
         #[cfg(all(wz_plans, wz_face_places))]
         {
@@ -1747,19 +1746,30 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "interest-answer")]
     #[inline(never)]
     fn resume_answer(&mut self) {
-        let Some(owed) = self.records.owed_answer.take() else {
+        let Some(owed) = core::mem::take(self.records.owed_answer).head else {
             return;
         };
         self.answer_under_place(|sink, held, held_off| {
             #[cfg(all(wz_plans, wz_face_places))]
             let owed = owed.waiting_place(held_off);
             #[cfg(all(wz_plans, wz_face_places))]
-            if held_off {
-                return Some(owed);
-            }
+            let left = if held_off {
+                Some(owed)
+            } else {
+                sink.engine.resume_link_answer(held, &sink.records, owed)
+            };
             #[cfg(not(all(wz_plans, wz_face_places)))]
-            let _ = held_off;
-            sink.engine.resume_link_answer(held, &sink.records, owed)
+            let left = {
+                let _ = held_off;
+                sink.engine.resume_link_answer(held, &sink.records, owed)
+            };
+            sink.engine.owed_after(
+                held,
+                &sink.records,
+                left,
+                #[cfg(all(wz_plans, wz_face_places))]
+                held_off,
+            )
         });
     }
 
@@ -2110,10 +2120,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.engine.closed.load(Ordering::Acquire) {
             return false;
         }
-        // The rest of an Interest's answer its link had no room for goes before the next record,
-        // so a face owes one answer at most and nothing it reads after overtakes the answer.
+        // An Interest read while an answer is owed is kept owed in the rows of the peer's side,
+        // so the read goes on past it, until those rows could keep no other.
         #[cfg(feature = "interest-answer")]
-        if self.records.owed_answer.is_some() {
+        if self.records.owed_answer.stops() {
             return false;
         }
         #[cfg(wz_owes_answers)]
@@ -2164,9 +2174,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Request was left in would be read again at once (`Self::leaves_request`).
     fn reads_on(&self) -> bool {
         // The next unit's first record is asked nothing (`Self::takes_another`), and an Interest
-        // there would take the place the rest of this answer is kept in.
+        // there could not be kept owed where the rows of the peer's side are full.
         #[cfg(feature = "interest-answer")]
-        if self.records.owed_answer.is_some() {
+        if self.records.owed_answer.stops() {
             return false;
         }
         #[cfg(wz_owes_answers)]
@@ -2215,7 +2225,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let engine = self.engine;
         // As `Self::takes_another` asks of a link, its session's end apart, which the run asks.
         #[cfg(feature = "interest-answer")]
-        let owes_answer = self.records.owed_answer.is_some();
+        let owes_answer = self.records.owed_answer.stops();
         #[cfg(not(feature = "interest-answer"))]
         let owes_answer = false;
         #[cfg(wz_face_joins)]
@@ -4773,6 +4783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
         if records
             .owed_answer
+            .head
             .as_ref()
             .is_some_and(super::replay::OwedAnswer::waits_place)
         {
@@ -12474,10 +12485,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             ReadInput::Resume
         };
-        // So is the rest of an Interest's answer its link had no room for; while any is left, the
-        // read stops before its next record (`DirectSink::takes_another`).
+        // So is the rest of an Interest's answer its link had no room for; while any is left and
+        // no other Interest could be kept owed beside it, the read stops before its next record
+        // (`DirectSink::takes_another`).
         #[cfg(feature = "interest-answer")]
-        let answer_owed = self.resume_answer_owed(
+        let answer_stops = self.resume_answer_owed(
             #[cfg(wz_owes_answers)]
             face,
             slot,
@@ -12495,7 +12507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_owes_answers))]
         let stopped = false;
         #[cfg(feature = "interest-answer")]
-        let stopped = stopped || answer_owed;
+        let stopped = stopped || answer_stops;
         let input = match (gated, stopped, input) {
             (false, false, input) => ThroughInput::Walk(input),
             (true, _, ReadInput::Due) | (false, true, _) => ThroughInput::Serve,
@@ -12584,12 +12596,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // now, nothing of the session held, before the link's facts are told whether it still owes.
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
-        // An Interest the step read may have left the rest of its answer owed.
+        // An Interest the step read may have left the rest of its answer owed, and the Interests
+        // read after it may fill the rows they are kept owed in.
         #[cfg(feature = "interest-answer")]
-        let answer_owed = read
+        let (answer_owed, answer_stops) = read
             .beside_mut()
             .as_ref()
-            .is_some_and(|records| records.owed_answer.is_some());
+            .map_or((false, false), |records| {
+                (records.owed_answer.owes(), records.owed_answer.stops())
+            });
         let taken = read.taken().wrapping_sub(before);
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
@@ -12639,7 +12654,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         let owes = owes || face.owes_told();
         #[cfg(feature = "interest-answer")]
-        let (owes, stopped) = (owes || answer_owed, stopped || answer_owed);
+        let (owes, stopped) = (owes || answer_owed, stopped || answer_stops);
         // A step that ended the pump or moved the link's session tells the life an event: its
         // entry armed at once, so the turn looks at it.
         let moved = face.tell_facts(read, mark, taken != 0, owes, stopped);
@@ -12666,7 +12681,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Go on with the rest of the answer to a peer's Interest the link `slot` reads had no room
-    /// for (`DirectSink::resume_answer`), with nothing of the session held: whether any is left.
+    /// for (`DirectSink::resume_answer`), with nothing of the session held: whether its read stops
+    /// before its input, some being left and no other Interest able to be kept owed beside it
+    /// (`OwedAnswers::stops`).
     #[cfg(feature = "interest-answer")]
     fn resume_answer_owed(
         &self,
@@ -12676,7 +12693,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(records) = slot
             .beside_mut()
             .as_mut()
-            .filter(|records| records.owed_answer.is_some())
+            .filter(|records| records.owed_answer.owes())
         else {
             return false;
         };
@@ -12691,7 +12708,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         .resume_answer();
         slot.beside_mut()
             .as_ref()
-            .is_some_and(|records| records.owed_answer.is_some())
+            .is_some_and(|records| records.owed_answer.stops())
     }
 
     /// Whether the face at place `at` is owed changes of the declarations its link had no room
@@ -13298,10 +13315,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// FUTURE half kept where the face's peer is a client of a session that asks its faces
     /// (`EngineHalf::asks_faces`).
     #[cfg(feature = "interest-answer")]
-    // Out of the record's dispatch, which a Push takes; where the answer is written under the face's
-    // place, the body that tries it is out of it already and this is its one call.
-    #[cfg_attr(not(all(wz_plans, wz_face_places)), inline(never))]
-    #[cfg_attr(all(wz_plans, wz_face_places), inline(always))]
     fn answer_link_interest<X: RecordActions>(
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
@@ -13309,8 +13322,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         record: &InPlaceRecord<'_, '_>,
         #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
     ) -> Option<super::replay::OwedAnswer> {
-        #[cfg(test)]
-        self.takes.record_entries[RecordKind::Interest as usize].fetch_add(1, Ordering::Relaxed);
         // A group's Interest is answered through its row's send place (`Self::answer_member`),
         // never here.
         let sink = records.answer.sink()?;
@@ -13323,6 +13334,81 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_plans, wz_face_places))]
             held_off,
         )
+    }
+
+    /// A peer's Interest `record` of the face `records` reads, under the hold `held`, after
+    /// `owed`, what the face owed its peer's Interests before it: what the face owes after it.
+    /// While an answer is owed the Interest is kept owed in the rows of the peer's side
+    /// (`Dispatch::owe_link_interest`), nothing written, unless it names the Interest that answer
+    /// is to: its end or it asked again ends that answer, and it is then taken as one read with
+    /// nothing owed (`Self::answer_link_interest`).
+    #[cfg(feature = "interest-answer")]
+    // Out of the record's dispatch, which a Push takes; where the answer is written under the face's
+    // place, the body that tries it is out of it already and this is its one call.
+    #[cfg_attr(not(all(wz_plans, wz_face_places)), inline(never))]
+    #[cfg_attr(all(wz_plans, wz_face_places), inline(always))]
+    fn read_link_interest<X: RecordActions>(
+        &self,
+        held: &mut LiveCore<'_, L, C, Abi>,
+        records: &RecordsLent<'_, X, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+        owed: super::replay::OwedAnswers,
+        #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
+    ) -> super::replay::OwedAnswers {
+        #[cfg(test)]
+        self.takes.record_entries[RecordKind::Interest as usize].fetch_add(1, Ordering::Relaxed);
+        let named = record.interest().map(|interest| interest.interest_id);
+        let head = owed.head.filter(|head| named != Some(head.id()));
+        let left = match head {
+            Some(head) => {
+                if records.answer.sink().is_some() {
+                    let keeps = held.0.engine.asks_faces() && records.answer.peer_is_client();
+                    held.0.hand().owe_link_interest(records.face, record, keeps);
+                }
+                Some(head)
+            }
+            None => self.answer_link_interest(
+                held,
+                records,
+                record,
+                #[cfg(all(wz_plans, wz_face_places))]
+                held_off,
+            ),
+        };
+        self.owed_after(
+            held,
+            records,
+            left,
+            #[cfg(all(wz_plans, wz_face_places))]
+            held_off,
+        )
+    }
+
+    /// What the face `records` reads owes its peer's Interests once `left` is what is left of
+    /// the answer under way, under the hold `held`: where nothing is left, the Interests kept
+    /// owed answered in turn under the same holds (`Dispatch::answer_owed_link_interests`) until
+    /// one stops, and whether the rows they are kept in are full.
+    #[cfg(feature = "interest-answer")]
+    fn owed_after<X: RecordActions>(
+        &self,
+        held: &mut LiveCore<'_, L, C, Abi>,
+        records: &RecordsLent<'_, X, Abi>,
+        left: Option<super::replay::OwedAnswer>,
+        #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
+    ) -> super::replay::OwedAnswers {
+        let head = match left {
+            Some(head) => Some(head),
+            None => records.answer.sink().and_then(|sink| {
+                held.0.hand().answer_owed_link_interests(
+                    records.face,
+                    sink,
+                    #[cfg(all(wz_plans, wz_face_places))]
+                    held_off,
+                )
+            }),
+        };
+        let full = head.is_some() && held.0.hand().link_interests_full(records.face);
+        super::replay::OwedAnswers { head, full }
     }
 
     /// A client's Interest of the face `records` reads, which the session answers none of, kept

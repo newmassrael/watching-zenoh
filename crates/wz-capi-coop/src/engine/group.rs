@@ -1688,7 +1688,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 // A link's, which a group's records never owe: the group's is in its row's
                 // cells (`RowCells::owed`).
                 #[cfg(feature = "interest-answer")]
-                owed_answer: None,
+                owed_answer: Default::default(),
             },
         };
         let send = GroupTx {
