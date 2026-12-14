@@ -126,6 +126,9 @@ pub unsafe extern "C" fn ze_closure_miss_take(
     dst: *mut ze_owned_closure_miss_t,
     src: *mut ze_moved_closure_miss_t,
 ) {
+    crate::abi::owned_row!(
+        take ze_owned_closure_miss_t, ze_closure_miss_take, facts || &crate::abi::CLOSURE
+    );
     crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
 }
 
@@ -133,6 +136,9 @@ pub unsafe extern "C" fn ze_closure_miss_take(
 /// `drop(context)` exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn ze_closure_miss_drop(closure: *mut ze_moved_closure_miss_t) {
+    crate::abi::owned_row!(
+        drop ze_owned_closure_miss_t, ze_closure_miss_drop, facts || &crate::abi::CLOSURE
+    );
     let _ = crate::abi::closure_drop(closure.cast());
 }
 

@@ -116,6 +116,9 @@ pub unsafe extern "C" fn z_closure_query_take(
     dst: *mut z_owned_closure_query_t,
     src: *mut z_moved_closure_query_t,
 ) {
+    crate::abi::owned_row!(
+        take z_owned_closure_query_t, z_closure_query_take, facts || &crate::abi::CLOSURE
+    );
     crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
 }
 
@@ -123,6 +126,9 @@ pub unsafe extern "C" fn z_closure_query_take(
 /// `z_closure_query_drop`): run the C `drop(context)` and null the struct.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_query_drop(closure: *mut z_moved_closure_query_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_query_t, z_closure_query_drop, facts || &crate::abi::CLOSURE
+    );
     crate::abi::closure_drop(closure.cast());
 }
 

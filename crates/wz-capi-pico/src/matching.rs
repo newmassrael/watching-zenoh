@@ -210,6 +210,10 @@ pub unsafe extern "C" fn z_closure_matching_status_take(
     closure: *mut z_owned_closure_matching_status_t,
     src: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
+    crate::abi::owned_row!(
+        take z_owned_closure_matching_status_t, z_closure_matching_status_take,
+        facts || &crate::abi::CLOSURE
+    );
     if closure.is_null() || src.is_null() {
         return Z_ERR_NULL;
     }
@@ -223,6 +227,10 @@ pub unsafe extern "C" fn z_closure_matching_status_take(
 pub unsafe extern "C" fn z_closure_matching_status_drop(
     closure: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
+    crate::abi::owned_row!(
+        drop z_owned_closure_matching_status_t, z_closure_matching_status_drop,
+        facts || &crate::abi::CLOSURE
+    );
     crate::abi::closure_drop(closure.cast())
 }
 
@@ -284,6 +292,7 @@ pub unsafe extern "C" fn z_matching_listener_take(
     listener: *mut z_owned_matching_listener_t,
     src: *mut z_moved_matching_listener_t,
 ) -> ZResult {
+    crate::abi::owned_row!(take z_owned_matching_listener_t, z_matching_listener_take);
     if listener.is_null() || src.is_null() {
         return Z_ERR_NULL;
     }

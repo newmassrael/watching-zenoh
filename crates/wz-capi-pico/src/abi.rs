@@ -446,8 +446,21 @@ pub(crate) unsafe fn view_bytes<'a>(start: *const u8, len: usize) -> Option<&'a 
 pub(crate) struct TypeFacts {
     /// The bytes of the owned block.
     size: u16,
+    /// What makes a block live, as against the gravestone a move or a drop leaves.
+    live: Live,
     /// What lets go of what a live block holds.
     release: Release,
+}
+
+/// What makes an owned block live. The gravestone is all zero bits for every type, so the drop of
+/// one is the same no-op whichever reading the type needs.
+#[derive(Clone, Copy)]
+enum Live {
+    /// Its first word, the handle, is not null.
+    Handle,
+    /// Any of its bytes is set: a value the program's own storage holds as the host lays it out
+    /// (a mutex, a task, a link), which has no handle word of its own.
+    Bytes,
 }
 
 /// What lets go of what a live owned block holds.
@@ -479,6 +492,7 @@ impl TypeFacts {
         );
         Self {
             size: size as u16,
+            live: Live::Handle,
             release: match drop {
                 Some(drop) => Release::Handle(drop),
                 None => Release::None,
@@ -512,7 +526,44 @@ impl TypeFacts {
         );
         Self {
             size: size as u16,
+            live: Live::Handle,
             release: Release::Block(release),
+        }
+    }
+
+    /// The facts of an owned block of `size` bytes that is the value itself, with no handle: live
+    /// while any byte is set, let go of by `release`, given the whole block, or by nothing when
+    /// the value holds nothing to let go of.
+    pub(crate) const fn of_bytes(
+        size: usize,
+        release: Option<unsafe fn(*mut u8) -> crate::result::ZResult>,
+    ) -> Self {
+        assert!(size > 0, "an owned block has bytes");
+        assert!(
+            size <= u16::MAX as usize,
+            "an owned block's size fits its facts"
+        );
+        Self {
+            size: size as u16,
+            live: Live::Bytes,
+            release: match release {
+                Some(release) => Release::Block(release),
+                None => Release::None,
+            },
+        }
+    }
+
+    /// Whether the block at `obj` is live, not a gravestone.
+    ///
+    /// # Safety
+    /// `obj` points at an owned block of the type these facts describe.
+    #[inline]
+    unsafe fn holds(&self, obj: *const u8) -> bool {
+        match self.live {
+            Live::Handle => !obj.cast::<Handle>().read().is_null(),
+            Live::Bytes => core::slice::from_raw_parts(obj, usize::from(self.size))
+                .iter()
+                .any(|&byte| byte != 0),
         }
     }
 
@@ -520,6 +571,12 @@ impl TypeFacts {
     #[cfg(test)]
     pub(crate) fn releases(&self) -> bool {
         !matches!(self.release, Release::None)
+    }
+
+    /// The bytes of the owned block.
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> usize {
+        usize::from(self.size)
     }
 }
 
@@ -587,16 +644,17 @@ pub(crate) unsafe fn obj_retire(
     facts: &TypeFacts,
 ) -> crate::result::ZResult {
     crate::ffi::guarded(|| {
-        if obj.is_null() {
+        if obj.is_null() || !facts.holds(obj) {
             return vacant;
         }
-        let handle = obj.cast::<Handle>().read();
-        if handle.is_null() {
-            return vacant;
+        #[cfg(test)]
+        if crate::owned_rows::counted_instead() {
+            core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+            return crate::result::Z_OK;
         }
         let found = match facts.release {
             Release::Handle(free) => {
-                free(handle);
+                free(obj.cast::<Handle>().read());
                 crate::result::Z_OK
             }
             Release::Block(free) => free(obj),
@@ -741,6 +799,10 @@ pub(crate) unsafe fn closure_drop(obj: *mut u8) -> crate::result::ZResult {
         }
         let taken = core::ptr::replace(obj.cast::<ClosureBlock>(), ClosureBlock::NULL);
         if let Some(free) = taken.drop {
+            #[cfg(test)]
+            if crate::owned_rows::counted_instead() {
+                return crate::result::Z_OK;
+            }
             free(taken.context);
         }
         crate::result::Z_OK
@@ -875,6 +937,89 @@ macro_rules! impl_closure_doors {
 
 pub(crate) use impl_closure_doors;
 
+/// Enter a door into the registry the gravestone test walks (`crate::owned_rows`), from the body of
+/// the door itself, so the row is compiled where the door is and under its `cfg`: `take` for a door
+/// that moves a value of `$Owned` into a block of its own (pico `z_*_take`), `drop` for one that
+/// lets the value go (pico `z_*_drop`, `z_undeclare_*`), `facts` for the type itself, which its
+/// facts' family enters. The type's facts are its `facts()`, or the `facts` given for a type whose
+/// owned form is not a type of this crate (a closure, a host's mutex); `live` writes a live value
+/// for a type whose door reads its value before the rule's body does. A test build's alone: the
+/// library has no registry.
+macro_rules! owned_row {
+    (@enter $row:expr) => {
+        #[cfg(test)]
+        const _: () = {
+            static ROW: $crate::owned_rows::Row = $row;
+            extern "C" fn enter() {
+                $crate::owned_rows::enter(&ROW);
+            }
+            // Run by the loader before `main`, as the platform's C runtime runs its constructors.
+            #[used]
+            #[cfg_attr(
+                any(target_os = "linux", target_os = "android", target_os = "freebsd"),
+                link_section = ".init_array"
+            )]
+            #[cfg_attr(windows, link_section = ".CRT$XCU")]
+            #[cfg_attr(
+                any(target_os = "macos", target_os = "ios"),
+                link_section = "__DATA,__mod_init_func"
+            )]
+            static ENTER: extern "C" fn() = enter;
+        };
+    };
+    (@facts $Owned:ty) => {
+        <$Owned>::facts
+    };
+    (@facts $Owned:ty, $facts:expr) => {
+        $facts
+    };
+    (@live) => {
+        ::core::option::Option::None
+    };
+    (@live $live:expr) => {
+        ::core::option::Option::Some($live as unsafe fn(*mut u8))
+    };
+    (facts $Owned:ty) => {
+        $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
+            ::core::stringify!($Owned),
+            <$Owned>::facts,
+            $crate::owned_rows::Door::Facts,
+            ::core::option::Option::None,
+        ));
+    };
+    (take $Owned:ty, $door:path $(, facts $facts:expr)? $(, live $live:expr)?) => {
+        $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
+            ::core::stringify!($Owned),
+            $crate::abi::owned_row!(@facts $Owned $(, $facts)?),
+            $crate::owned_rows::Door::Take(
+                ::core::stringify!($door),
+                |dst: *mut u8, src: *mut u8| {
+                    // SAFETY: the test hands the door two blocks of the type.
+                    unsafe {
+                        $door(dst.cast(), src.cast());
+                    }
+                },
+            ),
+            $crate::abi::owned_row!(@live $($live)?),
+        ));
+    };
+    (drop $Owned:ty, $door:path $(, facts $facts:expr)? $(, live $live:expr)?) => {
+        $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
+            ::core::stringify!($Owned),
+            $crate::abi::owned_row!(@facts $Owned $(, $facts)?),
+            $crate::owned_rows::Door::Drop(::core::stringify!($door), |obj: *mut u8| {
+                // SAFETY: the test hands the door a block of the type.
+                unsafe {
+                    $door(obj.cast());
+                }
+            }),
+            $crate::abi::owned_row!(@live $($live)?),
+        ));
+    };
+}
+
+pub(crate) use owned_row;
+
 /// `facts()` on an owned type: one static of its [`TypeFacts`], `$drop` its `drop`. Every family
 /// emits it, and a family written out by hand (a loan that is not a reinterpretation, a drop of its
 /// own) names it so that its null, take and drop are the shared bodies too.
@@ -890,6 +1035,7 @@ macro_rules! impl_type_facts {
                 &FACTS
             }
         }
+        $crate::abi::owned_row!(facts $Owned);
     };
     ($Owned:ty, entity) => {
         impl $Owned {
@@ -901,6 +1047,7 @@ macro_rules! impl_type_facts {
                 &FACTS
             }
         }
+        $crate::abi::owned_row!(facts $Owned);
     };
     ($Owned:ty, $drop:expr) => {
         impl $Owned {
@@ -912,6 +1059,7 @@ macro_rules! impl_type_facts {
                 &FACTS
             }
         }
+        $crate::abi::owned_row!(facts $Owned);
     };
 }
 
@@ -962,6 +1110,7 @@ macro_rules! impl_owned_family {
         /// (pico `z_*_take`).
         #[no_mangle]
         pub unsafe extern "C" fn $take(dst: *mut $Owned, src: *mut $Moved) {
+            $crate::abi::owned_row!(take $Owned, $take);
             $crate::abi::obj_move(dst.cast(), src.cast(), <$Owned>::facts());
         }
     };
@@ -1011,6 +1160,7 @@ macro_rules! impl_handle_ownership7 {
         /// Drop the entity (pico `z_*_drop`): its undeclaration. Idempotent on a null block.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(obj: *mut $Moved) {
+            $crate::abi::owned_row!(drop $Owned, $drop);
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
         }
     };
@@ -1025,6 +1175,7 @@ macro_rules! impl_handle_ownership7 {
         /// a null block.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(obj: *mut $Moved) {
+            $crate::abi::owned_row!(drop $Owned, $drop);
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
         }
     };
@@ -1053,6 +1204,7 @@ macro_rules! impl_handle_ownership7 {
         /// handle.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(obj: *mut $Moved) {
+            $crate::abi::owned_row!(drop $Owned, $drop);
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
         }
     };
@@ -1085,6 +1237,7 @@ macro_rules! retire_doors {
         $($attr)*
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) {
+            $crate::abi::owned_row!(drop $Owned, $door);
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
         }
     };
@@ -1098,6 +1251,7 @@ macro_rules! retire_doors {
         $($attr)*
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) -> $ret {
+            $crate::abi::owned_row!(drop $Owned, $door);
             $crate::abi::obj_retire(obj.cast(), $vacant, <$Owned>::facts())
         }
     };
@@ -1302,6 +1456,7 @@ macro_rules! impl_boxed_element {
         /// Release the owned element (pico `z_*_drop`). Idempotent.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(obj: *mut $Moved) {
+            $crate::abi::owned_row!(drop $Owned, $drop);
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
         }
 

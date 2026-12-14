@@ -457,6 +457,7 @@ crate::abi::impl_type_facts!(
 /// nulling the slot.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_array_drop(array: *mut z_moved_string_array_t) {
+    crate::abi::owned_row!(drop z_owned_string_array_t, z_string_array_drop);
     crate::abi::obj_drop(array.cast(), <z_owned_string_array_t>::facts());
 }
 
@@ -481,6 +482,7 @@ pub unsafe extern "C" fn z_string_array_take(
     dst: *mut z_owned_string_array_t,
     src: *mut z_moved_string_array_t,
 ) {
+    crate::abi::owned_row!(take z_owned_string_array_t, z_string_array_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_string_array_t>::facts());
 }
 

@@ -412,6 +412,7 @@ impl_owned_family!(
 /// `this_` must be null or a moved owned encoding.
 #[no_mangle]
 pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
+    crate::abi::owned_row!(drop z_owned_encoding_t, z_encoding_drop, live live_for_rows);
     let owned = this_.cast::<z_owned_encoding_t>();
     // The id is read before the drop gives back the slot that holds it.
     let kept = encoding_view(owned.cast::<z_loaned_encoding_t>())
@@ -420,6 +421,19 @@ pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
     if let Some(constant) = kept {
         (*owned).handle = (constant as *const EncodingState).cast_mut().cast();
     }
+}
+
+/// Write a live encoding into the zeroed block at `block`, for the test of the one rule after a
+/// move (`crate::owned_rows`): a well-known constant, whose id the drop reads before it lets the
+/// encoding go, and which no drop gives back to a pool.
+///
+/// # Safety
+/// `block` is a zeroed owned encoding.
+#[cfg(test)]
+unsafe fn live_for_rows(block: *mut u8) {
+    let constant = &VIEWS[VIEWS.len() - 1].state;
+    (*block.cast::<z_owned_encoding_t>()).handle =
+        (constant as *const EncodingState).cast_mut().cast();
 }
 
 /// The well-known constant a dropped encoding of wire word `packed_id` is left as: its id's, with

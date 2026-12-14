@@ -1311,12 +1311,14 @@ pub unsafe extern "C" fn z_slice_move(obj: *mut z_owned_slice_t) -> *mut z_moved
 /// Take an owned slice out of `src` into `dst` (pico `z_slice_take`).
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_take(dst: *mut z_owned_slice_t, src: *mut z_moved_slice_t) {
+    crate::abi::owned_row!(take z_owned_slice_t, z_slice_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_slice_t>::facts());
 }
 
 /// Drop an owned slice (pico `z_slice_drop`).
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_drop(obj: *mut z_moved_slice_t) {
+    crate::abi::owned_row!(drop z_owned_slice_t, z_slice_drop);
     crate::abi::obj_drop(obj.cast(), <z_owned_slice_t>::facts());
 }
 
@@ -1925,12 +1927,14 @@ pub unsafe extern "C" fn z_string_move(obj: *mut z_owned_string_t) -> *mut z_mov
 /// Take an owned string out of `src` into `dst` (pico `z_string_take`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_take(dst: *mut z_owned_string_t, src: *mut z_moved_string_t) {
+    crate::abi::owned_row!(take z_owned_string_t, z_string_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_string_t>::facts());
 }
 
 /// Drop an owned string (pico `z_string_drop`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_drop(obj: *mut z_moved_string_t) {
+    crate::abi::owned_row!(drop z_owned_string_t, z_string_drop);
     crate::abi::obj_drop(obj.cast(), <z_owned_string_t>::facts());
 }
 

@@ -47,6 +47,7 @@
 
 use core::ffi::c_void;
 
+use crate::abi::TypeFacts;
 use crate::ffi::guard_val;
 use crate::os;
 use crate::platform::z_clock_t;
@@ -71,6 +72,19 @@ pub type z_loaned_mutex_t = os::RawMutex;
 /// Moved mutex — see [`z_owned_mutex_t`]; identical layout at offset 0.
 pub type z_moved_mutex_t = os::RawMutex;
 
+/// The facts of an owned mutex the rule's bodies read: the host's own value, live while any byte
+/// of it is set, let go of by the host's destroy.
+static MUTEX: TypeFacts =
+    TypeFacts::of_bytes(core::mem::size_of::<z_owned_mutex_t>(), Some(destroy_mutex));
+
+/// The release of a live mutex.
+///
+/// # Safety
+/// `block` is an initialised, unlocked mutex.
+unsafe fn destroy_mutex(block: *mut u8) -> ZResult {
+    os::mutex_destroy(block.cast())
+}
+
 /// Initialise a mutex in the caller's storage (pico `z_mutex_init`).
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
@@ -82,15 +96,15 @@ pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
     })
 }
 
-/// Destroy a mutex (pico `z_mutex_drop`).
+/// Destroy a mutex (pico `z_mutex_drop`) and leave it null; a null mutex, the one a move leaves,
+/// is no mutex and is not destroyed again.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_drop(m: *mut z_moved_mutex_t) -> ZResult {
-    guard_val(|| {
-        if m.is_null() {
-            return Z_ERR_NULL;
-        }
-        os::mutex_destroy(m)
-    })
+    crate::abi::owned_row!(drop z_owned_mutex_t, z_mutex_drop, facts || &MUTEX);
+    if m.is_null() {
+        return Z_ERR_NULL;
+    }
+    crate::abi::obj_retire(m.cast(), Z_OK, &MUTEX)
 }
 
 /// Loan a mutex immutably (pico `z_mutex_loan`) — `&obj->_val`, offset 0.
@@ -124,6 +138,7 @@ pub unsafe extern "C" fn z_mutex_move(m: *mut z_owned_mutex_t) -> *mut z_moved_m
 /// nothing.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_take(obj: *mut z_owned_mutex_t, src: *mut z_moved_mutex_t) {
+    crate::abi::owned_row!(take z_owned_mutex_t, z_mutex_take, facts || &MUTEX);
     if obj.is_null() || src.is_null() {
         return;
     }
@@ -181,6 +196,20 @@ pub type z_loaned_condvar_t = os::RawCondvar;
 /// Moved condvar — see [`z_owned_condvar_t`].
 pub type z_moved_condvar_t = os::RawCondvar;
 
+/// The facts of an owned condvar the rule's bodies read, as [`MUTEX`]'s.
+static CONDVAR: TypeFacts = TypeFacts::of_bytes(
+    core::mem::size_of::<z_owned_condvar_t>(),
+    Some(destroy_condvar),
+);
+
+/// The release of a live condvar.
+///
+/// # Safety
+/// `block` is an initialised condvar nobody waits on.
+unsafe fn destroy_condvar(block: *mut u8) -> ZResult {
+    os::condvar_destroy(block.cast())
+}
+
 /// Initialise a condvar (pico `z_condvar_init`).
 ///
 /// On a Unix the clock is set through a `pthread_condattr_t` exactly as pico does
@@ -196,15 +225,14 @@ pub unsafe extern "C" fn z_condvar_init(cv: *mut z_owned_condvar_t) -> ZResult {
     })
 }
 
-/// Destroy a condvar (pico `z_condvar_drop`).
+/// Destroy a condvar (pico `z_condvar_drop`) and leave it null, as [`z_mutex_drop`] does.
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_drop(cv: *mut z_moved_condvar_t) -> ZResult {
-    guard_val(|| {
-        if cv.is_null() {
-            return Z_ERR_NULL;
-        }
-        os::condvar_destroy(cv)
-    })
+    crate::abi::owned_row!(drop z_owned_condvar_t, z_condvar_drop, facts || &CONDVAR);
+    if cv.is_null() {
+        return Z_ERR_NULL;
+    }
+    crate::abi::obj_retire(cv.cast(), Z_OK, &CONDVAR)
 }
 
 /// Loan a condvar immutably (pico `z_condvar_loan`).
@@ -229,6 +257,7 @@ pub unsafe extern "C" fn z_condvar_move(cv: *mut z_owned_condvar_t) -> *mut z_mo
 /// copy, and no status, for the reasons given on [`z_mutex_take`].
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_take(obj: *mut z_owned_condvar_t, src: *mut z_moved_condvar_t) {
+    crate::abi::owned_row!(take z_owned_condvar_t, z_condvar_take, facts || &CONDVAR);
     if obj.is_null() || src.is_null() {
         return;
     }

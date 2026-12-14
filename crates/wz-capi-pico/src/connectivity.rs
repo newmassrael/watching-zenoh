@@ -2005,12 +2005,14 @@ macro_rules! closure_family {
         /// Release a closure: run its `drop(context)` once and null it.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(closure: *mut $moved) {
+            $crate::abi::owned_row!(drop $owned, $drop, facts || &$crate::abi::CLOSURE);
             let _ = $crate::abi::closure_drop(closure.cast());
         }
 
         /// Take a moved closure, nulling the source so its `drop` runs once.
         #[no_mangle]
         pub unsafe extern "C" fn $take(closure: *mut $owned, src: *mut $moved) {
+            $crate::abi::owned_row!(take $owned, $take, facts || &$crate::abi::CLOSURE);
             $crate::abi::obj_move(closure.cast(), src.cast(), &$crate::abi::CLOSURE);
         }
     };
@@ -2991,6 +2993,7 @@ macro_rules! listener_family {
         /// Take a moved listener, nulling the source.
         #[no_mangle]
         pub unsafe extern "C" fn $take(listener: *mut $owned, src: *mut $moved) {
+            crate::abi::owned_row!(take $owned, $take);
             crate::abi::obj_move(listener.cast(), src.cast(), <$owned>::facts());
         }
     };
