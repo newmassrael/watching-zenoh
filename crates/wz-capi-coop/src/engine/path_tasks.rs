@@ -237,7 +237,7 @@ impl PathTasks {
             #[cfg(feature = "link-dispatch")]
             if let Some(lane) = tasks.dispatch_bytes.and_then(|_| lanes.next()) {
                 let mut task = AskedTask::new(path.name(), Some(DISPATCH_TASK), at);
-                task.held.dispatch = Some(DispatchHeld::new(lane));
+                task.held.dispatch = Some(lane);
                 dispatches.push(task);
             }
             members.push(path.members().map(String::from).collect());

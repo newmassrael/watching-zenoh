@@ -88,6 +88,9 @@ typedef uint8_t zext_link_role_t;
 #define ZEXT_LINK_LOST_MESSAGES_UNREAD UINT64_MAX
 /* links_lost of a session whose count the engine does not keep. */
 #define ZEXT_LINKS_LOST_UNREAD UINT64_MAX
+/* Since revision @abi-revision(dispatch-capacity): dispatch_lost of a link
+ * whose path runs no dispatch task, and of a session whose engine runs none. */
+#define ZEXT_DISPATCH_LOST_UNREAD UINT64_MAX
 
 /* ================================================ the links an entity may use
  *
@@ -530,7 +533,26 @@ zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
  * is copied into a lane of this many bytes for a task <path>/dispatch that
  * runs the callbacks in order, the path's links not read once the bytes
  * waiting reach it and nothing lost, a sample larger than the lane handed
- * alone; it asks receive too; 0 runs them where the links are read. */
+ * alone; it asks receive too; 0 runs them where the links are read.
+ *
+ * Since revision @abi-revision(dispatch-capacity): the lane is bounded by
+ * events and callbacks too, and a full lane answers as the path states.
+ * dispatch_events: the most samples waiting at once, at most the build's
+ * DELIVERY_LANE_EVENTS; dispatch_callbacks: the most callbacks they owe at
+ * once, one a sample; 0 is the session's delivery-lane limit for either.
+ * dispatch_overload: ZEXT_DISPATCH_OVERLOAD_BLOCK holds a sample the lane
+ * has no room for, the path's links not read until it went in, as above;
+ * ZEXT_DISPATCH_OVERLOAD_REJECT refuses it and
+ * ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST takes the newest samples queued behind
+ * the lane's head out for it, each lost sample counted (dispatch_lost of
+ * zext_link_facts_t and zext_session_links_t), and the path's links are
+ * read on whatever the lane holds. A program compiled before these members
+ * sized the struct to end at dispatch_bytes. */
+typedef uint8_t zext_dispatch_overload_t;
+#define ZEXT_DISPATCH_OVERLOAD_BLOCK ((zext_dispatch_overload_t)0)
+#define ZEXT_DISPATCH_OVERLOAD_REJECT ((zext_dispatch_overload_t)1)
+#define ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST ((zext_dispatch_overload_t)2)
+
 typedef struct zext_path_tasks_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -540,6 +562,10 @@ typedef struct zext_path_tasks_t {
   bool lease_apart;
   uint8_t reserved[6]; /* zero */
   uint64_t dispatch_bytes;
+  uint32_t dispatch_events;    /* 0: the session's */
+  uint32_t dispatch_callbacks; /* 0: the session's */
+  zext_dispatch_overload_t dispatch_overload; /* ZEXT_DISPATCH_OVERLOAD_* */
+  uint8_t reserved_dispatch[7]; /* zero */
 } zext_path_tasks_t;
 
 #if defined(ZEXT_FEATURE_LINK_SETTINGS) && ZEXT_FEATURE_LINK_SETTINGS == 1
@@ -556,7 +582,10 @@ typedef struct zext_path_tasks_t {
  * longer than 32 bytes, not UTF-8, holds a '/' or is "read" (the session's
  * own read task), a count of 0, an endpoint that is empty, not UTF-8, named
  * twice or bundled by another path, a struct_size under either struct, a
- * reserved byte set, a dispatch_bytes without receive, and every refusal
+ * reserved byte set, a dispatch_bytes without receive, a dispatch_events,
+ * dispatch_callbacks or dispatch_overload other than its default without
+ * dispatch_bytes, a dispatch_overload no constant names, a dispatch_events
+ * past the build's DELIVERY_LANE_EVENTS, and every refusal
  * zext_config_set_link_settings answers for settings; ZEXT_ERR_POLICY_OFF as
  * it answers; ZEXT_ERR_UNSUPPORTED for a dispatch task in a build without
  * link-dispatch, and a receive or a lease task in a build without link-tasks;
@@ -789,7 +818,9 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
 
 /* Sized by the program: a program compiled before lost_frames sized it to
  * end at reserved, one compiled before messages_lost_this_life to end at
- * lost_frames, and the function writes no further than its struct_size.
+ * lost_frames, one compiled before dispatch_lost to end at
+ * messages_lost_this_life, and the function writes no further than its
+ * struct_size.
  * messages_lost_this_life counts the network messages the session accepted
  * for the link and did not put on the wire in the link's current life, for
  * any cause on its own side: every message of a frame the link did not write
@@ -807,6 +838,13 @@ typedef struct zext_link_facts_t {
   uint64_t lost_frames; /* frames handed to the link that it did not write */
   uint64_t messages_lost_this_life; /* see above; ZEXT_LINK_LOST_MESSAGES_UNREAD
                                        for a count the session does not keep */
+  uint64_t dispatch_lost; /* since revision @abi-revision(dispatch-capacity):
+                             the samples the dispatch lane of the link's path
+                             lost since the open, refused, taken out for a
+                             newer one or left waiting at the close, every
+                             link of the path reporting its path's lane;
+                             ZEXT_DISPATCH_LOST_UNREAD for a link whose path
+                             runs no dispatch task */
 } zext_link_facts_t;
 
 /* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
@@ -827,6 +865,11 @@ typedef struct zext_session_links_t {
                           session opened, each departure counted, listener or
                           none; the session's scope, reset by no link's life;
                           saturating; ZEXT_LINKS_LOST_UNREAD where not kept */
+  uint64_t dispatch_lost; /* since revision @abi-revision(dispatch-capacity):
+                             the samples the dispatch lanes of the session's
+                             paths lost since the open, summed, saturating;
+                             ZEXT_DISPATCH_LOST_UNREAD where the engine runs
+                             no dispatch task */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \

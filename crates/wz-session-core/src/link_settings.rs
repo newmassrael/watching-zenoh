@@ -44,7 +44,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
-use crate::policy::{CrossingLinks, SnResolution};
+use crate::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 use crate::policy_binding::PolicyValue;
 
 /// The stack a link rides.
@@ -721,9 +721,9 @@ impl NodeAnswers {
 pub const PATH_NAME_MAX: usize = 32;
 
 /// The tasks a path runs apart from the session's read (`docs/design/link-paths.md`). None is the
-/// default: a path that runs none is a name and a layer of statements, its links read by the
-/// session's read as every other link is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// default ([`Self::NONE`]): a path that runs none is a name and a layer of statements, its links
+/// read by the session's read as every other link is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PathTasks {
     /// The path's links are read by a task of the path's own, named as the path is, and no other
     /// reader of the session reads them.
@@ -737,9 +737,44 @@ pub struct PathTasks {
     /// links are not read until it caught up. A path that asks it asks `receive` too, whose read
     /// is the one held back. `None` runs the callbacks where the links are read.
     pub dispatch_bytes: Option<NonZeroUsize>,
+    /// The most samples that wait in the dispatch task's lane at once, at most the build's event
+    /// slots (`caps::DELIVERY_LANE_EVENTS`); `None` is the session's `DELIVERY_LANE_EVENTS`.
+    pub dispatch_events: Option<NonZeroUsize>,
+    /// The most callbacks the samples waiting in the lane owe at once, one a sample; `None` is
+    /// the session's `DELIVERY_LANE_CALLBACKS`.
+    pub dispatch_callbacks: Option<NonZeroUsize>,
+    /// What the lane does with a sample it has no room for: `Block` holds it, the path's read
+    /// waiting until it went in, and loses nothing; `Reject` refuses it and `KeepLatest` takes
+    /// the newest samples queued behind the head out for it, each lost sample counted, and the
+    /// read never waits.
+    pub dispatch_overload: SubscriberOverload,
+}
+
+impl Default for PathTasks {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 impl PathTasks {
+    /// No task: the path's links read by the session's read, their callbacks run where they are
+    /// read.
+    pub const NONE: Self = Self {
+        receive: false,
+        lease_apart: false,
+        dispatch_bytes: None,
+        dispatch_events: None,
+        dispatch_callbacks: None,
+        dispatch_overload: SubscriberOverload::Block,
+    };
+
+    /// Whether the path states a bound or an answer of a dispatch task's lane.
+    const fn states_dispatch_lane(&self) -> bool {
+        self.dispatch_events.is_some()
+            || self.dispatch_callbacks.is_some()
+            || !matches!(self.dispatch_overload, SubscriberOverload::Block)
+    }
+
     /// Whether the path runs any task apart from the session's read.
     pub const fn any(&self) -> bool {
         self.receive || self.lease_apart || self.dispatch_bytes.is_some()
@@ -819,6 +854,12 @@ pub enum PathRefused {
     /// (`receive`): its bound holds back the read of the path's links, which only the path's own
     /// read may wait on, the session's reading every other link too.
     UnreadDispatch,
+    /// A bound or an answer of a dispatch task's lane (`dispatch_events`, `dispatch_callbacks`,
+    /// `dispatch_overload`) on a path that asks no dispatch task: a lane no task has.
+    DispatchLaneUnasked,
+    /// A lane of more events than the build sizes a lane's event slots for
+    /// (`caps::DELIVERY_LANE_EVENTS`).
+    DispatchEventsPastSlots,
     /// The heap had no room to keep the path.
     NoRoom,
 }
@@ -932,6 +973,15 @@ impl LinkStatements {
         }
         if tasks.dispatch_bytes.is_some() && !tasks.receive {
             return Err(PathRefused::UnreadDispatch);
+        }
+        if tasks.dispatch_bytes.is_none() && tasks.states_dispatch_lane() {
+            return Err(PathRefused::DispatchLaneUnasked);
+        }
+        if tasks
+            .dispatch_events
+            .is_some_and(|events| events.get() > crate::caps::DELIVERY_LANE_EVENTS)
+        {
+            return Err(PathRefused::DispatchEventsPastSlots);
         }
         for (at, member) in members.iter().enumerate() {
             if member.is_empty() || members.iter().take(at).any(|other| other == member) {
@@ -1765,6 +1815,78 @@ mod tests {
             Ok(())
         );
         assert_eq!(statements.try_clone(), Ok(statements.clone()));
+    }
+
+    /// A dispatch task's lane takes the bounds and the answer its path states, and a path refuses
+    /// them where it asks no dispatch task, or more events than the build's slots. Turned red by a
+    /// lane member taken on a path with no dispatch task, a bound past the slots taken, or a
+    /// refusal that changes what is held.
+    #[test]
+    fn a_dispatch_lane_states_its_bounds_and_answer_only_with_its_task() {
+        let mut statements = LinkStatements::new();
+        let lane = PathTasks {
+            receive: true,
+            dispatch_bytes: NonZeroUsize::new(4096),
+            dispatch_events: NonZeroUsize::new(2),
+            dispatch_callbacks: NonZeroUsize::new(1),
+            dispatch_overload: SubscriberOverload::Reject,
+            ..PathTasks::NONE
+        };
+        assert_eq!(
+            statements.state_path(PATH, &[LISTEN], LinkSettings::default(), lane),
+            Ok(())
+        );
+        assert_eq!(statements.path(PATH).map(LinkPath::tasks), Some(lane));
+        let before = statements.clone();
+        let no_task = PathTasks {
+            receive: true,
+            ..PathTasks::NONE
+        };
+        for unasked in [
+            PathTasks {
+                dispatch_events: NonZeroUsize::new(1),
+                ..no_task
+            },
+            PathTasks {
+                dispatch_callbacks: NonZeroUsize::new(1),
+                ..no_task
+            },
+            PathTasks {
+                dispatch_overload: SubscriberOverload::KeepLatest,
+                ..no_task
+            },
+        ] {
+            assert_eq!(
+                statements.state_path("other", &[DIAL], LinkSettings::default(), unasked),
+                Err(PathRefused::DispatchLaneUnasked),
+                "{unasked:?}"
+            );
+            assert_eq!(statements, before);
+        }
+        let past = PathTasks {
+            dispatch_events: NonZeroUsize::new(crate::caps::DELIVERY_LANE_EVENTS + 1),
+            ..lane
+        };
+        assert_eq!(
+            statements.state_path("other", &[DIAL], LinkSettings::default(), past),
+            Err(PathRefused::DispatchEventsPastSlots)
+        );
+        assert_eq!(statements, before);
+        let at_slots = PathTasks {
+            dispatch_events: NonZeroUsize::new(crate::caps::DELIVERY_LANE_EVENTS),
+            ..lane
+        };
+        assert_eq!(
+            statements.state_path("other", &[DIAL], LinkSettings::default(), at_slots),
+            Ok(()),
+            "a lane of every slot the build sizes"
+        );
+        assert_eq!(PathTasks::default(), PathTasks::NONE);
+        assert_eq!(
+            PathTasks::NONE.dispatch_overload,
+            SubscriberOverload::Block,
+            "a lane holds what it has no room for unless its path states otherwise"
+        );
     }
 
     /// Each fault of a path is refused by its reason and leaves the statements as they were; a

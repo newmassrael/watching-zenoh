@@ -43,6 +43,11 @@ pub struct LinkFacts {
     /// once (`wz_session_core::transport_tx::LinkTx::messages_lost_this_life`): a group's member
     /// reports its group's link's. `None` where the engine keeps no such count.
     pub messages_lost_this_life: Option<u64>,
+    /// The samples the dispatch lane of the link's path lost since the session opened: refused,
+    /// taken out for a newer one, or left waiting when the session ended, every link of the path
+    /// reporting its path's lane. `None` for a link whose path runs no dispatch task, and where
+    /// the engine runs none.
+    pub dispatch_lost: Option<u64>,
 }
 
 impl LinkFacts {
@@ -58,6 +63,7 @@ impl LinkFacts {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            dispatch_lost: None,
         }
     }
 
@@ -86,6 +92,9 @@ pub struct SessionLinkCounts {
     /// lives, each group's link once however many members it has, saturating; `None` where the
     /// engine keeps no such count.
     pub groups_messages_lost_this_life: Option<u64>,
+    /// The samples the dispatch lanes of the session's paths lost since it opened, summed,
+    /// saturating; `None` where the engine runs no dispatch task.
+    pub dispatch_lost: Option<u64>,
 }
 
 #[cfg(test)]
@@ -122,6 +131,7 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                dispatch_lost: None,
             }
         );
         assert_eq!(
@@ -131,6 +141,7 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                dispatch_lost: None,
             }
         );
     }

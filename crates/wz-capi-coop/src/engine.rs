@@ -2072,15 +2072,13 @@ mod path_task_admission {
     /// The tasks of a path read apart by a task of its own.
     const RECEIVE: PathTasks = PathTasks {
         receive: true,
-        lease_apart: false,
-        dispatch_bytes: None,
+        ..PathTasks::NONE
     };
 
     /// The tasks of a path whose keep-alives a task of its own sends.
     const LEASE: PathTasks = PathTasks {
-        receive: false,
         lease_apart: true,
-        dispatch_bytes: None,
+        ..PathTasks::NONE
     };
 
     /// The tasks of a path whose callbacks a task of its own runs, beside its receive task.
@@ -23963,6 +23961,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "router"))]
         let () = side;
+        // A link of a path that runs a dispatch task reports the lane's losses, read past the
+        // engine's lock as every task of the path is.
+        #[cfg(feature = "link-dispatch")]
+        let facts = wz_capi_port::LinkFacts {
+            dispatch_lost: self.dispatch_lost_at(at),
+            ..facts
+        };
         Some((row, texts, facts))
     }
 
@@ -23970,9 +23975,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whole while it is open, and nothing counted once it closed.
     #[cfg(feature = "link-facts")]
     pub(crate) fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
-        self.live()
-            .map(|core| core.0.session_link_counts())
-            .unwrap_or_default()
+        let Some(counts) = self.live().map(|core| core.0.session_link_counts()) else {
+            return wz_capi_port::SessionLinkCounts::default();
+        };
+        // The paths' dispatch lanes, read past the engine's lock as every task of a path is.
+        #[cfg(feature = "link-dispatch")]
+        let counts = wz_capi_port::SessionLinkCounts {
+            dispatch_lost: Some(self.dispatch_lost()),
+            ..counts
+        };
+        counts
     }
 
     /// What the link whose row names `said` (`FaceLinkRow::said`) said of itself as it came up,

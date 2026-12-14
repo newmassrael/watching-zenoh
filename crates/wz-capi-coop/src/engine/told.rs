@@ -366,6 +366,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ),
                     lost_frames: loss.map(|loss| loss.frames),
                     messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
+                    // The session's paths are read past the engine's lock (`Session`).
+                    dispatch_lost: None,
                 };
                 #[cfg(feature = "router")]
                 {
@@ -410,6 +412,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_capi_port::SessionLinkCounts {
             links_lost: Some(self.engine.links_lost),
             groups_messages_lost_this_life: Some(groups_messages_lost_this_life),
+            // The session's paths are read past the engine's lock (`Session`).
+            dispatch_lost: None,
         }
     }
 
