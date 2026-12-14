@@ -88,6 +88,16 @@ extern "C" {
  * own pools states the configs it opens from and the payload blocks its
  * payloads take. A count of an object the build has none of is not read.
  *
+ * Since revision @abi-revision(pooled-cancellation-tokens): the cancellation
+ * tokens (z_cancellation_token_new) lie in a pool of their own,
+ * cancellation_tokens slots for all sessions together, each held from its new
+ * until its last handle and the last get it was handed to let go. A program
+ * whose struct_size ends before cancellation_tokens holds one for each get its
+ * sessions hold pending (gets and liveliness_gets as they are read); the
+ * build's pools hold HELD_SESSIONS times MAX_PENDING_QUERIES and
+ * MAX_PENDING_LIVELINESS_GETS. The pool has no number of
+ * zext_object_pool_get_kind: its size class reports it.
+ *
  * THE SIZE. The counts are a sized struct (SIZED STRUCTS, in zext.h): a
  * program compiled before a count was added states it as 0, its limit's
  * bound, and a struct_size short of the end of encodings, the counts every
@@ -122,8 +132,10 @@ extern "C" {
  * z_declare_querier, z_declare_keyexpr, the clone and
  * take_from_loaned of a sample, reply, reply error or query, and the
  * constructors and copies of a payload, a string, a slice or an encoding,
- * which leave it null, and z_bytes_writer_empty and ze_serializer_empty,
- * which leave the writer null; an encoding whose schema is longer than
+ * which leave it null, z_bytes_writer_empty and ze_serializer_empty,
+ * which leave the writer null, and, in a build with object-pool,
+ * z_cancellation_token_new, which leaves the token null; an encoding whose
+ * schema is longer than
  * MAX_ENCODING_SCHEMA_BYTES is refused the same way). An object let go frees
  * its slot. Key expressions not declared, the handles of strings, slices and
  * string arrays, closures and the handles of the other zext functions are the
@@ -167,6 +179,7 @@ typedef struct zext_object_pool_counts_t {
   size_t large_payload_blocks;
   size_t writers; /* bytes writers and serializers, each from its empty to
                    * its finish or drop */
+  size_t cancellation_tokens; /* for all sessions together; 0: none */
 } zext_object_pool_counts_t;
 
 /* The report of one size class of the pools, written by

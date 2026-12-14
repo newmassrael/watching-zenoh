@@ -79,6 +79,12 @@ pub(crate) enum Kind {
     /// A bytes writer or a serializer the program holds (`crate::serde::WriterState`), from its
     /// empty to its finish or its drop.
     Writer = 23,
+    // 24 to 26 are the pools of payload blocks.
+    /// A cancellation token the program holds (`crate::cancellation`), lodged with its counts.
+    /// Its pool follows the pools of payload blocks, and no door's number names it: the pools of
+    /// its size class report it.
+    #[cfg(feature = "object-pool")]
+    CancellationToken = 27,
 }
 
 /// The place of one `T`, taken and not yet filled. Dropped unfilled, it is given back.

@@ -1,0 +1,9 @@
+summary = '''
+The cancellation tokens a program makes (z_cancellation_token_new) lie in a pool of the process
+pools of their own in a build with object-pool, so a build without a heap makes no allocation for
+them: zext_object_pool_counts_t gains cancellation_tokens, appended, for all sessions together and
+0 for none, and a program whose struct ends before it holds one for each get its sessions hold
+pending. A token past the pool's slots is refused with Z_ERR_SYSTEM_OUT_OF_MEMORY, its handle left
+null; a token's slot goes back once its last handle and the last get it was handed to let go.
+'''
+change = "addition"

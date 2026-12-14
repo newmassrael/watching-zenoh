@@ -201,6 +201,12 @@ pub(crate) struct Counts {
     pub(crate) advanced_publishers: usize,
     /// Advanced subscribers of each session, owned and background.
     pub(crate) advanced_subscribers: usize,
+    /// Cancellation tokens the program holds (`z_cancellation_token_new`), for all sessions
+    /// together, zero for none; `None` before [`resolve`] for a program whose counts end before
+    /// them, which holds one for each get its sessions hold pending, as it did before its tokens
+    /// had a pool.
+    #[cfg(feature = "object-pool")]
+    pub(crate) cancellation_tokens: Option<usize>,
 }
 
 impl Counts {
@@ -219,6 +225,8 @@ impl Counts {
         liveliness_gets: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
+        #[cfg(feature = "object-pool")]
+        cancellation_tokens: Some(0),
     };
 }
 
@@ -553,6 +561,18 @@ const fn bounded(
 #[cfg(any(test, feature = "object-pool"))]
 pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, Unplanned> {
     let sessions = stated.sessions;
+    let gets = planned!(bounded(
+        cfg!(feature = "query"),
+        sessions,
+        stated.gets,
+        bounds.gets,
+    ));
+    let liveliness_gets = planned!(bounded(
+        cfg!(feature = "liveliness-get"),
+        sessions,
+        stated.liveliness_gets,
+        bounds.liveliness_gets,
+    ));
     Ok(Counts {
         sessions,
         samples: stated.samples,
@@ -567,18 +587,8 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         writers: stated.writers,
         payload_blocks: stated.payload_blocks,
         encodings: stated.encodings,
-        gets: planned!(bounded(
-            cfg!(feature = "query"),
-            sessions,
-            stated.gets,
-            bounds.gets,
-        )),
-        liveliness_gets: planned!(bounded(
-            cfg!(feature = "liveliness-get"),
-            sessions,
-            stated.liveliness_gets,
-            bounds.liveliness_gets,
-        )),
+        gets,
+        liveliness_gets,
         advanced_publishers: planned!(bounded(
             cfg!(feature = "advanced"),
             sessions,
@@ -591,6 +601,14 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
             stated.advanced_subscribers,
             bounds.advanced_subscribers,
         )),
+        #[cfg(feature = "object-pool")]
+        cancellation_tokens: Some(match stated.cancellation_tokens {
+            Some(tokens) => tokens,
+            None => match gets.checked_add(liveliness_gets) {
+                Some(tokens) => tokens,
+                None => return Err(Unplanned::TooLarge),
+            },
+        }),
     })
 }
 
@@ -598,8 +616,41 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
 /// included, so each keeps its index in every build.
 const KINDS: usize = 24;
 
-/// How many pools there are: one for each kind, then the pools of payload blocks, smallest first.
-const POOLS: usize = KINDS + PAYLOAD_CLASSES;
+/// Where the pools of payload blocks end among the pools: they follow the kinds'.
+const PAYLOADS_END: usize = KINDS + PAYLOAD_CLASSES;
+
+/// How many pools hold cancellation tokens: one, after the pools of payload blocks, in a build
+/// with `object-pool`, and none in a build without, whose tokens are its port's
+/// (`wz_capi_port::cancellation::CancellationToken::new`) and whose pools stay as they were.
+const TOKEN_POOLS: usize = cfg!(feature = "object-pool") as usize;
+
+/// How many pools there are: one for each kind, then the pools of payload blocks, smallest first,
+/// then the pool of cancellation tokens where the build has one.
+const POOLS: usize = PAYLOADS_END + TOKEN_POOLS;
+
+#[cfg(feature = "object-pool")]
+const _: () = assert!(
+    Kind::CancellationToken as usize == PAYLOADS_END,
+    "the pool of cancellation tokens follows the pools of payload blocks"
+);
+
+/// The cancellation tokens the build's pools hold: one for each get the build's sessions hold
+/// pending at the build's limits, as a kernel's static table of tokens is reckoned
+/// (`wz_capi_port::cancellation::TOKEN_PLACES`).
+#[cfg(feature = "object-pool")]
+const BUILT_TOKENS: usize = {
+    let gets = if cfg!(feature = "query") {
+        caps::MAX_PENDING_QUERIES
+    } else {
+        0
+    };
+    let liveliness_gets = if cfg!(feature = "liveliness-get") {
+        caps::MAX_PENDING_LIVELINESS_GETS
+    } else {
+        0
+    };
+    caps::HELD_SESSIONS.saturating_mul(gets.saturating_add(liveliness_gets))
+};
 
 /// Write `value` into the element of `row` at `at`, reached by walking the row from its first
 /// element, so no write names an index. A row has no element past its end to write; a plan's rows
@@ -734,6 +785,18 @@ impl Plan {
         }
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
         plan = plan.with::<crate::serde::WriterState>(Kind::Writer, objects.writers);
+        #[cfg(feature = "object-pool")]
+        {
+            let tokens = match objects.cancellation_tokens {
+                Some(tokens) => tokens,
+                None => 0,
+            };
+            plan = plan
+                .with::<wz_capi_port::lodge::Lodging<crate::cancellation::CancellationToken>>(
+                    Kind::CancellationToken,
+                    tokens,
+                );
+        }
         plan
     }
 
@@ -1028,7 +1091,7 @@ impl Pools {
         // blocks' size: where a refusal is counted.
         let mut home = None;
         let mut taken = None;
-        for at in KINDS..POOLS {
+        for at in KINDS..PAYLOADS_END {
             let size = self.table.size(at);
             if size < bytes {
                 continue;
@@ -1104,10 +1167,10 @@ impl Pools {
     #[cfg(test)]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
         let at = (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize);
-        let kinds: usize = (0..KINDS)
-            .map(|kind| self.table.capacity(kind) * self.table.size(kind))
-            .sum();
-        at >= kinds && at < self.table.bytes()
+        let bytes_of = |pool: usize| self.table.capacity(pool) * self.table.size(pool);
+        let kinds: usize = (0..KINDS).map(bytes_of).sum();
+        let payloads: usize = (KINDS..PAYLOADS_END).map(bytes_of).sum();
+        at >= kinds && at < kinds + payloads
     }
 
     /// Give `place` back to the pool it lies in; `false` when it lies in none of them.
@@ -1765,6 +1828,9 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         liveliness_gets: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
+        // The build's, whatever the limits: no limit a session opens under sizes a pool.
+        #[cfg(feature = "object-pool")]
+        cancellation_tokens: Some(BUILT_TOKENS),
     };
     resolve(&built, &bounds)
 }
@@ -1786,11 +1852,14 @@ const fn open_plan(held: &Held) -> Plan {
     plan
 }
 
-/// The plan of an open before the counts it states: `HELD_SESSIONS` sessions' places and
-/// `HELD_CONFIGS` configs, every other pool at none ([`open_plan`]).
+/// The plan of an open before the counts it states: `HELD_SESSIONS` sessions' places,
+/// `HELD_CONFIGS` configs and, with `object-pool`, the build's cancellation tokens, every other
+/// pool at none ([`open_plan`]).
 const OPEN_FRAME: Plan = Plan::laid(&Counts {
     sessions: caps::HELD_SESSIONS,
     configs: caps::HELD_CONFIGS,
+    #[cfg(feature = "object-pool")]
+    cancellation_tokens: Some(BUILT_TOKENS),
     ..Counts::NONE
 });
 
@@ -2096,6 +2165,8 @@ impl Counts {
             liveliness_gets,
             advanced_publishers,
             advanced_subscribers,
+            #[cfg(feature = "object-pool")]
+            cancellation_tokens,
         } = *self;
         let each = |count: usize| count.saturating_mul(programs);
         Self {
@@ -2112,6 +2183,8 @@ impl Counts {
             liveliness_gets: each(liveliness_gets),
             advanced_publishers: each(advanced_publishers),
             advanced_subscribers: each(advanced_subscribers),
+            #[cfg(feature = "object-pool")]
+            cancellation_tokens: cancellation_tokens.map(each),
         }
     }
 }
@@ -2417,6 +2490,17 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
     }))
 }
 
+/// The pool of cancellation tokens alone, as [`kind_report`] reports a kind's; with none reserved,
+/// the report of no slot.
+#[cfg(all(test, feature = "object-pool"))]
+pub(crate) fn token_report() -> ClassReport {
+    RESERVED.with(|reserved| {
+        reserved.pools().map_or_else(ClassReport::default, |pools| {
+            pools.pool_report(Kind::CancellationToken as usize)
+        })
+    })
+}
+
 /// Give the pools up, and the count of sessions they were reserved with, unless they hold an object
 /// or a session is open, or a sink is set on the library's log or its `write` or `drop` runs
 /// (`log-sink`): `false` then, and all are kept. A session holds a row of its engine's table and
@@ -2530,6 +2614,8 @@ mod tests {
             liveliness_gets: 19,
             advanced_publishers: 23,
             advanced_subscribers: 24,
+            #[cfg(feature = "object-pool")]
+            cancellation_tokens: Some(25),
         };
         assert_eq!(
             one.times(3),
@@ -2547,6 +2633,8 @@ mod tests {
                 liveliness_gets: 57,
                 advanced_publishers: 69,
                 advanced_subscribers: 72,
+                #[cfg(feature = "object-pool")]
+                cancellation_tokens: Some(75),
             }
         );
         assert_eq!(
@@ -2591,10 +2679,10 @@ mod tests {
             assert_eq!(ascending(stated), sorted, "{stated:?}");
         }
         let plan = plan_of(&[]).with_payloads(&[4, 5, 6]);
-        let mut laid: alloc::vec::Vec<(usize, usize)> = plan.sizes()[KINDS..]
+        let mut laid: alloc::vec::Vec<(usize, usize)> = plan.sizes()[KINDS..PAYLOADS_END]
             .iter()
             .copied()
-            .zip(plan.slots()[KINDS..].iter().copied())
+            .zip(plan.slots()[KINDS..PAYLOADS_END].iter().copied())
             .collect();
         assert!(laid.windows(2).all(|pair| pair[0].0 <= pair[1].0));
         laid.sort_unstable();
@@ -2743,6 +2831,56 @@ mod tests {
         }
     }
 
+    /// The cancellation tokens a program states are its own, for all sessions together, zero for
+    /// none; a program whose counts end before them holds one for each get its sessions hold
+    /// pending, and its tokens have a pool of their own, of slots of a token's lodging. Turned red
+    /// by a count left unread for the gets' (`resolve`), or a pool the tokens do not have
+    /// (`Plan::listed`).
+    #[cfg(feature = "object-pool")]
+    #[test]
+    fn a_programs_tokens_are_as_stated_or_one_for_each_pending_get() {
+        let unstated = Counts {
+            sessions: 2,
+            gets: 2,
+            liveliness_gets: 12,
+            cancellation_tokens: None,
+            ..counts()
+        };
+        let objects = resolve(&unstated, &BOUNDED).expect("every count is bounded");
+        assert_eq!(
+            objects.cancellation_tokens,
+            Some(objects.gets + objects.liveliness_gets)
+        );
+        for stated in [0, 5] {
+            let objects = resolve(
+                &Counts {
+                    cancellation_tokens: Some(stated),
+                    ..unstated
+                },
+                &BOUNDED,
+            )
+            .expect("every count is bounded");
+            assert_eq!(objects.cancellation_tokens, Some(stated));
+        }
+        let plan = Plan::of(&Counts {
+            cancellation_tokens: Some(3),
+            ..Counts::NONE
+        })
+        .expect("three tokens are a plan");
+        let token =
+            slot_size::<wz_capi_port::lodge::Lodging<crate::cancellation::CancellationToken>>();
+        assert_eq!(plan.slots()[Kind::CancellationToken as usize], 3);
+        assert_eq!(plan.sizes()[Kind::CancellationToken as usize], token);
+        assert_eq!(plan.slots().iter().sum::<usize>(), 3, "no other pool");
+        assert_eq!(plan.bytes(), Ok(3 * token));
+        let built = BUILT_PLAN.expect("the build's counts make pools");
+        assert_eq!(
+            built.slots()[Kind::CancellationToken as usize],
+            BUILT_TOKENS,
+            "the build's own"
+        );
+    }
+
     /// What no limit bounds is as stated, for all sessions together; the kept hellos only in a build
     /// that scouts.
     #[test]
@@ -2761,6 +2899,8 @@ mod tests {
             liveliness_gets: 1,
             advanced_publishers: 1,
             advanced_subscribers: 1,
+            #[cfg(feature = "object-pool")]
+            cancellation_tokens: Some(16),
         };
         let objects = resolve(&stated, &UNBOUNDED).expect("every count is stated");
         assert_eq!(
@@ -2777,6 +2917,12 @@ mod tests {
         assert_eq!(objects.payload_blocks, [11, 13, 14]);
         assert_eq!(objects.encodings, 12);
         assert_eq!(objects.writers, 15);
+        #[cfg(feature = "object-pool")]
+        assert_eq!(
+            objects.cancellation_tokens,
+            Some(16),
+            "for all sessions together"
+        );
     }
 
     /// A bounded count left at zero whose limit holds no bound is refused, in a build that has an
@@ -3532,7 +3678,7 @@ mod tests {
                     assert!(pools.give_back(slot));
                 }
             }
-            if (KINDS..POOLS).any(|pool| pools.table.capacity(pool) > 0) {
+            if (KINDS..PAYLOADS_END).any(|pool| pools.table.capacity(pool) > 0) {
                 let (block, _) = pools.take_payload(1).expect("a block of the region");
                 assert!(pools.lies_in(block));
                 assert!(pools.give_back(block));
