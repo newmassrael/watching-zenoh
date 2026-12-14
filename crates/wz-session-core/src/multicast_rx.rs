@@ -3432,8 +3432,8 @@ mod batch_walk_tests {
     /// Where a session chose its members' fragments to rejoin, the Router of the group's face or
     /// each member's own buffers, every call the one walk makes of the chains goes to that kind
     /// and to no other: a fragment staged and its message handed once, whole; a partial message
-    /// dropped by a stale frame, with the member's Close, with its lease, past the bound of a
-    /// message, and with every chain of the group. The CONTROL of each drop is the partial message
+    /// dropped by a stale frame, with the member's Close, past a Router's deadline, with the
+    /// member's lease, past the bound of a message, and with every chain of the group. The CONTROL of each drop is the partial message
     /// held before it. Turned red by an arm of `ChosenChains` that hands a call to the other kind
     /// or to none.
     #[test]
@@ -3509,6 +3509,20 @@ mod batch_walk_tests {
             fn due_ms(&mut self) -> u64 {
                 self.with(|chains, _| GroupChains::<4, Fixed, OwnRow>::due_ms(chains))
             }
+
+            /// The departures a sweep at `now_ms` told.
+            fn sweep(&mut self, now_ms: u64) -> usize {
+                let mut lost = 0;
+                let mut sink = |event: IterationEvent<'_, '_>| {
+                    if let IterationEvent::MulticastPeerLost(_) = event {
+                        lost += 1;
+                    }
+                };
+                self.with(|chains, table| {
+                    chains.sweep(&mut TableRef::of(table), now_ms, &mut Held::of(&mut sink));
+                });
+                lost
+            }
         }
 
         let member = params(&[0x22; 4]);
@@ -3563,17 +3577,15 @@ mod batch_walk_tests {
             group.feed(&join, 7);
             group.feed(&fragment(0, true, first), 8);
             assert_eq!(group.holds(), held, "CONTROL: a partial message");
-            let mut lost = 0;
-            for now_ms in [60_000, 120_000] {
-                let mut sink = |event: IterationEvent<'_, '_>| {
-                    if let IterationEvent::MulticastPeerLost(_) = event {
-                        lost += 1;
-                    }
-                };
-                group.with(|chains, table| {
-                    chains.sweep(&mut TableRef::of(table), now_ms, &mut Held::of(&mut sink))
-                });
-            }
+            assert_eq!(group.sweep(1_508), 0);
+            assert_eq!(
+                group.holds(),
+                (false, !to_router),
+                "a Router's chain past its deadline, a member's own buffer with none"
+            );
+            group.feed(&fragment(1, true, first), 1_509);
+            assert_eq!(group.holds(), held, "CONTROL: a partial message");
+            let lost = group.sweep(60_000) + group.sweep(120_000);
             assert_eq!(lost, 1, "its lease: {to_router}");
             assert_eq!(group.holds(), (false, false), "its lease: {to_router}");
 
