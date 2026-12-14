@@ -81,12 +81,17 @@ call is made for it.
 ### 3.2 Early enough
 
 Alone, the ring owes only once the stack's send buffer is full, 4.13 MB here (reading 4), long after
-the peer overflowed. So the link bounds what the stack holds unsent: `TCP_NOTSENT_LOWAT` set at the
-link's open on the stacks that have it (Linux, Darwin), to one batch, so that a write past it is taken
-short and the rest stays in the ring, where the next puts join the open batch. It bounds bytes not yet
-sent, not bytes in flight, so the throughput of a long path is not bounded by it; that is to be
-measured. A stack without it (Windows, lwIP) is backed up once its own send buffer is full: lwIP's is
-small, and Windows' is a residue measured on its own.
+the peer overflowed. So the link bounds what the stack holds unsent, at one frame of its negotiated
+batch. The bound has no setting of its own: it is derived from the batch size, the one source of it.
+The link already tells its stream that frame once the session is established
+(`StreamLink::shape_tx_queue`, `crates/wz-runtime-coop/src/stream_link.rs` 3844-3848, through
+`StreamSocket::set_send_low_water`, 301-308). The TCP stream of the stacks that have it (Linux,
+Darwin) answers by setting `TCP_NOTSENT_LOWAT` to that frame (`PosixTcpSocket`,
+`crates/wz-runtime-posix/src/stream.rs` 486, which keeps nothing today), so that a write past it is
+taken short and the rest stays in the ring, where the next puts join the open batch. It bounds bytes
+not yet sent, not bytes in flight, so the throughput of a long path is not bounded by it; that is to
+be measured. A stack without it (Windows, lwIP) is backed up once its own send buffer is full: lwIP's
+is small, and Windows' is a residue measured on pc3-win once the change is in.
 
 ### 3.3 The decision
 
@@ -126,7 +131,8 @@ untouched, and a window the caller opened decides as it does now.
 
 Only a build with a link's ring and a writer apart from the sender has it (a read task beside the
 program's calls). The form of one thread and one link, whose send waits in place, compiles none of it:
-the nostd, pdef and api images stay at 0.
+the nostd, pdef and api images stay at 0. The TCP stream sets its low-water mark only in a build that
+has it; in the others its `set_send_low_water` keeps nothing, as today.
 
 ## 4. Tests, each red before the change
 
@@ -144,8 +150,11 @@ After the change, `seg_measure` on its tip against its base, the trees alternate
 1448-byte segments fewer (p < 0.05), and two puts or more a segment and a read in the 100 ms before
 where a span was.
 
-## 5. Asked of the coordinator
+## 5. Decided by the coordinator
 
-- The bound of 3.2: one batch, as proposed, or a setting of its own (zenoh and zenoh-pico have none).
-- The runs that alternate the trees, for reading 6.
-- Windows' residue (3.2): measured on pc3-win once the change is in.
+- The bound of 3.2 is one frame of the negotiated batch, derived from the batch size; no setting of
+  its own.
+- The runs that alternate the trees, for reading 6, are the coordinator's: old and new on pc2, in the
+  order ABBA, 30 rounds each.
+- Windows' residue (3.2) is measured on pc3-win once the change is in.
+- The code starts once `put-rest-size-1214` has landed.
