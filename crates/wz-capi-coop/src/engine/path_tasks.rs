@@ -27,10 +27,12 @@
 //! until the read reads it, and a lease judged apart from the read would end a link whose peer
 //! spoke.
 
+use alloc::boxed::Box;
 use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::CStr;
+use core::ptr::{addr_of_mut, NonNull};
 
 use wz_platform::os::{self, JoinHandle};
 use wz_session_core::link_settings::{LinkPath, LinkStatements};
@@ -82,8 +84,8 @@ fn asking(statements: &LinkStatements) -> impl Iterator<Item = &LinkPath> {
 /// The tasks of a session's paths and the path each row's link stands at.
 pub(super) struct PathTasks {
     /// The receive tasks, in the order the statements bundle their paths, then the lease tasks in
-    /// the same order, then the dispatch tasks.
-    tasks: Vec<PathTask>,
+    /// the same order, then the dispatch tasks. Each lies where it was made ([`PathTask::init_at`]).
+    tasks: Box<[PathTask]>,
     /// How many of [`Self::tasks`] are receive tasks: none in a build whose threads own no faces.
     reads: usize,
     /// How many of [`Self::tasks`] are dispatch tasks, the last ones.
@@ -121,6 +123,39 @@ pub(super) struct PathTask {
 }
 
 impl PathTask {
+    /// The task `asked`, run by nobody yet, made in `at`, its lock and condition variables made
+    /// where they stay: a kernel's objects are not moved once made, so none is built by value.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. The task is not moved from `at` until it is dropped there.
+    unsafe fn init_at(at: NonNull<Self>, asked: AskedTask) {
+        let at = at.as_ptr();
+        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
+        // so each field is too, and each is written once.
+        unsafe {
+            addr_of_mut!((*at).name).write(asked.name);
+            addr_of_mut!((*at).path).write(asked.path);
+            addr_of_mut!((*at).on).write(AtomicUsize::new(0));
+            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).held)), |held| {
+                held.write(asked.held)
+            });
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).ended)));
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).woken)));
+            #[cfg(feature = "link-dispatch")]
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).drained)));
+        }
+    }
+}
+
+/// A task a path asks, before it is made where it stays ([`PathTask::init_at`]).
+struct AskedTask {
+    name: CString,
+    path: u8,
+    held: PathHeld,
+}
+
+impl AskedTask {
     /// The task `below` the path `path_name`, the path's own with `None`, of the path `path`.
     fn new(path_name: &str, below: Option<&str>, path: u8) -> Self {
         // A path's name holds no NUL (`LinkStatements::state_path`), nor does a name below it.
@@ -132,12 +167,7 @@ impl PathTask {
         Self {
             name,
             path,
-            on: AtomicUsize::new(0),
-            held: os::Mutex::new(PathHeld::default()),
-            ended: os::Condvar::new(),
-            woken: os::Condvar::new(),
-            #[cfg(feature = "link-dispatch")]
-            drained: os::Condvar::new(),
+            held: PathHeld::default(),
         }
     }
 }
@@ -198,16 +228,16 @@ impl PathTasks {
             };
             let tasks = path.tasks();
             if tasks.receive && cfg!(wz_owners) {
-                reads.push(PathTask::new(path.name(), None, at));
+                reads.push(AskedTask::new(path.name(), None, at));
             }
             if tasks.lease_apart {
-                leases.push(PathTask::new(path.name(), Some(LEASE_TASK), at));
+                leases.push(AskedTask::new(path.name(), Some(LEASE_TASK), at));
             }
             // The open made a lane for each path that asks the task, in this order.
             #[cfg(feature = "link-dispatch")]
             if let Some(lane) = tasks.dispatch_bytes.and_then(|_| lanes.next()) {
-                let task = PathTask::new(path.name(), Some(DISPATCH_TASK), at);
-                lock(&task.held).dispatch = Some(DispatchHeld::new(lane));
+                let mut task = AskedTask::new(path.name(), Some(DISPATCH_TASK), at);
+                task.held.dispatch = Some(DispatchHeld::new(lane));
                 dispatches.push(task);
             }
             members.push(path.members().map(String::from).collect());
@@ -218,8 +248,16 @@ impl PathTasks {
         let dispatch_count = dispatches.len();
         #[cfg(feature = "link-dispatch")]
         reads.append(&mut dispatches);
+        let mut tasks = Box::<[PathTask]>::new_uninit_slice(reads.len());
+        for (place, asked) in tasks.iter_mut().zip(reads) {
+            // SAFETY: the place is the slice's own, valid and aligned for a task, and the slice
+            // stays where the box holds it until it drops.
+            unsafe { PathTask::init_at(NonNull::from(place).cast(), asked) };
+        }
+        // SAFETY: the loop made a task in every place, the slice being as long as the list.
+        let tasks = unsafe { tasks.assume_init() };
         Self {
-            tasks: reads,
+            tasks,
             reads: read_count,
             #[cfg(feature = "link-dispatch")]
             dispatches: dispatch_count,

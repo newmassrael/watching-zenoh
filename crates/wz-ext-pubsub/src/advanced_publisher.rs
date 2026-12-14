@@ -124,6 +124,16 @@ pub struct AdvancedPutOptions<'a> {
 }
 
 impl<'a> AdvancedPutOptions<'a> {
+    /// The options of a put whose caller keeps its encoding and its attachment, where it has them,
+    /// for as long as the put runs, the sample taking the publisher's stamp.
+    pub fn lent(encoding: Option<EncodingRef<'a>>, attachment: Option<&'a [u8]>) -> Self {
+        Self {
+            encoding: encoding.map(CarriedEncoding::Lent),
+            attachment: attachment.map(Cow::Borrowed),
+            timestamp: None,
+        }
+    }
+
     /// Set the value encoding, the options' own.
     pub fn with_encoding(mut self, encoding: EncodingHint) -> Self {
         self.encoding = Some(CarriedEncoding::Owned(encoding));
@@ -836,13 +846,35 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
                 },
             };
             let room = keep.check_room(&body)?;
-            Some(Admitted {
-                keep,
-                admitted: Some((room, body)),
-            })
+            Some((keep, room, body))
         }
         None => None,
     };
+    let mut opts: PublishOptions<'a> = wire;
+    let sent = stamp_and_send(put, stamps, time, &mut opts, send);
+    // The one end of an admission: what was sent is kept in its room, and a put refused after it
+    // gives the room back, so a cache that reserves room for what it admits loses none to a put
+    // that sent nothing.
+    if let Some((keep, room, body)) = kept {
+        match (&sent, &opts.timestamp) {
+            (Ok(_), Some(timestamp)) => {
+                keep.keep(room, body, opts.source_info.as_ref(), timestamp);
+            }
+            _ => keep.withdraw(room),
+        }
+    }
+    sent
+}
+
+/// Stamp `opts` as [`publish_sample`] says, carrying `put`'s encoding and attachment, and send
+/// them: what was sent, or the refusal of the time or of the send.
+fn stamp_and_send<'a>(
+    put: &'a OnePut<'a>,
+    stamps: SampleStamps<'_>,
+    time: impl FnOnce() -> Result<u64, PublishError>,
+    opts: &mut PublishOptions<'a>,
+    send: impl FnOnce(&mut PublishOptions<'a>) -> Result<usize, PublishError>,
+) -> Result<usize, PublishError> {
     // The first sample carries 0 (zenoh advanced_publisher.rs:490-501).
     let number = || {
         stamps
@@ -868,7 +900,6 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
     let source_info = sn.map(|sn| SourceInfo::new(stamps.zid, stamps.eid, sn));
     // Set in place and lent for the put's own lifetime, which the send's publisher may lend into
     // too: the options are written once, where the send reads them and the keep after.
-    let mut opts: PublishOptions<'a> = wire;
     opts.kind = put.kind;
     opts.set_timestamp(timestamp);
     if let Some(si) = source_info {
@@ -884,32 +915,7 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
     if let Some(att) = &put.options.attachment {
         opts.set_attachment(att);
     }
-    let written = send(&mut opts)?;
-    if let (Some(mut admitted), Some(timestamp)) = (kept, &opts.timestamp) {
-        if let Some((room, body)) = admitted.admitted.take() {
-            admitted
-                .keep
-                .keep(room, body, opts.source_info.as_ref(), timestamp);
-        }
-    }
-    Ok(written)
-}
-
-/// A sample its cache admitted ([`SampleKeep::check_room`]) and has not kept yet: dropped before
-/// it is kept, on any refusal of the put after the admission, it gives the room back
-/// ([`SampleKeep::withdraw`]), so a cache that reserves room for what it admits loses none to a
-/// put that sent nothing.
-struct Admitted<'k, 'b, K: SampleKeep + ?Sized> {
-    keep: &'k K,
-    admitted: Option<(CacheRoom, SampleBody<'b>)>,
-}
-
-impl<K: SampleKeep + ?Sized> Drop for Admitted<'_, '_, K> {
-    fn drop(&mut self) {
-        if let Some((room, _)) = self.admitted.take() {
-            self.keep.withdraw(room);
-        }
-    }
+    send(opts)
 }
 
 /// What an advanced publisher adds to the plain publisher it is: the stamps every sample takes (a

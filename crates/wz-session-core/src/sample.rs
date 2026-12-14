@@ -108,9 +108,28 @@ impl TimestampZid {
         })
     }
 
+    /// The id whose sixteen bytes on the wire at its widest are `bytes`: its high zero bytes are no
+    /// part of it, as [`canonical_zid`](crate::credential_identity::canonical_zid) reads them, so
+    /// the id of no set bit is the empty one.
+    pub fn of_padded(bytes: [u8; crate::session_zid::ZID_MAX]) -> Self {
+        let unset = u128::from_le_bytes(bytes).leading_zeros() / u8::BITS;
+        Self {
+            bytes,
+            len: (u128::BITS / u8::BITS).saturating_sub(unset) as u8,
+        }
+    }
+
     /// The bytes the wire carries.
     pub fn as_slice(&self) -> &[u8] {
-        self.bytes.get(..usize::from(self.len)).unwrap_or(&[])
+        // The length is at most the buffer's where it is set; read clamped, the lookup has no
+        // other arm to link.
+        let len = usize::from(self.len).min(crate::session_zid::ZID_MAX);
+        self.bytes.get(..len).unwrap_or(&[])
+    }
+
+    /// The entity `eid` of the session this id names; `None` for the empty id, which names none.
+    pub fn entity(&self, eid: u32) -> Option<EntityGlobalId> {
+        EntityGlobalId::of_padded(self.bytes, self.len, eid)
     }
 }
 
@@ -852,7 +871,7 @@ impl SourceInfo {
     /// absent source: a zero-length zid is "no source info" here, not an
     /// identity to key on.
     pub fn source_id(&self) -> Option<EntityGlobalId> {
-        EntityGlobalId::new(self.zid_prefix(), self.eid)
+        EntityGlobalId::of_padded(self.zid, self.zid_len, self.eid)
     }
 }
 
@@ -1364,6 +1383,27 @@ mod tests {
             EntityGlobalId::of_session(SessionZid::from([0x0b; 15]), 7),
             EntityGlobalId::of_session(SessionZid::from([0x0b; 16]), 7)
         );
+    }
+
+    /// An id read from its sixteen bytes is the one its trimmed bytes make, at both ends and where
+    /// a byte inside it is zero, and names the entity the checked constructor does; the id of no
+    /// set bit is the empty one, which names no entity. Turned red by a length counted from the
+    /// first byte, or by an empty id that names one.
+    #[test]
+    fn a_padded_id_is_its_trimmed_bytes_and_names_their_entity() {
+        for trimmed in [&[0x0a][..], &[0x00, 0x0b][..], &[0x0c; 16][..]] {
+            let mut padded = [0u8; 16];
+            padded[..trimmed.len()].copy_from_slice(trimmed);
+            let id = TimestampZid::of_padded(padded);
+            assert_eq!(id, TimestampZid::new(trimmed).expect("in range"));
+            assert_eq!(id.entity(7), EntityGlobalId::new(trimmed, 7));
+            let info = SourceInfo::new(trimmed, 7, 1);
+            assert_eq!(info.source_id(), EntityGlobalId::new(trimmed, 7));
+        }
+        let none = TimestampZid::of_padded([0; 16]);
+        assert!(none.is_empty());
+        assert_eq!(none.entity(7), None);
+        assert_eq!(SourceInfo::default().source_id(), None);
     }
 
     /// A schema that is not UTF-8 crosses the codec both ways as its bytes:

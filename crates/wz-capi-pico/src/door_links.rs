@@ -124,7 +124,7 @@ mod tests {
     #[cfg(feature = "publish-retry")]
     #[test]
     fn a_doors_retry_and_its_refusal_are_handed_on() {
-        let retry = AdmissionRetry::new(2, 5).expect("a retry with both numbers set");
+        let retry = AdmissionRetry::new(2, 5).expect("a further pass");
         assert_eq!(DoorRetry::of(Ok(Some(retry))).admitted(), Ok(Some(retry)));
         assert_eq!(
             DoorRetry::of(Err(crate::result::ZEXT_ERR_POLICY_OFF)).admitted(),

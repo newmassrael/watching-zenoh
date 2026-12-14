@@ -109,7 +109,9 @@
 #define ZEXT_ERR_BUSY (-12)        /* what the call changes is in use: another
                                       thread changes it, or a write is still
                                       sent with it. Nothing was changed; the
-                                      same call is taken once that is over */
+                                      same call is taken once that is over.
+                                      And a write that states a retry: no link
+                                      had room for it on any pass */
 
 /* ---- -17 to -24: a session's open, scout, drive and step ---------------- */
 

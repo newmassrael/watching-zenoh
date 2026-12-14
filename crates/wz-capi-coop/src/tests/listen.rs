@@ -1551,10 +1551,7 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
         let retried = PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Drop)
-            .with_admission_retry(AdmissionRetry {
-                attempts: 3,
-                delay_ms: 1,
-            });
+            .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass"));
         let dropped = listener
             .holding_the_send_place_of(1, || {
                 listener.publish_on_wire_all("demo/retried/x", &WireKey::literal(), b"v", &retried)
@@ -1641,10 +1638,7 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
         let retried = PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Drop)
-            .with_admission_retry(AdmissionRetry {
-                attempts: 3,
-                delay_ms: 1,
-            });
+            .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass"));
         let put =
             |key: &str| listener.publish_on_wire_all(key, &WireKey::literal(), b"v", &retried);
         let pauses = || listener.takes.retry_pauses.load(Ordering::Relaxed);

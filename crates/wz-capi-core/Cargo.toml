@@ -1090,7 +1090,7 @@ wz-auth = { path = "../wz-auth", optional = true }
 # a key's wire form, the write filter's plane and answer), which `faces` re-exports: this crate is
 # one engine of that port, and a C ABI over another engine names the same types without it.
 # `shared-sinks`: the group node hands the engine its own closure as a subscriber's callback.
-wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
+wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "admission-retry"] }
 # The lock and the mutex the faces' state is held under and the TLS material an open carries:
 # the platform's, in its host build.
 wz-platform = { path = "../wz-platform" }

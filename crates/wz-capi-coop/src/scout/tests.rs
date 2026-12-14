@@ -511,7 +511,7 @@ fn auto() -> AskSockets<'static> {
 /// alone. Turned red by a window that asks nobody where the walk could not be made (the `None` arm
 /// of `members_walked`'s walk), the window an open with no locator scouts with on Windows, which
 /// then fails at once instead of after its budget; by the wildcard asked beside an address found;
-/// and by an address asked of a group of the other family.
+/// and by a walk asked for the interfaces of the other family than the group's.
 #[test]
 fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
     let group = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 81)), 47_481);
@@ -521,9 +521,14 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
         ..pico
     };
     let over = |asked: &ScoutAsk, walked: Option<&[Ipv4Addr]>| {
-        members_walked::<host::UdpSocket>(asked, &auto(), |ask_by| {
+        members_walked::<host::UdpSocket>(asked, &auto(), |v6, ask_by| {
+            assert_eq!(
+                v6,
+                asked.group.is_ipv6(),
+                "the walk is of the group's family"
+            );
             for local in walked.unwrap_or_default() {
-                ask_by(*local);
+                ask_by((*local).into());
             }
             walked.is_some()
         })
@@ -560,8 +565,8 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
         100,
     );
     assert!(
-        over(&v6, Some(&[Ipv4Addr::LOCALHOST])).is_empty(),
-        "an IPv4 interface asks no IPv6 group"
+        over(&v6, Some(&[])).is_empty(),
+        "an IPv6 group's walk that found no interface asks nobody"
     );
 }
 
@@ -891,22 +896,24 @@ fn a_survey_ends_when_its_hand_off_declines() {
     assert_eq!(responder.scouts(), 1, "no Scout after the decline");
 }
 
-/// `scouting/multicast/interface` names its interfaces by address of either family or by name,
+/// `scouting/multicast/interface` names its interfaces by address of the group's family or by name,
 /// comma-separated and trimmed; a name the host does not know names none. Turned red by a reading
-/// that kept the spaces, dropped an IPv6 address, or fell back on the wildcard where the names
-/// name none.
+/// that kept the spaces, named an interface for a group of the other family, or fell back on the
+/// wildcard where the names name none.
 #[cfg(feature = "scout-survey")]
 #[test]
 fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
-    let six = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let addresses =
+        |text, v6| -> Vec<IpAddr> { named(text, v6).iter().map(|held| held.address).collect() };
+    let items = " 127.0.0.1,203.0.113.9 , ::1, wz-no-such-interface";
     assert_eq!(
-        named(" 127.0.0.1,203.0.113.9 , ::1, wz-no-such-interface"),
+        addresses(items, false),
         [
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9)),
-            six,
         ]
     );
+    assert_eq!(addresses(items, true), [IpAddr::V6(Ipv6Addr::LOCALHOST)]);
     let group = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 82)), 47_482);
     let zenoh = ScoutAsk {
         wildcard: true,
@@ -922,7 +929,7 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
     );
     #[cfg(target_os = "linux")]
     assert_eq!(
-        named("lo"),
+        addresses("lo", false),
         [IpAddr::V4(Ipv4Addr::LOCALHOST)],
         "a name is its interface's first IPv4 address"
     );

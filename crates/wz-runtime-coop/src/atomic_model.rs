@@ -11,5 +11,5 @@ pub(crate) use alloc::sync::Arc;
 // Every name `atomic.rs` gives in one form of the features or another; a build uses some of them.
 #[allow(unused_imports)]
 pub(crate) use wz_host_sync::atomic::{
-    fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+    fence, AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
 };

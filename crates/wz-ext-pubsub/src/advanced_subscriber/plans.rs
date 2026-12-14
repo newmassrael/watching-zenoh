@@ -616,25 +616,40 @@ pub fn parse_heartbeat_source(
 // does not link (`AdvancedContract::linked`) and the cost gate reads by name.
 #[inline(never)]
 fn parse_pico_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
-    // Cut by bytes from the end: a char's reverse split links its searcher and `memrchr` for this
-    // key alone.
-    const CHUNK_SEPARATOR: wz_session_core::ascii_split::AsciiSep<1> =
-        wz_session_core::ascii_split::AsciiSep::of_char('/');
-    let mut chunks = wz_session_core::ascii_split::rsplit(keyexpr, CHUNK_SEPARATOR);
-    let _meta = chunks.next()?;
-    let discriminator = chunks.next()?;
-    let zid = chunks.next()?;
-    let _kind = chunks.next()?;
-    if chunks.next()? != crate::advanced_ke::KE_ADV_PREFIX {
+    let mut rest = keyexpr;
+    let _meta = last_chunk(&mut rest);
+    let discriminator = last_chunk(&mut rest);
+    let zid = last_chunk(&mut rest);
+    let _kind = last_chunk(&mut rest);
+    if last_chunk(&mut rest) != crate::advanced_ke::KE_ADV_PREFIX {
         return None;
     }
-    let zid = wz_session_core::zid_hex::zid_from_wide_text(zid).filter(|id| *id != [0; 16])?;
-    let zid = TimestampZid::new(wz_session_core::zid_hex::canonical_zid(&zid))?;
+    let zid = TimestampZid::of_padded(wz_session_core::zid_hex::zid_from_wide_text(zid)?);
+    if zid.is_empty() {
+        return None;
+    }
     if discriminator == crate::advanced_ke::KE_ADV_UHLC {
         return Some(AdvPublisherSource::Timestamped { zid });
     }
     let eid = c_strtoul_u32(discriminator).filter(|eid| *eid != 0)?;
     Some(AdvPublisherSource::Sequenced { zid, eid })
+}
+
+/// The last chunk of `rest`, taken off it with the separator before it: the whole of a key of one
+/// chunk, and the empty text, which no chunk is, where none is left.
+#[cfg(feature = "advanced-recovery")]
+// Out of line: the reader takes each of its five chunks through this one body.
+#[inline(never)]
+fn last_chunk<'k>(rest: &mut &'k str) -> &'k str {
+    // Cut by bytes from the end: a char's reverse split links its searcher and `memrchr` for this
+    // key alone.
+    const CHUNK_SEPARATOR: wz_session_core::ascii_split::AsciiSep<1> =
+        wz_session_core::ascii_split::AsciiSep::of_char('/');
+    let text: &'k str = rest;
+    let (before, chunk) =
+        wz_session_core::ascii_split::rsplit_once(text, CHUNK_SEPARATOR).unwrap_or(("", text));
+    *rest = before;
+    chunk
 }
 
 /// What C's `strtoul` in base 10 reads of `text` when it must read all of it, as zenoh-pico reads

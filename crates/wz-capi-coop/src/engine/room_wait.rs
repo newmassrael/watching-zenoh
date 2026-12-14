@@ -215,7 +215,9 @@ impl SendWait {
     /// they came to: a drop on a face behind another sender that the queue profile tells
     /// (`FanoutError::HeldConduit`), or a group whose link was lost (`FanoutError::LinkLost`),
     /// is answered as sent where another face's link took the message, and told only where none
-    /// did, as zenoh-pico's put fails only where it wrote the message to no peer. A caller told of
+    /// did, as zenoh-pico's put fails only where it wrote the message to no peer. A retry spent
+    /// with no face's link taking the message (`FanoutError::RetrySpent`) is answered so too where
+    /// a group beside the faces took it. A caller told of
     /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
@@ -223,10 +225,13 @@ impl SendWait {
         if self.took.get()
             && (outcome == Err(FanoutError::HeldConduit) || outcome == Err(FanoutError::LinkLost))
         {
-            Ok(0)
-        } else {
-            outcome
+            return Ok(0);
         }
+        #[cfg(all(feature = "admission-retry", feature = "listen"))]
+        if self.took.get() && outcome == Err(FanoutError::RetrySpent) {
+            return Ok(0);
+        }
+        outcome
     }
 
     /// What the message's legs on the groups beside its faces came to (`GroupsSent`), as the
@@ -282,7 +287,7 @@ impl SendWait {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupsSent {
     outcome: Result<usize, FanoutError>,
-    took: bool,
+    pub(super) took: bool,
 }
 
 #[cfg(feature = "group")]
