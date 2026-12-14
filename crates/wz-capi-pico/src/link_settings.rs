@@ -19,8 +19,6 @@
 use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 
-#[cfg(feature = "link-times")]
-use wz_session_core::link_settings::LinkRetry;
 use wz_session_core::link_settings::{
     LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused, PathTasks,
 };
@@ -286,53 +284,41 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
     if states_times(raw) {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
+    // In the order of the members (`LinkSettings::of_counts`).
+    let settings = LinkSettings::of_counts([
+        u64::from(raw.batch_size),
+        raw.lease_ms,
+        u64::from(raw.keep_alive),
+        raw.join_interval_ms,
+        u64::from(raw.max_members),
+        raw.handshake_ms,
+        #[cfg(feature = "link-times")]
+        raw.send_ms,
+        #[cfg(feature = "link-times")]
+        raw.retry_ms,
+        // A longest of 0 holds every wait at the first, and one with no first is refused as the
+        // config keeps the statement.
+        #[cfg(feature = "link-times")]
+        raw.retry_most_ms.max(raw.retry_ms),
+        #[cfg(feature = "link-times")]
+        raw.init_phase_ms,
+        #[cfg(feature = "link-times")]
+        raw.open_phase_ms,
+        #[cfg(feature = "link-times")]
+        u64::from(raw.group_keep_alive),
+    ]);
     #[cfg(feature = "link-times")]
-    let first_open_ms = match (raw.first_open_stated, raw.first_open_ms) {
-        (0, 0) => None,
-        (1, wait_ms) => Some(wait_ms),
+    let settings = match (raw.first_open_stated, raw.first_open_ms) {
+        (0, 0) => settings,
+        (1, wait_ms) => settings.with_first_open_ms(Some(wait_ms)),
         // A wait with the flag that states it left out is one the program meant to state.
         _ => return Err(Z_EINVAL),
     };
-    let carrier = carrier_of(raw.carrier)?;
-    let max_members = match raw.max_members {
-        0 => None,
-        members => Some(usize::try_from(members).map_err(|_| Z_EINVAL)?),
-    };
-    #[cfg(feature = "link-times")]
-    let retry = match (raw.retry_ms, raw.retry_most_ms) {
-        (0, 0) => None,
-        // A longest wait with no first one to grow from states no waits.
-        (0, _) => return Err(Z_EINVAL),
-        (first_ms, 0) => Some(LinkRetry {
-            first_ms,
-            most_ms: first_ms,
-        }),
-        (first_ms, most_ms) => Some(LinkRetry { first_ms, most_ms }),
-    };
-    Ok(LinkSettings {
-        sn_resolution,
-        initial_sn,
-        carrier,
-        batch_size: (raw.batch_size != 0).then_some(raw.batch_size),
-        lease_ms: (raw.lease_ms != 0).then_some(raw.lease_ms),
-        keep_alive: (raw.keep_alive != 0).then_some(raw.keep_alive),
-        join_interval_ms: (raw.join_interval_ms != 0).then_some(raw.join_interval_ms),
-        max_members,
-        handshake_ms: (raw.handshake_ms != 0).then_some(raw.handshake_ms),
-        crossing: crossing_of(raw.crossing)?,
-        #[cfg(feature = "link-times")]
-        send_ms: (raw.send_ms != 0).then_some(raw.send_ms),
-        #[cfg(feature = "link-times")]
-        retry,
-        #[cfg(feature = "link-times")]
-        init_phase_ms: (raw.init_phase_ms != 0).then_some(raw.init_phase_ms),
-        #[cfg(feature = "link-times")]
-        open_phase_ms: (raw.open_phase_ms != 0).then_some(raw.open_phase_ms),
-        #[cfg(feature = "link-times")]
-        first_open_ms,
-        #[cfg(feature = "link-times")]
-        group_keep_alive: (raw.group_keep_alive != 0).then_some(raw.group_keep_alive),
-    })
+    Ok(settings
+        .with_sn_resolution(sn_resolution)
+        .with_initial_sn(initial_sn)
+        .with_carrier(carrier_of(raw.carrier)?)
+        .with_crossing(crossing_of(raw.crossing)?))
 }
 
 /// The statement at `settings` as a door that reads one takes it: the code its size is refused by
@@ -649,8 +635,7 @@ pub unsafe extern "C" fn zext_config_set_path(
 pub(crate) fn rides_program(cfg: &ConfigState, locator: &str) -> bool {
     cfg.link_settings
         .of(Some(locator))
-        .unwrap_or_default()
-        .carrier
+        .carrier()
         .rides_program(cfg.transport.is_some())
 }
 
@@ -739,7 +724,7 @@ pub(crate) fn admit_at_open(
             .map(|(_, settings)| settings)
             .copied()
             .chain(statements.paths().map(|path| path.settings()))
-            .any(|settings| settings.carrier == LinkCarrier::Program)
+            .any(|settings| settings.carrier() == LinkCarrier::Program)
     {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
@@ -791,7 +776,7 @@ mod tests {
         unsafe { zext_config_set_link_settings(&mut config, locator.as_ptr(), raw) }
     }
 
-    fn held(cfg: &ConfigState, locator: &CStr) -> Option<LinkSettings> {
+    fn held(cfg: &ConfigState, locator: &CStr) -> LinkSettings {
         cfg.link_settings.of(locator.to_str().ok())
     }
 
@@ -842,14 +827,14 @@ mod tests {
             let mut config = loaned(&mut cfg);
             // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
             let code = unsafe { zext_config_set_link_settings(&mut config, DIAL.as_ptr(), at) };
-            assert_eq!(held(&cfg, DIAL).is_some(), code == Z_OK);
+            assert_eq!(cfg.link_settings.is_empty(), code != Z_OK);
             code
         });
         let mut cfg = config(false);
         assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings::default()),
+            LinkSettings::default(),
             "the default states the session's own of every member"
         );
     }
@@ -872,15 +857,17 @@ mod tests {
         assert_eq!(state(&mut cfg, DIAL, &first), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings {
-                sn_resolution: Some(SnResolution::Bits16),
-                initial_sn: Some(0x1234),
-                carrier: LinkCarrier::System,
-                lease_ms: Some(1_500),
-                ..LinkSettings::default()
-            })
+            LinkSettings::default()
+                .with_sn_resolution(Some(SnResolution::Bits16))
+                .with_initial_sn(Some(0x1234))
+                .with_carrier(LinkCarrier::System)
+                .with_lease_ms(Some(1_500))
         );
-        assert_eq!(held(&cfg, LISTEN), None, "a statement names one endpoint");
+        assert_eq!(
+            held(&cfg, LISTEN),
+            LinkSettings::default(),
+            "a statement names one endpoint"
+        );
         let second = statement(
             ZEXT_SN_RESOLUTION_SESSION,
             Some(9),
@@ -889,12 +876,10 @@ mod tests {
         assert_eq!(state(&mut cfg, DIAL, &second), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings {
-                sn_resolution: None,
-                initial_sn: Some(9),
-                carrier: LinkCarrier::Config,
-                ..LinkSettings::default()
-            }),
+            LinkSettings::default()
+                .with_sn_resolution(None)
+                .with_initial_sn(Some(9))
+                .with_carrier(LinkCarrier::Config),
             "no member of the earlier statement survives"
         );
     }
@@ -1006,8 +991,8 @@ mod tests {
         {
             assert_eq!(state(&mut cfg, DIAL, &program), ZEXT_ERR_UNSUPPORTED);
             assert_eq!(
-                held(&cfg, DIAL).map(|held| held.initial_sn),
-                Some(Some(0x7F)),
+                held(&cfg, DIAL).initial_sn(),
+                Some(0x7F),
                 "a build without the program's transport keeps the earlier statement"
             );
         }
@@ -1097,10 +1082,7 @@ mod tests {
         // (`files::link_settings::cooperative::an_open_that_cannot_honour_a_statement_dials_nothing`).
         assert_eq!(
             admitted(&cfg).map(|held| held.of(DIAL.to_str().ok())),
-            Ok(Some(LinkSettings {
-                initial_sn: Some(past),
-                ..LinkSettings::default()
-            }))
+            Ok(LinkSettings::default().with_initial_sn(Some(past)))
         );
         assert_eq!(read(&cfg), Ok(()));
         assert_eq!(
@@ -1127,17 +1109,15 @@ mod tests {
         assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings {
-                batch_size: Some(512),
-                keep_alive: Some(3),
-                lease_ms: Some(1_500),
-                join_interval_ms: Some(250),
-                max_members: Some(6),
-                ..LinkSettings::default()
-            })
+            LinkSettings::default()
+                .with_batch_size(Some(512))
+                .with_keep_alive(Some(3))
+                .with_lease_ms(Some(1_500))
+                .with_join_interval_ms(Some(250))
+                .with_max_members(Some(6))
         );
         assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
-        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
         for raw in [
             zext_link_settings_t {
                 reserved_pace: [0, 1],
@@ -1150,7 +1130,7 @@ mod tests {
         ] {
             assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
         }
-        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
         // The struct of a program built before the pace members: it ends at the origin.
         let earlier = zext_link_settings_t {
             struct_size: core::mem::offset_of!(zext_link_settings_t, batch_size),
@@ -1164,11 +1144,9 @@ mod tests {
         assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings {
-                sn_resolution: Some(SnResolution::Bits16),
-                initial_sn: Some(3),
-                ..LinkSettings::default()
-            }),
+            LinkSettings::default()
+                .with_sn_resolution(Some(SnResolution::Bits16))
+                .with_initial_sn(Some(3)),
             "no byte past its size is read"
         );
         assert_eq!(
@@ -1226,13 +1204,11 @@ mod tests {
             ),
             Z_OK
         );
-        let read = LinkSettings {
-            lease_ms: Some(2_000),
-            batch_size: Some(1024),
-            ..LinkSettings::default()
-        };
-        assert_eq!(held(&cfg, DIAL), Some(read), "the path's layer");
-        assert_eq!(held(&cfg, LISTEN), Some(read));
+        let read = LinkSettings::default()
+            .with_lease_ms(Some(2_000))
+            .with_batch_size(Some(1024));
+        assert_eq!(held(&cfg, DIAL), read, "the path's layer");
+        assert_eq!(held(&cfg, LISTEN), read);
         assert_eq!(
             cfg.link_settings.iter().count(),
             0,
@@ -1245,10 +1221,7 @@ mod tests {
         assert_eq!(state(&mut cfg, DIAL, &own), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings {
-                batch_size: Some(512),
-                ..read
-            }),
+            read.with_batch_size(Some(512)),
             "the endpoint's inside the path's"
         );
         assert!(admitted(&cfg).is_ok());
@@ -1263,7 +1236,7 @@ mod tests {
             ),
             Z_OK
         );
-        assert_eq!(held(&cfg, LISTEN), Some(LinkSettings::default()));
+        assert_eq!(held(&cfg, LISTEN), LinkSettings::default());
         let path = cfg.link_settings.path("pair").expect("the path");
         assert_eq!(
             path.members().collect::<Vec<_>>(),
@@ -1454,15 +1427,17 @@ mod tests {
         };
         let mut cfg = config(false);
         assert_eq!(stated(&mut cfg, &node, &paced), Z_OK);
-        let read = LinkSettings {
-            lease_ms: Some(1_500),
-            keep_alive: Some(3),
-            batch_size: Some(512),
-            ..LinkSettings::default()
-        };
+        let read = LinkSettings::default()
+            .with_lease_ms(Some(1_500))
+            .with_keep_alive(Some(3))
+            .with_batch_size(Some(512));
         assert_eq!(cfg.link_settings.node(&[0xa1, 0xa2]), Some(read));
         assert_eq!(cfg.link_settings.node(&[0xa1]), None, "another node");
-        assert_eq!(held(&cfg, DIAL), None, "no endpoint's statement");
+        assert_eq!(
+            held(&cfg, DIAL),
+            LinkSettings::default(),
+            "no endpoint's statement"
+        );
         // Stated again, the node's statement is replaced whole.
         let lease = zext_link_settings_t {
             lease_ms: 900,
@@ -1471,10 +1446,7 @@ mod tests {
         assert_eq!(stated(&mut cfg, &node, &lease), Z_OK);
         assert_eq!(
             cfg.link_settings.node(&node.id),
-            Some(LinkSettings {
-                lease_ms: Some(900),
-                ..LinkSettings::default()
-            })
+            Some(LinkSettings::default().with_lease_ms(Some(900)))
         );
         let before = cfg.link_settings.clone();
         let zero = crate::zid::z_id_t { id: [0; 16] };
@@ -1539,11 +1511,9 @@ mod tests {
         if tie_allowed {
             assert_eq!(
                 held(&cfg, DIAL),
-                Some(LinkSettings {
-                    handshake_ms: Some(250),
-                    crossing: Some(CrossingLinks::TieByZid),
-                    ..LinkSettings::default()
-                })
+                LinkSettings::default()
+                    .with_handshake_ms(Some(250))
+                    .with_crossing(Some(CrossingLinks::TieByZid))
             );
         }
         let keep = zext_link_settings_t {
@@ -1561,14 +1531,14 @@ mod tests {
             }
         );
         assert_eq!(
-            held(&cfg, DIAL).map(|held| held.crossing),
-            keep_allowed.then_some(Some(CrossingLinks::KeepEach))
+            held(&cfg, DIAL).crossing(),
+            keep_allowed.then_some(CrossingLinks::KeepEach)
         );
         let mut cfg = config(false);
         assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings::default()),
+            LinkSettings::default(),
             "0 is the session's"
         );
         for raw in [
@@ -1583,7 +1553,7 @@ mod tests {
         ] {
             assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
         }
-        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
         // The struct of a program built before them: it ends at the group's members.
         let earlier = zext_link_settings_t {
             struct_size: core::mem::offset_of!(zext_link_settings_t, handshake_ms),
@@ -1595,10 +1565,7 @@ mod tests {
         assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings {
-                lease_ms: Some(1_500),
-                ..LinkSettings::default()
-            }),
+            LinkSettings::default().with_lease_ms(Some(1_500)),
             "no byte past its size is read"
         );
         assert_eq!(
@@ -1667,13 +1634,7 @@ mod tests {
             ),
         ] {
             assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
-            assert_eq!(
-                held(&cfg, DIAL),
-                Some(LinkSettings {
-                    send_ms: read,
-                    ..LinkSettings::default()
-                })
-            );
+            assert_eq!(held(&cfg, DIAL), LinkSettings::default().with_send_ms(read));
         }
     }
 
@@ -1685,6 +1646,8 @@ mod tests {
     #[cfg(feature = "link-times")]
     #[test]
     fn the_waits_between_tries_are_read_and_none_is_the_sessions() {
+        use wz_session_core::link_settings::LinkRetry;
+
         let waits = |first_ms, most_ms| Some(LinkRetry { first_ms, most_ms });
         let mut cfg = config(false);
         for (retry_ms, retry_most_ms, read) in [
@@ -1698,13 +1661,7 @@ mod tests {
                 ..zext_link_settings_t::DEFAULT
             };
             assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
-            assert_eq!(
-                held(&cfg, DIAL),
-                Some(LinkSettings {
-                    retry: read,
-                    ..LinkSettings::default()
-                })
-            );
+            assert_eq!(held(&cfg, DIAL), LinkSettings::default().with_retry(read));
         }
         let no_first = zext_link_settings_t {
             retry_most_ms: 320,
@@ -1717,7 +1674,7 @@ mod tests {
             ..zext_link_settings_t::DEFAULT
         };
         assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
-        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
     }
 
     /// The bounds of the two exchanges, the open's wait for its first link and the group's
@@ -1740,13 +1697,11 @@ mod tests {
         assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
-            Some(LinkSettings {
-                init_phase_ms: Some(40),
-                open_phase_ms: Some(90),
-                first_open_ms: Some(0),
-                group_keep_alive: Some(5),
-                ..LinkSettings::default()
-            })
+            LinkSettings::default()
+                .with_init_phase_ms(Some(40))
+                .with_open_phase_ms(Some(90))
+                .with_first_open_ms(Some(0))
+                .with_group_keep_alive(Some(5))
         );
         let waits = zext_link_settings_t {
             first_open_ms: 700,
@@ -1754,10 +1709,7 @@ mod tests {
             ..zext_link_settings_t::DEFAULT
         };
         assert_eq!(state(&mut cfg, DIAL, &waits), Z_OK);
-        assert_eq!(
-            held(&cfg, DIAL).and_then(|held| held.first_open_ms),
-            Some(700)
-        );
+        assert_eq!(held(&cfg, DIAL).first_open_ms(), Some(700));
         for refused in [
             zext_link_settings_t {
                 first_open_ms: 700,
@@ -1779,7 +1731,7 @@ mod tests {
             ..raw
         };
         assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
-        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
     }
 
     /// The cooperative engine opens what a statement states, so the open hands it the statements
@@ -1799,14 +1751,12 @@ mod tests {
             let held = admitted(&cfg).expect("the cooperative engine opens what is stated");
             assert_eq!(
                 held.of(LISTEN.to_str().ok()),
-                Some(LinkSettings {
-                    sn_resolution: Some(SnResolution::Bits16),
-                    initial_sn: Some(5),
-                    carrier: LinkCarrier::Config,
-                    ..LinkSettings::default()
-                })
+                LinkSettings::default()
+                    .with_sn_resolution(Some(SnResolution::Bits16))
+                    .with_initial_sn(Some(5))
+                    .with_carrier(LinkCarrier::Config)
             );
-            assert_eq!(held.of(DIAL.to_str().ok()), None);
+            assert_eq!(held.of(DIAL.to_str().ok()), LinkSettings::default());
         }
     }
 

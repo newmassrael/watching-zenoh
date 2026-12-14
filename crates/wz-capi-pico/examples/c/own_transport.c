@@ -41,6 +41,8 @@
  *     the program's close or drained before it returns, and those take that lock.
  *
  * Built against the library with the app-transport capability.
+ *
+ * requires: app-transport
  */
 
 #define EXAMPLE_NAME "example-own-transport"
