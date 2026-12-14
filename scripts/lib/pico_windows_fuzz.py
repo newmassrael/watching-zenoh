@@ -156,7 +156,8 @@ def run_record(profile: str, digest: str, arch: str, seconds: int, runs: int, fi
     """What a run records of itself: the lane, the profile and the digest of what it fuzzed, the
     instrumentation beside that build, and its verdict."""
     return {"schema": RUN_SCHEMA, "lane": LANE, "target": TARGET, "profile": profile, "digest": digest,
-            "build": "instrumented", "instrumentation": [f"-Zsanitizer={SANITIZER}", *COVERAGE], "arch": arch,
+            "build": "instrumented", "arch": arch,
+            "instrumentation": [f"-Zsanitizer={SANITIZER}", pup.WINDOWS_ASAN_GLOBALS, *COVERAGE],
             "seconds": seconds, "runs": runs, "commit": commit, "verdict": "fail" if findings else "pass",
             "findings": findings}
 
