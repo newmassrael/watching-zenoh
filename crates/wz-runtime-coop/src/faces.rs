@@ -831,8 +831,11 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// Wake the link's reader once the place is free, as a read that found it held asks: at once
     /// when it is free now, else by its holder as it lets go. The read waits on nothing for it
-    /// meanwhile, and comes back to what it left once woken.
+    /// meanwhile, and comes back to what it left once woken. Asked only of a place another
+    /// thread's send may hold (`FacePlace::WAITS`): a read of one thread is never behind a send
+    /// it would wait for, and a kind of one thread carries no tell.
     pub fn tell_reader_or_next(&self) {
+        const { assert!(FacePlace::<K, FaceHeld<P>>::WAITS) };
         self.leave(NEXT_TELL);
     }
 
@@ -939,7 +942,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if next & NEXT_CLOSE != 0 {
             close_held(held, &self.facts);
         }
-        if next & NEXT_TELL != 0 {
+        // Only a kind another thread's send holds is told (`Self::tell_reader_or_next`).
+        if FacePlace::<K, FaceHeld<P>>::WAITS && next & NEXT_TELL != 0 {
             held.lend(|parts| wake_reader(parts));
         }
         if next & NEXT_EMPTY != 0 {
@@ -9054,10 +9058,12 @@ mod tests {
     /// holder lets go, not before; one left on a free place wakes it at once; each wakes it once.
     /// Turned red by a tell its holder does not carry out (`NEXT_TELL` left out of
     /// `NEXT_CARRIED`, or `carry_out` waking no reader for it), or a tell carried again by the
-    /// next holder (left in the word after it was made).
+    /// next holder (left in the word after it was made). So for a kind of a lock of the value's
+    /// own, the one a tell is asked of.
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_tell_left_while_the_place_is_held_wakes_the_reader_as_it_lets_go() {
-        let site = FaceSite::<crate::sync::Confined<TestOwner>, ReadParts>::empty();
+        let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
         let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
         let wakes = || told.0.load(Ordering::SeqCst);
         let parts = ReadParts(
