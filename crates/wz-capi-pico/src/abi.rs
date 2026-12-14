@@ -658,6 +658,36 @@ pub(crate) unsafe fn element_copy_into(
     }
 }
 
+/// The one body of the doors that copy a loaned element of a type nothing in this build makes (a
+/// hello in a build that does not scout, an error reply in one without gets): the block at `dst`,
+/// of the type `facts` describes, nulled, and no copy, as [`element_copy_into`] answers for a
+/// `src` that names none: `Z_ERR_NULL` for a null `dst` or `src`, `Z_EINVAL` for any other.
+/// Not [`element_copy_into`] over a copy that refuses: where every door of that body hands it one
+/// copy, that copy is compiled into it, and a second, even one that refuses, has it call each copy
+/// through a pointer instead.
+///
+/// # Safety
+/// `dst` is null or a writable owned block of the type `facts` describes.
+#[cfg(any(
+    not(any(feature = "scout", feature = "scout-mcu")),
+    not(feature = "query")
+))]
+#[inline(never)]
+pub(crate) unsafe fn element_copy_none(
+    dst: *mut u8,
+    src: *const c_void,
+    facts: &TypeFacts,
+) -> crate::result::ZResult {
+    if dst.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    obj_null(dst, facts);
+    if src.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    crate::result::Z_EINVAL
+}
+
 // ---------------------------------------------------------------------------
 // The bodies every closure shares.
 //
@@ -1377,6 +1407,43 @@ mod tests {
     }
 
     const SIZE: usize = core::mem::size_of::<z_owned_config_t>();
+
+    /// A copy of a type nothing in the build makes: `Z_ERR_NULL` for a null `dst`, the block
+    /// nulled and `Z_ERR_NULL` for a null `src`, and nulled and `Z_EINVAL` for a `src` that
+    /// names one, so no door over it ever answers a copy. Turned red by a body that answers `Z_OK`,
+    /// or that leaves `dst` holding what it held.
+    #[cfg(any(
+        not(any(feature = "scout", feature = "scout-mcu")),
+        not(feature = "query")
+    ))]
+    #[test]
+    fn a_copy_of_what_nothing_makes_is_refused_with_the_block_null() {
+        let facts = TypeFacts::of(SIZE, None);
+        let src = block(7, [1, 2, 3]);
+        let named = (&src as *const z_owned_config_t).cast::<c_void>();
+        // SAFETY: every block handed over is a live one of this frame, of the size `facts` states;
+        // the body reads no handle.
+        unsafe {
+            assert_eq!(
+                element_copy_none(core::ptr::null_mut(), named, &facts),
+                crate::result::Z_ERR_NULL
+            );
+            let mut dst = block(9, [4, 5, 6]);
+            let at = (&mut dst as *mut z_owned_config_t).cast::<u8>();
+            assert_eq!(
+                element_copy_none(at, core::ptr::null(), &facts),
+                crate::result::Z_ERR_NULL
+            );
+            assert_eq!(words(&dst), [0; 4]);
+            let mut dst = block(9, [4, 5, 6]);
+            let at = (&mut dst as *mut z_owned_config_t).cast::<u8>();
+            assert_eq!(
+                element_copy_none(at, named, &facts),
+                crate::result::Z_EINVAL
+            );
+            assert_eq!(words(&dst), [0; 4]);
+        }
+    }
 
     /// A caller's bytes read as text are the text when they are UTF-8, empty ones included, and
     /// nothing when they are not. Turned red by a reader that passes bytes it cannot read as text.

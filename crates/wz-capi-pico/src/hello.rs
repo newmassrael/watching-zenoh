@@ -68,14 +68,33 @@ const LET_GO: Option<unsafe fn(*mut c_void)> = None;
 
 crate::abi::impl_type_facts!(z_owned_hello_t, LET_GO);
 
-/// The copy of a loaned hello in a build that does not scout: `Z_EINVAL`, as for a loaned hello
-/// that names none, since nothing there makes one.
+/// The copy of the loaned hello at `src` into the owned one at `dst`: the one body every door
+/// that keeps a loaned element goes through (`crate::abi::element_copy_into`), over the hello's
+/// facts and the scout's `keep_hello`.
 ///
 /// # Safety
-/// None of its own: it reads nothing. `unsafe` as the scout's copy is.
+/// `dst` is null or writable storage; `src` is null or a live loaned hello.
+#[cfg(any(feature = "scout", feature = "scout-mcu"))]
+#[inline]
+unsafe fn copy_hello(dst: *mut z_owned_hello_t, src: *const z_loaned_hello_t) -> ZResult {
+    crate::abi::element_copy_into(
+        dst.cast(),
+        src.cast(),
+        <z_owned_hello_t>::facts(),
+        keep_hello,
+    )
+}
+
+/// The copy of a loaned hello in a build that does not scout: `dst` nulled and no copy
+/// (`crate::abi::element_copy_none`), as of a loaned hello that names none, since nothing there
+/// makes one.
+///
+/// # Safety
+/// `dst` is null or writable storage.
 #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-unsafe fn keep_hello(_src: *const c_void) -> Result<*mut c_void, ZResult> {
-    Err(crate::result::Z_EINVAL)
+#[inline]
+unsafe fn copy_hello(dst: *mut z_owned_hello_t, src: *const z_loaned_hello_t) -> ZResult {
+    crate::abi::element_copy_none(dst.cast(), src.cast(), <z_owned_hello_t>::facts())
 }
 
 /// Null an owned hello (pico `z_internal_hello_null`).
@@ -141,9 +160,8 @@ pub unsafe extern "C" fn z_hello_take(dst: *mut z_owned_hello_t, src: *mut z_mov
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_hello_t>::facts());
 }
 
-/// Clone a loaned hello into owned storage (pico `z_hello_clone`): a row of the one body every door
-/// that keeps a loaned element goes through (`crate::abi::element_copy_into`), over the hello's
-/// facts and `keep_hello`. `Z_ERR_NULL` for a null `dst`, or for a null `hello` with `dst`
+/// Clone a loaned hello into owned storage (pico `z_hello_clone`), as `copy_hello` copies it.
+/// `Z_ERR_NULL` for a null `dst`, or for a null `hello` with `dst`
 /// left null; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when the pool of kept hellos has no free
 /// slot, or the hello has more locators, or longer ones together, than a kept hello holds
 /// (`KeptHello`).
@@ -155,12 +173,7 @@ pub unsafe extern "C" fn z_hello_clone(
     dst: *mut z_owned_hello_t,
     hello: *const z_loaned_hello_t,
 ) -> ZResult {
-    crate::abi::element_copy_into(
-        dst.cast(),
-        hello.cast(),
-        <z_owned_hello_t>::facts(),
-        keep_hello,
-    )
+    copy_hello(dst, hello)
 }
 
 /// Adopt a loaned hello into an owned one (pico `z_hello_take_from_loaned`): the copy
@@ -175,12 +188,7 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
     dst: *mut z_owned_hello_t,
     src: *mut z_loaned_hello_t,
 ) -> ZResult {
-    let rc = crate::abi::element_copy_into(
-        dst.cast(),
-        src.cast_const().cast(),
-        <z_owned_hello_t>::facts(),
-        keep_hello,
-    );
+    let rc = copy_hello(dst, src.cast_const());
     if rc == crate::result::Z_OK {
         (*src).handle = core::ptr::null_mut();
     }

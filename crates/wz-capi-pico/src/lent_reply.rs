@@ -47,22 +47,39 @@ const LET_GO: Option<unsafe fn(*mut c_void)> = Some(crate::get::free_reply_marsh
 #[cfg(not(feature = "query"))]
 const LET_GO: Option<unsafe fn(*mut c_void)> = None;
 
-/// What copies a loaned error reply: the get's copy of a reply, as the reply and its error lend
-/// the one marshal.
-#[cfg(feature = "query")]
-const KEEP_REPLY_ERR: crate::abi::KeepCopy = <crate::get::z_owned_reply_t>::keep_copy;
-/// In a build without gets, the copy that answers `Z_EINVAL`, as for a loaned error that names
-/// none, since nothing there makes one.
-#[cfg(not(feature = "query"))]
-const KEEP_REPLY_ERR: crate::abi::KeepCopy = keep_no_reply_err;
-
-/// The copy of a loaned error reply in a build without gets (`KEEP_REPLY_ERR`).
+/// The copy of the loaned error reply at `src` into the owned one at `dst`: the one body every door
+/// that keeps a loaned element goes through (`crate::abi::element_copy_into`), over the get's copy
+/// of a reply, as the reply and its error lend the one marshal.
 ///
 /// # Safety
-/// None of its own: it reads nothing. `unsafe` as the get's copy is.
+/// `dst` is null or writable storage; `src` is null or a live loaned error reply.
+#[cfg(feature = "query")]
+#[inline]
+unsafe fn copy_reply_err(
+    dst: *mut z_owned_reply_err_t,
+    src: *const z_loaned_reply_err_t,
+) -> ZResult {
+    crate::abi::element_copy_into(
+        dst.cast(),
+        src.cast(),
+        <z_owned_reply_err_t>::facts(),
+        <crate::get::z_owned_reply_t>::keep_copy,
+    )
+}
+
+/// The copy of a loaned error reply in a build without gets: `dst` nulled and no copy
+/// (`crate::abi::element_copy_none`), as of a loaned error that names none, since nothing there
+/// makes one.
+///
+/// # Safety
+/// `dst` is null or writable storage.
 #[cfg(not(feature = "query"))]
-unsafe fn keep_no_reply_err(_src: *const c_void) -> Result<*mut c_void, ZResult> {
-    Err(crate::result::Z_EINVAL)
+#[inline]
+unsafe fn copy_reply_err(
+    dst: *mut z_owned_reply_err_t,
+    src: *const z_loaned_reply_err_t,
+) -> ZResult {
+    crate::abi::element_copy_none(dst.cast(), src.cast(), <z_owned_reply_err_t>::facts())
 }
 
 // --- opaque loaned reply ---------------------------------------------------
@@ -241,12 +258,7 @@ pub unsafe extern "C" fn z_reply_err_clone(
     // The WHOLE marshal, not just the error blob: the owned value answers `z_reply_err_payload`
     // AND `z_reply_err_encoding` after the callback frame is gone, and both read the marshal.
     // The reply and its error lend the one marshal, so the reply's keep keeps either.
-    crate::abi::element_copy_into(
-        dst.cast(),
-        src.cast(),
-        <z_owned_reply_err_t>::facts(),
-        KEEP_REPLY_ERR,
-    )
+    copy_reply_err(dst, src)
 }
 
 /// Borrow an owned reply error (pico `z_reply_err_loan`).
