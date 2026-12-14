@@ -234,6 +234,7 @@ os-host = [
     "wz-capi-coop/tx-held-wait",
     "wz-capi-coop/dial-in-flight",
     "wz-capi-coop/dial-address-reader",
+    "wz-capi-coop/endpoint-metadata",
     "wz-capi-coop/handshake-regions",
     "wz-capi-coop/ext-body-rules",
     "wz-capi-coop/scouting-ext-read-past",
