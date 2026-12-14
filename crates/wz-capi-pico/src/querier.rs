@@ -655,6 +655,8 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
 
 /// Declare a querier matching listener, handing back a handle (pico
 /// `z_querier_declare_matching_listener`).
+// Out of line: the background door is a jump to it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_declare_matching_listener(
     querier: *const z_loaned_querier_t,
