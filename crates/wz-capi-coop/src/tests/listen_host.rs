@@ -6035,3 +6035,93 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place_not_a_sends(
         );
     });
 }
+
+/// How long zenoh's router waits for room to push a message that may not be dropped before it
+/// closes the link it could not push to (`commons/zenoh-config/src/defaults.rs` @
+/// `wait_before_close: 5000000,`): the longest a client may leave its link unread while its
+/// peer has input for it, or that peer ends the link.
+const PEER_BLOCK_BOUND: Duration = Duration::from_secs(5);
+
+/// A client whose peer puts back to back, each put waiting for room, payloads cycling from a few
+/// bytes to a message past its batch, sent in fragments, is handed every put whole and in order,
+/// and its read never leaves the link unread for as long as zenoh's router waits for room before it
+/// closes the link ([`PEER_BLOCK_BOUND`]). The client is the reader here, as a client below a router
+/// is, and its read task is the thread that drains its link. What the run took and its longest
+/// silence are printed as measures. CONTROL: a put heard before the run. Turned red by a read task
+/// that waits on its link for a bound of its own while the stream holds the rest of a batch, or
+/// that leaves its link while a fragment's message is under way.
+#[test]
+fn a_client_drains_a_peers_back_to_back_puts_of_every_size_without_a_silence_a_router_ends() {
+    const PUTS: usize = 200;
+    const KEY: &str = "demo/quiet/drain";
+    let largest = wz_session_core::caps::PICO_FRAG_MAX_BYTES - 256;
+    let sizes = [16, 200, 1400.min(largest), largest];
+    let payload = |index: usize| {
+        let mut bytes =
+            vec![u8::try_from(index % 251).expect("below 251"); sizes[index % sizes.len()]];
+        bytes[..2].copy_from_slice(&u16::try_from(index).expect("a put's index").to_le_bytes());
+        bytes
+    };
+    let (listener, endpoint) = listening(|_| {});
+    let reader = client(&endpoint, 0xc6);
+    let heard: Arc<std::sync::Mutex<Vec<(Vec<u8>, Instant)>>> = Arc::default();
+    let into = heard.clone();
+    reader
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.payload.to_vec(), Instant::now()));
+                }),
+            ),
+        )
+        .expect("the client declares the subscriber");
+    let count = || heard.lock().unwrap().len();
+    until_known_on(&listener, KEY);
+    put_on(&listener, KEY);
+    until("CONTROL: a put heard", || count() == 1);
+    heard.lock().unwrap().clear();
+
+    let opts = remote().with_congestion_control(CongestionControl::Block);
+    let started = Instant::now();
+    for index in 0..PUTS {
+        listener
+            .publish_on_wire_all(KEY, &WireKey::literal(), &payload(index), &opts)
+            .expect("a put that waits for room is sent");
+    }
+    let sent_in = started.elapsed();
+    until_reporting(
+        "every put heard",
+        &[("client", &reader), ("listener", &listener)],
+        || count() == PUTS,
+    );
+    let heard = heard.lock().unwrap();
+    let mut last = started;
+    let mut silence = Duration::ZERO;
+    for (_, at) in heard.iter() {
+        silence = silence.max(at.saturating_duration_since(last));
+        last = *at;
+    }
+    std::eprintln!(
+        "MEASURED: {PUTS} puts sent in {sent_in:?}, the last heard {:?} after the first sent, \
+         the longest silence {silence:?}",
+        last.saturating_duration_since(started)
+    );
+    let torn: Vec<usize> = (0..PUTS)
+        .filter(|&index| heard[index].0 != payload(index))
+        .collect();
+    assert_eq!(
+        torn,
+        Vec::<usize>::new(),
+        "puts not handed whole and in order"
+    );
+    assert!(
+        silence < PEER_BLOCK_BOUND,
+        "the client left its link unread for {silence:?} while its peer had input for it"
+    );
+}
