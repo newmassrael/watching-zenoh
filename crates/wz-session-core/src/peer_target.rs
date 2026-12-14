@@ -743,27 +743,35 @@ mod tests {
         let listed = |ids| Target::Nodes(TargetNodes::reached(ids).expect("a list"));
 
         let some = [gone, c2, c2];
-        let (places, found) = taken(listed(&some), takes, &up);
-        assert_eq!(places, [3], "the one node with a face, once");
-        assert!(!found.unreached() && !found.own_leg());
+        assert_eq!(
+            taken(listed(&some), &up),
+            [3],
+            "the one node with a face, once"
+        );
+        assert!(!unreached(listed(&some), takes, &up));
+        assert!(!listed(&some).takes_own(&own));
 
         let with_own = [padded(&own), gone];
-        let (places, found) = taken(listed(&with_own), takes, &up);
-        assert!(places.is_empty());
-        assert!(!found.unreached() && found.own_leg(), "its own node alone");
-        let (_, found) = taken(listed(&with_own), quiet, &up);
-        assert!(found.unreached() && !found.own_leg());
+        assert!(taken(listed(&with_own), &up).is_empty());
+        assert!(listed(&with_own).takes_own(&own));
+        assert!(
+            !unreached(listed(&with_own), takes, &up),
+            "its own node alone"
+        );
+        assert!(
+            unreached(listed(&with_own), quiet, &up),
+            "its subscribers may not be handed it"
+        );
 
         let own_and_c2 = [padded(&own), c2];
-        let (places, found) = taken(listed(&own_and_c2), quiet, &up);
-        assert_eq!(places, [3]);
+        assert_eq!(taken(listed(&own_and_c2), &up), [3]);
         assert!(
-            !found.unreached() && !found.own_leg(),
-            "passed over where its subscribers may not be handed it"
+            !unreached(listed(&own_and_c2), quiet, &up),
+            "its own node passed over, the other reached"
         );
 
         let none = [gone];
-        assert!(taken(listed(&none), takes, &up).1.unreached());
+        assert!(unreached(listed(&none), takes, &up));
         assert!(!listed(&[]).takes_links(&own));
         assert!(listed(&[]).unreached(takes, |_| unreachable!("no node to ask of")));
     }
