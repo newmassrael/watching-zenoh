@@ -1047,16 +1047,14 @@ pub unsafe extern "C" fn z_config_loan(this_: *const z_owned_config_t) -> *const
 /// `this_` must be null or a valid moved config whose handle is live.
 #[no_mangle]
 pub unsafe extern "C" fn z_config_drop(this_: *mut z_moved_config_t) {
-    if this_.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*this_)._this.handle };
-    if !handle.is_null() {
-        // SAFETY: a live `Box<ConfigState>` this crate leaked.
-        drop(unsafe { Box::from_raw(handle as *mut ConfigState) });
-        unsafe { (*this_)._this = z_owned_config_t::null_value() };
-    }
+    crate::abi::owned_row!(
+        drop z_owned_config_t,
+        z_moved_config_t,
+        z_internal_config_null,
+        z_config_drop,
+    );
+    // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigState>`.
+    unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut ConfigState))) };
 }
 
 // --- R311y564: the rest of upstream's config surface ------------------------
