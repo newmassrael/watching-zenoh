@@ -11509,6 +11509,21 @@
       "carry_forward_bullets": [
         "On Windows a 1 ms look on the room-wait and timer edge paths rounds to the 15.6 ms tick; a separate step if a path on the hot loop is found to use it."
       ]
+    },
+    "Round 5893": {
+      "decision_summary": "A no-heap family the build lacks is not asked of a package, and each family's outcome is said with its reason: a family not built beside held ones reads as held, so a build without the log sink no longer turns the ratchet NOT-MEASURED.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py: families_the_build_lacks decides the heap families a package is asked; the job log says each family's outcome and reason."
+      ],
+      "verification_bullets": [
+        "Red: with families_the_build_lacks returning nothing, --selftest rc 1 with 3 FAILs (log family asked without log-sink; NOT-MEASURED with the log family not built; a failed family's reason). Green: --selftest rc 0, --check rc 0; python_floor_lint, gate_provenance_lint, soft_job_gate, reason_citation_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
