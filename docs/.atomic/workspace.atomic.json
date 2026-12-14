@@ -12094,6 +12094,21 @@
       "carry_forward_bullets": [
         "The coop form of this test has no leg yet: the C1cn shard census refused a new leg (49 vs 48); the multi-thread form is held by the open_declared legs."
       ]
+    },
+    "Round 5932": {
+      "decision_summary": "A build-bound session policy, entity-key-declaration, says how each entity names its own key: zenoh-pico (the pico session's default, its bytes unchanged) declares a subscriber's non-wild prefix but tells the caller's whole key, and declares a token's and a liveliness subscriber Interest's key before naming it by id; zenoh tells a subscriber by the declared non-wild prefix (the id alone when the key has no wild chunk, else id and the rest), as `zenoh/src/api/builders/subscriber.rs` @ `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`, and a token and the liveliness Interest by the whole key with no declaration, as `zenoh/src/api/session.rs` @ `wire_expr: key_expr.to_wire(self).to_owned(),`. Queryable, publisher, querier and get are the same under both. One rule (EntityKeyDeclaration::rule per keyed kind) read by the door once; the link's key-wire-form is untouched, since this is a per-session rule, not a per-link form. Residual stated: nostd +32, pdef +32, api +96, ship -24.",
+      "changes_bullets": [
+        "wz-session-core own_key.rs policy and rule, OwnPrefix::Nothing; deploy/wz-config.toml and generated policy files; wz-capi-pico door own_key and EntityFacts; tests."
+      ],
+      "verification_bullets": [
+        "Wire test each_entity_names_its_key_as_the_builds_entity_key_declaration_says: red at f6c3751ba0 with WZ_POLICY_ENTITY_KEY_DECLARATION=zenoh (pico bytes), green at d32eba2699 in the default and zenoh forms; session-core 2, pico door 1, config_policy readings 1; clippy -D warnings session-core, pico default and leg form. Size against 947f587bc8: nostd +32, pdef +32, api +96, ship -24."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The zenoh value has no leg: the shard census refused the new env leg; the default form is held by the pico_defaults_on_the_wire legs."
+      ]
     }
   },
   "inventory_entries": {
