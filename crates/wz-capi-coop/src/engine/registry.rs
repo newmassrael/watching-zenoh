@@ -2319,7 +2319,9 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// `EngineHalf::asks_faces`), and a CURRENT one is answered from the session's tables through
     /// `sink` as one burst (`replay::answer_link`), nothing staged. A face the face table no longer
     /// holds answers nothing. What is left of an answer its link had no room for, kept for the
-    /// face's read to go on with once it has room (`Self::resume_link_answer`).
+    /// face's read to go on with once it has room (`Self::resume_link_answer`). Where another send
+    /// holds the face's place (`held_off`), the Interest is taken all the same and its answer kept
+    /// from its start, nothing written: the face's read goes on with it once the place is free.
     #[cfg(feature = "interest-answer")]
     pub(super) fn answer_link_interest<S: ResponseSink + DeclareReplySink>(
         &mut self,
@@ -2327,6 +2329,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
         sink: &S,
         keeps: bool,
+        #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
     ) -> Option<super::replay::OwedAnswer> {
         let interest = record.interest()?;
         let SessionState {
@@ -2343,7 +2346,11 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             face,
         )?;
         let link = super::link_sets::face_link(set);
-        let burst = sink.begin_burst();
+        // Nothing of the link is touched without its place, the burst's window among it.
+        #[cfg(all(wz_plans, wz_face_places))]
+        let burst = (!held_off).then(|| sink.begin_burst());
+        #[cfg(not(all(wz_plans, wz_face_places)))]
+        let burst = Some(sink.begin_burst());
         let mut owed = None;
         set.peer.subscribers_mut().take_link_interest(
             &mut app.tables,
@@ -2351,19 +2358,23 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             record.sender(),
             keeps,
             &mut |tables, asked| {
-                let (told_kept, stopped) = super::replay::answer_link(
-                    tables,
-                    asked,
-                    super::replay::AnswerProgress::start(tables),
-                    link,
-                    sink,
-                );
+                let start = super::replay::AnswerProgress::start(tables);
+                #[cfg(all(wz_plans, wz_face_places))]
+                if held_off {
+                    owed = super::replay::OwedAnswer::of(asked, start)
+                        .map(|owed| owed.waiting_place(true));
+                    return false;
+                }
+                let (told_kept, stopped) =
+                    super::replay::answer_link(tables, asked, start, link, sink);
                 // A key the session composed fits the buffer it is kept in.
                 owed = stopped.and_then(|progress| super::replay::OwedAnswer::of(asked, progress));
                 told_kept
             },
         );
-        sink.end_burst(burst);
+        if let Some(burst) = burst {
+            sink.end_burst(burst);
+        }
         owed
     }
 

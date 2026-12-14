@@ -2076,6 +2076,11 @@ pub(super) struct OwedAnswer {
     #[cfg(feature = "interest-answer")]
     kept: Option<u32>,
     progress: AnswerProgress,
+    /// Whether a linked peer's answer waits for its face's send place, which another send held as
+    /// the read came to write it: the read waits on nothing of the link for it until the place's
+    /// holder wakes it (`FaceSite::tell_reader_or_next`). Its room is not what it waits for.
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    waits_place: bool,
 }
 
 /// The key an owed answer's Interest restricts it to ([`LinkKey`], a member's `Option`); a key
@@ -2116,6 +2121,8 @@ impl OwedAnswer {
             #[cfg(feature = "interest-answer")]
             kept: None,
             progress,
+            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            waits_place: false,
         });
         if let Some(key) = asked.key {
             if kept.key_text.push_str(key).is_err() {
@@ -2211,7 +2218,24 @@ impl OwedAnswer {
             key_text,
             kept: asked.kept,
             progress,
+            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            waits_place: false,
         })
+    }
+
+    /// The same answer, waiting for its face's send place where `waits`, its room otherwise.
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    pub(super) fn waiting_place(self, waits: bool) -> Self {
+        Self {
+            waits_place: waits,
+            ..self
+        }
+    }
+
+    /// Whether the answer waits for its face's send place ([`Self::waiting_place`]).
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    pub(super) fn waits_place(&self) -> bool {
+        self.waits_place
     }
 
     /// The Interest it keeps, as it was asked.
