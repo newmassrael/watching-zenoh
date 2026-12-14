@@ -289,12 +289,15 @@ impl Book {
             .any(|block| block.live() && block.lent_at < lent_at)
     }
 
-    /// The reader took `taken` more bytes of the record at `at`, `whole` where that was the rest:
-    /// what a whole loose record's block lets go, to be let go outside the hold.
-    fn took(&mut self, at: usize, taken: usize, whole: bool) -> Vec<UnsafeCell<u8>> {
+    /// The reader took `taken` more bytes of the record at `at`, `whole` where that was the rest,
+    /// and the rest `stands` with a write posted from where it lies: what a whole loose record's
+    /// block lets go, to be let go outside the hold. A record begun, or whose rest stands, is the
+    /// reader's next until it is taken whole.
+    fn took(&mut self, at: usize, taken: usize, whole: bool, stands: bool) -> Vec<UnsafeCell<u8>> {
         if whole {
             return self.forget(at);
         }
+        let _ = stands;
         if taken > 0 {
             let before = self.part.map_or(0, |(_, part)| part);
             self.part = Some((at, before.saturating_add(taken)));
@@ -571,7 +574,7 @@ impl<F: CellFlag> TxLanes<F> {
         let rest = unsafe { core::slice::from_raw_parts(base.add(from), published) };
         let taken = min(write(rest), published);
         let (gone, owes) = self.with_book(|book| {
-            let gone = book.took(at, taken, taken == published);
+            let gone = book.took(at, taken, taken == published, false);
             (gone, book.first().is_some())
         });
         self.reading.store(false, Ordering::Release);
@@ -618,6 +621,13 @@ impl<F: CellFlag> TxLanes<F> {
     /// answers it took, no more than it was handed: the bytes taken, zero where no record is
     /// published to take or another reader is taking.
     pub(super) fn write_first(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
+        self.write_first_posted(|rest| Some(write(rest)))
+    }
+
+    /// [`Self::write_first`] for a writer that may leave the rest with its stream, a write posted
+    /// from where the bytes lie that completes later (`None`): the record stays the reader's next,
+    /// as one taken in part does, so the next call hands `write` the same rest where it lies.
+    pub(super) fn write_first_posted(&self, write: impl FnOnce(&[u8]) -> Option<usize>) -> usize {
         if !self.reading.take() {
             return 0;
         }
@@ -641,8 +651,9 @@ impl<F: CellFlag> TxLanes<F> {
         // SAFETY: the record is published: the writer reaches none of its bytes, and `reading`
         // makes this the one reader until it is let go below; `from .. end` is inside the block.
         let rest = unsafe { core::slice::from_raw_parts(base.add(from), rest_len) };
-        let taken = min(write(rest), rest_len);
-        let gone = self.with_book(|book| book.took(at, taken, taken == rest_len));
+        let answer = write(rest);
+        let taken = min(answer.unwrap_or(0), rest_len);
+        let gone = self.with_book(|book| book.took(at, taken, taken == rest_len, answer.is_none()));
         self.reading.store(false, Ordering::Release);
         drop(gone);
         taken
@@ -856,6 +867,63 @@ mod tests {
         assert_eq!(lanes.write_first(|_| 1), 1, "one byte taken");
         put(&lanes, Priority::Control, 0);
         assert_eq!(drain(&lanes), std::vec![8, 9, 0]);
+    }
+
+    /// A record whose rest a write posted from where it lies holds is the reader's next until it is
+    /// taken whole: nothing of it is taken while the write stands, the same rest is handed again
+    /// though a higher lane's record was published behind it, and that one leaves after. CONTROL: a
+    /// write that took nothing and posted nothing leaves the record to the higher lane. Turned red
+    /// by a posted write that does not hold its record (`Book::took` ignoring `stands`).
+    #[test]
+    fn a_record_whose_write_stands_is_the_readers_next_until_it_is_taken_whole() {
+        let publish_data = |lanes: &TxLanes<Cell<bool>>| {
+            let lent = lanes
+                .lend(3, 0, TxLane::of(Priority::Data))
+                .expect("a data record");
+            // SAFETY: the record was lent just now, three bytes from its base.
+            unsafe { core::ptr::copy_nonoverlapping([7u8, 8, 9].as_ptr(), lent.base, 3) };
+            lanes
+                .publish(
+                    lent.grant.slot,
+                    0,
+                    3,
+                    0,
+                    |_, from, end| Some((from, end)),
+                    |_| 0,
+                )
+                .expect("published");
+        };
+        let control = shaped(true, 2, QueueAllocation::Lazy);
+        publish_data(&control);
+        assert_eq!(control.write_first(|_| 0), 0);
+        put(&control, Priority::Control, 0);
+        assert_eq!(
+            drain(&control),
+            std::vec![0, 7, 8, 9],
+            "CONTROL: a record nothing stands for gives way to a higher lane"
+        );
+
+        let lanes = shaped(true, 2, QueueAllocation::Lazy);
+        publish_data(&lanes);
+        let mut posted = None;
+        let taken = lanes.write_first_posted(|rest| {
+            posted = Some((rest.as_ptr(), rest.len()));
+            None
+        });
+        assert_eq!(taken, 0, "nothing is taken while the write stands");
+        put(&lanes, Priority::Control, 0);
+        let mut again = None;
+        lanes.write_first_posted(|rest| {
+            again = Some((rest.as_ptr(), rest.len()));
+            None
+        });
+        assert_eq!(again, posted, "the same rest, where it lies");
+        assert_eq!(
+            lanes.write_first_posted(|rest| Some(rest.len())),
+            3,
+            "taken whole once the write completed"
+        );
+        assert_eq!(drain(&lanes), std::vec![0], "the higher lane's after it");
     }
 
     /// A record lent last leaves once no other is lent or published, whatever lane the others are

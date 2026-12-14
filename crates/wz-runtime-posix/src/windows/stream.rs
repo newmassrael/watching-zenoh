@@ -1286,5 +1286,103 @@ mod tests {
                 "a wait on the handle sees the stream full as the socket does"
             );
         }
+
+        /// A write of more than the stacks hold, to a stream the session's waits hold, takes what
+        /// Winsock has room for and leaves the rest standing; the waits for room end at its
+        /// completion as the far end reads, and every byte arrives in order, with no poll for room on
+        /// this thread. Turned red by a write that leaves nothing standing (`write_posted` answering
+        /// in the call alone), whose waits then poll for room.
+        #[test]
+        fn a_write_larger_than_the_send_buffer_completes_whole_with_no_poll() {
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
+            // Declared before the stream, so it outlives any write standing on it.
+            let big: std::vec::Vec<u8> = (0..8usize << 20).map(|at| at as u8).collect();
+            let (near, mut far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            waits.attach(WaitOn::Socket(near.socket));
+            let expect = big.clone();
+            let reader = std::thread::spawn(move || {
+                let mut got = std::vec![0u8; expect.len()];
+                far.read_exact(&mut got).expect("the bytes");
+                got == expect
+            });
+            let polls = super::super::writable_polls();
+            let mut taken = 0usize;
+            let mut stood = 0u32;
+            while taken < big.len() {
+                // SAFETY: the rest of `big` is handed again until the write standing for it is
+                // taken, nothing else is written meanwhile, and `big` outlives the stream.
+                let wrote = unsafe { near.write_posted(&big[taken..]) }.expect("a sound stream");
+                match wrote {
+                    Some(n) if n > 0 => taken += n,
+                    other => {
+                        stood += u32::from(other.is_none());
+                        waits.wait_ready(&mut [LinkWait::room(WaitOn::Socket(near.socket))], 5_000_000);
+                    }
+                }
+            }
+            assert!(stood > 0, "a write stood for what the stacks had no room for");
+            assert!(reader.join().expect("the reader"), "every byte, in order");
+            assert_eq!(super::super::writable_polls(), polls, "no poll for room");
+        }
+
+        /// A wait for room on a stream whose write stands ends at that write's completion and not at
+        /// a look: while the far end reads nothing it lasts the time it was asked for, and once the
+        /// far end reads it ends with the room, which a wait for input alone does not take for input.
+        /// Turned red by a wait that looks for room where a write stands (`WindowsWaits::waited`),
+        /// which ends within a millisecond, or by a send's completion marked as input
+        /// (`Port::mark_taken`).
+        #[test]
+        fn a_wait_for_room_ends_at_the_writes_completion_and_not_at_a_look() {
+            use std::time::{Duration, Instant};
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
+            let chunk = std::vec![0x3cu8; 1 << 20];
+            let (near, mut far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            let on = WaitOn::Socket(near.socket);
+            waits.attach(on);
+            let mut at = 0usize;
+            let mut sent = 0usize;
+            loop {
+                // SAFETY: as in the test above; `chunk` outlives every write, which the last
+                // call below takes.
+                match unsafe { near.write_posted(&chunk[at..]) }.expect("a sound stream") {
+                    None => break,
+                    Some(n) => {
+                        sent += n;
+                        at = (at + n) % chunk.len();
+                    }
+                }
+                assert!(sent < 256 << 20, "the stream took {sent} bytes and never filled");
+            }
+            let room = |timeout_us| waits.wait_ready(&mut [LinkWait::room(on)], timeout_us);
+            let started = Instant::now();
+            assert_eq!(room(50_000), 0, "the far end reads nothing: no room");
+            assert!(
+                started.elapsed() >= Duration::from_millis(40),
+                "the wait lasted its time, not a look: {:?}",
+                started.elapsed()
+            );
+            let total = sent + (chunk.len() - at);
+            let reader = std::thread::spawn(move || {
+                let mut got = std::vec![0u8; total];
+                far.read_exact(&mut got).expect("the bytes");
+                got.len()
+            });
+            let started = Instant::now();
+            assert_eq!(room(5_000_000), 1, "the write's completion is the room");
+            assert!(started.elapsed() < Duration::from_secs(4));
+            let mut buf = [0u8; 16];
+            assert_eq!(near.try_read(&mut buf), Ok(None), "nothing came");
+            assert_eq!(
+                waits.wait_ready(&mut [LinkWait::input(on)], 20_000),
+                0,
+                "a completed write is not input"
+            );
+            // SAFETY: the bytes the write stood for, handed again.
+            let taken = unsafe { near.write_posted(&chunk[at..]) };
+            assert_eq!(taken, Ok(Some(chunk.len() - at)), "the write took what it stood for");
+            assert_eq!(reader.join().expect("the reader"), total);
+        }
     }
 }

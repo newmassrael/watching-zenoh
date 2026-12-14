@@ -404,10 +404,24 @@ std::thread_local! {
     static READABLE_POLLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
+/// The `WSAPoll`s for room [`poll_writable`] made on this thread, which the tests of a write
+/// count.
+#[cfg(test)]
+pub(crate) fn writable_polls() -> usize {
+    WRITABLE_POLLS.with(core::cell::Cell::get)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static WRITABLE_POLLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Whether `socket` takes more bytes (or has failed, which the write that follows reports) within
 /// `timeout_ms` milliseconds; at once when it already does. A failed wait is a socket that did not
 /// become writable.
 pub(crate) fn poll_writable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
+    #[cfg(test)]
+    WRITABLE_POLLS.with(|polls| polls.set(polls.get() + 1));
     let mut fd = winsock::WSAPOLLFD {
         fd: socket,
         events: winsock::POLLWRNORM,

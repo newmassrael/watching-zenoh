@@ -57,9 +57,11 @@ wz-host-sync = { path = "../wz-host-sync" }
 libc = { version = "0.2", default-features = false }
 
 # A Windows socket a session's waits hold reads through a receive standing on the session's
-# completion port, into the buffer its link owns (`windows::posted`): the links' posted reads.
+# completion port, into the buffer its link owns, and leaves what Winsock has no room for standing
+# as a send from the record of its link's ring (`windows::posted`): the links' posted reads and
+# writes.
 [target.'cfg(windows)'.dependencies]
-wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["posted-reads"] }
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["posted-reads", "posted-writes"] }
 
 # The Windows host's (`src/windows/`): the system's random number generator, the precise system
 # time and Winsock, each feature one namespace the module calls into
