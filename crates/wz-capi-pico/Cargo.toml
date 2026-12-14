@@ -63,6 +63,7 @@ feature-sets = [
         "admin-space",
         "clock-source",
         "e2e-receiver",
+        "e2e-cell-expect",
         "e2e-sender",
         "e2e-supervision",
         "config-e2e",
@@ -728,6 +729,13 @@ replay-cache = [
 # `e2e-sender-demux`: the receiving judge keeps one stream per sender, chosen by the sender
 # identity the frame's header carries, in at most `E2E_SENDER_SLOTS` slots.
 e2e-sender-demux = ["e2e-receiver", "wz-session-core/e2e-sender-demux"]
+# `e2e-cell-expect`: the receiving judge's door of a frame of which the program states the parts
+# of the profile's message cell it expects of that frame alone (`zext_e2e_receiver_judge_cell`):
+# a check of each frame told the kind, the result or the peer it waits for, on one stream for
+# every answer. wz's own, which zenoh-pico has not, off as the reference build is; a build without
+# it judges each frame as its receiver was made and links none of it. The judging is
+# `wz-app-frame`'s.
+e2e-cell-expect = ["e2e-receiver", "wz-app-frame/e2e-cell-expect"]
 # `message-catalog`: a deployment's messages read from one JSON5 declaration
 # (`zext_message_catalog_*`): each message's entry, and the sender, the receiver and the
 # supervision rows made from it in a build that has those doors too. wz's own, off as the reference
@@ -1791,6 +1799,7 @@ pinning-lock = [
     "transfer-receiver",
     "transfer-sender",
     "e2e-sender-demux",
+    "e2e-cell-expect",
     "message-catalog",
     "message-payload",
     "instance-key",

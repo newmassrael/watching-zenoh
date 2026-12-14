@@ -700,6 +700,14 @@ config WZ_CAP_E2E_SENDER_DEMUX
 	  Judging state per sender for the receiving judge, keyed by a header field, in slots bound by a list or taken in arrival order (E2E_SENDER_SLOTS).
 	  Exported by: pico.
 
+config WZ_CAP_E2E_CELL_EXPECT
+	bool "e2e-cell-expect"
+	default n
+	select WZ_CAP_E2E_RECEIVER
+	help
+	  A frame judged with the parts of the profile's message cell the program states it expects of that frame alone, each in place of the receiver's expected value in the field of judge.expect that judges it: a check of each frame told the kind, the result or the peer it waits for (zext_e2e_receiver_judge_cell, wz-own door).
+	  Exported by: pico.
+
 config WZ_CAP_INSTANCE_KEY
 	bool "instance-key"
 	default n
