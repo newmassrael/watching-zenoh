@@ -677,8 +677,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// many passes were made after the one that turned it.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "publish-targets",
         feature = "listen",
+        feature = "push",
         feature = "query",
         feature = "queryable",
         feature = "threads"
