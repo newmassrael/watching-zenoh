@@ -207,8 +207,8 @@ read the same way against `pico-release-windows-x64`.
   Built with `/Zi` and `/DEBUG` beside an explicit `/OPT:REF,ICF` (`/DEBUG` alone turns both
   off), the same reader reads it by file, and the Windows ledger could hold both sides by area as
   Linux does. That is a change of the reading's build and of its row's comparison, the owner's.
-- **The doors' rows**: `--size-features` builds each `-with-DOOR` DLL in turn into one target
-  directory; reading each by area means calling this mode after each build there.
+- **The doors' rows**: `--size-features` builds several `-with-DOOR` DLLs in turn into each of its
+  target directories; reading each by area means calling this mode on the copy it keeps of each.
 
 ## 9. Verification (main's)
 

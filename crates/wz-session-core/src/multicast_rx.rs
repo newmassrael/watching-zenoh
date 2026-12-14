@@ -1766,8 +1766,7 @@ pub fn sweep_multicast_reassembling<
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     now_ms: u64,
     on_event: &mut F,
-) -> u64
-where
+) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
@@ -1777,7 +1776,7 @@ where
         reasm,
         now_ms,
         &mut Held::of(on_event),
-    )
+    );
 }
 
 /// [`sweep_multicast_reassembling`] for a group whose datagrams its transport may keep, read by
@@ -1797,13 +1796,12 @@ pub fn sweep_multicast_kept<
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     now_ms: u64,
     on_event: &mut F,
-) -> u64
-where
+) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    sweep_group_kept(dispatcher, reasm, now_ms, &mut Held::of(on_event))
+    sweep_group_kept(dispatcher, reasm, now_ms, &mut Held::of(on_event));
 }
 
 /// [`sweep_multicast_kept`] with the members' fragments rejoined in `chains`, the face's Router
@@ -1820,11 +1818,10 @@ pub(crate) fn sweep_group_kept<
     chains: &mut M,
     now_ms: u64,
     on_event: &mut Held<'_, F>,
-) -> u64
-where
+) where
     F: EventSink + ?Sized,
 {
-    sweep_reassembling::<F, MAX_PEERS, M, Grow, true, W>(dispatcher, chains, now_ms, on_event)
+    sweep_reassembling::<F, MAX_PEERS, M, Grow, true, W>(dispatcher, chains, now_ms, on_event);
 }
 
 /// The sweep behind [`sweep_multicast_reassembling`] and `sweep_multicast_kept`.
@@ -1841,8 +1838,7 @@ fn sweep_reassembling<
     reasm: &mut M,
     now_ms: u64,
     on_event: &mut Held<'_, F>,
-) -> u64
-where
+) where
     F: EventSink + ?Sized,
 {
     reasm.sweep_deadlines(now_ms, &mut |event: IterationEvent<'_, '_>| {
@@ -1853,7 +1849,7 @@ where
     // DEPARTURE tells the application which peer went quiet. They are separate
     // so the chain abort is the Router's own, whatever the peer machine hands up.
     // Each expired member is let go of, and only then its departure handed out; the one walk
-    // reads the next lapse of those left.
+    // leaves the table holding the first lapse of those left.
     let mut walk = LapseWalk::new();
     while let Some(departed) =
         dispatcher
@@ -1866,7 +1862,6 @@ where
             on_event.event(IterationEvent::MulticastPeerLost(lost));
         }
     }
-    walk.next_due_ms()
 }
 
 // What these read is each record a group datagram lends.
