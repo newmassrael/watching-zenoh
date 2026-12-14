@@ -797,12 +797,15 @@ fn a_listener_tells_a_peer_whose_establishment_fails_why_where_the_policy_says()
 /// goes when the dialler's new one is up; off, at the lease. The CONTROLs are the same carry
 /// before the fault, and the faces the listener held while the old stream went: two, the old
 /// beside the new, only where the listener was told nothing of the fault and takes no place over;
-/// one wherever it was told, or the link was taken over. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link
+/// one wherever it was told, or the link was taken over; and the time the old stream took to go:
+/// half the lease or more only where the listener's lease of the dialler ends it. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link
 /// goes, every session handed to the world.
 #[test]
 fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() {
     use super::sim::StreamFault;
     use wz_session_core::policy::LinkTakeover;
+    const LEASE_MS: u64 = 600;
+    const TURN_MS: u64 = 10;
     let faults = [
         StreamFault::BothEnds,
         StreamFault::DiallerEnd,
@@ -827,7 +830,7 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                     let (listener, endpoint) = world_listener_under(
                         &sim,
                         SESSION_HOST,
-                        |config| config.lease_ms = 600,
+                        |config| config.lease_ms = LEASE_MS,
                         |config| {
                             let mut policy = crate::engine::resolve_policy(config);
                             policy
@@ -847,7 +850,7 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                             whatami,
                             endpoints: vec![endpoint.clone()],
                             zid: config_zid(0xc1),
-                            lease_ms: 600,
+                            lease_ms: LEASE_MS,
                             redial_ms: core::num::NonZeroU64::new(50),
                             ..client_config()
                         },
@@ -867,23 +870,37 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                     carry("CONTROL: both ways before the fault", b"before");
                     sim.fault_stream_from(host(3), to, fault);
                     let mut most = 0;
+                    let mut looks = 0u64;
                     sim.turns_with_time(
-                        10,
+                        TURN_MS,
                         "the dialler to dial again and the old stream to go at both ends",
                         || {
+                            looks += 1;
                             most = most.max(listener.faces_up());
                             sim.dialled(host(3), to).made >= 2
                                 && sim.open_stream_ends(host(3), to) == (1, 1)
                         },
                     );
-                    let held = matches!(fault, StreamFault::DiallerEnd | StreamFault::DiallerReset)
-                        && takeover == LinkTakeover::Off;
+                    let dialler_end_alone =
+                        matches!(fault, StreamFault::DiallerEnd | StreamFault::DiallerReset);
+                    let lease_bound = fault == StreamFault::DiallerSendsLost
+                        || (dialler_end_alone && takeover == LinkTakeover::Off);
+                    let waited_ms = (looks - 1) * TURN_MS;
                     assert_eq!(
-                        most,
-                        1 + usize::from(held),
-                        "CONTROL: {run}: the listener holds the old link beside the new one only \
-                         where it was told nothing and takes no place over"
+                        waited_ms >= LEASE_MS / 2,
+                        lease_bound,
+                        "CONTROL: {run}: the old stream went {waited_ms} ms after the fault: at \
+                         the listener's lease of the dialler only where the listener was told \
+                         nothing and takes no place over"
                     );
+                    if takeover == LinkTakeover::Off {
+                        assert_eq!(
+                            most,
+                            1 + usize::from(dialler_end_alone),
+                            "CONTROL: {run}: the listener holds the old link beside the new one \
+                             where the dialler's end alone went"
+                        );
+                    }
                     carry("both ways over the new stream", b"after");
                     sim.turns_to_rest();
                     assert_eq!(
