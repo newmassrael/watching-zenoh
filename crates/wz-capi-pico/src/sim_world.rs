@@ -154,6 +154,11 @@ struct State {
     /// The transports whose next fault the other end of the stream does not hear
     /// (`World::fault_unheard`).
     unheard: Vec<usize>,
+    /// How many numbers before the one its sender's frames start at each `OpenAck` carried from
+    /// now on announces as its `initial_sn` (`World::renumber_open_acks`).
+    renumber_acks: Option<u64>,
+    /// How many `OpenAck`s were carried renumbered.
+    renumbered: usize,
     /// The ends whose stream went with nothing told to them: what they send is taken and goes
     /// nowhere, and nothing reaches them, as a socket whose far end's program let it go while
     /// the connection stands.
@@ -209,6 +214,50 @@ struct State {
     feature = "entropy-source"
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
+
+/// `batch`, one length-prefixed batch of a stream, again with the `initial_sn` it announces `by`
+/// numbers lower, where it is an `OpenAck`; `None` for any other batch.
+fn renumbered_open_ack(batch: &[u8], by: u64) -> Option<Vec<u8>> {
+    use wz_codecs::wire_const::{FLAG_T_OPEN_A, T_MID_OPEN};
+    /// The LEB128 number at the front of `bytes`, and how many bytes it took.
+    fn read(bytes: &[u8]) -> Option<(u64, usize)> {
+        let mut value = 0u64;
+        for (at, byte) in bytes.iter().enumerate().take(10) {
+            value |= u64::from(byte & 0x7f) << (7 * at);
+            if byte & 0x80 == 0 {
+                return Some((value, at + 1));
+            }
+        }
+        None
+    }
+    let (prefix, body) = batch.split_first_chunk::<2>()?;
+    let header = *body.first()?;
+    if usize::from(u16::from_le_bytes(*prefix)) != body.len()
+        || header & 0x1f != T_MID_OPEN
+        || header & FLAG_T_OPEN_A == 0
+    {
+        return None;
+    }
+    let (_, lease) = read(body.get(1..)?)?;
+    let at = 1 + lease;
+    let (initial, taken) = read(body.get(at..)?)?;
+    let mut value = initial
+        .checked_sub(by)
+        .expect("an initial SN past the renumbering");
+    let mut renumbered = body.get(..at)?.to_vec();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            renumbered.push(byte);
+            break;
+        }
+        renumbered.push(byte | 0x80);
+    }
+    renumbered.extend_from_slice(body.get(at + taken..)?);
+    let length = u16::try_from(renumbered.len()).ok()?;
+    Some([&length.to_le_bytes()[..], &renumbered].concat())
+}
 
 impl State {
     /// The other end of the stream `end` is an end of.
@@ -735,6 +784,18 @@ impl World {
         }
     }
 
+    /// Have every `OpenAck` carried from now on announce an `initial_sn` `by` numbers before the
+    /// one its sender numbers its first frame with, as a listener does that announces a new origin
+    /// in the `OpenAck` of each link and numbers its frames on from where its sending stood.
+    pub(crate) fn renumber_open_acks(&self, by: u64) {
+        self.state().renumber_acks = Some(by);
+    }
+
+    /// How many `OpenAck`s were carried renumbered (`Self::renumber_open_acks`).
+    pub(crate) fn renumbered(&self) -> usize {
+        self.state().renumbered
+    }
+
     /// [`Self::fault`], with the other end of the stream told nothing: the program under the
     /// faulted session lost the stream, and the connection under the other session stands and
     /// carries nothing more, as a program whose own layer failed its link without closing the
@@ -1066,8 +1127,16 @@ impl World {
     /// Carry `bytes` from `from` to the other end of its stream, and turn the world when an open
     /// waits on the answer.
     fn carry(&self, from: End, bytes: &[u8]) -> Option<zext_link_result_t> {
-        let peer = self.state().peer_of(from);
+        let (peer, renumber) = {
+            let state = self.state();
+            (state.peer_of(from), state.renumber_acks)
+        };
         let to = peer?;
+        let renumbered = renumber.and_then(|by| renumbered_open_ack(bytes, by));
+        if renumbered.is_some() {
+            self.state().renumbered += 1;
+        }
+        let bytes = renumbered.as_deref().unwrap_or(bytes);
         // SAFETY: a loan of the world's transport, and bytes valid for the call.
         let taken = unsafe {
             zext_transport_received(
