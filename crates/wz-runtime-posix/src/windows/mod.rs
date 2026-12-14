@@ -416,6 +416,45 @@ std::thread_local! {
     static WRITABLE_POLLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
+/// The IPv4 address of this host's loopback adapter, found by its interface type in the system's
+/// table of unicast addresses (`GetUnicastIpAddressTable`), not by its name, which Windows
+/// translates: the adapter every Windows host has, which a group test joins on so that it does not
+/// depend on the host's routing. `None` when the table cannot be read or holds no such address.
+#[cfg(test)]
+pub(crate) fn loopback_v4() -> Option<Ipv4Addr> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetUnicastIpAddressTable, IF_TYPE_SOFTWARE_LOOPBACK,
+        MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
+    };
+
+    let mut head: *mut MIB_UNICASTIPADDRESS_TABLE = core::ptr::null_mut();
+    // SAFETY: the call writes the head of a table it allocates through the out-pointer and returns
+    // 0 on success; on failure `head` is not read.
+    if unsafe { GetUnicastIpAddressTable(winsock::AF_INET, &mut head) } != 0 || head.is_null() {
+        return None;
+    }
+    // SAFETY: a successful call's table holds `NumEntries` rows from `Table`, live until it is
+    // given back below, after the last read of them.
+    let rows: &[MIB_UNICASTIPADDRESS_ROW] = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!((*head).Table).cast(),
+            (*head).NumEntries as usize,
+        )
+    };
+    let found = rows.iter().find_map(|row| {
+        // SAFETY: both members of the LUID are its one 64-bit value, whose top 16 bits are the
+        // interface's type (`NET_LUID_LH.Info.IfType`).
+        let if_type = unsafe { row.InterfaceLuid.Value } >> 48;
+        // SAFETY: every row of a table asked of `AF_INET` holds an IPv4 address.
+        let address = unsafe { row.Address.Ipv4.sin_addr.S_un.S_addr };
+        (if_type == u64::from(IF_TYPE_SOFTWARE_LOOPBACK))
+            .then(|| Ipv4Addr::from(address.to_ne_bytes()))
+    });
+    // SAFETY: the table the successful call returned, given back once; `rows` is not read after.
+    unsafe { FreeMibTable(head.cast()) };
+    found
+}
+
 /// Wait up to `timeout_us` for room on `socket`: whether it has room. Where a send the socket left
 /// standing on its session's port stands, that send's completion (`Standing::wait_room`), with no
 /// poll; else the stack's, looked at in a poll ([`poll_writable`]). Out of line: a stream's wait

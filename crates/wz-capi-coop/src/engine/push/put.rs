@@ -448,7 +448,7 @@ pub(in crate::engine) struct LinkLeg<'a> {
     /// asked how it names the key, and each is sent the head.
     pub(in crate::engine) planned: bool,
     /// The caller's report of the put's sends, link by link, which each face's send of the leg
-    /// settles by the face's place (`Self::settle`); `None` for a put that states none.
+    /// settles by the face's place (`Self::settle_on`); `None` for a put that states none.
     #[cfg(wz_write_reports)]
     pub(in crate::engine) report: Option<&'a link_report::ReportedLegs<'a>>,
 }
@@ -497,24 +497,41 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
         sender: u64,
     ) -> LegSent {
         let sent = self.send_to(actions, how, sender);
-        self.settle(at, &sent);
+        self.settle_on(at, sent.fate, &sent.outcome, actions);
         sent
     }
 
     #[cfg(wz_write_reports)]
     fn on_no_link(&self, at: usize) {
         if let Some(report) = self.report {
-            report.settle(at, link_report::LinkOutcome::NoRoute);
+            report.settle(at, link_report::LinkOutcome::Aborted);
         }
     }
 }
 
 impl LinkLeg<'_> {
-    /// Settle the face at place `at` in the put's report as its send `sent` came to
-    /// ([`Self::settle_fate`]).
-    #[cfg(all(wz_send_lock, wz_write_reports))]
-    fn settle(&self, at: usize, sent: &LegSent) {
-        self.settle_fate(at, sent.fate, &sent.outcome);
+    /// Settle the face at place `at` in the put's report as what the link of `actions` made of
+    /// its send, which came to `fate` and answered `outcome`: a send whose link's sends are closed
+    /// once it returns was cut off by the link's end (`link_report::LinkOutcome::Aborted`), as a
+    /// get's leg is read, and any other as [`Self::settle_fate`]. The
+    /// send found them open, or it took nothing; so the link ended within the call that sent the
+    /// put, whether it took nothing of it or took it into a batch its end then dropped or left
+    /// unwritten, and its reaching the peer is not known. A send left to wait for room is not
+    /// settled here.
+    #[cfg(wz_write_reports)]
+    fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        at: usize,
+        fate: LegFate,
+        outcome: &Result<usize, FanoutError>,
+        actions: &LinkActions<C, D>,
+    ) {
+        match self.report {
+            Some(report) if fate != LegFate::NoRoom && !actions.sends_open() => {
+                report.settle(at, link_report::LinkOutcome::Aborted);
+            }
+            _ => self.settle_fate(at, fate, outcome),
+        }
     }
 
     /// Settle the face at place `at` in the put's report as what its link made of the send
@@ -2549,6 +2566,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if groups_to.is_none() {
                 self.keep_group_put(put, publication);
             }
+            #[cfg(wz_write_reports)]
+            if let Some(report) = reported.as_ref() {
+                core.0.note_group_members(report, groups_to);
+            }
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
@@ -2580,6 +2601,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_write_reports)]
         if let Some(report) = &reported {
             core.0.note_reached(report, &reached);
+            // The groups' members after the faces, where the groups are sent the put below.
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+            if group_put.is_some() && self.joins_groups {
+                core.0.note_group_members(report, groups_to);
+            }
         }
         #[cfg(wz_write_reports)]
         let leg = LinkLeg {
@@ -2902,6 +2928,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         let to_group = !core.0.engine.config.groups.is_empty();
+        // The groups' members after the faces, read under the take, where the groups are sent it.
+        #[cfg(all(feature = "group", wz_write_reports))]
+        if let Some(report) = leg.report {
+            #[cfg(not(feature = "multicast-beside-unicast"))]
+            let to_groups = to_group;
+            #[cfg(feature = "multicast-beside-unicast")]
+            let to_groups = true;
+            if to_groups {
+                core.0.note_group_members(report, groups);
+            }
+        }
         // One it sends to its groups alone and to every one, its key not a plan's, is kept for the
         // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
         #[cfg(wz_prepared_group_puts)]
@@ -3117,7 +3154,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let mut sent = Ok(0);
                     let fate = self.send_alone(leg, alone, how, sender, &mut sent);
                     #[cfg(wz_write_reports)]
-                    leg.settle_fate(at, fate, &sent);
+                    leg.settle_on(at, fate, &sent, &alone.actions);
                     wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
                     if fate == LegFate::NoRoom {
                         no_room.insert(at);

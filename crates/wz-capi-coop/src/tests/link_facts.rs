@@ -23,9 +23,9 @@ const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 /// The host the dialling session opens its link from.
 const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
-/// A peer of the world that listens at [`LISTENER_AT`] and dials nothing. `tune` states what a
-/// test changes.
-fn listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
+/// The config of a peer of the world that listens at [`LISTENER_AT`] and dials nothing. `tune`
+/// states what a test changes.
+fn listener_config(tune: impl FnOnce(&mut CoopConfig)) -> CoopConfig {
     let mut config = CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
@@ -33,7 +33,12 @@ fn listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
         ..client_config()
     };
     tune(&mut config);
-    sim.open_handed(SESSION_HOST, config)
+    config
+}
+
+/// A peer of the world that listens at [`LISTENER_AT`] and dials nothing, handed to the world.
+fn listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
+    sim.open_handed(SESSION_HOST, listener_config(tune))
 }
 
 /// A session of the world that dials the listener as zid `id`, a client unless `tune` says
@@ -99,9 +104,10 @@ fn each_end_of_a_link_says_which_side_opened_it() {
 }
 
 /// The listener counts each link that came up and went, once a client's link goes and again when
-/// another comes and goes, with no watcher of its faces set. The CONTROL is the count with the
-/// first link up, which no link's going moved yet. Turned red by a count kept only where a watcher
-/// is told, or one a link's life resets.
+/// another comes and goes, with no watcher of its faces set, and of them those whose peer it was
+/// telling its declarations where the build tells the detail of a loss, which a build without it
+/// has no room for. The CONTROL is the count with the first link up, which no link's going moved
+/// yet. Turned red by a count kept only where a watcher is told, or one a link's life resets.
 #[test]
 fn links_lost_count_each_link_that_came_up_and_went() {
     use wz_capi_port::{SessionApi, SessionDrive};
@@ -110,6 +116,8 @@ fn links_lost_count_each_link_that_came_up_and_went() {
         let sim = Sim::new(seed);
         let listener = listening(&sim, |_| {});
         let lost = || SessionApi::session_link_counts(&*listener).links_lost;
+        #[cfg(feature = "link-loss-detail")]
+        let declared = || SessionApi::session_link_counts(&*listener).declared_links_lost;
         for (life, id) in [(1, 0xc1), (2, 0xc3)] {
             let client = dialling(&sim, id, |_| {});
             sim.turns_until("the client's link to come up", || {
@@ -125,7 +133,81 @@ fn links_lost_count_each_link_that_came_up_and_went() {
                 facts(&listener).is_none()
             });
             assert_eq!(lost(), Some(life), "seed {seed:#x}: life {life}");
+            #[cfg(feature = "link-loss-detail")]
+            assert_eq!(
+                declared().map(u64::from),
+                Some(life),
+                "seed {seed:#x}: life {life}, whose peer was told the declarations"
+            );
         }
+    });
+}
+
+/// A link lost before a turn of the session's declarations was made over it is counted among the
+/// links lost and not among those whose peer was being told: the mark is off as the link comes up
+/// and on once its first turn was made, the session holding no declaration at all, and the loss
+/// reads it. The CONTROL is the first link, marked, which both counts take. No turn of the world
+/// leaves a moment between the two for a loss, so the second link is put back to it. Turned red by
+/// a mark set as the handshake ends, or only where a declaration was sent, or a loss that counts
+/// every link.
+#[cfg(feature = "link-loss-detail")]
+#[test]
+fn declared_links_lost_are_those_whose_peer_was_being_told() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{SessionApi, SessionDrive};
+
+    use crate::EngineHold;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip_on(SESSION_HOST, listener_config(|_| {}));
+        let session = EngineHold::downgrade(&engine);
+        let listener = sim.hand(engine);
+        let lost = || {
+            let counts = SessionApi::session_link_counts(&*listener);
+            (counts.links_lost, counts.declared_links_lost)
+        };
+        assert_eq!(lost(), (Some(0), Some(0)), "seed {seed:#x}");
+        let first = dialling(&sim, 0xc1, |_| {});
+        sim.turns_until("the first link to come up", || {
+            synced(&listener) && synced(&first)
+        });
+        SessionDrive::close(&*first);
+        sim.turns_until("the listener to lose the first link", || {
+            facts(&listener).is_none()
+        });
+        assert_eq!(
+            lost(),
+            (Some(1), Some(1)),
+            "CONTROL, seed {seed:#x}: a link told the session's declarations"
+        );
+        let at_once = Arc::new(Mutex::new(None));
+        *listener
+            .takes
+            .after_bring_up
+            .lock()
+            .expect("no test hook panicked") = Some(Box::new({
+            let at_once = at_once.clone();
+            move || {
+                let read = session.upgrade().and_then(|it| it.declared_to_peer());
+                *at_once.lock().expect("no reader panicked") = read;
+            }
+        }));
+        let second = dialling(&sim, 0xc3, |_| {});
+        sim.turns_until("a turn over the second link", || {
+            listener.declared_to_peer() == Some(true)
+        });
+        assert_eq!(
+            *at_once.lock().expect("no reader panicked"),
+            Some(false),
+            "seed {seed:#x}: up, and no turn made over it yet"
+        );
+        listener.forget_declared_to();
+        SessionDrive::close(&*second);
+        sim.turns_until("the listener to lose the second link", || {
+            facts(&listener).is_none()
+        });
+        assert_eq!(lost(), (Some(2), Some(1)), "seed {seed:#x}");
     });
 }
 
@@ -182,6 +264,12 @@ fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
         sim.turns_until(
             &format!("seed {seed:#x}: the listener to read the link synced"),
             || synced(&listener),
+        );
+        #[cfg(feature = "link-loss-detail")]
+        assert_eq!(
+            listener.declared_to_peer(),
+            Some(true),
+            "seed {seed:#x}: handed to the router, which tells the peer for the session"
         );
     });
 }

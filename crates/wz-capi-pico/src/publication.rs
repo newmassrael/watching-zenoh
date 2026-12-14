@@ -1497,8 +1497,12 @@ impl WriteStatements {
         #[cfg(feature = "publication-fallback")]
         if !members.link_report.is_null() {
             // SAFETY: the caller's.
-            self.link_report =
-                Some(unsafe { crate::link_report::ReportOut::of(members.link_report) }?);
+            self.link_report = Some(unsafe {
+                crate::link_report::ReportOut::of(
+                    members.link_report,
+                    crate::link_report::ReportOf::Write,
+                )
+            }?);
         }
         // A list is answered by what each of its links made of the write, which its report counts
         // whether or not the program handed one.
@@ -3194,6 +3198,8 @@ mod tests {
             capacity: 1,
             count: 7,
             past_capacity: 7,
+            group_entries: 0,
+            reserved_group_entries: [0; 7],
         };
         let unfilled = zext_put_options_t {
             link_report: &mut report,
@@ -3393,12 +3399,13 @@ mod tests {
             report.outcome
         };
         let listed = |links: &[LinkOutcome], sent| outcome(ZEXT_TARGETS_REACHED, links, sent);
-        use LinkOutcome::{Dropped, NoRoute, Refused, Sent as Took};
+        use LinkOutcome::{Dropped, NoRoute, Sent as Took};
+        let refused = LinkOutcome::Refused(wz_session_core::link_report::LinkRefusal::TooLarge);
         assert_eq!(listed(&[Took, Took], Ok(0)), ZEXT_SEND_SENT);
         assert_eq!(listed(&[Took, Dropped], Ok(0)), ZEXT_SEND_PARTIAL);
         assert_eq!(listed(&[NoRoute, Took], Ok(0)), ZEXT_SEND_PARTIAL);
         assert_eq!(
-            listed(&[Took, Refused], Err(FanoutError::ExceedsCapacity)),
+            listed(&[Took, refused], Err(FanoutError::ExceedsCapacity)),
             ZEXT_SEND_PARTIAL
         );
         assert_eq!(listed(&[Dropped, Dropped], Ok(0)), ZEXT_SEND_DROPPED);
@@ -3409,7 +3416,7 @@ mod tests {
         );
         assert_eq!(listed(&[], Ok(1)), ZEXT_SEND_SENT, "its own alone");
         assert_eq!(
-            listed(&[Refused], Err(FanoutError::ExceedsCapacity)),
+            listed(&[refused], Err(FanoutError::ExceedsCapacity)),
             ZEXT_SEND_REFUSED
         );
         let unreached = wz_capi_port::StatementNotHonoured::NodesUnreached;
@@ -4801,6 +4808,8 @@ mod sessions {
                     capacity: entries.len(),
                     count: 7,
                     past_capacity: 7,
+                    group_entries: 0,
+                    reserved_group_entries: [0; 7],
                 };
                 let mut report = fresh_report();
                 let stated = zext_put_options_t {

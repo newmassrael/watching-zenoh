@@ -1853,6 +1853,13 @@ impl<
         &self.counts
     }
 
+    /// The data messages the group's link lost in this join's life after a frame had taken them
+    /// (`GroupTxCounts::framed_data_lost_this_life`).
+    #[cfg(feature = "link-loss-detail")]
+    pub(super) fn framed_data_lost_this_life(&self) -> u64 {
+        u64::from(self.counts().framed_data_lost_this_life())
+    }
+
     /// The messages the group's link lost in this join's life
     /// (`GroupTxCounts::messages_lost_this_life`), which each member of the group reports as its
     /// link's: `None` in a build that keeps no such count (`link-facts`).
@@ -2001,37 +2008,43 @@ impl<
 
     /// The Finals the group's members owe `query` asked of it: none where the query
     /// asks no peer (`remote`) or the group asks no queries; for a get that falls back to the
-    /// groups holding the node `fallback` names, that node's one where the group holds it; else
-    /// one of each member the query's target counts.
+    /// groups holding the node `fallback` names, none where the group does not hold it, and that
+    /// node's one where it does and the get takes its answers alone (`narrowed`); else one of each
+    /// member the query's target counts.
     #[cfg(feature = "query")]
     pub(super) fn finals_of(
         &self,
         query: &wz_session_core::query_parts::QueryAsk<'_>,
         remote: bool,
         fallback: Option<wz_session_core::session_zid::SessionZid>,
+        narrowed: bool,
     ) -> u16 {
         if !remote || !self.declarations().asks_queries() {
             return 0;
         }
         match fallback {
-            Some(node) => u16::from(self.holds_member(&node)),
-            None => u16::try_from(query.remote_finals(self.member_count())).unwrap_or(u16::MAX),
+            Some(node) if !self.holds_member(&node) => 0,
+            Some(_) if narrowed => 1,
+            _ => u16::try_from(query.remote_finals(self.member_count())).unwrap_or(u16::MAX),
         }
     }
 
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
     /// addressed to that node that no link reaches is asked of such a group alone, and a write so
     /// addressed is sent on one such group.
+    // One body for its two callers, a get's Finals and a write's fallback to the groups.
     #[cfg(any(feature = "query", feature = "publish-fallback"))]
+    #[inline(never)]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
-        !self.has_ended()
-            && self.table().is_some_and(|table| {
-                table.members().any(|member| {
-                    wz_session_core::peer_target::names_node(
-                        node.as_slice(),
-                        member.peer.as_slice(),
-                    )
-                })
+        let Some(table) = self.table().filter(|_| !self.has_ended()) else {
+            return false;
+        };
+        // By row, as a report walks the members: one loop, with no iterator of the table's shape.
+        (0..)
+            .map_while(|row| table.member_zid_at(row))
+            .flatten()
+            .any(|member| {
+                wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
             })
     }
 
@@ -4305,6 +4318,25 @@ impl RowDue {
 
 /// What the session's transport reads of the group (`wz_runtime_coop::transport`): each a reading
 /// of the group's own.
+/// The members of the group now, by the id each one's JOIN gave, row by row off its table: none of
+/// a group with no table yet, nor of one whose session ended. What a report reads of a group's
+/// members (`super::link_report::ReportedLegs::note_members`).
+#[cfg(feature = "link-report")]
+impl<
+        K: ?Sized + DynSink,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > super::link_report::MemberIds for GroupFace<K, C, G, Abi>
+{
+    fn id_at(&self, row: usize) -> Option<Option<&wz_session_core::session_zid::SessionZid>> {
+        if self.has_ended() {
+            return None;
+        }
+        self.table()?.member_zid_at(row)
+    }
+}
+
 impl<
         K: ?Sized + DynSink,
         C: ClockSource + 'static,

@@ -567,6 +567,11 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         self.kept.answer(self.at(generation, rid)?)
     }
 
+    /// Whether a program keeps one of the queries past its callback.
+    pub fn keeps_a_query(&self) -> bool {
+        (0..self.holds.len()).any(|at| self.kept.answer(at).is_some())
+    }
+
     /// Let go of one keep of the query of `rid` on link `generation`, which a program keeps: as
     /// [`Self::release`]. A query not kept lets go of nothing, so a keep given back twice takes no
     /// hold of its callback's.

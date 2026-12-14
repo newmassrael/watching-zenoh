@@ -43,6 +43,13 @@ pub struct LinkFacts {
     /// once (`wz_session_core::transport_tx::LinkTx::messages_lost_this_life`): a group's member
     /// reports its group's link's. `None` where the engine keeps no such count.
     pub messages_lost_this_life: Option<u64>,
+    /// The data messages the link lost in its current life after a frame had taken them
+    /// (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`): what was dropped
+    /// for want of room before that, and a control message, are none of them. `None` where the
+    /// engine keeps no such count, and for a group's member, whose group's link is counted by
+    /// [`SessionLinkCounts::groups_framed_data_lost_this_life`].
+    #[cfg(feature = "link-loss-detail")]
+    pub framed_data_lost_this_life: Option<u64>,
 }
 
 impl LinkFacts {
@@ -58,6 +65,8 @@ impl LinkFacts {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_lost_this_life: None,
         }
     }
 
@@ -82,10 +91,20 @@ pub struct SessionLinkCounts {
     /// or not a watcher of the links was set; no link's life resets it. `None` where the engine
     /// keeps no such count.
     pub links_lost: Option<u64>,
+    /// Of those, the links whose peer the session had begun to tell its declarations before they
+    /// went: its first send of them was made ready, or it had none to send and its telling ended.
+    /// Saturating; `None` where the engine keeps no such count.
+    #[cfg(feature = "link-loss-detail")]
+    pub declared_links_lost: Option<u32>,
     /// The messages the links of the groups the session joined lost in their joins' current
     /// lives, each group's link once however many members it has, saturating; `None` where the
     /// engine keeps no such count.
     pub groups_messages_lost_this_life: Option<u64>,
+    /// The data messages the links of the groups the session joined lost in their joins' current
+    /// lives after a frame had taken them, each group's link once, saturating; `None` where the
+    /// engine keeps no such count.
+    #[cfg(feature = "link-loss-detail")]
+    pub groups_framed_data_lost_this_life: Option<u64>,
 }
 
 /// What a session counted since its open ([`crate::SessionApi::session_counts`]), over every link
@@ -151,6 +170,8 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                #[cfg(feature = "link-loss-detail")]
+                framed_data_lost_this_life: None,
             }
         );
         assert_eq!(
@@ -160,6 +181,8 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                #[cfg(feature = "link-loss-detail")]
+                framed_data_lost_this_life: None,
             }
         );
     }

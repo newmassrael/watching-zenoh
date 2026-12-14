@@ -749,3 +749,7 @@ fn a_sessions_own_get_reaches_its_own_background_queryable_inside_the_call() {
 // what they run in: the host's threads are their subject.
 #[cfg(feature = "multi-thread")]
 mod threads;
+// A close that waits for its session's threads under a deadline, under a call of the session's
+// own on either thread.
+#[cfg(all(feature = "multi-thread", feature = "close-keep-closing"))]
+mod closing;

@@ -71,6 +71,10 @@ typedef uint8_t zext_get_end_t;
  * revision @abi-revision(close-keep-open-refuse-pending). */
 #define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
 #define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
+/* As ZEXT_GET_FALLBACK_GROUP, the replies and finals of every member of
+ * those groups taken, the destination's among them. Since revision
+ * @abi-revision(get-fallback-every-member). */
+#define ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER ((uint8_t)2)
 
 /* Where a liveliness token stands (zext_liveliness_token_state_t::phase). */
 typedef uint8_t zext_token_phase_t;
@@ -281,7 +285,10 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * fallback (get-to-peer, with a destination): ZEXT_GET_FALLBACK_GROUP asks a
  * destination no link reaches of each joined multicast group whose members
  * include it and that asks queries, and takes the replies and the final of
- * that member alone: the other members' answers never reach the callback. A
+ * that member alone: the other members' answers never reach the callback.
+ * ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER asks the same groups and takes the
+ * replies and the final of every member of them, as a get to every node
+ * asked of those groups would. Under either, a
  * link that reaches the destination is asked instead, and no group. A session
  * that joins no group answers ZEXT_ERR_UNSUPPORTED. Since revision
  * @abi-revision(close-keep-open-refuse-pending). ZEXT_GET_FALLBACK_NONE (0)
@@ -661,8 +668,10 @@ zext_subscriber_get_settings(const z_loaned_subscriber_t *subscriber,
  * short struct, a stated completeness, an origin z_locality_t does not name,
  * and a liveliness subscriber; ZEXT_ERR_UNSUPPORTED for a stated bit, a
  * reserved byte or a byte past the struct this library does not have, for an
- * origin admitting the session's own samples in a build that delivers none,
- * and from an engine that changes no standing entity; ZEXT_ERR_ENTITY_UNKNOWN
+ * origin of Z_LOCALITY_SESSION_LOCAL in a build that delivers none of the
+ * session's own samples (Z_LOCALITY_ANY is taken there and hears the peers
+ * alone, read back as Z_LOCALITY_REMOTE), and from an engine that changes no
+ * standing entity; ZEXT_ERR_ENTITY_UNKNOWN
  * and ZEXT_ERR_SESSION_CLOSED as above; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where
  * the session has no room for what the change declares on its behalf. */
 ZEXT_API z_result_t ZEXT_CALL
@@ -676,8 +685,9 @@ zext_queryable_get_settings(const z_loaned_queryable_t *queryable,
                             zext_entity_settings_t *out);
 /* zext_subscriber_set_settings for a queryable, which takes a completeness
  * too: a changed completeness is declared again to every peer the queryable
- * was declared to, under its id. An origin admitting the session's own
- * queries is ZEXT_ERR_UNSUPPORTED in a build that answers none. */
+ * was declared to, under its id. In a build that answers none of the
+ * session's own queries Z_LOCALITY_SESSION_LOCAL is ZEXT_ERR_UNSUPPORTED and
+ * Z_LOCALITY_ANY is the peers' alone, read back as Z_LOCALITY_REMOTE. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
                             const zext_entity_settings_t *settings);

@@ -24,7 +24,7 @@ use wz_host_test_support::free_port;
 
 /// A session that listens on a port of the host and has no peer, its engine on the host's
 /// threads: what it delivers, it delivers to itself, on whichever thread calls it.
-unsafe fn open_alone() -> z_owned_session_t {
+pub(super) unsafe fn open_alone() -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
     let mut cfg = listening_config(&endpoint, c"on");
     let mut session: z_owned_session_t = std::mem::zeroed();

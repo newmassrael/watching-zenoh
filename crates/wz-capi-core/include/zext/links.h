@@ -827,6 +827,34 @@ typedef struct zext_session_links_t {
                           session opened, each departure counted, listener or
                           none; the session's scope, reset by no link's life;
                           saturating; ZEXT_LINKS_LOST_UNREAD where not kept */
+  uint64_t framed_data_lost_this_life; /* the data messages (a put, a delete, a
+                                          query, a reply, the end of a query's
+                                          replies) those links and groups lost
+                                          in their current lives after a frame
+                                          had taken them, summed likewise: of a
+                                          batch that did not reach the wire
+                                          each, of a chain of fragments one
+                                          once a fragment was lost or the chain
+                                          was cut with some of it gone; a
+                                          message dropped for want of room
+                                          before a frame took any of it, and a
+                                          declaration, are none; a count of a
+                                          loss's detail (loss_detail_result);
+                                          since revision
+                                          @abi-revision(session-links-framed-data-lost) */
+  uint32_t declared_links_lost; /* of links_lost, the links whose peer the
+                                   session had begun to tell its declarations
+                                   before they went: its first send of them was
+                                   made ready, or it had none to send and its
+                                   telling ended; a link that went as its
+                                   handshake ended is none; saturating; a
+                                   count of a loss's detail; since revision
+                                   @abi-revision(session-declared-links-lost) */
+  z_result_t loss_detail_result; /* Z_OK, both counts of a loss's detail
+                                    read; ZEXT_ERR_UNSUPPORTED where the
+                                    session keeps neither (a build without
+                                    link-loss-detail), both then 0 */
+  uint8_t reserved[3]; /* zero */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \

@@ -112,6 +112,12 @@
                                       same call is taken once that is over.
                                       And a write that states a retry: no link
                                       had room for it on any pass */
+#define ZEXT_ERR_SESSION_CLOSING (-13) /* zext_close with
+                                      ZEXT_CLOSE_STAY_CLOSING and a
+                                      timeout_ms: the session's threads and
+                                      callbacks had not ended by the close's
+                                      deadline. The session stays closing;
+                                      the same call goes on */
 
 /* ---- -17 to -24: a session's open, scout, drive and step ---------------- */
 

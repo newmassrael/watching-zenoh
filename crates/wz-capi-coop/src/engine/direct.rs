@@ -4600,6 +4600,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
         wz_runtime_coop::faces::LinkLoss {
             frames: tx.lost_frames(),
             messages_this_life: tx.messages_lost_this_life(),
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_this_life: tx.framed_data_lost_this_life(),
         }
     }
 
@@ -8799,7 +8801,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Where the engine lies: what the session names itself by to the pool.
     #[cfg(wz_owners)]
-    fn pooled_at(&self) -> usize {
+    pub(super) fn pooled_at(&self) -> usize {
         core::ptr::from_ref(self) as usize
     }
 
@@ -15274,6 +15276,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn note_group(put: GroupPut<'_>, at: usize, sent: Option<&GroupsSent>) {
         if let Some(report) = put.report {
             report.note_group(
+                at,
                 super::link_sets::group(at),
                 sent.map_or(
                     super::link_report::LinkOutcome::NoRoute,

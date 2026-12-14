@@ -5287,9 +5287,11 @@ mod tests {
         plan.put(ArenaPart::PeerTables, 1, 1);
         assert_eq!(plan.reserved_bytes(), summed(&plan));
         assert!(plan.reserved_bytes() > Some(24), "both rows are counted");
-        for _ in 2..ARENA_ROWS {
+        // The rows the plan does not hold yet, none where the build's plan holds just these two.
+        for _ in plan.rows().count()..ARENA_ROWS {
             plan.put(ArenaPart::EndpointTexts, 1, 8);
         }
+        assert_eq!(plan.rows().count(), ARENA_ROWS, "the plan is full");
         let full = plan.reserved_bytes();
         assert_eq!(full, summed(&plan));
         plan.put(ArenaPart::PeerTables, 1, 4096);

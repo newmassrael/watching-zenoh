@@ -86,6 +86,7 @@ pub(crate) type Noted = (
 pub(crate) struct Reported {
     room: usize,
     noted: Mutex<(Vec<Noted>, usize)>,
+    reasons: Mutex<Vec<(usize, wz_session_core::link_report::LinkReason)>>,
 }
 
 #[cfg(feature = "link-report")]
@@ -94,7 +95,13 @@ impl Reported {
         Self {
             room,
             noted: Mutex::new((Vec::new(), 0)),
+            reasons: Mutex::default(),
         }
+    }
+
+    /// Each reason told, by the entry it was told to, in the order it was.
+    pub(super) fn reasons(&self) -> Vec<(usize, wz_session_core::link_report::LinkReason)> {
+        self.reasons.lock().unwrap().clone()
     }
 
     /// The entries noted, in the order they were.
@@ -129,6 +136,10 @@ impl wz_session_core::link_report::LinkReport for Reported {
         if let Some(noted) = self.noted.lock().unwrap().0.get_mut(entry) {
             noted.2 = outcome;
         }
+    }
+
+    fn tell_reason(&self, entry: usize, reason: wz_session_core::link_report::LinkReason) {
+        self.reasons.lock().unwrap().push((entry, reason));
     }
 }
 
@@ -1540,6 +1551,63 @@ fn a_close_begun_refuses_new_gets_and_lets_the_standing_one_end() {
     });
 }
 
+/// A close that waits for the session's threads, refused for a get that stands, leaves the session
+/// closing with no deadline set, as a close that stops at what is still owed leaves it: a get asked
+/// from then on is refused, and the one asked before stands on, not ended. Once it ended, a call of
+/// the close sets the deadline, has nothing to wait for and closes. The CONTROL is the get standing
+/// before the close. Turned red by a refusal that leaves the session open, or one that sets the
+/// deadline (`Session::hold_close`).
+#[cfg(feature = "held-close")]
+#[test]
+fn a_close_with_a_deadline_refused_for_a_standing_get_leaves_the_session_closing() {
+    use crate::{CloseRefusing, CloseWithin, HoldCloseRefused, SessionPhase};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        assert_eq!(
+            ask_of(&engine, "demo/g/held", owner, 1),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the get stands"
+        );
+        assert_eq!(
+            engine
+                .hold_close(CloseRefusing::Unsettled, CloseWithin::Ms(50))
+                .err(),
+            Some(HoldCloseRefused::Unsettled),
+            "seed {seed:#x}"
+        );
+        assert_eq!(
+            engine.phase(),
+            SessionPhase::Closing,
+            "seed {seed:#x}: left closing"
+        );
+        assert!(!engine.close_held(), "seed {seed:#x}: with no deadline set");
+        assert_eq!(
+            ask_of(&engine, "demo/g/late", owner, 2),
+            Err(Refusal::Closed),
+            "a get after the mark is refused"
+        );
+        assert!(
+            !owner.ended.lock().unwrap().contains(&1),
+            "the standing get is not ended"
+        );
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        let held = engine
+            .hold_close(CloseRefusing::Unsettled, CloseWithin::Ms(50))
+            .expect("nothing owed once the get ended");
+        assert!(engine.close_held(), "seed {seed:#x}: the deadline set");
+        assert!(held.quiet(), "a sim session has no thread to wait for");
+        SessionDrive::close(&*engine);
+        drop(held);
+        assert_eq!(engine.phase(), SessionPhase::Closed, "seed {seed:#x}");
+    });
+}
+
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
 /// gone, so the loss ends its leg on the get's row, and the read that read the loss hands the end
 /// out. The session dials nothing more, so that loss ends the session too, and the get's end is
@@ -2130,6 +2198,72 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
             } else {
                 assert!(key.is_ok(), "{whatami:?}: the key is declared: {key:?}");
             }
+        });
+    }
+}
+
+/// A get's send that its link's end cut off is noted in its report as cut off, in a
+/// peer's session, which passes over the face, and a client's, which is refused on it alike, while
+/// a get whose link ended within its call answers the program as with the link up. Three gets: the
+/// first with the link whole (the CONTROL: its send taken, no reason); the second once the link's
+/// writer is lost (`Sim::lose_writes_to`), whose request's own write in its call is dropped and
+/// closes the face's gate; the third, whose leg finds the link's sends closed, noted where the get
+/// is written in its hold and settled where it is written after it. Turned red by a leg noted or
+/// settled as sent although its link ended within the call that sent it (`GetSend::send_to`
+/// reading the link's sends only for a request it took nothing of), or by a cut-off send noted or
+/// settled as any other (`GetSend::cut` left unread, or unwritten for a client's face).
+#[cfg(feature = "link-report")]
+#[test]
+fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
+    use wz_session_core::link_report::LinkOutcome;
+    for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, engine) = opened(
+                &sim,
+                CoopConfig {
+                    whatami,
+                    ..sim.config()
+                },
+                Command::Silence,
+            );
+            let get = |key: &str, report: &Reported| {
+                let opts: QueryOptionsOf<'_> = remote_get();
+                ask(&engine, key, &opts.with_link_report(report), None).0
+            };
+            let told = |report: &Reported| {
+                (
+                    report.entries().iter().map(|e| e.2).collect::<Vec<_>>(),
+                    report.reasons(),
+                )
+            };
+            let whole = Reported::with_room(2);
+            let answered = get("demo/c/a", &whole);
+            assert_eq!(answered, Ok(1), "CONTROL: {whatami:?}: the get's leg");
+            assert_eq!(
+                told(&whole),
+                (vec![LinkOutcome::Sent], vec![]),
+                "CONTROL: {whatami:?}: the get's send on the whole link taken, no reason"
+            );
+            sim.lose_writes_to(STAND_IN_AT);
+            let within = Reported::with_room(2);
+            assert_eq!(
+                get("demo/c/b", &within),
+                answered,
+                "{whatami:?}: the get its link ended within answers as with the link up"
+            );
+            assert_eq!(
+                told(&within),
+                (vec![LinkOutcome::Aborted], vec![]),
+                "{whatami:?}: the get's send, its link ended within its call"
+            );
+            let after = Reported::with_room(2);
+            let _ = get("demo/c/c", &after);
+            assert_eq!(
+                told(&after),
+                (vec![LinkOutcome::Aborted], vec![]),
+                "{whatami:?}: the get's send, its link's sends closed before it"
+            );
         });
     }
 }

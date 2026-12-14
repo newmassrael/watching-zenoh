@@ -1617,6 +1617,88 @@ owed, refusing a declaration or a get while what it declared is served, for a la
 close. Off, as in the zenoh-pico preset, neither is in the library.
 '''
 
+[[revision]]
+revision = 101
+major = 1
+records = ["get-fallback-every-member", "link-outcome-reason", "link-outcome-result", "link-report-group-members"]
+summary = '''
+A get addressed to one node no link reaches may fall back to the groups holding it and take every
+member's answers (get-to-peer): ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER asks each joined group whose
+members include the destination, as ZEXT_GET_FALLBACK_GROUP does, and takes the replies and the
+final of every member of those groups, not the destination's alone. A link that reaches the
+destination is asked instead, and a session that joins no group refuses it.
+
+Each entry of a link report says why its send came to its outcome where the library judged it
+(link-report): zext_link_outcome_t names its reserved byte at offset 3 reason, a
+zext_send_reason_t: ZEXT_SEND_REASON_ABORTED for a send whose link was up when the operation was
+decided for it and ended before or as the send was written (outcome no route), and
+ZEXT_SEND_REASON_NO_PEER for a group's send decided while the group held no member. Every other
+entry, and every entry a library before the member writes, holds ZEXT_SEND_REASON_NONE (0). The
+outcome values are unchanged.
+
+Each entry of a link report (zext_link_outcome_t, link-report) holds result, the code the get or the
+write answers for a send that came to the entry's outcome, in a byte that was reserved: Z_OK for a
+send taken, the transport-not-available code for a link gone and for a get's send that found no
+room, the failed-send code for a write's, ZEXT_ERR_UNSUPPORTED for a send the link cannot carry out
+as stated and the generic error for every other refusal. The layout is unchanged; a library before
+it writes the byte zero.
+
+A link report may note a group's send once for each member (link-report): zext_link_report_t gains
+group_entries, ZEXT_GROUP_ENTRIES_ONCE or ZEXT_GROUP_ENTRIES_PER_MEMBER, and under the second a
+group the get or the write was sent to is one entry for each member its table holds as the send is
+decided, each with the group's slot, the member's zenoh id and the group's outcome and result, so a
+group whose send failed names every member it did not reach. The struct's base ends where the member
+begins, so a program built before it notes each group once.
+'''
+
+[[revision]]
+revision = 102
+major = 1
+records = ["close-waits-for-threads", "close-waits-for-threads-unsupported-without", "entity-origin-any-without-local", "link-loss-detail", "publisher-destination-any-without-local", "session-declared-links-lost", "session-links-framed-data-lost"]
+summary = '''
+zext_close's ZEXT_CLOSE_STAY_CLOSING takes a timeout_ms (the close-keep-closing capability, on
+session-state): with one other than 0 the close also waits for the session's threads under one
+deadline, which the first call that finds nothing to refuse the close sets and every later call
+shares, ends the session's runs, so no read task is armed or started and no query kept from there,
+and leaves the session closing where they have not ended by then, so the same call goes on.
+ZEXT_ERR_SESSION_CLOSING (-13) answers a deadline passed; ZEXT_CLOSE_PENDING_REFUSE_KEPT refuses
+the close while the program keeps a query; ZEXT_CLOSE_WAIT_FOREVER waits without a deadline.
+zext_close_options_t gains timeout_ms and a reserved word; a program sized before them states
+neither, and a timeout_ms of 0 is the close of before.
+
+In a build with session-state and without close-keep-closing, zext_close answers
+ZEXT_CLOSE_STAY_CLOSING with a timeout_ms other than 0 or with ZEXT_CLOSE_PENDING_REFUSE_KEPT
+ZEXT_ERR_UNSUPPORTED, nothing undeclared or closed. The pending value answered Z_EINVAL before, as a
+value no ZEXT_CLOSE_* named.
+A change of meaning, approved by the owner's delegate, 2026-12-14: a value the header names that this build does not carry out is answered as every door answers a capability it was built without
+
+zext_subscriber_set_settings and zext_queryable_set_settings take Z_LOCALITY_ANY in a build that
+hands the entity none of the session's own traffic: the entity hears the peers alone, and the
+settings read back say Z_LOCALITY_REMOTE. They answered ZEXT_ERR_UNSUPPORTED before;
+Z_LOCALITY_SESSION_LOCAL still does.
+A change of meaning, approved by the owner's delegate, 2026-12-14: zenoh-pico's default origin, stated, is what a declaration of such a build already has
+
+The link-loss-detail capability keeps the two counts of a loss's detail zext_session_links_t
+appends, framed_data_lost_this_life and declared_links_lost, and loss_detail_result, the member after
+them, answers Z_OK where they were read. A build without it, or a session whose engine keeps
+neither, answers both 0 and loss_detail_result ZEXT_ERR_UNSUPPORTED. Off by default.
+
+zext_publisher_set_settings takes Z_LOCALITY_ANY in a build that delivers to none of the session's own
+subscribers: the publisher sends to the peers alone, and the settings read back say
+Z_LOCALITY_REMOTE. It answered ZEXT_ERR_UNSUPPORTED before; Z_LOCALITY_SESSION_LOCAL still does.
+A change of meaning, approved by the owner's delegate, 2026-12-14: zenoh-pico's default destination, stated, is what a write of such a build already does
+
+zext_session_links_t appends declared_links_lost: of the unicast links that came up and went since
+the session opened, those whose peer the session had begun to tell its declarations, saturating in
+32 bits. loss_detail_result says whether the session keeps it (the link-loss-detail capability).
+
+zext_session_links_t appends framed_data_lost_this_life: the data messages the links up now, and the
+links of the groups joined, lost in their current lives after a frame had taken them, summed and
+saturating. It leaves out what messages_lost_this_life counts besides: the messages dropped for want
+of room before a frame took any of them, and the declarations. loss_detail_result says whether the
+session keeps it (the link-loss-detail capability).
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3125,3 +3207,13 @@ since = 100
 id = 163
 name = "session-state"
 since = 100
+
+[[capability]]
+id = 164
+name = "close-keep-closing"
+since = 102
+
+[[capability]]
+id = 165
+name = "link-loss-detail"
+since = 102

@@ -286,6 +286,10 @@
 # `link-loss-count` joins with its OFF_AXIS row: its sites are a field and methods of the group
 # drive's transmit state, which the second clause reads off the sites.
 "axis_reachable wz-session-mcu link-loss-count" = ""
+
+# `link-loss-detail` joins the same way: its sites are a field and a method of the group drive's
+# transmit state.
+"axis_reachable wz-session-mcu link-loss-detail" = ""
 "axis_reachable wz-session-mcu liveliness-token" = ""
 "axis_reachable wz-session-mcu query-get" = ""
 
@@ -456,6 +460,7 @@
 "off_axis wz-capi-coop group" = ""
 "off_axis wz-capi-coop group-host" = "`group-host` gates `host_group::HostGroups`, the groups a session joins on the host's own sockets, which `host_group`'s unit tests run and Layer M runs over a real group"
 "off_axis wz-capi-coop handshake-offer" = "`handshake-offer` gates `SessionHandshakeOffer`, the levels each link's InitSyn announces in place of the session's own (`CoopConfig::handshake_offer`, an empty enum of the same name without it), which the zenoh crate's `internal` turns on and the crate's own `tests::handshake_axes` runs between two sessions of the simulated world"
+"off_axis wz-capi-coop held-close" = "`held-close` gates `Session::hold_close`, the close that waits for its session's threads under one deadline and leaves the session closing where they have not ended, with what it is asked and answers (`CloseWithin`, `CloseRefusing`, `HoldCloseRefused`, `HeldClose`), which the pico ABI's `close-keep-closing` turns on for the `timeout_ms` of `ZEXT_CLOSE_STAY_CLOSING` and its `open_declared` and `local_delivery::closing` integration tests run"
 "off_axis wz-capi-coop interceptors" = "`interceptors` gates `SessionTrafficPolicy`, the traffic policy `CoopConfig::traffic_policy` judges each record a face's peer sends and each message a link sends by (an empty enum of the same name without it), which the crate's own `tests::access_rules` and `tests::traffic_rules` run between two sessions of the simulated world"
 "off_axis wz-capi-coop key-set-closed" = "`key-set-closed` gates `Session::hold_key_set`, the closed key set an assembled engine holds before its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` runs"
 "off_axis wz-capi-coop key-wire-forms" = "`key-wire-forms` gates `OpenKeyIds::new`, the key-wire forms of the session's endpoints an open hands the session, which the pico ABI's open hands it from `zext_config_set_key_wire_form` and `tests/shared_key_ids.rs` runs over loopback"
@@ -1422,6 +1427,10 @@
 # The messages a group's link lost in the join's life (`GroupTxCounts::messages_lost_this_life`),
 # selected by `wz-capi-coop`'s `link-facts`, which is where a consumer reaches it.
 "off_axis wz-session-mcu link-loss-count" = ""
+
+# Of those, the data messages a frame had taken (`GroupTxCounts::framed_data_lost_this_life`),
+# selected by `wz-capi-coop`'s `link-loss-detail`, which is where a consumer reaches it.
+"off_axis wz-session-mcu link-loss-detail" = ""
 "off_axis wz-session-mcu liveliness-token" = ""
 
 # A node that ASKS: `SlotDispatch::get`, its request and its error, in
