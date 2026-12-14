@@ -1994,26 +1994,20 @@ impl<
     #[cfg(any(feature = "query", feature = "publish-fallback"))]
     #[inline(never)]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
-        !self.has_ended()
-            && self.table().is_some_and(|table| {
-                table.member_zids().any(|member| {
-                    wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
-                })
-            })
-    }
-
-    /// The identities of the members of `group` now, by the id each one's JOIN gave, none of a
-    /// group with no table yet; `None` where there is no group or its session ended, which holds
-    /// no members to read: what a report reads of a group's members
-    /// (`super::link_report::ReportedLegs::note_members`). One type for a get's group and a
-    /// write's, so the report walks the members in one body.
-    #[cfg(feature = "link-report")]
-    pub(super) fn member_ids_of(
-        group: Option<&Self>,
-    ) -> Option<impl Iterator<Item = &wz_session_core::session_zid::SessionZid> + '_> {
-        group
-            .filter(|group| !group.has_ended())
-            .map(|group| group.table().into_iter().flat_map(MemberTable::member_zids))
+        let Some(table) = self.table().filter(|_| !self.has_ended()) else {
+            return false;
+        };
+        // By row, as a report walks the members: one loop, with no iterator of the table's shape.
+        let mut row = 0;
+        while let Some(member) = table.member_zid_at(row) {
+            if member.is_some_and(|member| {
+                wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
+            }) {
+                return true;
+            }
+            row += 1;
+        }
+        false
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -4286,6 +4280,25 @@ impl RowDue {
 
 /// What the session's transport reads of the group (`wz_runtime_coop::transport`): each a reading
 /// of the group's own.
+/// The members of the group now, by the id each one's JOIN gave, row by row off its table: none of
+/// a group with no table yet, nor of one whose session ended. What a report reads of a group's
+/// members (`super::link_report::ReportedLegs::note_members`).
+#[cfg(feature = "link-report")]
+impl<
+        K: ?Sized + DynSink,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > super::link_report::MemberIds for GroupFace<K, C, G, Abi>
+{
+    fn id_at(&self, row: usize) -> Option<Option<&wz_session_core::session_zid::SessionZid>> {
+        if self.has_ended() {
+            return None;
+        }
+        self.table()?.member_zid_at(row)
+    }
+}
+
 impl<
         K: ?Sized + DynSink,
         C: ClockSource + 'static,

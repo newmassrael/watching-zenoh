@@ -2632,7 +2632,7 @@ mod asked {
     /// has one entry for each member the group's table holds, by the member's id with the group's
     /// slot, sent. The CONTROL is both members' replies. Turned red by a group noted once whatever
     /// the report asks (`ReportedLegs::note_group_of`), or by members read off no table
-    /// (`GroupFace::member_ids_of`).
+    /// (`MemberIds for GroupFace`, `MulticastDispatcher::member_zid_at`).
     #[cfg(feature = "link-report")]
     #[test]
     fn a_gets_report_names_each_member_of_its_group_where_asked() {

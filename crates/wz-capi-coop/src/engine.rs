@@ -11921,8 +11921,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             // A group whose session ended holds no members to read; its leg notes it once.
-            if let Some(members) = GroupFace::member_ids_of(Some(group)) {
-                report.keep_members(at, link_sets::group(at), members);
+            if !group.has_ended() {
+                report.keep_members(at, link_sets::group(at), group);
             }
         }
     }
@@ -20278,7 +20278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         };
                         reported.note_group_of(
                             link_sets::group(at),
-                            GroupFace::member_ids_of(group),
+                            group.map(|group| group as &dyn link_report::MemberIds),
                             outcome,
                         );
                     }
