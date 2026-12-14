@@ -570,10 +570,8 @@ pub unsafe extern "C" fn zext_get(
         let links = links_of(zs, read.as_ref());
         let door = GetExt::refusing(refused);
         #[cfg(feature = "link-report")]
-        let report = read.as_ref().and_then(|read| read.report.as_ref());
-        #[cfg(feature = "link-report")]
-        let door = door.reporting(report);
-        let code = told_door(callback, ended, door, |door| {
+        let door = door.reporting(read.as_ref().and_then(|read| read.report.as_ref()));
+        told_door(callback, ended, door, |door| {
             crate::get::get_family(
                 crate::get::GetFrom::Session {
                     zs,
@@ -588,12 +586,7 @@ pub unsafe extern "C" fn zext_get(
                 callback,
                 door,
             )
-        });
-        #[cfg(feature = "link-report")]
-        if let Some(report) = report {
-            report.finish();
-        }
-        code
+        })
     })
 }
 

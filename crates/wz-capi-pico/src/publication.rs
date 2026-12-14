@@ -1267,7 +1267,7 @@ impl WriteStatements {
                 Err(code) => (None, Some(code)),
             };
             // Read after the send report, as its member lies after it: a report it refuses is
-            // refused as a short send report is, and one read is written back on every path.
+            // refused as a short send report is, and one read counts from zero on every path.
             #[cfg(feature = "publication-fallback")]
             let (link_report, refused) = match (refused, members.link_report.is_null()) {
                 (Some(code), _) => (None, Some(code)),
@@ -1542,10 +1542,6 @@ impl WriteStatements {
     ))]
     #[inline(never)]
     pub(crate) fn finish(self, code: ZResult) -> ZResult {
-        #[cfg(feature = "publication-fallback")]
-        if let Some(link_report) = &self.link_report {
-            link_report.finish();
-        }
         #[cfg(feature = "publication-options")]
         if let Some(report) = &self.report {
             let outcome = self.outcome.get().unwrap_or(if code == Z_OK {
@@ -2876,9 +2872,10 @@ mod tests {
     /// with a destination is read and laid on the write, and so is no fallback; the groups'
     /// fallback with no destination, a value this library has no meaning for, or a reserved byte
     /// past the set is `ZEXT_ERR_UNSUPPORTED`. A report of the sends is read, lent to the write
-    /// and its counts written back at `finish`; one the door cannot fill is the code its read
+    /// and counts nothing; one the door cannot fill is the code its read
     /// answered, the CONTROL its counts untouched. Turned red by a fallback taken with no node, an
-    /// unknown value read as none, a report not laid on the write, or counts not written back.
+    /// unknown value read as none, a report not laid on the write, or counts the program left
+    /// taken for the write's.
     #[cfg(feature = "publication-fallback")]
     #[test]
     fn a_writes_fallback_is_read_only_with_its_node_and_its_report_is_lent_for_the_call() {
