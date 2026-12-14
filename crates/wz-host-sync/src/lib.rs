@@ -1268,8 +1268,8 @@ pub fn random_fill(buf: &mut [u8]) -> bool {
 }
 
 /// Sleep the calling thread for at least `us` microseconds, the finest a C program's sleep asks
-/// for, so a library's sleeps of every unit are this one body. Windows sleeps whole milliseconds,
-/// a part of one rounded up.
+/// for, so a library's sleeps of every unit are this one body. Windows sleeps on a timer of high
+/// resolution, not to the tick of its system's timer.
 #[cfg(any(unix, windows))]
 pub fn sleep_us(us: u64) {
     sys::sleep_us(us);
@@ -1277,7 +1277,7 @@ pub fn sleep_us(us: u64) {
 
 /// Pause the calling thread `us` microseconds before it tries again what another may make room
 /// for: zero lets another thread run ([`yield_now`]) and sleeps not at all, and a part of a
-/// millisecond is slept as one on Windows too, where [`sleep_us`] sleeps a whole one. It ends as
+/// millisecond is slept as one on every host. It ends as
 /// late as the host's timer does: on Linux by the thread's timer slack, 50 us by default, which is
 /// left as its program set it.
 #[cfg(any(unix, windows))]
@@ -1847,6 +1847,63 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "the wait ended near its deadline"
         );
+    }
+
+    /// A wake from another thread ends a timed wait long before its deadline. Turned red by a timed
+    /// wait that sleeps where a wake of its word does not reach (Windows' waiter whose event the
+    /// wake does not set).
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_wake_ends_a_timed_wait_long_before_its_deadline() {
+        let parker = Arc::new(Parker::new());
+        let waker = {
+            let parker = parker.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                parker.unpark();
+            })
+        };
+        let started = Instant::now();
+        assert!(parker.park_timeout_ns(5_000_000_000), "the wake came");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        waker.join().expect("the waker ran");
+    }
+
+    /// One notification ends every timed wait on a condition variable, each thread's waiter set by
+    /// it, and the waits after it are timed again. Turned red by a notification that sets the event
+    /// of one timed waiter alone, or a waiter given back still marked on the word.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn one_notification_ends_every_timed_wait_on_a_condvar() {
+        let shared = Arc::new((Mutex::new(0u32), Condvar::new()));
+        for round in 1..=3u32 {
+            let waiters: std::vec::Vec<_> = (0..8)
+                .map(|_| {
+                    let shared = shared.clone();
+                    std::thread::spawn(move || {
+                        let started = Instant::now();
+                        let (guard, timed_out) = shared.1.wait_timeout_while(
+                            shared.0.lock(),
+                            Duration::from_secs(5),
+                            |set| *set < round,
+                        );
+                        assert!(!timed_out && *guard >= round, "the notification ended it");
+                        started.elapsed()
+                    })
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(30));
+            *shared.0.lock() = round;
+            shared.1.notify_all();
+            for waiter in waiters {
+                let took = waiter.join().expect("the waiter ran");
+                assert!(took < Duration::from_secs(2), "round {round}: {took:?}");
+            }
+        }
     }
 
     /// A wake ends a wait, a wake that comes first is kept for the next wait, and it is taken by

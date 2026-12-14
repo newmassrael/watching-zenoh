@@ -5,9 +5,12 @@
 //! the parker sleep on, the clocks, the threads, and the sleep.
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicU32, AtomicU64};
+use core::ptr;
+use core::sync::atomic::{
+    fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Environment::{FreeEnvironmentStringsA, GetEnvironmentStrings};
 use windows_sys::Win32::System::Memory::{
     VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
@@ -20,48 +23,255 @@ use windows_sys::Win32::System::SystemInformation::{
     GetSystemInfo, GetSystemTimePreciseAsFileTime, SYSTEM_INFO,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateThread, CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId,
-    GetProcessAffinityMask, SetWaitableTimer, Sleep, SwitchToThread, WaitForSingleObject,
-    WaitOnAddress, WakeByAddressAll, WakeByAddressSingle, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-    INFINITE, TIMER_ALL_ACCESS,
+    CreateEventW, CreateThread, CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId,
+    GetProcessAffinityMask, SetEvent, SetWaitableTimer, Sleep, SwitchToThread,
+    WaitForMultipleObjects, WaitForSingleObject, WaitOnAddress, WakeByAddressAll,
+    WakeByAddressSingle, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
 };
 #[cfg(feature = "thread-names")]
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
 /// performance counter reads `deadline_ns`. It may end sooner: the caller reads the word again.
-/// The wait takes the milliseconds left, rounded up so that it does not end before the deadline.
+/// A wait with no deadline is the system's wait on the address. One with a deadline sleeps on a
+/// waiter's event and timer ([`Waiter`]), which a wake of the word sets: the address wait counts
+/// its time in milliseconds the system's timer ends at its tick, 15.6 ms by default, so a wait of
+/// less would last a tick.
 #[inline(never)]
 pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
-    let ms = deadline_ns.map_or(INFINITE, |deadline| {
-        deadline
-            .saturating_sub(crate::monotonic_ns())
-            .div_ceil(1_000_000)
-            .min(u64::from(INFINITE - 1)) as u32
-    });
+    let Some(deadline) = deadline_ns else {
+        address_wait(word, expected, INFINITE);
+        return;
+    };
+    match Waiter::take() {
+        Some(waiter) => {
+            waiter.wait(Some((word, expected)), deadline);
+            waiter.give_back();
+        }
+        // The system gave no handle or page for a waiter: the address wait, to a tick.
+        None => address_wait(word, expected, ms_until(deadline)),
+    }
+}
+
+/// The system's wait on `word` while it reads `expected`, for at most `ms`.
+fn address_wait(word: &AtomicU32, expected: u32, ms: u32) {
     // SAFETY: the word and `expected` are live 32-bit integers, which the wait compares.
     unsafe {
         WaitOnAddress(
-            core::ptr::from_ref(word).cast(),
-            core::ptr::from_ref(&expected).cast(),
+            ptr::from_ref(word).cast(),
+            ptr::from_ref(&expected).cast(),
             core::mem::size_of::<u32>(),
             ms,
         );
     }
 }
 
-/// Wake one thread asleep on `word`.
+/// The milliseconds left until the performance counter reads `deadline_ns`, rounded up so that a
+/// wait of them does not end before it, and below the system's "for ever".
+fn ms_until(deadline_ns: u64) -> u32 {
+    deadline_ns
+        .saturating_sub(crate::monotonic_ns())
+        .div_ceil(1_000_000)
+        .min(u64::from(INFINITE - 1)) as u32
+}
+
+/// Wake one thread asleep on `word`, and every timed waiter on it ([`Waiter`]), which a wait
+/// that may end sooner allows.
 #[inline(never)]
 pub(crate) fn wake_one(word: &AtomicU32) {
     // SAFETY: a wake reads no memory; the address only names the threads asleep on it.
-    unsafe { WakeByAddressSingle(core::ptr::from_ref(word).cast()) };
+    unsafe { WakeByAddressSingle(ptr::from_ref(word).cast()) };
+    wake_timed(word);
 }
 
-/// Wake every thread asleep on `word`.
+/// Wake every thread asleep on `word`, its timed waiters with them.
 #[inline(never)]
 pub(crate) fn wake_all(word: &AtomicU32) {
     // SAFETY: as in `wake_one`.
-    unsafe { WakeByAddressAll(core::ptr::from_ref(word).cast()) };
+    unsafe { WakeByAddressAll(ptr::from_ref(word).cast()) };
+    wake_timed(word);
+}
+
+/// Set the event of each waiter asleep on `word` with a deadline. The fence orders the caller's
+/// change of the word before the read of who waits, as a waiter's mark is ordered before its read
+/// of the word (`Waiter::wait`): either the waiter reads the changed word and does not sleep, or
+/// this reads its mark and sets its event. With no timed waiter, the fence and one load.
+fn wake_timed(word: &AtomicU32) {
+    fence(Ordering::SeqCst);
+    if TIMED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let mut at = WAITERS.load(Ordering::Acquire);
+    // SAFETY: a waiter's page is never given back, and its link is written before it is published.
+    while let Some(waiter) = unsafe { at.as_ref() } {
+        if ptr::eq(waiter.word.load(Ordering::Acquire), word) {
+            // SAFETY: the waiter's event, made before its word was marked and never closed.
+            unsafe { SetEvent(waiter.event.load(Ordering::Relaxed)) };
+        }
+        at = waiter.next.cast_mut();
+    }
+}
+
+/// What a thread sleeps on for a time of its own: an event a wake of its word sets and a timer of
+/// high resolution, which ends the sleep at its due within about half a millisecond, where the
+/// system's other waits end at a tick of its timer. Taken for one wait and given back after, kept
+/// for the process's life on pages of their own, so a wait makes no handle and no page once as
+/// many waiters are kept as threads ever waited at once.
+struct Waiter {
+    /// The word its thread sleeps on now, with a deadline; null while it sleeps on none.
+    word: AtomicPtr<AtomicU32>,
+    /// Whether a thread holds it now.
+    taken: AtomicBool,
+    /// An event that resets as a wait takes it, made at its first take.
+    event: AtomicPtr<c_void>,
+    /// Its timer, made at its first take.
+    timer: AtomicPtr<c_void>,
+    /// The next waiter kept, written once before the waiter is published ([`WAITERS`]).
+    next: *const Waiter,
+}
+
+/// The waiters kept, linked through [`Waiter::next`]; pushed onto a page at a time, never taken off.
+static WAITERS: AtomicPtr<Waiter> = AtomicPtr::new(ptr::null_mut());
+
+/// How many waiters are marked on a word now: a wake that reads none walks no waiter.
+static TIMED: AtomicUsize = AtomicUsize::new(0);
+
+/// The bytes of the pages a run of waiters is made on.
+const WAITER_PAGE: usize = 4096;
+
+impl Waiter {
+    /// A waiter no thread holds, its handles made, taken for the calling thread; `None` where the
+    /// system gives no page for more, or no event or timer.
+    fn take() -> Option<&'static Self> {
+        let mut at = WAITERS.load(Ordering::Acquire);
+        // SAFETY: as in `wake_timed`.
+        while let Some(waiter) = unsafe { at.as_ref() } {
+            if !waiter.taken.load(Ordering::Relaxed) && !waiter.taken.swap(true, Ordering::Acquire)
+            {
+                return waiter.with_handles();
+            }
+            at = waiter.next.cast_mut();
+        }
+        Self::made()?.with_handles()
+    }
+
+    /// A page of new waiters, published, the first of them taken for the calling thread.
+    fn made() -> Option<&'static Self> {
+        let count = WAITER_PAGE / core::mem::size_of::<Self>();
+        let first = map_pages(WAITER_PAGE)?.as_ptr().cast::<Self>();
+        for place in 0..count {
+            // SAFETY: the page holds `count` waiters from its start, which lies on a page and so on
+            // the waiter's alignment; each is written once, here, before it is published.
+            unsafe {
+                first.add(place).write(Self {
+                    word: AtomicPtr::new(ptr::null_mut()),
+                    taken: AtomicBool::new(place == 0),
+                    event: AtomicPtr::new(ptr::null_mut()),
+                    timer: AtomicPtr::new(ptr::null_mut()),
+                    next: if place + 1 < count {
+                        first.add(place + 1)
+                    } else {
+                        ptr::null()
+                    },
+                });
+            }
+        }
+        // SAFETY: written above.
+        let last = unsafe { first.add(count - 1) };
+        let mut head = WAITERS.load(Ordering::Relaxed);
+        loop {
+            // SAFETY: the page is not published yet, so no other thread reads its last link.
+            unsafe { (*last).next = head };
+            match WAITERS.compare_exchange_weak(head, first, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(now) => head = now,
+            }
+        }
+        // SAFETY: written above, and never given back.
+        Some(unsafe { &*first })
+    }
+
+    /// The waiter, its event and timer made if they are not yet; `None`, the waiter given back,
+    /// where the system makes neither. A system that gives no timer of high resolution (before
+    /// Windows 10 1803) gives one that ends at its tick.
+    fn with_handles(&'static self) -> Option<&'static Self> {
+        if self.timer.load(Ordering::Relaxed).is_null() {
+            // SAFETY: no attributes and no name; a refusal is a null handle.
+            let made = unsafe {
+                let event = CreateEventW(ptr::null(), 0, 0, ptr::null());
+                let mut timer = CreateWaitableTimerExW(
+                    ptr::null(),
+                    ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                );
+                if timer.is_null() {
+                    timer = CreateWaitableTimerExW(ptr::null(), ptr::null(), 0, TIMER_ALL_ACCESS);
+                }
+                if event.is_null() || timer.is_null() {
+                    for handle in [event, timer] {
+                        if !handle.is_null() {
+                            CloseHandle(handle);
+                        }
+                    }
+                    None
+                } else {
+                    Some((event, timer))
+                }
+            };
+            let Some((event, timer)) = made else {
+                self.give_back();
+                return None;
+            };
+            self.event.store(event, Ordering::Relaxed);
+            self.timer.store(timer, Ordering::Relaxed);
+        }
+        Some(self)
+    }
+
+    /// Sleep until the performance counter reads `deadline_ns` or, with `on`, a wake of its word
+    /// while it reads the value given: marked on the word first and the word read after, so a wake
+    /// that changed it before is seen here and one after finds the mark (`wake_timed`). It may end
+    /// sooner, on a wake meant for a wait this waiter made before.
+    fn wait(&self, on: Option<(&AtomicU32, u32)>, deadline_ns: u64) {
+        if let Some((word, _)) = on {
+            self.word
+                .store(ptr::from_ref(word).cast_mut(), Ordering::Release);
+            TIMED.fetch_add(1, Ordering::Relaxed);
+            fence(Ordering::SeqCst);
+        }
+        let left_ns = deadline_ns.saturating_sub(crate::monotonic_ns());
+        if left_ns > 0 && on.is_none_or(|(word, expected)| word.load(Ordering::Relaxed) == expected)
+        {
+            // Hundreds of nanoseconds, below zero for a time from now, rounded up.
+            let due = -i64::try_from(left_ns.div_ceil(100)).unwrap_or(i64::MAX);
+            let handles = [
+                self.timer.load(Ordering::Relaxed),
+                self.event.load(Ordering::Relaxed),
+            ];
+            // SAFETY: the handles are this waiter's, never closed; `due` and the array are live
+            // locals. Setting the timer clears what it signalled before.
+            unsafe {
+                if SetWaitableTimer(handles[0], &due, 0, None, ptr::null(), 0) != 0 {
+                    WaitForMultipleObjects(
+                        if on.is_some() { 2 } else { 1 },
+                        handles.as_ptr(),
+                        0,
+                        INFINITE,
+                    );
+                }
+            }
+        }
+        if on.is_some() {
+            self.word.store(ptr::null_mut(), Ordering::Relaxed);
+            TIMED.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Let the waiter go, for the next wait to take.
+    fn give_back(&self) {
+        self.taken.store(false, Ordering::Release);
+    }
 }
 
 /// The hundreds of nanoseconds from 1601-01-01, where a `FILETIME` counts from, to the Unix epoch.
@@ -219,19 +429,10 @@ pub(crate) fn cpus_allowed() -> Option<usize> {
         .filter(|&count| count > 0)
 }
 
-/// `Sleep` takes a 32-bit count whose largest value is `INFINITE`, so a longer sleep is taken in
-/// parts.
+/// Sleep at least `ms` milliseconds: [`sleep_us`]'s body, so a sleep of a millisecond is as
+/// long as one of a thousand microseconds.
 pub(crate) fn sleep_ms(ms: u64) {
-    let mut left = ms;
-    loop {
-        let part = left.min(u64::from(INFINITE - 1));
-        // SAFETY: any thread, any count below `INFINITE`.
-        unsafe { Sleep(part as u32) };
-        left -= part;
-        if left == 0 {
-            break;
-        }
-    }
+    sleep_us(ms.saturating_mul(1_000));
 }
 
 /// `SwitchToThread`: another thread ready on the processor runs first, where there is one.
@@ -240,44 +441,28 @@ pub(crate) fn yield_now() {
     let _ = unsafe { SwitchToThread() };
 }
 
-/// `Sleep` counts whole milliseconds; a part of one is rounded up, so the sleep is at least what
-/// was asked.
+/// Sleep at least `us` microseconds on a waiter's timer of high resolution ([`Waiter`]), which
+/// ends the sleep within about half a millisecond of its time, under a millisecond or over one,
+/// where `Sleep` ends at a tick of the system's timer. Where the system gives no waiter, `Sleep`
+/// of the milliseconds left, in parts below its "for ever".
 pub(crate) fn sleep_us(us: u64) {
-    sleep_ms(us.div_ceil(1_000));
+    let deadline = crate::monotonic_ns().saturating_add(us.saturating_mul(1_000));
+    let waiter = Waiter::take();
+    while crate::monotonic_ns() < deadline {
+        match waiter {
+            Some(waiter) => waiter.wait(None, deadline),
+            // SAFETY: any thread, any count below `INFINITE`.
+            None => unsafe { Sleep(ms_until(deadline)) },
+        }
+    }
+    if let Some(waiter) = waiter {
+        waiter.give_back();
+    }
 }
 
-/// [`sleep_us`], and under a millisecond a timer of high resolution, which `Sleep` would round up
-/// to one; a system that gives none (before Windows 10 1803) is slept on as `sleep_us` sleeps.
+/// [`sleep_us`]: its timer is as fine under a millisecond as over one.
 pub(crate) fn sleep_fine_us(us: u32) {
-    if us >= 1_000 || !timed_sleep(us) {
-        sleep_us(u64::from(us));
-    }
-}
-
-/// Sleep `us` microseconds on a timer of this call's own: whether it did. Made by the sleep and
-/// closed with it, so no two threads set one timer, and none outlives a library the program unloads.
-fn timed_sleep(us: u32) -> bool {
-    // SAFETY: no attributes and no name; a refusal is a null handle.
-    let timer = unsafe {
-        CreateWaitableTimerExW(
-            core::ptr::null(),
-            core::ptr::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS,
-        )
-    };
-    if timer.is_null() {
-        return false;
-    }
-    // Hundreds of nanoseconds, below zero for a time from now.
-    let due = -10 * i64::from(us);
-    // SAFETY: the handle is this call's, closed once after its last use, and `due` a live local.
-    unsafe {
-        let slept = SetWaitableTimer(timer, &due, 0, None, core::ptr::null(), 0) != 0
-            && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
-        CloseHandle(timer);
-        slept
-    }
+    sleep_us(u64::from(us));
 }
 
 /// Fill `buf` from the process's random number generator, `ProcessPrng`
@@ -408,7 +593,52 @@ pub(crate) fn resident_bytes(base: core::ptr::NonNull<u8>, bytes: usize) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::value_of;
+    use super::{value_of, wait, AtomicU32, Ordering, Waiter, WAITERS, WAITER_PAGE};
+
+    use std::time::{Duration, Instant};
+
+    /// A timed wait on a word that no longer reads what the caller saw ends at once, though its
+    /// deadline is seconds away: the waiter reads the word after it marked itself on it. Turned red
+    /// by a timed wait that sleeps without reading the word.
+    #[test]
+    fn a_timed_wait_on_a_word_already_changed_ends_at_once() {
+        let word = AtomicU32::new(1);
+        let started = Instant::now();
+        wait(&word, 0, Some(crate::monotonic_ns() + 5_000_000_000));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Waits one after another make no waiter past the first page, each waiter given back for the
+    /// next to take with the handles it made. Turned red by a waiter that is not given back, which
+    /// makes a page every few waits.
+    #[test]
+    fn waits_one_after_another_make_no_page_past_the_first() {
+        for _ in 0..(WAITER_PAGE / core::mem::size_of::<Waiter>()) * 3 {
+            let waiter = Waiter::take().expect("the system gives a waiter");
+            assert!(
+                !waiter.event.load(Ordering::Relaxed).is_null(),
+                "its event is made"
+            );
+            waiter.give_back();
+            assert!(!waiter.taken.load(Ordering::Relaxed), "given back");
+        }
+        let mut kept = 0;
+        let mut at = WAITERS.load(Ordering::Acquire);
+        // SAFETY: as in `wake_timed`.
+        while let Some(waiter) = unsafe { at.as_ref() } {
+            kept += 1;
+            at = waiter.next.cast_mut();
+        }
+        assert_eq!(
+            kept,
+            WAITER_PAGE / core::mem::size_of::<Waiter>(),
+            "one page"
+        );
+    }
 
     /// An entry is the name's when its name matches without regard to ASCII case and an `=`
     /// follows it; a longer name that starts with it, or a drive's `=C:` entry, is not. Turned red
