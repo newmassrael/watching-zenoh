@@ -103,8 +103,12 @@ unsafe impl crate::sized_in::SizedIn for zext_task_attributes_t {
 /// not printable ASCII.
 fn name_of(raw: &[c_char; ZEXT_TASK_NAME_BYTES]) -> Result<ThreadName, ZResult> {
     let bytes = raw.map(|unit| u8::from_ne_bytes(unit.to_ne_bytes()));
-    let end = bytes.iter().position(|&byte| byte == 0).ok_or(Z_EINVAL)?;
-    ThreadName::new(&bytes[..end]).map_err(|_| Z_EINVAL)
+    let name = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .and_then(|end| bytes.get(..end))
+        .ok_or(Z_EINVAL)?;
+    ThreadName::new(name).map_err(|_| Z_EINVAL)
 }
 
 /// The attributes `raw` states, or the code a malformed struct is refused with: `Z_EINVAL` for a
@@ -327,7 +331,7 @@ mod tests {
             Ok(ThreadName::new(b"wz-read-task").expect("printable and short"))
         );
         let mut past_nul = name_room(b"wz");
-        past_nul[5] = c_char::from_ne_bytes([b'x']);
+        past_nul[5] = c_char::from_ne_bytes(*b"x");
         assert_eq!(
             read(past_nul).map(|read| read.name.as_bytes().to_vec()),
             Ok(b"wz".to_vec()),

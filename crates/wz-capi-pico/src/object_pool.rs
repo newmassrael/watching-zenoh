@@ -297,8 +297,8 @@ impl zext_object_pool_counts_t {
             advanced_publishers: 0,
             advanced_subscribers: 0,
             cancellation_tokens: (self.struct_size
-                >= offset_of!(Self, cancellation_tokens) + WORD_BYTES)
-                .then_some(self.cancellation_tokens),
+                >= offset_of!(Self, cancellation_tokens).saturating_add(WORD_BYTES))
+            .then_some(self.cancellation_tokens),
         }
     }
 }
