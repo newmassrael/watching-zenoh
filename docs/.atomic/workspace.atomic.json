@@ -10803,6 +10803,23 @@
       "carry_forward_bullets": [
         "The instruction count on the group path is being measured beside this landing."
       ]
+    },
+    "Round 5851": {
+      "decision_summary": "Let go what a group join holds when its session never opened it, so the next join finds its row.",
+      "changes_bullets": [
+        "test(group): Name what turns a lone group's join again red.",
+        "test(legs): Run the app listens with a group that stands alone.",
+        "fix(group): Let a join go that its session never opened."
+      ],
+      "verification_bullets": [
+        "app_listen 20 of 20 with and without threads and 23 of 23 in two group forms, red before the fix and under two mutations; flash 0 in nostd, api and ship and -96 in pdef, RAM 0; clippy of the forms and 14 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The prose-feature and facade-forward gates are read by their lane; the new leg has not run through its own script."
+      ]
     }
   },
   "inventory_entries": {
