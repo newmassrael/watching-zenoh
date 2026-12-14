@@ -177,6 +177,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/matching.rs` | S8 | |
 | `crates/wz-capi-c/src/nul_names.rs` | S8 | |
 | `crates/wz-capi-c/src/offload.rs` | S8 | |
+| `crates/wz-capi-c/src/owned_rows.rs` | excluded: test | The registry of the owned types and of their null and drop doors that the gravestone test walks; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-c/src/platform.rs` | S8 | |
 | `crates/wz-capi-c/src/publisher.rs` | S8 | |
 | `crates/wz-capi-c/src/put.rs` | S8 | |
@@ -596,6 +597,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/os/windows.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr_arith.rs` | S12 | |
+| `crates/wz-capi-pico/src/owned_rows.rs` | excluded: test | The registry of the owned types and of their take and drop doors that the gravestone test walks; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/peer_slots.rs` | S7 | |
 | `crates/wz-capi-pico/src/placed_channel.rs` | S7 | |
 | `crates/wz-capi-pico/src/platform.rs` | S7 | |
