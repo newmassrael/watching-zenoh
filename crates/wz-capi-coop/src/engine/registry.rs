@@ -2429,10 +2429,10 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         while head.is_none()
             && set.peer.subscribers_mut().answer_owed_link_interest(
                 &app.tables,
-                &mut |tables, asked, made_from, untold| {
+                &mut |asked, made_from, untold| {
                     let start = AnswerProgress::made_from(made_from);
                     let (told_kept, stopped) = answer_link_from(
-                        tables,
+                        &app.tables,
                         asked,
                         untold.map_or(start, |tell| start.aggregated_subscribers(tell)),
                         link,

@@ -972,6 +972,20 @@ enum LinkAnswer<'a, L: ?Sized> {
     Owed(Option<crate::wire_id::EntityId>),
 }
 
+/// How the caller of `TableViewMut::answer_owed_link_interest` answers an Interest kept owed:
+/// handed the Interest, the entity id from which a declaration was made after it was read, and,
+/// for one kept as an aggregate, whether its end is to tell the aggregated subscribers; whether it
+/// told them by the kept row's id.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare",
+    feature = "carries-interest-answer"
+))]
+type OwedLinkAnswer<'a> =
+    dyn FnMut(&LinkInterest<'_>, Option<crate::wire_id::EntityId>, Option<bool>) -> bool + 'a;
+
 /// The CURRENT half of a peer's Interest a row keeps while the answer to another Interest of the
 /// same peer is under way: the kinds it asks, whether aggregated, whether its key is past the
 /// bound, and the entity id from which a declaration was made after it was read, as
@@ -3654,12 +3668,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     pub fn answer_owed_link_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
         subs: &L,
-        answer: &mut dyn FnMut(
-            &L,
-            &LinkInterest<'_>,
-            Option<crate::wire_id::EntityId>,
-            Option<bool>,
-        ) -> bool,
+        answer: &mut OwedLinkAnswer<'_>,
     ) -> bool {
         let (table, keys) = self.parts();
         table.interests.answer_owed(keys, subs, answer)
@@ -5500,12 +5509,7 @@ impl<P: Storage> InterestSide<P> {
         &mut self,
         keys: &P::Keys,
         subs: &L,
-        answer: &mut dyn FnMut(
-            &L,
-            &LinkInterest<'_>,
-            Option<crate::wire_id::EntityId>,
-            Option<bool>,
-        ) -> bool,
+        answer: &mut OwedLinkAnswer<'_>,
     ) -> bool {
         let face = self.face;
         let mut rows = Self::rows_mut(&mut self.rows, keys);
@@ -5535,7 +5539,7 @@ impl<P: Storage> InterestSide<P> {
             .aggregate
             .then(|| !row.announced && any_matches(subs, Some(&*row.keyexpr), face));
         let made_from = owed.made_from.map(core::num::NonZeroU32::get);
-        let told = answer(subs, &read, made_from, untold);
+        let told = answer(&read, made_from, untold);
         if told && row.aggregate {
             row.announced = true;
         }
