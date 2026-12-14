@@ -86,6 +86,7 @@
 "class link-sets" = "none"
 "class link-settings" = "wire"
 "class link-tasks" = "wire"
+"class link-times" = "wire"
 "class listen" = "lock"
 "class listen-host-names" = "none"
 "class listen-in-background" = "none"

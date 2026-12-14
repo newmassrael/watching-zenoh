@@ -752,13 +752,13 @@ impl OpenPersistence {
         &self,
         kept: Option<RetryPace>,
         now_us: u64,
-        #[cfg(feature = "link-settings")] retry: Option<wz_session_core::link_settings::LinkRetry>,
+        #[cfg(feature = "link-times")] retry: Option<wz_session_core::link_settings::LinkRetry>,
     ) -> Option<(RetryPace, u64)> {
         let mut pace =
             kept.unwrap_or_else(|| RetryPace::from(self.listen, self.listen_pace, now_us));
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         let wait_us = pace.next_wait_us_by(now_us, retry)?;
-        #[cfg(not(feature = "link-settings"))]
+        #[cfg(not(feature = "link-times"))]
         let wait_us = pace.next_wait_us(now_us)?;
         Some((pace, now_us.saturating_add(wait_us)))
     }
@@ -4981,11 +4981,11 @@ impl Line {
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 #[derive(Clone, Copy)]
 pub(crate) struct Again {
-    #[cfg(any(wz_send_legs, feature = "link-settings"))]
+    #[cfg(any(wz_send_legs, feature = "link-times"))]
     faces: DroppedOn,
     /// Whether the pass is made for `faces` alone (`Self::outside_the_lines`), any other face a
     /// plan has a leg on left to the next.
-    #[cfg(all(feature = "link-settings", wz_plans))]
+    #[cfg(all(feature = "link-times", wz_plans))]
     alone: bool,
     #[cfg(wz_behind_waiters)]
     line: Line,
@@ -4995,7 +4995,7 @@ pub(crate) struct Again {
 impl Again {
     /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
     /// whose wait is spent stands in none.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     const fn outside_the_lines(faces: DroppedOn) -> Self {
         Self {
             faces,
@@ -5011,7 +5011,7 @@ impl Again {
 
     /// Whether a pass made for some faces alone leaves the leg on the face at place `at` to the
     /// next.
-    #[cfg(all(feature = "link-settings", wz_plans))]
+    #[cfg(all(feature = "link-times", wz_plans))]
     fn leaves(&self, at: usize) -> bool {
         self.alone && !self.faces.contains(at)
     }
@@ -5064,7 +5064,7 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         let again = self.again.get_or_insert(Again {
             faces: *no_room,
-            #[cfg(all(feature = "link-settings", wz_plans))]
+            #[cfg(all(feature = "link-times", wz_plans))]
             alone: false,
             line: Line::NEW,
         });
@@ -5107,12 +5107,12 @@ impl WaitingOnSet {
     /// A pass found no room on `no_room`: passed over on none of them.
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         self.again = Some(Again {
-            #[cfg(any(wz_send_legs, feature = "link-settings"))]
+            #[cfg(any(wz_send_legs, feature = "link-times"))]
             faces: *no_room,
-            #[cfg(all(feature = "link-settings", wz_plans))]
+            #[cfg(all(feature = "link-times", wz_plans))]
             alone: false,
         });
-        #[cfg(not(any(wz_send_legs, feature = "link-settings")))]
+        #[cfg(not(any(wz_send_legs, feature = "link-times")))]
         let _ = no_room;
         false
     }
@@ -10708,7 +10708,7 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(any(feature = "listen", feature = "group"))]
     fn listen_retrying<T, E>(
         &mut self,
-        #[cfg(feature = "link-settings")] retry: Option<wz_session_core::link_settings::LinkRetry>,
+        #[cfg(feature = "link-times")] retry: Option<wz_session_core::link_settings::LinkRetry>,
         by_network: impl Fn(&E) -> bool,
         open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E>;
@@ -10843,7 +10843,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let listened = if behind {
                     self.engine.transport.listen_row(row)
                 } else {
-                    #[cfg(feature = "link-settings")]
+                    #[cfg(feature = "link-times")]
                     let retry = {
                         let transport = &self.engine.transport;
                         transport
@@ -10851,7 +10851,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             .retry
                     };
                     self.listen_retrying(
-                        #[cfg(feature = "link-settings")]
+                        #[cfg(feature = "link-times")]
                         retry,
                         |refused| {
                             matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
@@ -10885,7 +10885,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     fn listen_retrying<T, E>(
         &mut self,
-        #[cfg(feature = "link-settings")] retry: Option<wz_session_core::link_settings::LinkRetry>,
+        #[cfg(feature = "link-times")] retry: Option<wz_session_core::link_settings::LinkRetry>,
         by_network: impl Fn(&E) -> bool,
         mut open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
@@ -10897,9 +10897,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(refused) if by_network(&refused) => refused,
                 other => return other,
             };
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             let wait_us = pace.next_wait_us_by(waited_us, retry);
-            #[cfg(not(feature = "link-settings"))]
+            #[cfg(not(feature = "link-times"))]
             let wait_us = pace.next_wait_us(waited_us);
             let Some(wait_us) = wait_us else {
                 return Err(refused);
@@ -10998,7 +10998,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.judge_ports(refused, false);
         };
         let row = *row;
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         let port_retry = {
             let transport = &self.engine.transport;
             transport
@@ -11013,7 +11013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     persistence.listen_next(
                         kept,
                         now_us,
-                        #[cfg(feature = "link-settings")]
+                        #[cfg(feature = "link-times")]
                         port_retry,
                     )
                 }) {
@@ -11449,14 +11449,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     {
         let id = self.engine.transport.links.next_face_id();
         let held = HeldFace::new(at_place, id);
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         let retry = self
             .engine
             .groups
             .plan(at)
             .and_then(|plan| plan.stated()?.retry);
         self.listen_retrying(
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             retry,
             // A group on another's port is refused for as long as the other is joined.
             |refused| {
@@ -14443,7 +14443,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.route_faces();
         }
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         let until = if self.settle_first_open() {
             until
         } else {
@@ -14456,10 +14456,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Settle how long the open waits for its first link by what its endpoints to dial state
-    /// (`link-settings`, `OpenRetry::first_open`), the dial role's life and what the session
+    /// (`link-times`, `OpenRetry::first_open`), the dial role's life and what the session
     /// reads of its persistence after the open told it: whether the open waits for one at all. A
     /// session that looks its node up has no endpoint to read yet, and waits its own.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     fn settle_first_open(&self) -> bool {
         let Some(mut held) = self.live() else {
             return true;

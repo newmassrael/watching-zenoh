@@ -523,7 +523,7 @@ pub struct GroupStep<W: WordCell, P> {
     alive_due_ms: u64,
     /// How many keepalives the group sends in a lease where its endpoint states it; `None` for
     /// its preset's.
-    #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+    #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
     keep_alives: Option<u32>,
 }
 
@@ -552,14 +552,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             lost_at_open,
             #[cfg(feature = "transport-keepalive")]
             alive_due_ms: 0,
-            #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+            #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
             keep_alives: None,
         }
     }
 
     /// Have the group send `per_lease` keepalives in a lease from its first tick on, as its
     /// endpoint states, or as its preset sends them for `None`: told before the first step.
-    #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+    #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
     pub fn state_keep_alives(&mut self, per_lease: Option<u32>) {
         self.keep_alives = per_lease;
     }
@@ -632,9 +632,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         G: TableGrowth,
         W2: MemberRow,
     {
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         let conf = params.keep_alive_of(self.keep_alives);
-        #[cfg(not(feature = "link-settings"))]
+        #[cfg(not(feature = "link-times"))]
         let conf = params.keep_alive();
         let Some(conf) = conf else {
             self.alive_due_ms = u64::MAX;
@@ -2751,7 +2751,7 @@ mod tests {
     /// one quiet lease, in either preset, the zenoh one, which sends none of its own, among them.
     /// The CONTROL is each preset with nothing stated. Turned red by a step that reads the preset's
     /// count alone (`GroupStep::alive_tick`).
-    #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+    #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
     #[test]
     fn a_group_sends_as_many_keepalives_in_a_lease_as_its_endpoint_states() {
         let lease_ms = 3_000;

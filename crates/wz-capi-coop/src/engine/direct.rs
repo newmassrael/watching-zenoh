@@ -4525,7 +4525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             facts.tell_joins();
         }
         // Told before the link is told established, which a send to it reads first.
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         if told.established && !before.established {
             facts.tell_send_wait(actions.stated_send_wait_us().map(|wait_us| wait_us / 1_000));
         }
@@ -4536,7 +4536,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// How long, in microseconds, a message that may not be dropped waits for room on the row's
     /// link, where one is stated for it ([`Self::tell_facts`]), read with no take of its place;
     /// `None` for the session's and for a group's row, whose own send reads its wait.
-    #[cfg(all(feature = "link-settings", wz_send_waits, not(wz_one_link)))]
+    #[cfg(all(feature = "link-times", wz_send_waits, not(wz_one_link)))]
     pub(super) fn stated_send_wait_us(&self) -> Option<u64> {
         let wait_ms = self.site.facts().send_wait_ms()?;
         Some(wait_ms.saturating_mul(1_000))
@@ -6597,14 +6597,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         _at: usize,
         row: usize,
     ) -> wz_session_core::link_settings::LifeTimes {
-        // A group's row dials no endpoint of the session's: its join reads its group's statement.
-        #[cfg(feature = "group")]
+        // A group's row dials no endpoint of the session's: its join reads its group's statement,
+        // which states a wait between its tries and no bound of a handshake.
+        #[cfg(all(feature = "group", feature = "link-times"))]
         if self.group() {
             let groups = &state.engine.groups;
             return group_at(&state.faces, groups, self.face.at())
                 .and_then(|group| groups.plan(group.row())?.stated())
-                .unwrap_or_default()
-                .life_times();
+                .map(|stated| stated.life_times())
+                .unwrap_or_default();
         }
         let transport = &state.engine.transport;
         // The node the dial is made for, as its link's handshake is told it (`dialled_for`).
@@ -12224,13 +12225,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
         // The wait of what the link owes, read while the pump is not lent.
-        #[cfg(all(feature = "queryable", feature = "link-settings"))]
+        #[cfg(all(feature = "queryable", feature = "link-times"))]
         let owed_wait_us = if self.owes_of(face) {
             self.owed_wait_on(read)
         } else {
             self.owed_wait_us
         };
-        #[cfg(all(feature = "queryable", not(feature = "link-settings")))]
+        #[cfg(all(feature = "queryable", not(feature = "link-times")))]
         let owed_wait_us = self.owed_wait_us;
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
@@ -12522,13 +12523,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// says where it states one (`SessionLinkActions::stated_send_wait_us`), else the session's.
     #[cfg(feature = "queryable")]
     fn owed_wait_on(&self, read: &RowRead<L, C, Abi>) -> u64 {
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         if let Some(wait_us) =
             records_of(read).and_then(|records| records.actions.stated_send_wait_us())
         {
             return wait_us;
         }
-        #[cfg(not(feature = "link-settings"))]
+        #[cfg(not(feature = "link-times"))]
         let _ = read;
         self.owed_wait_us
     }
@@ -13880,7 +13881,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(leg) = face.legs.leg(slot.at()) else {
                 continue;
             };
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             if pass.again.is_some_and(|again| again.leaves(at)) {
                 continue;
             }

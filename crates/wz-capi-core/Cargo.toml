@@ -885,6 +885,9 @@ static-key-ids = []
 # are `wz-session-core`'s; the tokio engine opens every link as the session's, so the pico ABI
 # refuses a config that states one on it (`docs/design/zext-link-settings.md`).
 link-settings = ["wz-session-core/link-settings"]
+# The times one link states apart from the session's (`deploy/wz-config.toml`, off by default as
+# upstream's are one value per node), members of the same statement the same engine opens.
+link-times = ["link-settings", "wz-session-core/link-times"]
 # A path's receive task (`deploy/wz-config.toml`, off by default as zenoh-pico reads every link on
 # its one read task): the cooperative engine's. The tokio engine refuses a config that states a path
 # at all, so the feature only carries the capability's name.

@@ -55,8 +55,8 @@ pub struct SessionTimeouts {
     pub accepting_inactivity_ms: u64,
     /// `Closing` -> `closing.timeout` window (§2.5: 100ms).
     pub closing_ms: u64,
-    /// The bounds of the handshake's two exchanges within its whole bound (`link-settings`).
-    #[cfg(feature = "link-settings")]
+    /// The bounds of the handshake's two exchanges within its whole bound (`link-times`).
+    #[cfg(feature = "link-times")]
     pub phases: PhaseBounds,
 }
 
@@ -64,7 +64,7 @@ pub struct SessionTimeouts {
 /// handshake, which still ends it where it comes first: each counted from the instant the
 /// exchange began. Neither upstream bounds an exchange apart ([`SessionTimeouts::opening_ms`]),
 /// so `None`, the default, leaves it to the whole handshake's bound.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PhaseBounds {
     /// The Init exchange, in milliseconds: an initiator's from its InitSyn to the InitAck, an
@@ -75,7 +75,7 @@ pub struct PhaseBounds {
     pub open_ms: Option<u64>,
 }
 
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 impl PhaseBounds {
     /// The bound of the exchange a session in `state` waits in.
     const fn of(&self, state: SessionFsmUnicastState) -> Option<u64> {
@@ -116,7 +116,7 @@ impl SessionTimeouts {
             opening_ms: OPEN_TIMEOUT_MS,
             accepting_inactivity_ms: 1_000,
             closing_ms: 100,
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             phases: PhaseBounds {
                 init_ms: None,
                 open_ms: None,
@@ -233,7 +233,7 @@ pub struct HandshakeDeadlineTracker {
     armed: Option<(SessionFsmUnicastState, u64)>,
     /// The exchange under way that has a bound of its own ([`PhaseBounds`]), and when it is
     /// given up.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     phase: Option<(SessionFsmUnicastState, u64)>,
 }
 
@@ -243,7 +243,7 @@ impl HandshakeDeadlineTracker {
         Self {
             timeouts,
             armed: None,
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             phase: None,
         }
     }
@@ -284,13 +284,13 @@ impl HandshakeDeadlineTracker {
                     }
                 };
                 let deadline_ms = armed_at.saturating_add(hd.deadline_ms);
-                #[cfg(feature = "link-settings")]
+                #[cfg(feature = "link-times")]
                 let deadline_ms = self.within_phase(state, now_ms, deadline_ms);
                 Some((deadline_ms, hd.event))
             }
             None => {
                 self.armed = None;
-                #[cfg(feature = "link-settings")]
+                #[cfg(feature = "link-times")]
                 {
                     self.phase = None;
                 }
@@ -304,7 +304,7 @@ impl HandshakeDeadlineTracker {
     /// reading that finds the session in the exchange. An exchange given up at its bound gives its
     /// link up there, as the whole handshake's bound does: its close waits for no answer of a peer
     /// that answered nothing.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     fn within_phase(
         &mut self,
         state: SessionFsmUnicastState,
@@ -504,7 +504,7 @@ mod tests {
     /// up waits for nothing, and any other close its window. Turned red by an exchange's bound
     /// counted from the handshake's start, one outliving its exchange, or one that puts the
     /// whole's off.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     #[test]
     fn each_exchange_ends_at_its_own_bound_within_the_whole_handshakes() {
         let timeouts = |init_ms, open_ms| SessionTimeouts {
@@ -550,7 +550,7 @@ mod tests {
 
     /// An acceptor's exchanges are bounded as an initiator's are: the InitSyn it waits for by the
     /// Init's bound, the OpenSyn by the Open's. Turned red by a bound read in one role alone.
-    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    #[cfg(all(feature = "link-times", feature = "session-unicast-accept"))]
     #[test]
     fn an_acceptors_exchanges_end_at_their_own_bounds() {
         let mut tracker = HandshakeDeadlineTracker::new(SessionTimeouts {

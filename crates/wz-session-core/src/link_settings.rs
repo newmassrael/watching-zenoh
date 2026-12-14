@@ -103,10 +103,12 @@ pub struct LinkSettings {
     /// How long the link's Init exchange may take within `handshake_ms`, in milliseconds: from its
     /// InitSyn to the InitAck, or on a link taken on a listener to the InitSyn; `None` leaves it
     /// to the whole handshake's bound. A link's alone.
+    #[cfg(feature = "link-times")]
     pub init_phase_ms: Option<u64>,
     /// How long the link's Open exchange may take within `handshake_ms`, in milliseconds: from
     /// its OpenSyn to the OpenAck, or on a link taken on a listener from its InitAck to the
     /// OpenSyn; `None` leaves it to the whole handshake's bound. A link's alone.
+    #[cfg(feature = "link-times")]
     pub open_phase_ms: Option<u64>,
     /// What is made of a link to the node this link reaches that went the other way, the two
     /// nodes having dialled each other at once; `None` for the session's `crossing-links`. A
@@ -115,23 +117,28 @@ pub struct LinkSettings {
     /// How long a message that may not be dropped waits for room on the link or the group, in
     /// milliseconds; `None` for the session's `wait_before_close`. On a link it ends no later
     /// than the lease the link advertises, as the session's does at the session's.
+    #[cfg(feature = "link-times")]
     pub send_ms: Option<u64>,
     /// How long the session waits between its tries of the endpoint; `None` for the session's
     /// own pace. Whether it tries again, and until when, stays the session's.
+    #[cfg(feature = "link-times")]
     pub retry: Option<LinkRetry>,
     /// How long the session's open waits for its first link where it dials the endpoint, in
     /// milliseconds, the longest of the endpoints it dials: 0 waits for none, the open returning
     /// once its first dial is begun and the session dialling on behind it; `None` for the
     /// session's. A dialled link's alone, read before any link names its node.
+    #[cfg(feature = "link-times")]
     pub first_open_ms: Option<u64>,
     /// The keepalives a group sends in one lease, whatever its preset; `None` for the group's
     /// preset's. A group's alone.
+    #[cfg(feature = "link-times")]
     pub group_keep_alive: Option<u32>,
 }
 
 /// The waits between the tries of one endpoint ([`LinkSettings::retry`]): the first, each next
 /// twice the last, as zenoh-pico's backoff grows them, up to the longest. One whose longest is its
 /// first waits the same before every try.
+#[cfg(feature = "link-times")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkRetry {
     /// The first wait, in milliseconds.
@@ -140,6 +147,7 @@ pub struct LinkRetry {
     pub most_ms: u64,
 }
 
+#[cfg(feature = "link-times")]
 impl LinkRetry {
     /// The wait after `round` waits, in milliseconds.
     pub const fn wait_ms(self, round: u32) -> u64 {
@@ -167,6 +175,7 @@ pub struct LifeTimes {
     /// [`LinkSettings::handshake_ms`].
     pub handshake_ms: Option<u64>,
     /// [`LinkSettings::retry`].
+    #[cfg(feature = "link-times")]
     pub retry: Option<LinkRetry>,
 }
 
@@ -186,20 +195,26 @@ pub enum LinkMember {
     /// [`LinkSettings::handshake_ms`].
     Handshake,
     /// [`LinkSettings::init_phase_ms`].
+    #[cfg(feature = "link-times")]
     InitPhase,
     /// [`LinkSettings::open_phase_ms`].
+    #[cfg(feature = "link-times")]
     OpenPhase,
     /// [`LinkSettings::crossing`].
     Crossing,
     /// [`LinkSettings::carrier`].
     Carrier,
     /// [`LinkSettings::send_ms`].
+    #[cfg(feature = "link-times")]
     Send,
     /// [`LinkSettings::retry`], its first wait.
+    #[cfg(feature = "link-times")]
     Retry,
     /// [`LinkSettings::first_open_ms`].
+    #[cfg(feature = "link-times")]
     FirstOpen,
     /// [`LinkSettings::group_keep_alive`].
+    #[cfg(feature = "link-times")]
     GroupKeepAlive,
 }
 
@@ -287,10 +302,15 @@ impl LinkSettings {
                 self.max_members.map(|members| members as u64),
             ),
             (LinkMember::Handshake, self.handshake_ms),
+            #[cfg(feature = "link-times")]
             (LinkMember::InitPhase, self.init_phase_ms),
+            #[cfg(feature = "link-times")]
             (LinkMember::OpenPhase, self.open_phase_ms),
+            #[cfg(feature = "link-times")]
             (LinkMember::Send, self.send_ms),
+            #[cfg(feature = "link-times")]
             (LinkMember::Retry, self.retry.map(|retry| retry.first_ms)),
+            #[cfg(feature = "link-times")]
             (
                 LinkMember::GroupKeepAlive,
                 self.group_keep_alive.map(u64::from),
@@ -328,14 +348,18 @@ impl LinkSettings {
         let group = [
             (LinkMember::KeepAlive, self.keep_alive.is_some()),
             (LinkMember::Handshake, self.handshake_ms.is_some()),
+            #[cfg(feature = "link-times")]
             (LinkMember::InitPhase, self.init_phase_ms.is_some()),
+            #[cfg(feature = "link-times")]
             (LinkMember::OpenPhase, self.open_phase_ms.is_some()),
             (LinkMember::Crossing, self.crossing.is_some()),
+            #[cfg(feature = "link-times")]
             (LinkMember::FirstOpen, self.first_open_ms.is_some()),
         ];
         let link = [
             (LinkMember::JoinInterval, self.join_interval_ms.is_some()),
             (LinkMember::Members, self.max_members.is_some()),
+            #[cfg(feature = "link-times")]
             (LinkMember::GroupKeepAlive, self.group_keep_alive.is_some()),
         ];
         let foreign = if outer.group { &group[..] } else { &link[..] }
@@ -389,6 +413,7 @@ impl LinkSettings {
     pub fn life_times(&self) -> LifeTimes {
         LifeTimes {
             handshake_ms: self.handshake_ms,
+            #[cfg(feature = "link-times")]
             retry: self.retry,
         }
     }
@@ -396,6 +421,7 @@ impl LinkSettings {
     /// How long, in microseconds, a message that may not be dropped waits for room on a link that
     /// advertises the lease `lease_ms`, where the statement states a wait of the link's own: never
     /// past that lease, by the end of which a link whose peer reads nothing is ended anyway.
+    #[cfg(feature = "link-times")]
     pub fn send_wait_us(&self, lease_ms: u64) -> Option<u64> {
         self.send_ms
             .map(|send_ms| send_ms.min(lease_ms).saturating_mul(1_000))
@@ -418,12 +444,18 @@ impl LinkSettings {
             join_interval_ms: self.join_interval_ms.or(outer.join_interval_ms),
             max_members: self.max_members.or(outer.max_members),
             handshake_ms: self.handshake_ms.or(outer.handshake_ms),
+            #[cfg(feature = "link-times")]
             init_phase_ms: self.init_phase_ms.or(outer.init_phase_ms),
+            #[cfg(feature = "link-times")]
             open_phase_ms: self.open_phase_ms.or(outer.open_phase_ms),
             crossing: self.crossing.or(outer.crossing),
+            #[cfg(feature = "link-times")]
             send_ms: self.send_ms.or(outer.send_ms),
+            #[cfg(feature = "link-times")]
             retry: self.retry.or(outer.retry),
+            #[cfg(feature = "link-times")]
             first_open_ms: self.first_open_ms.or(outer.first_open_ms),
+            #[cfg(feature = "link-times")]
             group_keep_alive: self.group_keep_alive.or(outer.group_keep_alive),
         }
     }
@@ -459,7 +491,9 @@ impl LinkSettings {
                 settings.join_interval_ms.is_some(),
             ),
             (LinkMember::Members, settings.max_members.is_some()),
+            #[cfg(feature = "link-times")]
             (LinkMember::FirstOpen, settings.first_open_ms.is_some()),
+            #[cfg(feature = "link-times")]
             (
                 LinkMember::GroupKeepAlive,
                 settings.group_keep_alive.is_some(),
@@ -1112,7 +1146,7 @@ mod tests {
     /// from the zero check, or by a check of `>= 1` read as `> 1`.
     #[test]
     fn a_member_stated_as_zero_is_refused() {
-        let cases: [(LinkMember, StatedAs); 11] = [
+        let cases: &[(LinkMember, StatedAs)] = &[
             (LinkMember::Batch, |n| LinkSettings {
                 batch_size: Some(u16::from(n)),
                 ..LinkSettings::default()
@@ -1137,10 +1171,12 @@ mod tests {
                 handshake_ms: Some(u64::from(n)),
                 ..LinkSettings::default()
             }),
+            #[cfg(feature = "link-times")]
             (LinkMember::Send, |n| LinkSettings {
                 send_ms: Some(u64::from(n)),
                 ..LinkSettings::default()
             }),
+            #[cfg(feature = "link-times")]
             (LinkMember::Retry, |n| LinkSettings {
                 retry: Some(LinkRetry {
                     first_ms: u64::from(n),
@@ -1148,20 +1184,23 @@ mod tests {
                 }),
                 ..LinkSettings::default()
             }),
+            #[cfg(feature = "link-times")]
             (LinkMember::InitPhase, |n| LinkSettings {
                 init_phase_ms: Some(u64::from(n)),
                 ..LinkSettings::default()
             }),
+            #[cfg(feature = "link-times")]
             (LinkMember::OpenPhase, |n| LinkSettings {
                 open_phase_ms: Some(u64::from(n)),
                 ..LinkSettings::default()
             }),
+            #[cfg(feature = "link-times")]
             (LinkMember::GroupKeepAlive, |n| LinkSettings {
                 group_keep_alive: Some(u32::from(n)),
                 ..LinkSettings::default()
             }),
         ];
-        for (member, stated) in cases {
+        for &(member, stated) in cases {
             assert_eq!(
                 stated(0).judged(),
                 Err(LinkSettingsRefused::Zero(member)),
@@ -1335,6 +1374,7 @@ mod tests {
     /// count of keepalives a group's, and the open's wait is neither a node's nor refused at 0,
     /// which is a wait for none. Turned red by a kind check that leaves one out of its list, or by
     /// a first open of 0 refused as a member of zero.
+    #[cfg(feature = "link-times")]
     #[test]
     fn the_exchanges_and_the_first_open_are_a_links_and_the_groups_count_a_groups() {
         let of = |stated: fn(&mut LinkSettings)| {
@@ -1380,6 +1420,7 @@ mod tests {
     /// A send's wait is a link's and a group's, in microseconds where it is read, and on a link it
     /// ends no later than the link's lease. Turned red by a kind check that names it of one kind,
     /// a wait read as milliseconds, or one past the lease.
+    #[cfg(feature = "link-times")]
     #[test]
     fn a_sends_wait_is_either_kinds_and_ends_within_the_lease() {
         let send = LinkSettings {
@@ -1396,6 +1437,7 @@ mod tests {
     /// The waits between an endpoint's tries grow twofold from the first to the longest, hold at
     /// the first where the longest is no longer, and never wrap; either kind states them. Turned
     /// red by a wait that grows past the longest, one below the first, or a shift that wraps.
+    #[cfg(feature = "link-times")]
     #[test]
     fn the_waits_between_tries_grow_to_the_longest_and_hold_there() {
         let grown = LinkRetry {
@@ -1457,14 +1499,20 @@ mod tests {
             max_members: Some(4),
             handshake_ms: Some(1_000),
             crossing: Some(CrossingLinks::TieByZid),
+            #[cfg(feature = "link-times")]
             send_ms: Some(900),
+            #[cfg(feature = "link-times")]
             retry: Some(LinkRetry {
                 first_ms: 100,
                 most_ms: 800,
             }),
+            #[cfg(feature = "link-times")]
             init_phase_ms: Some(400),
+            #[cfg(feature = "link-times")]
             open_phase_ms: Some(600),
+            #[cfg(feature = "link-times")]
             first_open_ms: Some(2_000),
+            #[cfg(feature = "link-times")]
             group_keep_alive: Some(6),
         };
         assert_eq!(LinkSettings::default().within(outer), outer);
@@ -1480,14 +1528,20 @@ mod tests {
             max_members: Some(2),
             handshake_ms: Some(400),
             crossing: Some(CrossingLinks::KeepEach),
+            #[cfg(feature = "link-times")]
             send_ms: Some(200),
+            #[cfg(feature = "link-times")]
             retry: Some(LinkRetry {
                 first_ms: 50,
                 most_ms: 50,
             }),
+            #[cfg(feature = "link-times")]
             init_phase_ms: Some(100),
+            #[cfg(feature = "link-times")]
             open_phase_ms: Some(300),
+            #[cfg(feature = "link-times")]
             first_open_ms: Some(0),
+            #[cfg(feature = "link-times")]
             group_keep_alive: Some(2),
         };
         assert_eq!(

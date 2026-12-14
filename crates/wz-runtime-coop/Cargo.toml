@@ -587,6 +587,9 @@ link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admissi
 group = []
 key-wire-forms = ["dep:wz-session-core", "wz-session-core/key-wire-forms"]
 link-settings = ["dep:wz-session-core", "wz-session-core/link-settings"]
+# The times a link states apart from the session's (`wz-session-core`'s `link-times`): its wait for
+# room and its handshake's exchanges, told to the link as it is made.
+link-times = ["link-settings", "wz-session-core/link-times"]
 queryable = []
 query = []
 connectivity = ["wz-session-core?/face-departures"]

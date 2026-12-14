@@ -3358,7 +3358,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
         let wait = SendWait::of(droppable);
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         let wait = wait.every_face_or_none();
         self.until_room(
             reached.as_of(),
@@ -3777,7 +3777,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
         let wait = SendWait::of(droppable);
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         let wait = wait.every_face_or_none();
         self.until_room(
             0,

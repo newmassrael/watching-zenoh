@@ -840,7 +840,7 @@ mod under_way {
     }
 
     /// [`open_with`] of `config` whose endpoints read the statements `statements`.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     fn open_stating(
         sim: &Sim,
         transport: &Arc<AppTransport>,
@@ -868,7 +868,7 @@ mod under_way {
     /// each quiet one. The CONTROL is the same group with the lease and the beacon interval stated
     /// alone, which sends its preset's. Turned red by a join that does not tell its session the
     /// count (`GroupPlace::open`).
-    #[cfg(all(feature = "group", feature = "link-settings"))]
+    #[cfg(all(feature = "group", feature = "link-times"))]
     #[test]
     fn a_group_sends_the_keepalives_its_endpoint_states_in_each_lease() {
         use wz_session_core::link_settings::{LinkSettings, LinkStatements};
@@ -918,7 +918,7 @@ mod under_way {
     /// the pace of the open's persistence, whose first wait is 100 ms. The CONTROL is the step a
     /// millisecond before each wait is over. Turned red by a port or a group tried again at the
     /// persistence's pace (`OpenPersistence::listen_next` or the group's life given no statement).
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     #[test]
     fn a_port_and_a_group_refused_are_tried_again_at_their_own_waits() {
         use wz_session_core::link_settings::{LinkRetry, LinkSettings, LinkStatements};

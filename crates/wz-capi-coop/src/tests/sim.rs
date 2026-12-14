@@ -2597,13 +2597,13 @@ fn world_rests() -> bool {
 
 /// An open's input of `config` whose links read the statements `statements`: the source a
 /// session of a path's tasks opens from, in this world or on the host's links.
-#[cfg(any(feature = "link-tasks", feature = "link-settings"))]
+#[cfg(any(feature = "link-tasks", feature = "link-times"))]
 pub(super) struct Stated {
     pub(super) config: CoopConfig,
     pub(super) statements: wz_session_core::link_settings::LinkStatements,
 }
 
-#[cfg(any(feature = "link-tasks", feature = "link-settings"))]
+#[cfg(any(feature = "link-tasks", feature = "link-times"))]
 impl crate::open_source::OpenSource for Stated {
     fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
         let Self { config, statements } = self;
@@ -2777,7 +2777,7 @@ impl Sim {
     }
 
     /// [`Self::open_dialling`] of `config` whose links read the statements `statements`.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     pub(super) fn open_dialling_stating(
         &self,
         config: CoopConfig,
@@ -2819,7 +2819,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] of `config` whose links read the statements `statements`.
-    #[cfg(all(feature = "link-settings", feature = "push"))]
+    #[cfg(all(feature = "link-times", feature = "push"))]
     pub(super) fn open_ip_stating(
         &self,
         config: CoopConfig,
@@ -3391,7 +3391,7 @@ impl Sim {
             link: RefCell::new(link),
             seen,
             frozen: Cell::new(false),
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             freezes_answered: Cell::new(false),
             net: self.net.clone(),
             at,
@@ -4277,7 +4277,7 @@ impl StandIn {
 
     /// Answer what next reaches the end, in one turn of the world, and nothing after it, as a node
     /// that hangs inside a handshake: [`Self::freeze`] from then on.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     pub(super) fn freeze_after_an_answer(&self) {
         self.inner.freezes_answered.set(true);
     }
@@ -4507,7 +4507,7 @@ struct StandInInner {
     seen: Arc<Mutex<Seen>>,
     frozen: Cell<bool>,
     /// Whether the stand-in freezes once a turn moved it (`StandIn::freeze_after_an_answer`).
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     freezes_answered: Cell<bool>,
     net: Net,
     at: SocketAddr,
@@ -4556,7 +4556,7 @@ impl StandInInner {
             running.session.run_until_idle();
             if at_rest && self.rests() {
                 let moved = accepted || self.fingerprint() != before;
-                #[cfg(feature = "link-settings")]
+                #[cfg(feature = "link-times")]
                 if moved && self.freezes_answered.get() {
                     self.frozen.set(true);
                 }
@@ -4884,7 +4884,7 @@ fn a_session_dials_again_over_a_dial_answered_later() {
 /// The session of [`Sim::config`] over links whose dials meet `plan`, its endpoint stating
 /// `stated`: what its open came to, how long it took on the session's clock in milliseconds, every
 /// wait at rest spending its bound, and how many dials it made.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 fn opened_stating(
     sim: &Sim,
     plan: DialPlan,
@@ -4913,7 +4913,7 @@ fn opened_stating(
 /// which is tried once, as the session's persistence says. Turned red by an open that reads the
 /// session's retry alone (`Session::settle_first_open`), or by one of 0 that ends with its first
 /// refusal.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 #[test]
 fn an_open_waits_for_its_first_link_as_long_as_its_endpoint_states() {
     use wz_session_core::link_settings::{LinkRetry, LinkSettings};
@@ -4960,7 +4960,7 @@ fn an_open_waits_for_its_first_link_as_long_as_its_endpoint_states() {
 /// InitAck, where the OpenSyn is not; a read asked with no bound of its own wakes for it. The
 /// CONTROL is the same peer with no bound stated, given up at the whole open's timeout. Turned red
 /// by a bound that does not reach the link's timers (`TransportState::build_wire`).
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 #[test]
 fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
     use wz_session_core::link_settings::LinkSettings;
@@ -5015,7 +5015,7 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
 /// endpoint with no statement, dialled once in the same time, the session's own wait being far
 /// off. Turned red by a wait read off the session's alone (`FaceIo::life_times` not read for the
 /// dial), or by one that does not grow.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 #[test]
 fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
     use wz_capi_port::PeerLists;

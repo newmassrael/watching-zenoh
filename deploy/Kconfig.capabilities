@@ -920,7 +920,15 @@ config WZ_CAP_LINK_SETTINGS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake and each of the handshake's two exchanges may take, how long a send waits for its room, the waits between two tries of its endpoint, how long the open waits for its first link, what is made of a link that crossed it, and of a group its beacon interval, its keep-alives in a lease and its member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf).
+	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf).
+	  Exported by: pico.
+
+config WZ_CAP_LINK_TIMES
+	bool "link-times"
+	default n
+	select WZ_CAP_LINK_SETTINGS
+	help
+	  The times one link is opened with apart from the session's, members of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path: how long a message that may not be dropped waits for room on it, the waits between two tries of its endpoint, how long each of its handshake's two exchanges may take, how long z_open waits for its first link (0 for not at all, the session dialling on behind it), and how many keep-alives a group sends in a lease. A build without it refuses a statement that names one.
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TASKS

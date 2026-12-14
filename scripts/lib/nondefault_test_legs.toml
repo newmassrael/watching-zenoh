@@ -746,6 +746,7 @@
 "wz-capi-coop:*:329fc648 key-matching-listener" = ""
 "wz-capi-coop:*:329fc648 link-sets" = ""
 "wz-capi-coop:*:329fc648 link-settings" = ""
+"wz-capi-coop:*:329fc648 link-times" = ""
 "wz-capi-coop:*:329fc648 listen" = ""
 "wz-capi-coop:*:329fc648 local-subscriber" = ""
 "wz-capi-coop:*:329fc648 multicast-send-hold" = ""
@@ -3045,6 +3046,26 @@
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-lowlatency" = ""
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-qos" = ""
 
+# How long a message that may not be dropped waits for room on the links it goes out on, each for
+# its own statement's (`link-times`): where each face has a send place and where the session has the
+# one send lock (no `face-send-places`).
+"wz-capi-coop:tests::tx_expiry:::7945033c" = "wz-capi-coop|hook|tests::tx_expiry::|"
+"wz-capi-coop:tests::tx_expiry:::7945033c -default" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c link-times" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c listen" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c publish-targets" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c push" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c query" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c queryable" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c std" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c threads" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2" = "wz-capi-coop|hook|tests::tx_expiry::|"
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 link-times" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 listen" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 publish-targets" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 query" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 queryable" = ""
+
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node
 # that answered and no other, looked up again after a loss under the policy, with no allocation.
@@ -4843,13 +4864,15 @@
 "wz-capi-pico:link_settings:::48f66ad6 link-dispatch" = ""
 "wz-capi-pico:link_settings:::48f66ad6 object-pool" = ""
 
-# What one link is opened with apart from the session's (`link-settings`): the door's unit
+# What one link is opened with apart from the session's (`link-settings`), its times among it
+# (`link-times`): the door's unit
 # tests and the integration file that reads it on the wire (`files::link_settings::`), each
 # with the program's transport (`app-transport`) its stack and group tests need, and the
 # target `it` built with `object-pool`. The one filter names both.
 "wz-capi-pico:link_settings:::b81a045f" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::b81a045f app-transport" = ""
 "wz-capi-pico:link_settings:::b81a045f link-settings" = ""
+"wz-capi-pico:link_settings:::b81a045f link-times" = ""
 "wz-capi-pico:link_settings:::b81a045f object-pool" = ""
 
 # The path door where the build runs a path's receive task (`link-tasks`): the door holds
@@ -5949,11 +5972,12 @@
 "wz-runtime-coop:faces:::381af856 connectivity" = ""
 "wz-runtime-coop:faces:::381af856 session-unicast" = ""
 
-# A face's lost frames, read with no lend of its place (`link-loss-count`), on the heap
-# profile's faces (`faces::`).
+# A face's lost frames, read with no lend of its place (`link-loss-count`), and the wait for room
+# its link states, told to its place (`link-times`), on the heap profile's faces (`faces::`).
 "wz-runtime-coop:faces:::abb3e672" = "wz-runtime-coop|hook|faces::|"
 "wz-runtime-coop:faces:::abb3e672 alloc" = ""
 "wz-runtime-coop:faces:::abb3e672 link-loss-count" = ""
+"wz-runtime-coop:faces:::abb3e672 link-times" = ""
 "wz-runtime-coop:faces:::abb3e672 session-unicast" = ""
 
 # A port the open could not listen on, kept apart and listened on again at its pace
@@ -7486,8 +7510,8 @@
 "wz-session-core:link_restriction:::731e8679" = "wz-session-core|hook|link_restriction::|"
 "wz-session-core:link_restriction:::731e8679 entity-link-rules" = ""
 
-# What one link is opened with apart from the session's (`link-settings`): its statements
-# (`link_settings::`) and the origin the Open announces in place of the derived one
+# What one link is opened with apart from the session's (`link-settings`, `link-times`): its
+# statements (`link_settings::`) and the origin the Open announces in place of the derived one
 # (`session_actions::bundle_tests::facts_lock::`); and the frames a link did not write, counted
 # on it (`link-loss-count`, with `codec-push`, whose frame the test hands the link). The
 # bundle's tests need `session-unicast` and a handshake body, which `link-settings` turns on.
@@ -7496,6 +7520,7 @@
 "wz-session-core:link_settings:::9102cf10 codec-push" = ""
 "wz-session-core:link_settings:::9102cf10 link-loss-count" = ""
 "wz-session-core:link_settings:::9102cf10 link-settings" = ""
+"wz-session-core:link_settings:::9102cf10 link-times" = ""
 "wz-session-core:link_settings:::9102cf10 session-unicast" = ""
 
 # The set of a program's listeners on one entity of a C ABI (`listener-sets`, which the

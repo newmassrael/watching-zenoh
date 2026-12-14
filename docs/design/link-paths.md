@@ -59,6 +59,9 @@ names, and every node, before anything is bound or dialled.
 | `first_open_ms` | a dialled link | how long the session's open waits for its first link: the longest of the endpoints it dials, the session's wait standing for one that states none, and no wait at all where each states 0 |
 | `group_keep_alive` | a group | how many keep-alives it sends in one lease, whatever its preset; a member of its own since `keep_alive`, published before it, is refused for a group |
 
+The last five rows are the `link-times` capability's (section 5): a build without it holds none of
+them, and its door refuses a statement that names one.
+
 A node's statement is a link's: no carrier (the stack is chosen before the node is known), no
 beacon interval, no member cap, no group's keep-alives and no wait of the open for its first
 link (read before any link names its node). A crossing pair is one dialled link and one taken link; the
@@ -152,7 +155,8 @@ five asks is one statement of the same model.
 
 | switch | default | what it adds | a build without it |
 |---|---|---|---|
-| `link-settings` | off | every statement and path above, their judgement at the open | refuses each door by its key (`ZEXT_ERR_UNSUPPORTED`) |
+| `link-settings` | off | every statement and path above but what the rows below add, their judgement at the open | refuses each door by its key (`ZEXT_ERR_UNSUPPORTED`) |
+| `link-times` | off | a link's and a group's times in the same statement: `send_ms`, `retry`, the two exchanges' bounds, `first_open_ms`, `group_keep_alive`; implies `link-settings` | refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-tasks` | off | a path's `receive` task and its `lease_apart` task; implies `link-settings` and `concurrent-reads` (`read-team` in the engine) | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-dispatch` | off | a path's `dispatch_bytes`; implies `link-tasks` | refuses a path that asks it |
 

@@ -871,8 +871,8 @@ impl<T: TransportFaces> TransportState<T> {
         node: Option<&crate::faces::NodeZid>,
     ) -> wz_session_core::link_settings::LifeTimes {
         self.link_settings_for(endpoint, node)
+            .map(|stated| stated.life_times())
             .unwrap_or_default()
-            .life_times()
     }
 
     /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
@@ -1201,6 +1201,7 @@ impl<T: TransportFaces> TransportState<T> {
             Some(stated) => SessionTimeouts {
                 opening_ms: stated.handshake(timeouts.opening_ms),
                 accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
+                #[cfg(feature = "link-times")]
                 phases: wz_session_core::session_timeouts::PhaseBounds {
                     init_ms: stated.init_phase_ms,
                     open_ms: stated.open_phase_ms,
@@ -1209,7 +1210,7 @@ impl<T: TransportFaces> TransportState<T> {
             },
             None => timeouts,
         };
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         let send_wait_us =
             stated.and_then(|stated| stated.send_wait_us(stated.lease(params.lease_ms)));
         #[cfg(feature = "link-settings")]
@@ -1220,6 +1221,7 @@ impl<T: TransportFaces> TransportState<T> {
                 lease_ms: stated.lease(params.lease_ms),
                 // What a wait made inside the link's own send reads; one made apart from the
                 // link reads the actions' (`SessionLinkActions::stated_send_wait_us`).
+                #[cfg(feature = "link-times")]
                 tx_queue: wz_session_core::session_init_params::TxQueueConf {
                     wait_before_close_us: send_wait_us
                         .unwrap_or(params.tx_queue.wait_before_close_us),
@@ -1258,7 +1260,7 @@ impl<T: TransportFaces> TransportState<T> {
                 actions.state_crossing(crossing);
             }
         }
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         if let Some(wait_us) = send_wait_us {
             actions.state_send_wait(wait_us);
         }

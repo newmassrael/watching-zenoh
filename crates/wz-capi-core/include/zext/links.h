@@ -413,8 +413,10 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * group_keep_alive is the keepalives a group sends in one lease, a group's
  * alone, a group of zenoh's rules, which sends none of its own, among them; 0
  * for the group's.
- * A program built before these members hands a struct that ends at
- * reserved_link. */
+ * A program built before send_ms hands a struct that ends at reserved_link. A
+ * build without link-times has none of the members from send_ms on: a
+ * statement that names one is refused there (ZEXT_ERR_UNSUPPORTED), and each is
+ * the session's. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -460,8 +462,9 @@ zext_link_settings_default(zext_link_settings_t *settings);
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, locator or settings; Z_EINVAL for a
  * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
- * byte set past this library's, and for ZEXT_LINK_CARRIER_PROGRAM in a build
- * without the app-transport capability; Z_EINVAL for a locator that is
+ * byte set past this library's, for ZEXT_LINK_CARRIER_PROGRAM in a build
+ * without the app-transport capability, and for a member from send_ms on in one
+ * without link-times; Z_EINVAL for a locator that is
  * empty or not UTF-8, a width, carrier or crossing code no constant names, an
  * initial_sn_stated or first_open_stated byte other than false or true, a
  * first_open_ms without it, a reserved byte set, a retry_most_ms with no

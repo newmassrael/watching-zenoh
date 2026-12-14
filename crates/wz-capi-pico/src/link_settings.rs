@@ -19,9 +19,10 @@
 use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 
+#[cfg(feature = "link-times")]
+use wz_session_core::link_settings::LinkRetry;
 use wz_session_core::link_settings::{
-    LinkCarrier, LinkRetry, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused,
-    PathTasks,
+    LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused, PathTasks,
 };
 use wz_session_core::policy::{CrossingLinks, SnResolution};
 
@@ -32,8 +33,13 @@ use crate::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-// Refused for what a build leaves out: the program's transport, a dispatch task, or the tasks.
-#[cfg(any(not(feature = "app-transport"), not(feature = "link-dispatch")))]
+// Refused for what a build leaves out: the program's transport, the times, a dispatch task, or the
+// tasks.
+#[cfg(any(
+    not(feature = "app-transport"),
+    not(feature = "link-times"),
+    not(feature = "link-dispatch")
+))]
 use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::session::OpenConfig;
 
@@ -246,6 +252,16 @@ fn crossing_of(code: zext_link_crossing_t) -> Result<Option<CrossingLinks>, ZRes
     }
 }
 
+/// Whether the program's struct states a time of the link's own, which a build without `link-times`
+/// refuses rather than open the link at the session's as though it had stated none.
+#[cfg(not(feature = "link-times"))]
+fn states_times(raw: &zext_link_settings_t) -> bool {
+    let waits = raw.send_ms | raw.retry_ms | raw.retry_most_ms;
+    let opens = raw.init_phase_ms | raw.open_phase_ms | raw.first_open_ms;
+    let rest = u64::from(raw.first_open_stated) | u64::from(raw.group_keep_alive);
+    waits | opens | rest != 0
+}
+
 /// The statement the program's struct makes, every member checked: the codes the constants name,
 /// a stated flag of 0 or 1, the reserved bytes zero, a count or a span of 0 the session's. What
 /// the session core judges of it (the domain, the ring, the layer outside it) is judged as the
@@ -266,6 +282,11 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         1 => Some(raw.initial_sn),
         _ => return Err(Z_EINVAL),
     };
+    #[cfg(not(feature = "link-times"))]
+    if states_times(raw) {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    #[cfg(feature = "link-times")]
     let first_open_ms = match (raw.first_open_stated, raw.first_open_ms) {
         (0, 0) => None,
         (1, wait_ms) => Some(wait_ms),
@@ -277,6 +298,7 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         0 => None,
         members => Some(usize::try_from(members).map_err(|_| Z_EINVAL)?),
     };
+    #[cfg(feature = "link-times")]
     let retry = match (raw.retry_ms, raw.retry_most_ms) {
         (0, 0) => None,
         // A longest wait with no first one to grow from states no waits.
@@ -298,13 +320,35 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         max_members,
         handshake_ms: (raw.handshake_ms != 0).then_some(raw.handshake_ms),
         crossing: crossing_of(raw.crossing)?,
+        #[cfg(feature = "link-times")]
         send_ms: (raw.send_ms != 0).then_some(raw.send_ms),
+        #[cfg(feature = "link-times")]
         retry,
+        #[cfg(feature = "link-times")]
         init_phase_ms: (raw.init_phase_ms != 0).then_some(raw.init_phase_ms),
+        #[cfg(feature = "link-times")]
         open_phase_ms: (raw.open_phase_ms != 0).then_some(raw.open_phase_ms),
+        #[cfg(feature = "link-times")]
         first_open_ms,
+        #[cfg(feature = "link-times")]
         group_keep_alive: (raw.group_keep_alive != 0).then_some(raw.group_keep_alive),
     })
+}
+
+/// The statement at `settings` as a door that reads one takes it: the code its size is refused by
+/// (`crate::sized_in::read_in`), and within it what [`settings_of`] makes of its members, apart
+/// so that a door judges its own arguments between the two.
+///
+/// # Safety
+/// `settings` is null or holds `struct_size` readable bytes.
+// Out of line: the doors read the struct through this one body.
+#[inline(never)]
+unsafe fn stated_at(
+    settings: *const zext_link_settings_t,
+) -> Result<Result<LinkSettings, ZResult>, ZResult> {
+    // SAFETY: the caller's.
+    let raw = unsafe { crate::sized_in::read_in(settings) }?;
+    Ok(settings_of(&raw))
 }
 
 /// The code the door answers a refusal of the session core's with.
@@ -354,10 +398,11 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// past the ring of the width the same statement states; a batch, lease, keep-alive, beacon
 /// interval, member cap, handshake bound, exchange's bound, wait for room or wait between tries of
 /// 0 is the session's or the group's, and a `retry_most_ms` with no `retry_ms`, a
-/// `first_open_stated` other than 0 or 1 or a `first_open_ms` with it 0 is `Z_EINVAL`; `ZEXT_ERR_POLICY_OFF` for a
-/// width the build's `sn-resolution` domain leaves out, and a crossing its `crossing-links`
-/// domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
-/// for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
+/// `first_open_stated` other than 0 or 1 or a `first_open_ms` with it 0 is `Z_EINVAL`, where a
+/// build without `link-times` answers any of the times stated, from `send_ms` on, with
+/// `ZEXT_ERR_UNSUPPORTED`; `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
+/// leaves out, and a crossing its `crossing-links` domain leaves out;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
 ///
 /// # Safety
 /// `config` is null or a live loaned config; `locator` is null or a NUL-terminated string;
@@ -372,8 +417,8 @@ pub unsafe extern "C" fn zext_config_set_link_settings(
         if config.is_null() || (*config).handle.is_null() || locator.is_null() {
             return Z_ERR_NULL;
         }
-        let raw = match crate::sized_in::read_in(settings) {
-            Ok(raw) => raw,
+        let stated = match stated_at(settings) {
+            Ok(stated) => stated,
             Err(code) => return code,
         };
         let Ok(locator) = CStr::from_ptr(locator).to_str() else {
@@ -382,7 +427,7 @@ pub unsafe extern "C" fn zext_config_set_link_settings(
         if locator.is_empty() {
             return Z_EINVAL;
         }
-        let settings = match settings_of(&raw) {
+        let settings = match stated {
             Ok(settings) => settings,
             Err(code) => return code,
         };
@@ -420,11 +465,7 @@ pub unsafe extern "C" fn zext_config_set_node_settings(
         if config.is_null() || (*config).handle.is_null() || zid.is_null() {
             return Z_ERR_NULL;
         }
-        let raw = match crate::sized_in::read_in(settings) {
-            Ok(raw) => raw,
-            Err(code) => return code,
-        };
-        let settings = match settings_of(&raw) {
+        let settings = match stated_at(settings).and_then(|stated| stated) {
             Ok(settings) => settings,
             Err(code) => return code,
         };
@@ -557,7 +598,7 @@ pub unsafe extern "C" fn zext_config_set_path(
         let settings = if settings.is_null() {
             LinkSettings::default()
         } else {
-            match crate::sized_in::read_in(settings).and_then(|raw| settings_of(&raw)) {
+            match stated_at(settings).and_then(|stated| stated) {
                 Ok(settings) => settings,
                 Err(code) => return code,
             }
@@ -1567,9 +1608,42 @@ mod tests {
         );
     }
 
+    /// A build without the times refuses a statement that names any one of them, and keeps the
+    /// earlier statement; a struct that states none of them is read as it was before them. Turned
+    /// red by a time the refusal leaves out, which the link would be opened without.
+    #[cfg(not(feature = "link-times"))]
+    #[test]
+    fn a_build_without_the_times_refuses_a_statement_that_names_one() {
+        type Stated = fn(&mut zext_link_settings_t);
+        let mut cfg = config(false);
+        let lease = zext_link_settings_t {
+            lease_ms: 2_000,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &lease), Z_OK, "CONTROL: no time");
+        let before = held(&cfg, DIAL);
+        let times: [Stated; 8] = [
+            |raw| raw.send_ms = 1,
+            |raw| raw.retry_ms = 1,
+            |raw| raw.retry_most_ms = 1,
+            |raw| raw.init_phase_ms = 1,
+            |raw| raw.open_phase_ms = 1,
+            |raw| raw.first_open_ms = 1,
+            |raw| raw.first_open_stated = 1,
+            |raw| raw.group_keep_alive = 1,
+        ];
+        for stated in times {
+            let mut raw = lease;
+            stated(&mut raw);
+            assert_eq!(state(&mut cfg, DIAL, &raw), ZEXT_ERR_UNSUPPORTED, "{raw:?}");
+            assert_eq!(held(&cfg, DIAL), before);
+        }
+    }
+
     /// The wait for room is read as stated, 0 as the session's, and a program built before it hands
     /// a struct that ends at the crossing, which states none. Turned red by a member read off
     /// another's bytes, a 0 read as a wait, or a byte read past the program's size.
+    #[cfg(feature = "link-times")]
     #[test]
     fn the_wait_for_room_is_read_and_zero_is_the_sessions() {
         let mut cfg = config(false);
@@ -1607,6 +1681,7 @@ mod tests {
     /// program built before them hands a struct that ends at the wait for room, which states none.
     /// Turned red by a longest of 0 read as no bound, by one with no first taken, or by a byte read
     /// past the program's size.
+    #[cfg(feature = "link-times")]
     #[test]
     fn the_waits_between_tries_are_read_and_none_is_the_sessions() {
         let waits = |first_ms, most_ms| Some(LinkRetry { first_ms, most_ms });
@@ -1650,6 +1725,7 @@ mod tests {
     /// 0 or 1 and a reserved byte set are refused, and a program built before them states none.
     /// Turned red by a member read off another's bytes, a first open of 0 read as none stated, or
     /// a byte read past the program's size.
+    #[cfg(feature = "link-times")]
     #[test]
     fn the_exchanges_first_open_and_group_keepalives_are_read_each_off_its_own() {
         let mut cfg = config(false);

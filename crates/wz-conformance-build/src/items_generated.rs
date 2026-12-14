@@ -133,6 +133,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("shared-key-ids", &["core", "pico", "c"]),
     ("static-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
+    ("link-times", &["core", "pico"]),
     ("link-tasks", &["core", "pico"]),
     ("link-dispatch", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),

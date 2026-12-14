@@ -261,9 +261,9 @@ impl MulticastParams {
     }
 
     /// [`Self::keep_alive`] of a group whose endpoint states how many keepalives it sends in a
-    /// lease (`link-settings`), `per_lease`: that many in the lease its preset divides, the
+    /// lease (`link-times`), `per_lease`: that many in the lease its preset divides, the
     /// group's own where its preset sends none.
-    #[cfg(all(feature = "link-settings", feature = "transport-keepalive"))]
+    #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
     pub fn keep_alive_of(
         &self,
         per_lease: Option<u32>,

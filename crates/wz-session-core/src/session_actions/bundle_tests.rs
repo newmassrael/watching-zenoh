@@ -6957,11 +6957,7 @@ mod facts_lock {
     /// A wait for room stated for the link is the one its senders read, none read as the
     /// session's, and a reopen keeps it. Turned red by `wait_before_close` read off the session's
     /// parameters alone, or a reopen that clears the stated wait.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-open-body",
-        feature = "link-settings"
-    ))]
+    #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
     #[test]
     fn a_stated_send_wait_is_the_links_and_kept_by_a_reopen() {
         let (actions, _link) = bundle();
@@ -7028,6 +7024,7 @@ mod facts_lock {
             keep_alive: Some(2),
             initial_sn: Some(9),
             crossing,
+            #[cfg(feature = "link-times")]
             send_ms: Some(6_000),
             ..LinkSettings::default()
         };
@@ -7046,6 +7043,7 @@ mod facts_lock {
             "the node's batch bounds the InitAck"
         );
         assert_eq!(actions.adopted_lease_ms(), 4_000, "the node's lease");
+        #[cfg(feature = "link-times")]
         assert_eq!(
             actions.stated_send_wait_us(),
             Some(4_000_000),
@@ -7079,6 +7077,7 @@ mod facts_lock {
             "the session's batch, under the peer's"
         );
         assert_eq!(other.adopted_lease_ms(), session.lease_ms);
+        #[cfg(feature = "link-times")]
         assert_eq!(other.stated_send_wait_us(), None);
         assert_eq!(other.with_facts(|f| f.handshake.stated_origin()), None);
 

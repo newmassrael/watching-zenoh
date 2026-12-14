@@ -557,17 +557,17 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
 
 /// How long the first link's statement has a blocking put wait for its room, in milliseconds:
 /// shorter than the session's whole wait.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 const SHORT_WAIT_MS: u64 = 150;
 
 /// How long a link's statement has one wait past the session's whole wait, in milliseconds.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 const LONG_WAIT_MS: u64 = 5_000;
 
 /// A publisher whose queue is [`keeping`]'s with no window, dialling every one of `links`, each a
 /// stand-in's address and how long its statement says a blocking put waits for its room, in
 /// milliseconds, `None` for one that states nothing. Its lease is longer than every wait.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 fn publisher_stating(
     sim: &Sim,
     links: &[(std::net::SocketAddr, Option<u64>)],
@@ -602,7 +602,7 @@ fn publisher_stating(
 
 /// Blocking puts by `publisher`, whose links take nothing more, until one is refused, at most
 /// [`PUT_AT_MOST`]: the refusal, how long that put took on the world's clock, and its payload.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 fn refused_put(sim: &Sim, publisher: &EngineHold<IpEngine>) -> (FanoutError, u64, Vec<u8>) {
     let clock = sim.clock();
     for n in 0..PUT_AT_MOST {
@@ -619,7 +619,7 @@ fn refused_put(sim: &Sim, publisher: &EngineHold<IpEngine>) -> (FanoutError, u64
 /// session's whole wait, whether it is the shorter or the longer of the two, and its put is
 /// refused as any past its deadline, the session kept. CONTROL: a link that states none is waited
 /// on for the session's. Turned red by a wait that reads the session's queue alone.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 #[test]
 fn a_links_own_wait_for_room_ends_its_blocking_put() {
     each_seed(|seed| {
@@ -648,7 +648,7 @@ fn a_links_own_wait_for_room_ends_its_blocking_put() {
 }
 
 /// The payloads of [`KEY`] the stand-in `peer` received.
-#[cfg(all(feature = "link-settings", feature = "listen"))]
+#[cfg(all(feature = "link-times", feature = "listen"))]
 fn received_by(peer: &StandIn) -> Vec<Vec<u8>> {
     peer.seen(|seen| {
         seen.samples
@@ -667,7 +667,7 @@ fn received_by(peer: &StandIn) -> Vec<Vec<u8>> {
 /// spent on the first. The caller is told of the link that was refused. Turned red by one wait
 /// for every link, by a wait that ends every link at the first one's, or by a last pass that
 /// asks a link whose wait is not spent as one whose wait is.
-#[cfg(all(feature = "link-settings", feature = "listen"))]
+#[cfg(all(feature = "link-times", feature = "listen"))]
 #[test]
 fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
     each_seed(|seed| {
@@ -716,7 +716,7 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
 /// first link's own having ended its leg. CONTROL: the second's peer read again inside the get's
 /// wait. Turned red by a pass for the link whose wait is spent that writes the other's leg as
 /// one whose wait is (`Again::leaves`), or by one wait for every leg of the operation.
-#[cfg(all(feature = "link-settings", feature = "listen", feature = "query"))]
+#[cfg(all(feature = "link-times", feature = "listen", feature = "query"))]
 #[test]
 fn a_get_waits_on_each_link_for_that_links_wait() {
     use super::get::{ask, remote_get};
@@ -770,7 +770,7 @@ fn a_get_waits_on_each_link_for_that_links_wait() {
 /// peer reads again, and neither is sent it. Turned red by a set's wait split by link
 /// (`SendWait::every_face_or_none`), which waits on for the second's room.
 #[cfg(all(
-    feature = "link-settings",
+    feature = "link-times",
     feature = "listen",
     feature = "publish-targets"
 ))]

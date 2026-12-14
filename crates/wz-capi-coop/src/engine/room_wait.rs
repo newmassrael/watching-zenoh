@@ -92,7 +92,7 @@ pub(super) struct SendWait {
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
     took: core::cell::Cell<bool>,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
-    #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
+    #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
     whole: bool,
 }
 
@@ -113,14 +113,14 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
-            #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
+            #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
             whole: false,
         }
     }
 
     /// This wait, of a message sent to every face of its set or to none: the first link whose own
     /// wait is spent ends it for all of them.
-    #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
+    #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
     pub(super) const fn every_face_or_none(self) -> Self {
         Self {
             whole: true,
@@ -131,7 +131,7 @@ impl SendWait {
     /// Whether each link the message waits on is waited on for the wait its statement names
     /// (`SessionLinkActions::stated_send_wait_us`): one that may not be dropped, until every link
     /// promised it room.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     fn waits_by_link(&self) -> bool {
         #[cfg(wz_promises)]
         let to_end = self.to_end.get();
@@ -145,13 +145,13 @@ impl SendWait {
     }
 
     /// Whether the links whose own wait is spent end the wait of every other.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     const fn ends_whole(&self) -> bool {
-        #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
+        #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
         {
             self.whole
         }
-        #[cfg(not(all(feature = "link-settings", feature = "publish-targets", wz_promises)))]
+        #[cfg(not(all(feature = "link-times", feature = "publish-targets", wz_promises)))]
         false
     }
 
@@ -369,7 +369,7 @@ pub(super) struct Spending {
     counted: usize,
     /// When the wait began, on the session's clock, which a link that states a wait of its own
     /// counts from.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     from_us: u64,
 }
 
@@ -381,7 +381,7 @@ impl Spending {
             deadline,
             at_us: now_us,
             counted: 0,
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             from_us: now_us,
         }
     }
@@ -413,7 +413,7 @@ impl Spending {
     }
 
     /// How long the send may still wait on a link that states `own_us` for its wait.
-    #[cfg(feature = "link-settings")]
+    #[cfg(feature = "link-times")]
     fn left_on(&self, own_us: u64) -> u64 {
         self.deadline
             .left_of(own_us, self.at_us.saturating_sub(self.from_us))
@@ -423,7 +423,7 @@ impl Spending {
 /// The faces a send that waits for room stands on, as each one's link bounds the wait: a link
 /// whose statement names a wait of its own (`LinkSettings::send_ms`) is waited on for that, and
 /// any other for the message's.
-#[cfg(all(wz_send_waits, not(wz_one_link), feature = "link-settings"))]
+#[cfg(all(wz_send_waits, not(wz_one_link), feature = "link-times"))]
 struct ByLink<'n> {
     /// The faces the last pass found no room on.
     waited: &'n DroppedOn,
@@ -431,7 +431,7 @@ struct ByLink<'n> {
     spent: DroppedOn,
 }
 
-#[cfg(all(wz_send_waits, not(wz_one_link), feature = "link-settings"))]
+#[cfg(all(wz_send_waits, not(wz_one_link), feature = "link-times"))]
 impl<'n> ByLink<'n> {
     fn on(waited: &'n DroppedOn) -> Self {
         Self {
@@ -577,13 +577,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         loop {
             let passed_over = waiting.stand(&no_room);
             let mut owing = Owing::default();
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             let mut by_link = ByLink::on(&no_room);
             let Some(left_us) = self.spend_at_links(
                 wait,
                 &mut spending,
                 Some(&mut owing),
-                #[cfg(feature = "link-settings")]
+                #[cfg(feature = "link-times")]
                 &mut by_link,
             ) else {
                 return PassesEnded::Done;
@@ -599,7 +599,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wait,
                 &mut spending,
                 None,
-                #[cfg(feature = "link-settings")]
+                #[cfg(feature = "link-times")]
                 &mut by_link,
             ) else {
                 return PassesEnded::Done;
@@ -607,7 +607,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let spent = left_us == 0;
             // A link whose own wait is spent before the others' is settled by a pass of its own,
             // as the last pass settles every link, and the send goes on waiting on the rest.
-            #[cfg(feature = "link-settings")]
+            #[cfg(feature = "link-times")]
             let spent = match by_link
                 .still_waited()
                 .filter(|_| spent && !wait.ends_whole())
@@ -649,7 +649,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         spending: &mut Option<Spending>,
         owing: Option<&mut Owing>,
-        #[cfg(feature = "link-settings")] by_link: &mut ByLink<'_>,
+        #[cfg(feature = "link-times")] by_link: &mut ByLink<'_>,
     ) -> Option<u64> {
         let core = self.live()?;
         let links = &core.0.engine.transport.links;
@@ -670,7 +670,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         spending.after_pass(now_us, wait);
         // A set that names every face names no place to read a link's own wait at.
-        #[cfg(feature = "link-settings")]
+        #[cfg(feature = "link-times")]
         if wait.waits_by_link() && !by_link.waited.is_every() {
             return Some(by_link.least_left(|at| {
                 self.direct
