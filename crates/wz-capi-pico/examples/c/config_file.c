@@ -21,6 +21,7 @@
  * program-arg: config_file.json5
  * expect-line: example-config-file: the file stated mode peer and a listen endpoint
  * expect-line: example-config-file: a sample crossed to the session opened from the file
+ * requires: config-document
  */
 
 #define EXAMPLE_NAME "example-config-file"

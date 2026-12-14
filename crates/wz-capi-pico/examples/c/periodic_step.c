@@ -31,6 +31,9 @@
  * (example_common.h):
  *
  * expect-line: example-periodic-step: 25 cycles, 25 samples received
+ * requires: multi-thread
+ * requires: session-step
+ * requires: time-base
  */
 
 #define EXAMPLE_NAME "example-periodic-step"

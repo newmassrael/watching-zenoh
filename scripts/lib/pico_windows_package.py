@@ -2321,7 +2321,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
     manifest lists it (`verify_findings`), then its build statement the one its manifest names
     (`package_statement`), then one threading arm in that statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
-    library of either arm has one file name, the core's names in what it ships
+    library of either arm has one file name, an example of a capability the build lacks
+    (`example_findings`), the core's names in what it ships
     (`package_core_name_findings`), a library of a build no package ships
     (`unshipped_library_findings`), and its licence grants as its build judged them, against
     `grants` when given (`grant_findings`)."""
@@ -2353,6 +2354,7 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
+            + example_findings(directory, statement)
             + grant_findings(directory, manifest, grants)
             + package_core_name_findings(directory, manifest)
             + unshipped_library_findings([path.relative_to(directory).as_posix()
@@ -2508,7 +2510,7 @@ def arm_text(text: str, multi: bool) -> str:
 # part's lines (`written_with_build`), so no sentence of the notes says what a build carries, how
 # its check program ran or what it is limited by unless the build's statement says so.
 BUILD_MARK_RE = re.compile(r"^<!-- build: ([a-z]+) -->\n", re.M)
-BUILD_PARTS = ("carries", "checked", "limits")
+BUILD_PARTS = ("carries", "examples", "checked", "limits")
 # A pointer at a section of another document (a document by its file name, or the manual, then a
 # quoted section): the notes of a package say what they say themselves, so they read whole in a
 # package whose maker ships other documents than the usage notes (`foreign_section_findings`).
@@ -2714,6 +2716,144 @@ def foreign_section_findings(name: str, text: str) -> list[str]:
             "carry; say it here" for found in FOREIGN_SECTION_RE.finditer(text)]
 
 
+# An example states each capability whose functions it calls, one ` * requires: <id>` line each in
+# its leading comment (`// requires: <id>` in a file it reads), by the id the build statement gives
+# it: a build that lacks one does not carry the example (`build_examples`), its notes name it with
+# what the build lacks, and a package that carries it all the same is refused (`example_findings`).
+REQUIRES_RE = re.compile(r"^[ \t]*(?:\*|//)[ \t]*requires: ([a-z0-9-]+)[ \t]*$", re.M)
+LOCAL_INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', re.M)
+# The classes of a zenoh-pico switch a build may have off (`maps`, by the capability its row anchors
+# to), always has (`always`), and never has (`never`, `n/a`): what a function it guards needs.
+SWITCH_ON_CLASSES = ("always",)
+SWITCH_MAPPED_CLASS = "maps"
+
+
+def example_requirements(path: pathlib.Path) -> list[str]:
+    """The capabilities the example `path` states it calls the functions of (`REQUIRES_RE`), sorted."""
+    return sorted(set(REQUIRES_RE.findall(path.read_text(encoding="utf-8"))))
+
+
+def lacked_requirements(path: pathlib.Path, statement: dict) -> list[str]:
+    """The capabilities the example `path` states that the build of `statement` has not."""
+    return [cid for cid in example_requirements(path) if not statement_capability(statement, cid)]
+
+
+def build_examples(multi: bool, statement: dict) -> tuple[list[pathlib.Path], dict[str, list[str]]]:
+    """The examples of the threading arm `multi` (`package_examples`) a package of the build of
+    `statement` carries, and those it leaves out by name, each with the capabilities it states and
+    the build lacks (`lacked_requirements`)."""
+    shipped: list[pathlib.Path] = []
+    left: dict[str, list[str]] = {}
+    for path in package_examples(multi):
+        lacked = lacked_requirements(path, statement)
+        if lacked:
+            left[path.name] = lacked
+        else:
+            shipped.append(path)
+    return shipped, left
+
+
+def example_lines(statement: dict) -> list[str]:
+    """What the notes of a build say of its examples: those it carries, and those it leaves out,
+    each with the capabilities the build lacks of those the example calls (`build_examples`)."""
+    shipped, left = build_examples(statement_multi_threaded(statement), statement)
+    out = [f"- The examples of the C API this build compiles, with the files they read: "
+           f"{', '.join(f'`{path.name}`' for path in shipped)}."]
+    if left:
+        out.append("- Not carried, since this build lacks capabilities whose functions they call: "
+                   + "; ".join(f"`{name}` ({capability_list(lacked)})" for name, lacked in sorted(left.items()))
+                   + ".")
+    return out
+
+
+def example_findings(directory: pathlib.Path, statement: dict) -> list[str]:
+    """The examples a package `directory` carries that call the functions of a capability its build
+    statement `statement` states the build lacks (`lacked_requirements`)."""
+    examples = directory / "examples"
+    if not examples.is_dir():
+        return []
+    out = []
+    for path in sorted(p for p in examples.iterdir() if p.is_file()):
+        try:
+            lacked = lacked_requirements(path, statement)
+        except Refusal as err:
+            out.append(f"examples/{path.name}: {err}")
+            continue
+        if lacked:
+            out.append(f"examples/{path.name} calls the functions of {capability_list(lacked)}, which the build "
+                       "statement states the build lacks: a package of this build does not carry it")
+    return out
+
+
+def macro_capabilities(decl: dict) -> dict[str, str | None]:
+    """Each feature macro of the shipped headers, by the pico capability a build has it on with:
+    the library's own `ZEXT_FEATURE_*` macros, and zenoh-pico's switches a `maps` row anchors to
+    a capability; None for a switch every build has on. A switch no build has on is absent."""
+    out: dict[str, str | None] = {wz_config.wz_feature_macro(cid): cid
+                                  for cid, cap in decl["caps"].items() if "pico" in cap["abis"]}
+    for row in decl["switches"]:
+        if row.get("original") != "zenoh-pico":
+            continue
+        anchor = row.get("anchor") or ""
+        if row.get("class") in SWITCH_ON_CLASSES:
+            out[row["switch"]] = None
+        elif row.get("class") == SWITCH_MAPPED_CLASS and anchor.startswith(wz_config.PICO_DROP_IN):
+            out[row["switch"]] = anchor.removeprefix(wz_config.PICO_DROP_IN)
+    return out
+
+
+def program_text(path: pathlib.Path) -> str:
+    """The C source `path` with the local headers it includes from its own directory before it,
+    as the compiler reads them."""
+    text = path.read_text(encoding="utf-8")
+    included = [path.parent / name for name in LOCAL_INCLUDE_RE.findall(text)]
+    return "".join(header.read_text(encoding="utf-8") + "\n" for header in included if header.is_file()) + text
+
+
+def called_capabilities(text: str, decl: dict) -> tuple[set[str], list[str]]:
+    """The capabilities whose functions the C source `text` calls outside a condition of its own
+    on the macro that guards them (`conditioned_doors`, `shipped_door_needs`), and each call of a
+    function no build declares."""
+    by_macro = macro_capabilities(decl)
+    declared = shipped_door_needs()
+    needed: set[str] = set()
+    never: list[str] = []
+    for name, _on, reads in conditioned_doors(text):
+        for macro in sorted(declared.get(name, frozenset()) - reads):
+            if macro not in by_macro:
+                never.append(f"{name} (under {macro}, which no build has on)")
+            elif by_macro[macro] is not None:
+                needed.add(by_macro[macro])
+    return needed, sorted(set(never))
+
+
+def example_requirement_findings(decl: dict) -> list[str]:
+    """Where an example a package may carry states other capabilities than those whose functions
+    it calls (`called_capabilities`), states one that is no pico capability, calls a function no
+    build declares, or reads a file that states one the example does not."""
+    pico = {cid for cid, cap in decl["caps"].items() if "pico" in cap["abis"]}
+    out = []
+    candidates = list(dict.fromkeys([*package_examples(True), *package_examples(False)]))
+    stated = {path.name: example_requirements(path) for path in candidates}
+    for path in candidates:
+        unknown = [cid for cid in stated[path.name] if cid not in pico]
+        if unknown:
+            out.append(f"{path.name} states {capability_list(unknown)}, no capability of the pico ABI")
+        if path.suffix != ".c":
+            continue
+        needed, never = called_capabilities(program_text(path), decl)
+        if never:
+            out.append(f"{path.name} calls what no build declares: {', '.join(never)}")
+        if sorted(needed) != stated[path.name]:
+            out.append(f"{path.name} states {capability_list(stated[path.name]) or 'no capability'} and calls the "
+                       f"functions of {capability_list(sorted(needed)) or 'none'}")
+        for arg in PROGRAM_ARG_RE.findall(path.read_text(encoding="utf-8")):
+            beyond = sorted(set(stated.get(pathlib.PurePath(arg).name, [])) - set(stated[path.name]))
+            if beyond:
+                out.append(f"{path.name} reads {arg}, which states {capability_list(beyond)} it does not")
+    return out
+
+
 def package_examples(multi: bool) -> list[pathlib.Path]:
     """The programs a package of the threading arm `multi` ships as its examples: the C examples and
     the program-supplied transport, each a pair of sessions in one process, in the multi-threaded
@@ -2733,6 +2873,7 @@ def release_notes(template: str, facts: dict) -> str:
     if BUILD_MARK_RE.search(template):
         decl = declaration()
         template = written_with_build(template, {"carries": carries_lines(statement, decl),
+                                                 "examples": example_lines(statement),
                                                  "checked": checked_lines(statement),
                                                  "limits": limit_lines(statement, decl)})
     on = [c["id"] for c in statement["capabilities"] if c["supported"]]
@@ -4347,11 +4488,13 @@ def renamed_away(naming: Naming) -> tuple[str, ...]:
     return () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
 
 
-def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool) -> None:
+def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
+                       statement: dict | None) -> None:
     """The texts a package ships that are its source's and no build's, written under `stage` as
     the package ships them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
     headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
-    documents (`FIXED_FILES`), and the usage notes and the examples of the threading arm `multi`.
+    documents (`FIXED_FILES`), and the usage notes and the examples of the threading arm `multi`
+    the build of `statement` carries (`build_examples`), every one of them where it is None.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
     stage_pico_headers(PICO_TREE, stage / "include")
@@ -4365,7 +4508,7 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
         licensed_notes(dll_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming),
                                  package_dll(naming)), licensing),
         encoding="utf-8", newline="\n")
-    for src in package_examples(multi):
+    for src in package_examples(multi) if statement is None else build_examples(multi, statement)[0]:
         copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
 
 
@@ -4506,7 +4649,7 @@ def check() -> int:
         for multi in (True, False):
             with tempfile.TemporaryDirectory() as tmp:
                 stage = pathlib.Path(tmp) / "package"
-                stage_source_texts(stage, naming, CHECK_LICENSING, multi)
+                stage_source_texts(stage, naming, CHECK_LICENSING, multi, None)
                 (stage / "RELEASE-NOTES.md").write_text(release_notes_template(multi, CHECK_LICENSING),
                                                         encoding="utf-8", newline="\n")
                 for finding in (source_text_findings(stage, naming, CHECK_LICENSING)
@@ -5087,7 +5230,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     # The texts of the source are the same for either width (a width is the compiler's, and the
     # config.h of the build's switches, rendered above for the width's platform, is written below).
-    stage_source_texts(stage, naming, licensing, multi)
+    stage_source_texts(stage, naming, licensing, multi, plan["statement"])
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     for src in licensing.files:
         copy(src, stage / src.name)
@@ -7535,6 +7678,16 @@ def selftest() -> int:
     expect("every program a package may carry states exactly the capabilities whose functions it calls, and "
            "a file a program reads needs none the program does not state",
            example_requirement_findings(statement_decl) == [])
+    expect("the capabilities a program calls the functions of are read from the headers that declare them",
+           called_capabilities(program_text(EXAMPLES_DIR / "e2e.c"), statement_decl)[0]
+           == {"e2e-receiver", "e2e-sender"})
+    call = "void f(void) { z_declare_queryable(0, 0, 0, 0, 0); }\n"
+    expect("a call of a function a switch guards needs its capability, one under the program's own condition "
+           "on that switch does not, and one named in a comment or a message is no call",
+           called_capabilities(call, statement_decl) == ({"queryable"}, [])
+           and called_capabilities(f"#if Z_FEATURE_QUERYABLE == 1\n{call}#endif\n", statement_decl) == (set(), [])
+           and called_capabilities('/* z_declare_queryable(x) */ const char *s = "z_declare_queryable(";\n',
+                                   statement_decl) == (set(), []))
     trimmed = built_statement([THREAD_SWITCH, "multicast-transport", "time-base", "session-step", "app-transport",
                                "config-document", "config-policy", "query", "queryable"])
     trimmed_shipped, trimmed_left = build_examples(True, trimmed)
@@ -7553,7 +7706,10 @@ def selftest() -> int:
                 "replay-cache"]))[1] == {})
     expect("the single-threaded arm's example needs nothing a build of that arm may lack",
            build_examples(False, built_statement([])) == ([SINGLE_THREAD_EXAMPLE], {}))
-    trimmed_notes = release_notes(release_notes_template(True, licensing), {**lean_facts, "statement": trimmed})
+    trimmed_notes = release_notes(release_notes_template(True, licensing), {
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
+        "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc", "profile": "release",
+        "features": ["std"], "statement": trimmed, "abi_major": 1})
     expect("the notes of a build that leaves examples out name each with what the build lacks of it",
            "`e2e.c` (`e2e-receiver`, `e2e-sender`)" in trimmed_notes
            and "`keyed.c` (`instance-key`)" in trimmed_notes and "`periodic.c`" in trimmed_notes)

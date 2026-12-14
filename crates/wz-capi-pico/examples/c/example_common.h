@@ -16,6 +16,9 @@
  * exits 0 without printing each as a whole line of its output. An example that reads a file
  * states it, one " * program-arg: <path>" each, relative to the example's directory: the test
  * hands it the file's absolute path as an argument, so it runs from any working directory.
+ * An example states each capability whose functions it calls, one " * requires: <id>" each, as
+ * build-statement.json names it: a package whose build has not every one does not carry the
+ * example, and its release notes name it with the capabilities the build lacks.
  */
 
 #ifndef ZEXT_EXAMPLE_COMMON_H
