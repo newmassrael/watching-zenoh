@@ -176,6 +176,18 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
             each.refuse_record(view.walked());
             return Ok(());
         }
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        if let Some(sender) = each.sender() {
+            view.scope(sender);
+        }
         if V::HANDED_IN_PLACE {
             each.take_record(view.walked())
         } else {
@@ -204,6 +216,20 @@ trait LentView<'f>: Sized {
         cursor: &mut SceCursor<'f>,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError>;
+
+    /// Read the record as the member of a group tagged `sender` sent it: a Declare names its entity
+    /// by the member's own id, and no other kind names one.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(always)]
+    fn scope(&mut self, _sender: u64) {}
 
     /// The record as the walk hands it over, lent for the call.
     fn walked(&self) -> WalkedRecord<'_, 'f>;
@@ -355,6 +381,20 @@ impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
 
     fn walked(&self) -> WalkedRecord<'_, 'f> {
         WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(self))
+    }
+
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(always)]
+    fn scope(&mut self, sender: u64) {
+        crate::multicast_member_scope::scope(sender, self);
     }
 
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]

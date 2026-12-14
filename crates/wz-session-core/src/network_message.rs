@@ -2257,6 +2257,20 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         handed
     }
 
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(always)]
+    fn sender(&self) -> Option<u64> {
+        self.each.sender()
+    }
+
     fn takes(&mut self, follows: bool, request: bool) -> bool {
         self.each.takes(follows, request)
     }
@@ -2326,6 +2340,20 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count_handed(&one, self.counted);
         handed
+    }
+
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(always)]
+    fn sender(&self) -> Option<u64> {
+        self.each.sender()
     }
 
     fn takes(&mut self, follows: bool, request: bool) -> bool {
@@ -2427,6 +2455,21 @@ pub(crate) trait EachRecord<'f> {
         one: WalkedRecord<'_, 'f>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         self.take_record(one)
+    }
+
+    /// The tag of the member of a group that sent the records, which a Declare's id is read under
+    /// (`multicast_member_scope::scope`); `None` for a link's.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn sender(&self) -> Option<u64> {
+        None
     }
 
     /// Whether the consumer takes the record at the walk's front, which follows one the walk read

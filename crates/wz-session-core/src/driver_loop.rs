@@ -1954,8 +1954,9 @@ impl RecordPlace<'_, '_> {
 /// is handed on as it is, shared by the unicast receive path and the multicast one, so a Push is
 /// delivered the same whichever transport it arrived on.
 ///
-/// Where the build keeps a group's members apart, `member` is the column of the member that sent
-/// it (`scope_lent_record`), `None` for a link's record.
+/// Where the build keeps a group's members apart, `member` is the tag of the member that sent it,
+/// which the walk put a Declare's id under as it read it (`multicast_member_scope::scope`), `None`
+/// for a link's record.
 ///
 /// Its callers are the unicast walk (`drive`, which is `session-unicast`) and the walk of a
 /// group's Frame (`multicast_rx`, `wz_group_frames`); a test build that has neither carries
@@ -2016,18 +2017,8 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "codec-close",
             feature = "storage-profile"
         ))]
-        let mut scoped = None;
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
         let record = match member {
-            Some(member) => scope_lent_record(record, member, &mut scoped),
+            Some(member) => record.sent_by(member),
             None => record,
         };
         // A key the sending member named through an alias of its own travels as its literal, which
@@ -2135,22 +2126,58 @@ pub fn lend_batch<S: EventSink + ?Sized>(
     sink.end_records();
     let walked = walked?;
     if !handed {
-        #[cfg(feature = "alloc")]
-        sink.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages: FrameRecords::new(),
-            has_ext: false,
-            priority,
-        }));
-        #[cfg(not(feature = "alloc"))]
-        sink.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
-            reliable,
-            sn,
-            priority,
-        }));
+        tell_empty_frame(
+            &RecordPlace::of_frame(reliable, sn, priority),
+            #[cfg(feature = "alloc")]
+            false,
+            sink,
+        );
     }
     Ok(walked)
+}
+
+/// Report to `sink` a frame that carried no record, `place` being what it says of itself and
+/// `has_ext` whether it carried an extension chain.
+// Out of line: the peers of neither reference implementation write such a frame.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        )
+    )
+))]
+#[cold]
+#[inline(never)]
+fn tell_empty_frame<S: EventSink + ?Sized>(
+    place: &RecordPlace<'_, '_>,
+    #[cfg(feature = "alloc")] has_ext: bool,
+    sink: &mut S,
+) {
+    let RecordPlace {
+        reliable,
+        sn,
+        priority,
+        ..
+    } = *place;
+    #[cfg(feature = "alloc")]
+    sink.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
+        reliable,
+        sn,
+        messages: FrameRecords::new(),
+        has_ext,
+        priority,
+    }));
+    #[cfg(not(feature = "alloc"))]
+    sink.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
+        reliable,
+        sn,
+        priority,
+    }));
 }
 
 /// A record told to be a Declare ([`InPlaceRecord::lent_declare`]): what a dispatch that told the
@@ -2348,6 +2375,20 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
             self.on_event.hold();
         }
         Ok(())
+    }
+
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(always)]
+    fn sender(&self) -> Option<u64> {
+        self.place.member
     }
 
     // Asked with nothing of the record read, so one left is neither counted nor handed, and is read
@@ -2565,7 +2606,7 @@ impl<F: RepeatSink> Knows<F> for KnowsRepeats {
 /// `walk` names the payload and what the carrying frame says of its records; its `member` is the
 /// column of the member that sent the payload, its declarations where the dispatcher keeps its
 /// members apart: each Declare is scoped by the member and every record goes under the member's
-/// tag (`scope_lent_record`). `None` (a link's records) hands each record on as it is.
+/// tag (`report_lent_record`). `None` (a link's records) hands each record on as it is.
 ///
 /// Built where a link's walk lends every record or the group's receive (`multicast_rx`) is; its
 /// caller is [`EventSink::walk_lent`], which both reach it through. A host that knows records by
@@ -2665,26 +2706,12 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     on_event.end_records();
     let walked = walked?;
     if !dispatched {
-        let RecordPlace {
-            reliable,
-            sn,
-            priority,
-            ..
-        } = walk.place;
-        #[cfg(feature = "alloc")]
-        on_event.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages: FrameRecords::new(),
-            has_ext: walk.has_ext,
-            priority,
-        }));
-        #[cfg(not(feature = "alloc"))]
-        on_event.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
-            reliable,
-            sn,
-            priority,
-        }));
+        tell_empty_frame(
+            &walk.place,
+            #[cfg(feature = "alloc")]
+            walk.has_ext,
+            on_event,
+        );
     }
     Ok(walked)
 }
@@ -2945,41 +2972,6 @@ impl<'a> LentWalk<'a> {
     pub(crate) fn with_member(mut self, member: Option<u64>) -> Self {
         self.place.member = member;
         self
-    }
-}
-
-/// The record a group's walk lent, sent by the member tagged `sender`: a Declare with the id it
-/// names under the tag (`multicast_member_scope::scoped`), put in `scoped` for the record to
-/// borrow, and every record under the tag.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "session-multicast",
-    feature = "alloc",
-    feature = "codec-declare",
-    feature = "codec-join",
-    feature = "codec-close",
-    feature = "storage-profile"
-))]
-fn scope_lent_record<'a, 'f>(
-    record: InPlaceRecord<'a, 'f>,
-    sender: u64,
-    scoped: &'a mut Option<wz_codecs::declare::DeclareView<'f>>,
-) -> InPlaceRecord<'a, 'f> {
-    let declare = record
-        .declare()
-        .and_then(|declare| crate::multicast_member_scope::scoped(sender, declare));
-    match declare {
-        Some(declare) => {
-            let declare: &'a wz_codecs::declare::DeclareView<'f> = scoped.insert(declare);
-            InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Declare(declare),
-                record.reliable(),
-                record.sn(),
-                record.priority(),
-            )
-            .sent_by(sender)
-        }
-        None => record.sent_by(sender),
     }
 }
 

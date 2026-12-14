@@ -3278,13 +3278,13 @@ mod tests {
             .try_as_borrowed()
             .expect("a borrowed view")
             .encode_to_vec();
-        let declare = wz_codecs::declare::DeclareView::decode(
+        let mut declare = wz_codecs::declare::DeclareView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
         )
         .expect("it decodes");
-        let scoped = crate::multicast_member_scope::scoped(sender, &declare);
+        crate::multicast_member_scope::scope(sender, &mut declare);
         let record = crate::driver_loop::InPlaceRecord::of_frame(
-            crate::driver_loop::RecordView::Declare(scoped.as_ref().unwrap_or(&declare)),
+            crate::driver_loop::RecordView::Declare(&declare),
             true,
             0,
             crate::qos::Priority::DEFAULT,
