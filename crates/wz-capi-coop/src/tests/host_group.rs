@@ -57,7 +57,7 @@ type Engine = Session<ClosedLinks, host::Clock>;
 #[test]
 fn the_hosts_group_is_held_as_its_own_type() {
     use core::marker::PhantomData;
-    use wz_runtime_coop::group_transport::GroupFlag;
+    use wz_runtime_coop::group_transport::GroupLent;
     use wz_runtime_coop::session_drive::SessionLinks;
     use wz_runtime_posix::multicast::HostGroupTransport;
 
@@ -65,11 +65,11 @@ fn the_hosts_group_is_held_as_its_own_type() {
 
     same(
         PhantomData::<<Links as SessionLinks<crate::LinkCount>>::Group>,
-        PhantomData::<HostGroupTransport<host::UdpSocket, GroupFlag<crate::LinkCount>>>,
+        PhantomData::<HostGroupTransport<host::UdpSocket, GroupLent<crate::LinkCount>>>,
     );
     same(
         PhantomData::<<ClosedLinks as SessionLinks<crate::LinkCount>>::Group>,
-        PhantomData::<HostGroupTransport<host::UdpSocket, GroupFlag<crate::LinkCount>>>,
+        PhantomData::<HostGroupTransport<host::UdpSocket, GroupLent<crate::LinkCount>>>,
     );
 }
 

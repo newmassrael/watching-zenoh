@@ -78,7 +78,7 @@ use wz_session_core::app_link_table::{
     OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, RowsLease, SessionTransport};
-use wz_session_core::byte_cells::CellFlag;
+use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
 use wz_session_core::text_out::FixedText;
@@ -86,8 +86,8 @@ use wz_session_core::text_out::FixedText;
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
 use crate::group_transport::{
-    GroupBuffer, GroupFlag, GroupHalves, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
-    GroupTransport, JoinedPorts, SplitGroup,
+    GroupBuffer, GroupHalves, GroupLent, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
+    GroupTransport, JoinedPorts, RxBytes, SplitGroup,
 };
 use crate::ip_link::BodyOf;
 use crate::ip_stack::{IpOpened, IpPump, LinkPlace};
@@ -1346,16 +1346,16 @@ impl DatagramSocket for AppDatagramSocket {
 /// A group the program joins over its transport: this engine's [`GroupTransport`]. Leaving the
 /// group is closing the link, once both its halves let go of it: the half that sends and the half
 /// that receives hold the link apart, so a send made while a datagram the receive lent is read (a
-/// reply its reader answers) reaches the program. `F` is the flag of the table a buffer its
-/// session lent is a cell of, which its receive half holds (`GroupRx`).
-pub struct AppGroupTransport<F: CellFlag = core::cell::Cell<bool>> {
+/// reply its reader answers) reaches the program. `L` is the buffer its session lends, which its
+/// receive half holds (`GroupRx`).
+pub struct AppGroupTransport<L: RxBytes = ByteBuf> {
     held: Option<Rc<Held>>,
-    /// The flag of the buffer its receive half holds.
-    rx: PhantomData<fn() -> F>,
+    /// The buffer its receive half holds.
+    rx: PhantomData<fn() -> L>,
 }
 
 /// The half of an [`AppGroupTransport`] that receives.
-pub struct AppGroupReceive<F: CellFlag = core::cell::Cell<bool>> {
+pub struct AppGroupReceive<L: RxBytes = ByteBuf> {
     held: Option<Rc<Held>>,
     /// Whether the join was kept under way by its open ([`Held::opened`]): asked of the program
     /// until it said how it went.
@@ -1364,7 +1364,7 @@ pub struct AppGroupReceive<F: CellFlag = core::cell::Cell<bool>> {
     /// that a datagram asked to be kept is lent again whole: a buffer the session lent, as long
     /// as the group's batch, or one of the transport's own, room for the widest datagram, both
     /// taken when the group is joined.
-    rx: GroupRx<alloc::vec::Vec<u8>, F>,
+    rx: GroupRx<alloc::vec::Vec<u8>, L>,
     /// How many bytes of `rx` the datagram the last receive lent holds.
     len: usize,
     /// The source of the datagram in `rx`, `None` while it holds none.
@@ -1378,7 +1378,7 @@ pub struct AppGroupReceive<F: CellFlag = core::cell::Cell<bool>> {
     oversized: u64,
 }
 
-impl<F: CellFlag> AppGroupTransport<F> {
+impl<L: RxBytes> AppGroupTransport<L> {
     /// Join the group `locator` names (a `udp/` locator with `#iface=`) over `transport`, the
     /// group's link held to the session's queue bound and waited on with `waits`, its two halves
     /// made apart, receiving into what the session gave the group (`SessionLinks::lend_groups`): a
@@ -1389,7 +1389,7 @@ impl<F: CellFlag> AppGroupTransport<F> {
         transport: &SessionTransport,
         waits: &AppWaits,
         locator: &str,
-        rx: GroupBuffer<F>,
+        rx: GroupBuffer<L>,
     ) -> Result<GroupHalves<Self>, LinkOpenError> {
         let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::NoMemory)?;
         // A join the program of a bound transport answers later is kept under way, and no session
@@ -1415,7 +1415,7 @@ impl<F: CellFlag> AppGroupTransport<F> {
     }
 }
 
-impl<F: CellFlag> AppGroupReceive<F> {
+impl<L: RxBytes> AppGroupReceive<L> {
     /// Lend the next datagram to `f`: the one kept, or the program's next, copied into `rx`
     /// first, so the link is not held while `f` runs.
     #[inline(never)]
@@ -1470,7 +1470,7 @@ impl<F: CellFlag> AppGroupReceive<F> {
     }
 }
 
-impl<F: CellFlag> GroupTransport for AppGroupTransport<F> {
+impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
     fn open(&mut self) -> bool {
         self.held.as_ref().is_some_and(|held| {
             held.transport
@@ -1538,11 +1538,11 @@ impl<F: CellFlag> GroupTransport for AppGroupTransport<F> {
     }
 }
 
-impl<F: CellFlag> SplitGroup for AppGroupTransport<F> {
-    type Receive = AppGroupReceive<F>;
+impl<L: RxBytes> SplitGroup for AppGroupTransport<L> {
+    type Receive = AppGroupReceive<L>;
 }
 
-impl<F: CellFlag> GroupReceive for AppGroupReceive<F> {
+impl<L: RxBytes> GroupReceive for AppGroupReceive<L> {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         self.receive(f)
     }
@@ -1670,7 +1670,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
         debug_assert!(
             self.place.cells.table().is_none()
                 && self.lent.tables().is_none()
-                && self.group_rx.table().is_none(),
+                && !self.group_rx.lends(),
             "cells and buffers are lent after the links are made"
         );
         AppLinks {
@@ -1824,7 +1824,7 @@ where
     type Dial = AppDial<N, P>;
 
     // A group the program joins over its transport, held as this engine's own type.
-    type Group = AppGroupTransport<GroupFlag<N>>;
+    type Group = AppGroupTransport<GroupLent<N>>;
 
     // A port the program listens on, held by value in the row the session keeps it in.
     type Listener = AppListener<N, P>;
@@ -1941,7 +1941,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<GroupHalves<AppGroupTransport<GroupFlag<N>>>, LinkOpenError> {
+    ) -> Result<GroupHalves<AppGroupTransport<GroupLent<N>>>, LinkOpenError> {
         let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
         };

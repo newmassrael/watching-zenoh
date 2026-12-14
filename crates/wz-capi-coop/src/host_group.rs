@@ -23,7 +23,7 @@
 use core::marker::PhantomData;
 
 use wz_runtime_coop::group_transport::{
-    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedPorts,
+    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedPorts, RxBytes,
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
@@ -32,7 +32,6 @@ use wz_runtime_posix::multicast::mark_traffic_class;
 use wz_runtime_posix::multicast::{
     bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
 };
-use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 use wz_session_core::text_out::AddrText;
@@ -76,10 +75,10 @@ impl<S> HostGroups<S> {
     }
 }
 
-impl<S: MulticastSocket + 'static, F: CellFlag> GroupJoiner<F> for HostGroups<S> {
-    // The host's transport, held by the group's session as its own type, its lent buffer of the
-    // flag of the session's links.
-    type Transport = HostGroupTransport<S, F>;
+impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> {
+    // The host's transport, held by the group's session as its own type, its lent buffer the one
+    // the session's links' kind lends.
+    type Transport = HostGroupTransport<S, L>;
 
     /// A group on the port of another the session joined, where the sockets tell no groups apart,
     /// is refused, and a buffer of the group's own the heap refuses is exhausted, before any
@@ -90,18 +89,18 @@ impl<S: MulticastSocket + 'static, F: CellFlag> GroupJoiner<F> for HostGroups<S>
         &self,
         group: &GroupLocator,
         options: GroupOptions,
-        rx: GroupBuffer<F>,
+        rx: GroupBuffer<L>,
     ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
         // Only a session that holds more than one group can join two on one port.
-        let apart = GroupJoiner::<F>::tells_groups_apart(self)
+        let apart = GroupJoiner::<L>::tells_groups_apart(self)
             || cfg!(not(feature = "multicast-beside-unicast"));
         let given = self.ports.port_of(group, apart)?;
         let slots = slots_of(&rx);
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::NoMemory)?;
         let port = given.unwrap_or(group.group().port());
         let loopback = self.loopback_for(options);
-        join::<S, F>(group, port, self, loopback, (rx, slots), given.is_none())
+        join::<S, L>(group, port, self, loopback, (rx, slots), given.is_none())
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
@@ -122,14 +121,14 @@ impl<S: MulticastSocket + 'static, F: CellFlag> GroupJoiner<F> for HostGroups<S>
 /// port of its bound socket
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 /// `We may have bind to port 0, so we need to retrieve the actual port`).
-fn join<S: MulticastSocket + 'static, F: CellFlag>(
+fn join<S: MulticastSocket + 'static, L: RxBytes>(
     group: &UdpGroup,
     port: u16,
     groups: &HostGroups<S>,
     loopback: Loopback,
-    (rx, slots): (GroupRx<Vec<u8>, F>, usize),
+    (rx, slots): (GroupRx<Vec<u8>, L>, usize),
     first: bool,
-) -> Result<GroupHalves<HostGroupTransport<S, F>>, LinkOpenError> {
+) -> Result<GroupHalves<HostGroupTransport<S, L>>, LinkOpenError> {
     let refused = |e: MulticastError<S::Error>| {
         wz_session_core::diag_warn!(
             "group {}: the host did not join it: {e}",
@@ -168,7 +167,7 @@ fn join<S: MulticastSocket + 'static, F: CellFlag>(
 /// The slots of a group's batch the buffer `rx` holds: a burst (`arena::GROUP_RX_SLOTS`) in one
 /// the session lent or sized, which lays out that many batches for each group, and one in a buffer
 /// of the largest UDP payload, which no session sized.
-fn slots_of<F: CellFlag>(rx: &GroupBuffer<F>) -> usize {
+fn slots_of<L>(rx: &GroupBuffer<L>) -> usize {
     match rx {
         GroupBuffer::Unsized => 1,
         GroupBuffer::Lent(_) | GroupBuffer::Sized(_) => crate::arena::GROUP_RX_SLOTS,
@@ -212,7 +211,7 @@ mod tests {
     fn a_sized_buffer_holds_a_burst_and_an_unsized_one_a_datagram() {
         assert_eq!(slots_of(&UNSIZED), 1);
         assert_eq!(
-            slots_of(&GroupBuffer::<core::cell::Cell<bool>>::Sized(2_048)),
+            slots_of(&GroupBuffer::<wz_runtime_coop::group_transport::NoneLent>::Sized(2_048)),
             crate::arena::GROUP_RX_SLOTS
         );
         assert_eq!(

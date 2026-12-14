@@ -1215,6 +1215,12 @@ impl<F: CellFlag> ByteBuf<F> {
     }
 }
 
+impl<F: CellFlag> AsRef<[u8]> for ByteBuf<F> {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 impl<F: CellFlag> AsMut<[u8]> for ByteBuf<F> {
     fn as_mut(&mut self) -> &mut [u8] {
         self.as_mut_slice()

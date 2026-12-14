@@ -25543,7 +25543,7 @@ where
     U: wz_runtime_coop::udp_link::DatagramSocket,
     D: wz_runtime_coop::stream_link::StreamDial,
     G: wz_runtime_coop::group_transport::GroupJoiner<
-        wz_runtime_coop::group_transport::GroupFlag<N>,
+        wz_runtime_coop::group_transport::GroupLent<N>,
     >,
 {
     type WithTls<S: wz_runtime_coop::stream_link::StreamDial> =

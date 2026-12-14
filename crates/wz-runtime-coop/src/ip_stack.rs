@@ -34,7 +34,7 @@ use crate::erased_socket::StackSockets;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, StreamSide};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::group_transport::{GroupFlag, GroupJoiner, GroupOptions, GroupSource, NoGroups};
+use crate::group_transport::{GroupJoiner, GroupLent, GroupOptions, GroupSource, NoGroups};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
 use crate::link_body::LinkBody;
@@ -682,7 +682,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner<GroupFlag<N>>,
+    G: GroupJoiner<GroupLent<N>>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -697,7 +697,7 @@ where
             "a port's memory is given after the links are made"
         );
         debug_assert!(
-            self.group_rx.table().is_none(),
+            !self.group_rx.lends(),
             "the groups' buffers are lent after the links are made"
         );
         IpLinks {
@@ -736,7 +736,7 @@ where
 
     /// The same links, which join the multicast groups `groups` joins
     /// ([`SessionLinks::open_group`]).
-    pub fn with_groups<J: GroupJoiner<GroupFlag<N>>>(
+    pub fn with_groups<J: GroupJoiner<GroupLent<N>>>(
         self,
         groups: J,
     ) -> IpLinks<U, D, L, J, N, X, P> {
@@ -923,7 +923,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner<GroupFlag<N>>,
+    G: GroupJoiner<GroupLent<N>>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -1223,7 +1223,7 @@ where
     L::Stream: 'static,
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner<GroupFlag<N>>,
+    G: GroupJoiner<GroupLent<N>>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -3109,20 +3109,20 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn heap_links_lent_group_buffers_hand_one_to_each_group() {
+        use crate::group_transport::RxBytes;
         use crate::link_cells::Atomic;
         use alloc::vec::Vec;
         use core::cell::RefCell;
         use core::sync::atomic::AtomicBool;
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
-        use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 
         const GROUP: &str = "udp/239.1.2.3:7447#iface=lo";
 
         /// A group holding the buffer it was handed until it is dropped.
-        struct Held<F: CellFlag> {
-            _rx: Option<ByteBuf<F>>,
+        struct Held<L> {
+            _rx: Option<L>,
         }
-        impl<F: CellFlag> GroupTransport for Held<F> {
+        impl<L> GroupTransport for Held<L> {
             fn open(&mut self) -> bool {
                 true
             }
@@ -3136,7 +3136,7 @@ mod tests {
                 false
             }
         }
-        impl<F: CellFlag> crate::group_transport::SplitGroup for Held<F> {
+        impl<L> crate::group_transport::SplitGroup for Held<L> {
             type Receive = NoInput;
         }
 
@@ -3145,20 +3145,20 @@ mod tests {
         struct Joiner {
             lent: RefCell<Vec<Option<usize>>>,
         }
-        impl<F: CellFlag> GroupJoiner<F> for Joiner {
-            type Transport = Held<F>;
+        impl<L: RxBytes> GroupJoiner<L> for Joiner {
+            type Transport = Held<L>;
 
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
                 _options: GroupOptions,
-                rx: crate::group_transport::GroupBuffer<F>,
-            ) -> Result<crate::group_transport::GroupHalves<Held<F>>, LinkOpenError> {
+                rx: crate::group_transport::GroupBuffer<L>,
+            ) -> Result<crate::group_transport::GroupHalves<Held<L>>, LinkOpenError> {
                 let lent = match rx {
                     crate::group_transport::GroupBuffer::Lent(buf) => Some(buf),
                     _ => None,
                 };
-                let at = lent.as_ref().map(|buf| buf.raw().0 as usize);
+                let at = lent.as_ref().map(|buf| buf.as_ref().as_ptr() as usize);
                 self.lent.borrow_mut().push(at);
                 Ok(crate::group_transport::GroupHalves {
                     transport: Held { _rx: lent },
@@ -3207,6 +3207,10 @@ mod tests {
             .with_groups(joiner())
             .counted_by::<Atomic>();
         links.lend_groups(Some(groups));
+        assert!(
+            links.group_rx.lends(),
+            "the links hold the table their groups claim of"
+        );
         let first = links
             .open_group(
                 GROUP,
@@ -3253,7 +3257,7 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn on_use_links_hand_each_group_the_length_its_session_sized() {
-        use crate::group_transport::{GroupBuffer, HeapGroups};
+        use crate::group_transport::{GroupBuffer, HeapGroups, NoneLent};
         use crate::link_cells::{OnHeap, OneTask};
         use alloc::vec::Vec;
         use core::cell::RefCell;
@@ -3279,18 +3283,18 @@ mod tests {
         }
 
         /// Joins every group, and records the length of each buffer it was handed, `None` for
-        /// the widest and for a lent one.
+        /// the widest: the links' kind lends its groups none.
         struct Sizes {
             seen: RefCell<Vec<Option<usize>>>,
         }
-        impl GroupJoiner for Sizes {
+        impl GroupJoiner<NoneLent> for Sizes {
             type Transport = Quiet;
 
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
                 _options: GroupOptions,
-                rx: GroupBuffer,
+                rx: GroupBuffer<NoneLent>,
             ) -> Result<crate::group_transport::GroupHalves<Quiet>, LinkOpenError> {
                 let sized = match rx {
                     GroupBuffer::Sized(bytes) => Some(bytes),
