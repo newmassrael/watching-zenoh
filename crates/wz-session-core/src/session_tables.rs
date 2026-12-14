@@ -74,13 +74,13 @@ use crate::bounded::{
 use crate::caps;
 use crate::declare_form::RetractionKey;
 use crate::key_gate::{ClassId, KeyGate};
-use crate::keyexpr_match::{keyexpr_intersects, KeyFacts};
+use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text_with, KeyFacts};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::pubsub::{
-    admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears,
-    row_reaches, Admission, HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
+    admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
+    HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
 };
 #[cfg(all(
     feature = "alloc",
@@ -4022,6 +4022,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// Moves after every row of the one table of entities or of the write filters declared or
     /// undeclared ([`Self::declared_epoch`]).
     declared_epoch: u64,
+    /// Moves after every write filter declared or undeclared ([`Self::filter_moves`]).
+    filter_moves: crate::declare::remote::FilterMoves,
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
     /// up ([`Self::set_key_gate`]).
     key_gate: KeyGate<'static>,
@@ -4083,16 +4085,6 @@ impl<F: RowCallbacks, P: Storage> crate::declare::local_token::HeldTokens for Se
                 each(u64::from(row.id), text(&row.key.key));
             }
         }
-    }
-}
-
-/// What the matcher reads of a subscriber's row ([`RowRef`]).
-fn reach_of<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>) -> RowRef<'_> {
-    RowRef {
-        pattern: text(&row.key.key),
-        facts: row.facts,
-        origin: row.origin.get(),
-        links: row.links,
     }
 }
 
@@ -4961,6 +4953,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             declare_rules: own_key::DeclareRules::default(),
             subscriber_epoch: 0,
             declared_epoch: 0,
+            filter_moves: crate::declare::remote::FilterMoves::default(),
             key_gate: KeyGate::of_build(),
             published: Default::default(),
             plan_epoch: <P::PlanPresence as Presence>::empty(),
@@ -6584,6 +6577,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             refused.why
         })?;
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        self.filter_moves.moved();
         Ok(declared)
     }
 
@@ -6627,6 +6621,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.owe_retraction(DeclaredRow::of(handle), interest, quota);
         }
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        self.filter_moves.moved();
         Some(FilterUnwatched {
             interest_final,
             spent,
@@ -8609,7 +8604,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// is no filter's kind, and is read as meeting them, since what reads it is not a filter.
     pub fn write_filters_meet(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
         use crate::declare::remote::DeclKind;
-        self.kept_write_filter_rows().any(|(_, row)| {
+        let Some(table) = self.write_filters_table() else {
+            return false;
+        };
+        table.any_in(self.write_filters_lend(), |row| {
             let planes = match (kind, row.plane) {
                 (DeclKind::Subscriber, Plane::Subscribers)
                 | (DeclKind::Queryable, Plane::Queryables { .. }) => true,
@@ -8618,6 +8616,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             };
             planes && crate::keyexpr_match::keyexpr_intersects(text(&row.key), key)
         })
+    }
+
+    /// How many times the write filters were declared or undeclared: under one count a key's answer
+    /// of [`Self::write_filters_meet`] stands.
+    pub fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
+        self.filter_moves
     }
 
     /// Every write filter, in the table's order, each step one call: none where the tables keep
@@ -8787,7 +8791,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
 // zero is no budget): the ids are counts of ids handed out, a zero expression id is minted as 1,
 // the declarations' rules of zero are two `false`s, upstream's (`KeyexprRules`),
-// the request id and the epoch are counts, the gets' due time of zero is none; the key gate of zero
+// the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
 // is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);
 // the plane bounds, the subscribers' bounds and the gets' bounds of zero are none. Nothing drops a
@@ -9312,30 +9316,20 @@ fn move_held_plans<P: Storage>(count: HeldPlanCount<'_, P>) {
     }
 }
 
-/// Whether the pattern of `row` meets `key`, read as `facts`, by the rule of the record its
-/// kind is handed: a subscriber's as a message's match reads it, none for a key deeper than the
-/// matcher's bound; a liveliness subscriber's as a token's; a queryable's as a query's. A row of
-/// a kind handed no message, token or query meets no key. What a plan of the key holds for the
-/// row, whoever named the key and from whichever face.
+/// Whether the pattern of `row`, a row whose calls are handed a message, a token or a query, meets
+/// `key`, read as `facts`: a row of any other kind meets no key. The three kinds match by one rule,
+/// as a key no matcher takes (one with an empty chunk, or deeper than the matcher's bound) meets no
+/// pattern of any of them. What a plan of the key holds for the row, whoever named the key and from
+/// whichever face.
 fn pattern_meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
     row: &KindsRow<Key, S, L, T, Q, M, Lt>,
     key: &str,
     facts: KeyFacts,
 ) -> bool {
-    match row.callback.kind().facts().record {
-        KindRecord::Sample => {
-            !past_matcher_depth(key, facts)
-                && crate::pubsub::key_reaches(&reach_of(row), key, facts)
-        }
-        KindRecord::Token => keyexpr_intersects(text(&row.key.key), key),
-        KindRecord::Query => crate::keyexpr_match::keyexpr_intersects_text_with(
-            text(&row.key.key),
-            row.facts,
-            key,
-            facts,
-        ),
-        KindRecord::Verdict | KindRecord::Nothing => false,
-    }
+    matches!(
+        row.callback.kind().facts().record,
+        KindRecord::Sample | KindRecord::Token | KindRecord::Query
+    ) && keyexpr_intersects_text_with(text(&row.key.key), row.facts, key, facts)
 }
 
 /// The kind of row a [`PinnedFanOut`] reaches: the subscribers, for a message, or the liveliness
@@ -9392,34 +9386,20 @@ fn handed<Key: KeyBacking, S, L, T, Q, M, Lt>(
     row.callback.kind().facts().record == record
 }
 
-/// Whether `fan` reaches `row`: a row of the kind its record is handed to ([`handed`]), matched
-/// by the rule every walk of that kind keeps (`row_reaches` for a message, `token_reaches` for a
-/// peer token).
+/// Whether `fan` reaches `row`: a row that takes its record by what the row alone decides
+/// ([`FanReach::hears`]) and whose pattern meets its key, read as the facts a message's fan holds; a
+/// token's fan reads none of its key.
 fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
     fan: &PinnedFanOut<'_>,
     row: &KindsRow<Key, S, L, T, Q, M, Lt>,
 ) -> bool {
-    match fan.reach {
-        FanReach::Samples { remote, facts } => {
-            handed(row, KindRecord::Sample)
-                && row_reaches(
-                    &RowRef {
-                        pattern: text(&row.key.key),
-                        facts: row.facts,
-                        origin: row.origin.get(),
-                        links: row.links,
-                    },
-                    fan.key,
-                    facts,
-                    HeardFrom::remote_through(remote, fan.face),
-                )
+    fan.reach.hears(fan.face, row)
+        && match fan.reach {
+            FanReach::Samples { facts, .. } => {
+                keyexpr_intersects_text_with(text(&row.key.key), row.facts, fan.key, facts)
+            }
+            FanReach::Tokens { .. } => keyexpr_intersects(text(&row.key.key), fan.key),
         }
-        FanReach::Tokens { historical } => {
-            handed(row, KindRecord::Token)
-                && row.links.admits(fan.face)
-                && token_reaches(row, fan.key, historical)
-        }
-    }
 }
 
 /// What one pin of the one table of entities walks for ([`SessionTables::pin`]): a message's or

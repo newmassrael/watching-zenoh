@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 6c775062354e99db06c854d680a959ad0794c7d23c6644588c491af63756e24e
+// source-hash: 72c153058402cbda3725ac4b2f829fa0cae51bd433363076e1e5f99e3a49e38d
 // source: clock_quality.scxml
 
 
@@ -1290,6 +1290,8 @@ compile_error!("feature `link-pipeline` requires `alloc`, which this build leave
 compile_error!("feature `link-settings` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-settings", not(feature = "codec-open-body")))]
 compile_error!("feature `link-settings` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-times", not(feature = "link-settings")))]
+compile_error!("feature `link-times` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "listener-sets", not(feature = "alloc")))]
 compile_error!("feature `listener-sets` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
@@ -1332,6 +1334,8 @@ compile_error!("feature `paced-window` requires `transport-batching`, which this
 compile_error!("feature `peer-row-pools` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "publish-fallback", not(feature = "publish-statements")))]
 compile_error!("feature `publish-fallback` requires `publish-statements`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "publish-reached-targets", not(feature = "publish-targets")))]
+compile_error!("feature `publish-reached-targets` requires `publish-targets`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "publish-targets", not(feature = "publish-statements")))]
 compile_error!("feature `publish-targets` requires `publish-statements`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "pubsub-attachment", not(feature = "attachment-bytes")))]

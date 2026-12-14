@@ -98,8 +98,9 @@ fn slot_of(link: FaceLink) -> Option<LinkSlot> {
 
 /// What one send of a write's leg on a face or a group came to: `took` where the link or the
 /// group took it; otherwise what the send answered the write, a link that was down passed over as
-/// no failure (`leg_outcome`), a refusal of its size the link's own refusal, and every other
-/// failure a send that did not leave for want of room or time.
+/// no failure (`leg_outcome`), a refusal of its size or of a chain no retry begins
+/// (`FanoutError::RetriedChain`, of a list alone, whose retry is reported) the link's own refusal, and every other failure a send that did
+/// not leave for want of room or time.
 #[cfg(wz_write_reports)]
 pub(super) fn of_leg(took: bool, sent: &Result<usize, wz_capi_port::FanoutError>) -> LinkOutcome {
     use wz_capi_port::FanoutError;
@@ -107,6 +108,8 @@ pub(super) fn of_leg(took: bool, sent: &Result<usize, wz_capi_port::FanoutError>
         (true, _) => LinkOutcome::Sent,
         (false, Ok(_)) => LinkOutcome::NoRoute,
         (false, Err(FanoutError::ExceedsCapacity)) => LinkOutcome::Refused,
+        #[cfg(feature = "publish-reached-targets")]
+        (false, Err(FanoutError::RetriedChain)) => LinkOutcome::Refused,
         (false, Err(_)) => LinkOutcome::Dropped,
     }
 }
@@ -263,6 +266,11 @@ mod tests {
         );
         assert_eq!(
             of_leg(false, &Err(FanoutError::ExceedsCapacity)),
+            LinkOutcome::Refused
+        );
+        #[cfg(feature = "publish-reached-targets")]
+        assert_eq!(
+            of_leg(false, &Err(FanoutError::RetriedChain)),
             LinkOutcome::Refused
         );
     }

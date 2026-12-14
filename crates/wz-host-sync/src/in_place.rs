@@ -216,6 +216,12 @@ impl<'a, T, R: RawMutex> MutexGuard<'a, T, R> {
     pub fn mutex(guard: &Self) -> &'a Mutex<T, R> {
         guard.mutex
     }
+
+    /// Whether a thread may be waiting for this hold ([`RawMutex::is_awaited`]).
+    #[inline]
+    pub fn is_awaited(guard: &Self) -> bool {
+        guard.mutex.raw.is_awaited()
+    }
 }
 
 impl<T, R: RawMutex> Deref for MutexGuard<'_, T, R> {

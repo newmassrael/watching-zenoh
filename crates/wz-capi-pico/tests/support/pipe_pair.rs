@@ -1980,6 +1980,12 @@ impl GroupPair {
         self.sender.as_ref().expect("the sending member is joined")
     }
 
+    pub(crate) fn receiver(&self) -> &z_owned_session_t {
+        self.receiver
+            .as_ref()
+            .expect("the receiving member is joined")
+    }
+
     /// The datagrams carried on `ROW_GROUP`.
     pub(crate) fn carried_on_row(&self) -> usize {
         self.group.carried[1].load(Ordering::SeqCst)

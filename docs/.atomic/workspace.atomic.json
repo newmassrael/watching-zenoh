@@ -10876,6 +10876,196 @@
       "carry_forward_bullets": [
         "Writing a payload costs 0.5 % more and reading one 0.2 % more instructions than before the series; both stay with its next step."
       ]
+    },
+    "Round 5855": {
+      "decision_summary": "Fuzz the release DLL and build its split package on a fleet Windows machine, by two declared commands.",
+      "changes_bullets": [
+        "feat(pico): Build and test the split package on a fleet Windows host.",
+        "feat(fuzz): Fuzz the release DLL on a fleet Windows machine.",
+        "fix(fuzz): Build a sanitized DLL in a directory a checkout can hold.",
+        "fix(fuzz): Key no COMDAT by a sanitized DLL's global."
+      ],
+      "verification_bullets": [
+        "The modules' selftests pass (412, 64 and 12), 16 static gates green; the fuzz nightly the commands need is installed on the Windows machine and its tool environment recorded."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first fuzz and split runs there are under way; their results come as their own items."
+      ]
+    },
+    "Round 5856": {
+      "decision_summary": "Let a link state its own keep-alive, lease and send wait, and tell each of its peers of a close in every lock form.",
+      "changes_bullets": [
+        "fix(coop): Read a link's stated wait only where answers are owed.",
+        "test(capi-coop): Tell both peers a close in each form of the locks.",
+        "test(capi-coop): Dial one link where a build takes no second.",
+        "chore(features): Write what the merged link times derive.",
+        "refactor(link-times): State a link's times behind their own switch.",
+        "docs(link-settings): Say the times the capability states a link.",
+        "refactor(link-settings): Judge a wait by link in one expression.",
+        "docs(link-settings): Name the members a link's times are stated by.",
+        "feat(link-settings): Bound a link's exchanges and its first open.",
+        "feat(link-settings): State a link the waits between its tries.",
+        "feat(link-settings): State a link its wait for room."
+      ],
+      "verification_bullets": [
+        "Link-setting, short-write and owed-answer tests green, clippy of every feature of the engine and of the C ABI with link settings; off it costs -148 B in the release DLL."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Three dozen stalled-link tests are red on main itself in the all-features form and are being repaid; on, the feature costs 4,064 B of text in the DLL."
+      ]
+    },
+    "Round 5857": {
+      "decision_summary": "Walk a group member's datagram once, whichever chains hold it.",
+      "changes_bullets": [
+        "docs(design): File what the one walk of a chosen place saved.",
+        "test(session-core): Hold a chosen Router's chains to their deadline.",
+        "refactor(group): Walk a member's datagram once whichever chains hold it.",
+        "docs(size): Close the group's turn at what it came to."
+      ],
+      "verification_bullets": [
+        "nostd, pdef and api 0 before the merge; 148 session-core, 183 and 148 coop, 30 MCU and 88 multicast tests green on the merged tip, six mutations red, 14 static gates and the size register green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "1,130 B of the turn that was not made stay on file as the first entry of its design."
+      ]
+    },
+    "Round 5858": {
+      "decision_summary": "Receive a run of declarations in one hold, with a put beside it waiting for no more than one.",
+      "changes_bullets": [
+        "test(capi-coop): Stand a held-back publish before the sleeper.",
+        "test(capi-coop): Name what the host's run test uses alone.",
+        "test(capi-coop): Read a run beside a second thread on the host.",
+        "docs(c-abi): State what a Declare's receive came to in both builds.",
+        "build(stack-bound): Claim a link's unit at its thin callback.",
+        "refactor(session-core): Read a held row's told id by its one reader.",
+        "refactor(session-core): Keep a link's refusals out of its Frame path.",
+        "refactor(session-core): Scope a member's Declare where it is read.",
+        "refactor(session-core): Tell a chain's codec by one word.",
+        "refactor(session-core): Read a message's head from one body.",
+        "refactor(session-core): Judge a declaration's chain in one read.",
+        "refactor(session-core): Read a Declare into one table."
+      ],
+      "verification_bullets": [
+        "Release DLL -1,336 B, RAM 0; 567 coop tests green with reader-never-waits and 360 without it, clippy of both forms and 17 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two tests are red without reader-never-waits on main itself, before this series, and are being repaid."
+      ]
+    },
+    "Round 5859": {
+      "decision_summary": "Tell a publisher which of its named targets a put reached, and answer a spent retry with the failure its list passed.",
+      "changes_bullets": [
+        "test(capi-coop): Answer a spent retry by a failure it went past.",
+        "fix(wz-config): Write the statement vectors of the merged tree again.",
+        "test(capi-pico): Count the heap of eight more release capabilities.",
+        "test(session-core): Read a list's faces as the write's walk does.",
+        "chore(test-sets): Write the C1cn shards for the merged legs again.",
+        "build(configs): Turn publication-reached-targets on in the release.",
+        "feat(capi-pico): Address one write to the nodes of a list reached.",
+        "feat(capi-coop): Send a put to the nodes of its list that are reached.",
+        "feat(session-core): Let a set of nodes be the ones reached alone."
+      ],
+      "verification_bullets": [
+        "12 and 12 list tests, 8 with the switch off, 30 and 5 C ABI tests and the zero-allocation test green, clippy of four forms and 16 static gates green; 242 families of the release profile allocate nothing after open; the release DLL is +32 B like for like and +2,288 B for the report it turns on."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two capabilities of the release profile, key-wire-forms and link-tcp, have no family in the no-heap layer yet."
+      ]
+    },
+    "Round 5860": {
+      "decision_summary": "Let bx read what a Windows crate test needs instead of declaring the memory one crate was read to need.",
+      "changes_bullets": [
+        "build(bx): Let bx read what a Windows crate test needs."
+      ],
+      "verification_bullets": [
+        "16 static gates rc 0; the run it answers met its 2,560 MB limit at 2,603 MB and ended in a compiler error about a metadata stub."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first run of a crate is still held to the estimate bx makes before it has read one."
+      ]
+    },
+    "Round 5861": {
+      "decision_summary": "Compile the tests of the pico and cooperative crates in the two release profiles on every change, and repair the four that did not.",
+      "changes_bullets": [
+        "test(capi-coop): Build the begun open only with its callers.",
+        "test(capi-pico): Build the harness's wide permit where a test asks.",
+        "test(ci): Compile the release profile's tests on each change.",
+        "fix(capi-coop): Time the walk on whichever plan the open makes.",
+        "fix(capi-coop): Compile a test's reader only where the tests are.",
+        "test(posix): Read a scouting asker's egress on Windows."
+      ],
+      "verification_bullets": [
+        "clippy of every target rc 0 for the posix crate on windows-msvc, the cooperative crate in six forms and the pico crate in three; one named test green in the release profile; 17 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The new leg itself has not run yet and its time is not measured; the two new Windows tests are compiled, not run."
+      ]
+    },
+    "Round 5862": {
+      "decision_summary": "Read a link's own wait only in a build whose sends wait, so link-times compiles alone.",
+      "changes_bullets": [
+        "fix(link-times): Read a link's own wait only where a send waits."
+      ],
+      "verification_bullets": [
+        "The build of the pico crate with link-times alone ended in E0609 on main and compiles with this; 13 link-settings tests pass on the branch above it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No lane compiles each of these capabilities alone."
+      ]
+    },
+    "Round 5863": {
+      "decision_summary": "Measure what a TCP link and keys written whole allocate after open, the last two capabilities of the release profile without a family.",
+      "changes_bullets": [
+        "test(capi-pico): Count what a TCP link and whole keys allocate."
+      ],
+      "verification_bullets": [
+        "Both families allocate nothing after open; 54 families of the form that takes its memory at open are all zero; clippy and 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The layer has not run in the release profile with these two."
+      ]
+    },
+    "Round 5864": {
+      "decision_summary": "Protect a transfer's segments in one body, judged once instead of three times.",
+      "changes_bullets": [
+        "refactor(app-frame): Protect a transfer's segments in one body."
+      ],
+      "verification_bullets": [
+        "Release DLL -39,412 B against 8af282d1f8, of which -38,268 landed with transfer-read; nostd, pdef and api +0; the message bench reads the same for every row but split, 323 to 306 instructions a piece; 11 and 31 named tests, clippy and 16 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "payload_write and payload_read are still +0.50 % and +0.18 % against the form before transfer-read."
+      ]
     }
   },
   "inventory_entries": {

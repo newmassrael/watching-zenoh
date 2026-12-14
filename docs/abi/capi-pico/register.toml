@@ -1506,6 +1506,33 @@ layout changes; the host-peer-ext, host-peer-ext-admin, host-peer-all and host-p
 profiles turn it on, and face-send-places, app-transport and publication-targets imply it.
 '''
 
+[[revision]]
+revision = 94
+major = 1
+records = ["link-deadlines"]
+summary = '''
+Times of one link stated apart from the session's (link-times), members of zext_link_settings_t
+appended to the sized struct, 0 for the session's. send_ms is how long a message that may not be
+dropped waits for room on a link, at most the lease the link advertises, or on a group; a message
+sent on several links waits on each for that link's own. retry_ms and retry_most_ms are the first and the longest of the waits
+between the session's tries of the endpoint, each wait twice the last. init_phase_ms and
+open_phase_ms bound the two exchanges of a link's handshake within handshake_ms. first_open_ms, with
+first_open_stated, is how long z_open waits for its first link, 0 for none: z_open then returns with
+its first dial begun. group_keep_alive is the keepalives a group sends in one lease. A program sized
+before them states none, and a build without link-times refuses a statement that names one.
+'''
+
+[[revision]]
+revision = 95
+major = 1
+records = ["publication-reached-targets"]
+summary = '''
+One write to each node of a list that an established link reaches, the others passed over
+(targets_mode of the write doors' options, with ZEXT_TARGETS_REACHED), and an outcome for one that
+some of its links alone took (ZEXT_SEND_PARTIAL). The mode's zero is the set sent to every node of
+it or to none, as before, and ZEXT_SEND_PARTIAL is answered to such a list alone.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2979,3 +3006,13 @@ since = 87
 id = 156
 name = "reader-never-waits"
 since = 93
+
+[[capability]]
+id = 157
+name = "link-times"
+since = 94
+
+[[capability]]
+id = 158
+name = "publication-reached-targets"
+since = 95

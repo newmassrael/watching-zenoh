@@ -427,6 +427,17 @@ impl PushDeadline {
         self.wait_us()
     }
 
+    /// [`Self::left_us`] on a link that waits `total_us` in all in place of the session's whole
+    /// wait, of which `spent_us` went by: the window of the `tx-no-progress-deadline` policy is the
+    /// message's whatever its links state.
+    pub fn left_of(&self, total_us: u64, spent_us: u64) -> u64 {
+        Self {
+            left_us: total_us.saturating_sub(spent_us),
+            ..*self
+        }
+        .wait_us()
+    }
+
     /// The ask for room this deadline makes now.
     pub fn ask(&self) -> RoomWait {
         if self.droppable {
@@ -770,6 +781,21 @@ mod tests {
     fn with_the_policy_on_an_ask_waits_no_longer_than_the_window() {
         let block = PushDeadline::new(false, &blocking_conf(Some(100)));
         assert_eq!(block.ask(), RoomWait::Block { wait_us: 100 });
+    }
+
+    /// A link that waits its own total waits it and not the conf's, what went by taken off, within
+    /// the message's window all the same. Turned red by a total read off the conf, or by a link's
+    /// own that the window does not bound.
+    #[test]
+    fn a_links_own_total_replaces_the_confs_within_the_window() {
+        let mut block = PushDeadline::new(false, &blocking_conf(None));
+        block.spend(300);
+        assert_eq!(block.left_of(400, 300), 100, "shorter than the conf's");
+        assert_eq!(block.left_of(3_000, 300), 2_700, "longer than the conf's");
+        assert_eq!(block.left_of(200, 300), 0, "spent");
+        assert_eq!(block.left_us(), 700, "CONTROL: the conf's own");
+        let windowed = PushDeadline::new(false, &blocking_conf(Some(100)));
+        assert_eq!(windowed.left_of(3_000, 0), 100, "the window ends it first");
     }
 
     /// With no progress the window runs out first and the message is given up on, with most of

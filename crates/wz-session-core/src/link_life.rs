@@ -75,6 +75,10 @@ use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::face_table::FaceUp;
+#[cfg(feature = "link-settings")]
+use crate::link_settings::LifeTimes;
+#[cfg(feature = "link-times")]
+use crate::link_settings::LinkRetry;
 use crate::session_state::{SessionParts, SessionState};
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::unicast_link::{
@@ -266,7 +270,51 @@ pub enum OpenRetry {
     Endless,
 }
 
+/// How an open whose endpoints state how long it waits for its first link goes about it
+/// ([`OpenRetry::first_open`]).
+#[cfg(feature = "link-times")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstOpen {
+    /// How long the endpoints are dialled again while none has answered.
+    pub retry: OpenRetry,
+    /// Whether the open waits for that first link at all.
+    pub waits: bool,
+}
+
 impl OpenRetry {
+    /// How the open of a session whose own retry is this one goes about its first link, `stated`
+    /// what each endpoint it dials states of its wait for one
+    /// ([`LinkSettings::first_open_ms`]): the longest of them, an endpoint that states none
+    /// waiting the session's. An open whose every endpoint states 0 waits for none, and dials on
+    /// without end behind it.
+    ///
+    /// [`LinkSettings::first_open_ms`]: crate::link_settings::LinkSettings::first_open_ms
+    #[cfg(feature = "link-times")]
+    pub fn first_open(self, stated: impl Iterator<Item = Option<u64>>) -> FirstOpen {
+        let (mut longest, mut unstated) = (None, false);
+        for wait_ms in stated {
+            unstated |= wait_ms.is_none();
+            longest = longest.max(wait_ms);
+        }
+        let retry = match (longest, self) {
+            (None, session) => session,
+            (Some(0), _) if !unstated => {
+                return FirstOpen {
+                    retry: Self::Endless,
+                    waits: false,
+                }
+            }
+            (Some(_), Self::Endless) if unstated => Self::Endless,
+            (Some(longest), Self::For { ms }) if unstated => Self::For {
+                ms: ms.max(longest),
+            },
+            // Only an endpoint that states none is left to try once.
+            (Some(0), _) => Self::Once,
+            (Some(ms), _) => Self::For { ms },
+        };
+        FirstOpen { retry, waits: true }
+    }
+
     /// The bound in microseconds: `0` for once, `u64::MAX` for no end.
     const fn us(self) -> u64 {
         match self {
@@ -289,6 +337,10 @@ pub struct RetryPace {
     wait_ms: WaitMs,
     /// How the waits grow.
     rule: PaceRule,
+    /// How many waits it gave, which an endpoint's own waits are counted by
+    /// ([`Self::next_wait_us_by`]).
+    #[cfg(feature = "link-times")]
+    round: u32,
 }
 
 impl RetryPace {
@@ -310,13 +362,31 @@ impl RetryPace {
             },
             wait_ms: rule.first_ms(),
             rule,
+            #[cfg(feature = "link-times")]
+            round: 0,
         }
     }
 
     /// The wait before the next try at `now_us`, in microseconds, the pace moved on to the one
     /// after; `None` once the bound has passed, a bound of `0` at once.
     pub fn next_wait_us(&mut self, now_us: u64) -> Option<u64> {
-        let wait_us = wait_us_of(self.wait_ms);
+        self.next_wait_as(now_us, |wait_us| wait_us)
+    }
+
+    /// [`Self::next_wait_us`] of an endpoint whose statement names the waits between its tries,
+    /// `retry`: that many-th of them in place of the rule's, within the same bound.
+    #[cfg(feature = "link-times")]
+    pub fn next_wait_us_by(&mut self, now_us: u64, retry: Option<LinkRetry>) -> Option<u64> {
+        let round = self.round;
+        self.round = round.saturating_add(1);
+        self.next_wait_as(now_us, |wait_us| {
+            retry.map_or(wait_us, |retry| retry.wait_ms(round).saturating_mul(1000))
+        })
+    }
+
+    /// [`Self::next_wait_us`], `of` the rule's wait taken for it, in microseconds.
+    fn next_wait_as(&mut self, now_us: u64, of: impl FnOnce(u64) -> u64) -> Option<u64> {
+        let wait_us = of(wait_us_of(self.wait_ms));
         let wait_us = if self.until_us == u64::MAX {
             wait_us
         } else {
@@ -687,6 +757,16 @@ struct LinkData {
     /// where its endpoint states one apart from the open's timeout ([`UnicastLink::bound_dial`]).
     #[cfg(feature = "link-settings")]
     dial_open_us: Option<u64>,
+    /// The waits between its tries the endpoint dialled, or whose link is up, states
+    /// ([`UnicastLink::bound_dial`]).
+    #[cfg(feature = "link-times")]
+    dial_retry: Option<LinkRetry>,
+    /// What the endpoints of the round under way state of the wait after it.
+    #[cfg(feature = "link-times")]
+    round: RoundWait,
+    /// How many rounds ended since the open or since the link was last up.
+    #[cfg(feature = "link-times")]
+    rounds: u32,
     /// Whether the departure the life waits for is of a link cut while another face holds its
     /// node, which stands by once it is told rather than dial (`UnicastLink::held_up`).
     #[cfg(all(
@@ -697,7 +777,78 @@ struct LinkData {
     held_after_departure: bool,
 }
 
+/// What the endpoints dialled in a round state of the wait before the next
+/// ([`LinkSettings::retry`]): the round comes again once the first of them is due, an endpoint
+/// that states nothing being due at the session's own wait.
+///
+/// [`LinkSettings::retry`]: crate::link_settings::LinkSettings::retry
+#[cfg(feature = "link-times")]
+#[derive(Debug, Clone, Copy, Default)]
+struct RoundWait {
+    /// The shortest wait an endpoint states, in microseconds.
+    least_us: Option<u64>,
+    /// Whether an endpoint states none.
+    unstated: bool,
+}
+
+/// A round of endpoints that state nothing of the wait before the next.
+#[cfg(not(feature = "link-times"))]
+#[derive(Debug, Clone, Copy)]
+struct RoundWait;
+
+impl RoundWait {
+    /// The wait, in microseconds, where the session's own is `session_us`.
+    #[cfg(feature = "link-times")]
+    fn over(self, session_us: u64) -> u64 {
+        match self.least_us {
+            Some(least_us) if self.unstated => least_us.min(session_us),
+            Some(least_us) => least_us,
+            None => session_us,
+        }
+    }
+
+    #[cfg(not(feature = "link-times"))]
+    const fn over(self, session_us: u64) -> u64 {
+        session_us
+    }
+}
+
 impl LinkData {
+    /// The endpoint dialled is left for the next: what it states of the round's wait is taken.
+    #[cfg(feature = "link-times")]
+    fn leave_row(&mut self) {
+        match self.dial_retry.take() {
+            Some(retry) => {
+                let wait_us = retry.wait_ms(self.rounds).saturating_mul(1000);
+                self.round.least_us = Some(
+                    self.round
+                        .least_us
+                        .map_or(wait_us, |least_us| least_us.min(wait_us)),
+                );
+            }
+            None => self.round.unstated = true,
+        }
+    }
+
+    /// The round of dials ended with no link: what its endpoints state of the wait after it.
+    #[cfg(feature = "link-times")]
+    fn end_round(&mut self) -> RoundWait {
+        self.rounds = self.rounds.saturating_add(1);
+        core::mem::take(&mut self.round)
+    }
+
+    #[cfg(not(feature = "link-times"))]
+    const fn end_round(&self) -> RoundWait {
+        RoundWait
+    }
+
+    /// The rounds are counted from the first again, the link being up.
+    #[cfg(feature = "link-times")]
+    fn restart_rounds(&mut self) {
+        self.round = RoundWait::default();
+        self.rounds = 0;
+    }
+
     /// Whether the session dials its endpoints again once they all failed.
     fn redials(&self) -> bool {
         self.has_been_up && self.times.redial_us.is_some()
@@ -805,6 +956,12 @@ impl UnicastLink {
                 rests_lost: false,
                 #[cfg(feature = "link-settings")]
                 dial_open_us: None,
+                #[cfg(feature = "link-times")]
+                dial_retry: None,
+                #[cfg(feature = "link-times")]
+                round: RoundWait::default(),
+                #[cfg(feature = "link-times")]
+                rounds: 0,
                 #[cfg(all(
                     feature = "face-departures",
                     feature = "link-dial-walk",
@@ -844,6 +1001,13 @@ impl UnicastLink {
     /// Which face of the session the link is.
     pub fn role(&self) -> LinkRole {
         self.data.role
+    }
+
+    /// Dial the endpoints again for as long as `retry` says while none has answered, in place of
+    /// the retry the link was made with. Asked before the open.
+    #[cfg(feature = "link-times")]
+    pub fn open_for(&mut self, retry: OpenRetry) {
+        self.data.times.retry = retry;
     }
 
     /// Have the session go on without this link when no endpoint answers its open, the open's
@@ -901,17 +1065,23 @@ impl UnicastLink {
         }
     }
 
-    /// Give the dial owed now, and the handshake after it, `open_ms` from the dial's report in
-    /// place of the open's timeout, or the open's timeout for `None`: the bound the endpoint
-    /// dialled states apart from the session's (`link-settings`), as zenoh holds the whole open
-    /// of a link to the one bound its transport states
+    /// Give the dial owed now, and the handshake after it, the bound `times` names from the dial's
+    /// report in place of the open's timeout, or the open's timeout where it names none: the bound
+    /// the endpoint dialled states apart from the session's (`link-settings`), as zenoh holds the
+    /// whole open of a link to the one bound its transport states
     /// (`io/zenoh-transport/src/unicast/manager.rs` @
     /// `tokio::time::timeout(self.config.unicast.open_timeout, async {`). Nothing for a link that
     /// owes no report of a dial; each dial the walk asks for starts from the open's timeout again.
+    /// The waits `times` names are read once the endpoint is left with no link
+    /// (`LinkData::leave_row`).
     #[cfg(feature = "link-settings")]
-    pub fn bound_dial(&mut self, open_ms: Option<u64>) {
+    pub fn bound_dial(&mut self, times: LifeTimes) {
         if self.data.stage == DialStage::Owed {
-            self.data.dial_open_us = open_ms.map(|ms| ms.saturating_mul(1000));
+            self.data.dial_open_us = times.handshake_ms.map(|ms| ms.saturating_mul(1000));
+            #[cfg(feature = "link-times")]
+            {
+                self.data.dial_retry = times.retry;
+            }
         }
     }
 
@@ -1107,6 +1277,8 @@ impl UnicastLink {
                         {
                             self.data.redial_next_ms = None;
                         }
+                        #[cfg(feature = "link-times")]
+                        self.data.restart_rounds();
                         Some(UnicastLinkEvent::HandshakeDone)
                     }
                     LinkInput::Ended => Some(self.walk_on(now_us, &FROM_HANDSHAKING)),
@@ -1238,12 +1410,19 @@ impl UnicastLink {
         if role == LinkRole::Taken {
             return from.gone;
         }
+        #[cfg(feature = "link-times")]
+        self.data.leave_row();
         if row < self.walk_end() {
             self.dial_row(row);
             return from.next;
         }
+        let round = self.data.end_round();
         if !self.data.has_been_up {
-            if let Some(wait_us) = self.data.pace.next_wait_us(now_us) {
+            let wait_us = self
+                .data
+                .pace
+                .next_wait_as(now_us, |wait_us| round.over(wait_us));
+            if let Some(wait_us) = wait_us {
                 self.data.until_us = now_us.saturating_add(wait_us);
                 return from.exhausted;
             }
@@ -1256,7 +1435,8 @@ impl UnicastLink {
         }
         match self.data.times.redial_us {
             Some(us) if self.data.redials() => {
-                self.data.until_us = now_us.saturating_add(self.data.redial_wait_us(us));
+                let wait_us = round.over(self.data.redial_wait_us(us));
+                self.data.until_us = now_us.saturating_add(wait_us);
                 from.exhausted
             }
             _ => from.ended,
@@ -1343,7 +1523,11 @@ impl UnicastLink {
     fn dropped(&mut self, now_us: u64) -> UnicastLinkEvent {
         match self.data.times.redial_us {
             Some(us) if !self.data.rests_lost => {
-                self.data.until_us = now_us.saturating_add(self.data.redial_wait_us(us));
+                #[cfg(feature = "link-times")]
+                self.data.leave_row();
+                let round = self.data.end_round();
+                let wait_us = round.over(self.data.redial_wait_us(us));
+                self.data.until_us = now_us.saturating_add(wait_us);
                 UnicastLinkEvent::LinkDropped
             }
             _ => UnicastLinkEvent::LinkGone,
@@ -1357,6 +1541,10 @@ impl UnicastLink {
         #[cfg(feature = "link-settings")]
         {
             self.data.dial_open_us = None;
+            #[cfg(feature = "link-times")]
+            {
+                self.data.dial_retry = None;
+            }
         }
     }
 
@@ -1452,6 +1640,12 @@ impl FaceLife {
         effects
     }
 
+    /// [`UnicastLink::open_for`].
+    #[cfg(feature = "link-times")]
+    pub fn open_for(&mut self, retry: OpenRetry) {
+        self.0.open_for(retry);
+    }
+
     /// [`UnicastLink::rest_when_unreached`].
     pub fn rest_when_unreached(&mut self) {
         self.0.rest_when_unreached();
@@ -1484,8 +1678,8 @@ impl FaceLife {
 
     /// [`UnicastLink::bound_dial`].
     #[cfg(feature = "link-settings")]
-    pub fn bound_dial(&mut self, open_ms: Option<u64>) {
-        self.0.bound_dial(open_ms);
+    pub fn bound_dial(&mut self, times: LifeTimes) {
+        self.0.bound_dial(times);
     }
 }
 
@@ -1514,10 +1708,10 @@ pub trait FaceLives: SessionParts {
         now_us: u64,
     ) -> Option<Effects>;
 
-    /// Give the life of the face at place `at` of `faces` the bound `open_ms` the endpoint of
-    /// its dial states (`FaceLife::bound_dial`): a bound and not a move, so no count moves with it.
+    /// Give the life of the face at place `at` of `faces` the `times` the endpoint of its dial
+    /// states (`FaceLife::bound_dial`): a bound and not a move, so no count moves with it.
     #[cfg(feature = "link-settings")]
-    fn bound_dial(faces: &mut Self::Faces, at: usize, open_ms: Option<u64>);
+    fn bound_dial(faces: &mut Self::Faces, at: usize, times: LifeTimes);
 
     /// What the life of the face at place `at` of `faces` left of its link; `None` where no face
     /// holds the place.
@@ -1587,14 +1781,13 @@ pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
     /// at once.
     fn dial(&mut self, state: &mut SessionState<P>, at: usize, row: usize) -> LinkInput;
 
-    /// The bound, in milliseconds, the dial of endpoint `row` for the face at `at` and the
-    /// handshake after it are given from the dial's report, where the endpoint states one apart
-    /// from the open's timeout (`link-settings`, [`UnicastLink::bound_dial`]); `None` for the
-    /// open's. The provided form states none.
+    /// What endpoint `row`, dialled for the face at `at`, states of its dial apart from the
+    /// session's (`link-settings`, [`UnicastLink::bound_dial`]). The provided form states
+    /// nothing.
     #[cfg(feature = "link-settings")]
-    fn dial_bound_ms(&mut self, state: &SessionState<P>, at: usize, row: usize) -> Option<u64> {
+    fn life_times(&mut self, state: &SessionState<P>, at: usize, row: usize) -> LifeTimes {
         let _ = (state, at, row);
-        None
+        LifeTimes::default()
     }
 
     /// Whether the departure of the lost link of the face at `at` is told
@@ -1712,7 +1905,7 @@ impl<P: FaceLives> SessionState<P> {
             } else if let Some(row) = effects.dial() {
                 #[cfg(feature = "link-settings")]
                 {
-                    bound = Some(io.dial_bound_ms(self, at, row));
+                    bound = Some(io.life_times(self, at, row));
                 }
                 io.dial(self, at, row)
             } else {
@@ -1808,9 +2001,9 @@ mod state_look_tests {
         }
 
         #[cfg(feature = "link-settings")]
-        fn bound_dial(faces: &mut Lives, at: usize, open_ms: Option<u64>) {
+        fn bound_dial(faces: &mut Lives, at: usize, times: LifeTimes) {
             if let Some(life) = faces.life_mut(at) {
-                life.bound_dial(open_ms);
+                life.bound_dial(times);
             }
         }
 
@@ -2256,16 +2449,21 @@ mod state_look_tests {
         }
 
         #[cfg(feature = "link-settings")]
-        fn dial_bound_ms(
+        fn life_times(
             &mut self,
             _state: &SessionState<Parts>,
             _at: usize,
             row: usize,
-        ) -> Option<u64> {
-            self.bounds
-                .iter()
-                .find(|(bounded, _)| *bounded == row)
-                .map(|(_, ms)| *ms)
+        ) -> LifeTimes {
+            LifeTimes {
+                handshake_ms: self
+                    .bounds
+                    .iter()
+                    .find(|(bounded, _)| *bounded == row)
+                    .map(|(_, ms)| *ms),
+                #[cfg(feature = "link-times")]
+                retry: None,
+            }
         }
 
         #[cfg(feature = "face-departures")]
@@ -3802,7 +4000,11 @@ mod tests {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 2);
         link.input(LinkInput::Open, 0);
-        link.bound_dial(Some(3));
+        link.bound_dial(LifeTimes {
+            handshake_ms: Some(3),
+            #[cfg(feature = "link-times")]
+            retry: None,
+        });
         assert!(link.input(LinkInput::DialPending, 0).is_empty());
         assert!(link.input(LinkInput::Tick, 3 * MS - 1).is_empty());
         let late = link.input(LinkInput::Tick, 3 * MS);
@@ -3820,6 +4022,176 @@ mod tests {
             Some(1),
             "the open's timeout"
         );
+    }
+
+    /// Refuse the dial the link owes at `now_us`, its endpoint stating `retry`: when the wait the
+    /// refusal came to is over, `None` where the walk dials on.
+    #[cfg(feature = "link-times")]
+    fn refused_at(link: &mut UnicastLink, retry: Option<LinkRetry>, now_us: u64) -> Option<u64> {
+        link.bound_dial(LifeTimes {
+            retry,
+            ..LifeTimes::default()
+        });
+        let refused = link.input(LinkInput::DialRefused, now_us);
+        refused.backs_off().then(|| link.wake_at(now_us)).flatten()
+    }
+
+    /// The waits between the tries of an endpoint that states them are its own, at the open and
+    /// once the session dials again, counted from the first again once a link was up; with no
+    /// statement they are the session's, the CONTROL. Turned red by a wait read off the session's
+    /// pace alone, or rounds that count on past a link.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn an_endpoints_own_waits_pace_its_tries_at_the_open_and_after_a_loss() {
+        let retry = Some(LinkRetry {
+            first_ms: 30,
+            most_ms: 50,
+        });
+        let times = LinkTimes {
+            open_retry: OpenRetry::Endless,
+            redial_ms: NonZeroU64::new(700),
+            ..TIMES
+        };
+        let first = u64::from(RetryPace::FIRST_MS);
+        for (stated, open, again) in [
+            (retry, [30, 50], [30, 50]),
+            (None, [first, 2 * first], [700, 700]),
+        ] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, times, 1);
+            link.input(LinkInput::Open, 0);
+            assert_eq!(
+                refused_at(link, stated, 0),
+                Some(open[0] * MS),
+                "{stated:?}"
+            );
+            let second = open[0] * MS;
+            assert_eq!(link.input(LinkInput::Tick, second).dial(), Some(0));
+            assert_eq!(
+                refused_at(link, stated, second),
+                Some(second + open[1] * MS),
+                "{stated:?}"
+            );
+            let up = second + open[1] * MS;
+            link.input(LinkInput::Tick, up);
+            link.input(LinkInput::DialMade, up);
+            link.input(LinkInput::HandshakeBegun, up);
+            link.input(LinkInput::Established, up);
+            link.input(LinkInput::Ended, up);
+            #[cfg(feature = "face-departures")]
+            link.input(LinkInput::DepartureTold, up);
+            assert_eq!(refused_at(link, stated, up), Some(up + again[0] * MS));
+            let next = up + again[0] * MS;
+            link.input(LinkInput::Tick, next);
+            #[cfg(not(feature = "retry-schedule"))]
+            assert_eq!(refused_at(link, stated, next), Some(next + again[1] * MS));
+            #[cfg(feature = "retry-schedule")]
+            if stated.is_some() {
+                assert_eq!(refused_at(link, stated, next), Some(next + again[1] * MS));
+            }
+        }
+    }
+
+    /// A round over several endpoints comes again at the shortest wait one of them states, an
+    /// endpoint that states none being due at the session's, and the open's bound still cuts the
+    /// last wait. Turned red by the wait of the last endpoint dialled, by the session's wait left
+    /// out where an endpoint states none, or by a stated wait past the bound.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_round_comes_again_at_the_shortest_wait_of_its_endpoints() {
+        let waits = |first_ms| {
+            Some(LinkRetry {
+                first_ms,
+                most_ms: first_ms,
+            })
+        };
+        let session = u64::from(RetryPace::FIRST_MS);
+        for (stated, wait_ms) in [
+            ([waits(40), waits(60)], 40),
+            ([waits(60), waits(40)], 40),
+            ([waits(5_000), waits(6_000)], 4_000),
+            ([waits(5_000), None], session),
+            ([None, waits(40)], 40),
+            ([None, None], session),
+        ] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(
+                &mut slot,
+                LinkTimes {
+                    open_retry: OpenRetry::For { ms: 4_000 },
+                    ..TIMES
+                },
+                2,
+            );
+            link.input(LinkInput::Open, 0);
+            assert_eq!(refused_at(link, stated[0], 0), None, "the next is dialled");
+            assert_eq!(
+                refused_at(link, stated[1], 0),
+                Some(wait_ms * MS),
+                "{stated:?}"
+            );
+        }
+    }
+
+    /// An open waits for its first link as long as the longest its endpoints state, the session's
+    /// own wait standing for an endpoint that states none, and for none where each states 0.
+    /// Turned red by the shortest or the last wait taken, by an endpoint that states none left
+    /// out, or by a 0 beside another endpoint's wait read as no wait at all.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn an_open_waits_the_longest_its_endpoints_state_and_for_none_where_all_state_zero() {
+        let waits = |retry| FirstOpen { retry, waits: true };
+        let of = |ms| OpenRetry::For { ms };
+        let behind = FirstOpen {
+            retry: OpenRetry::Endless,
+            waits: false,
+        };
+        for (session, stated, first) in [
+            (OpenRetry::Once, [None, None], waits(OpenRetry::Once)),
+            (of(70), [None, None], waits(of(70))),
+            (OpenRetry::Once, [Some(0), Some(0)], behind),
+            (OpenRetry::Endless, [Some(0), Some(0)], behind),
+            (OpenRetry::Once, [Some(90), Some(40)], waits(of(90))),
+            (OpenRetry::Endless, [Some(40), Some(90)], waits(of(90))),
+            (OpenRetry::Once, [Some(0), Some(90)], waits(of(90))),
+            (OpenRetry::Once, [Some(0), None], waits(OpenRetry::Once)),
+            (OpenRetry::Once, [None, Some(90)], waits(of(90))),
+            (of(120), [None, Some(90)], waits(of(120))),
+            (of(70), [Some(90), None], waits(of(90))),
+            (
+                OpenRetry::Endless,
+                [None, Some(90)],
+                waits(OpenRetry::Endless),
+            ),
+        ] {
+            assert_eq!(
+                session.first_open(stated.into_iter()),
+                first,
+                "{session:?} {stated:?}"
+            );
+        }
+    }
+
+    /// A port's tries wait as its endpoint states, each in place of the pace's own and within the
+    /// same bound. Turned red by a wait that counts no round, or by one past the bound.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn an_endpoints_waits_stand_in_for_the_paces_within_its_bound() {
+        let retry = Some(LinkRetry {
+            first_ms: 30,
+            most_ms: 50,
+        });
+        let mut pace = RetryPace::from(OpenRetry::For { ms: 100 }, PaceRule::PICO, 0);
+        assert_eq!(pace.next_wait_us_by(0, retry), Some(30 * MS));
+        assert_eq!(pace.next_wait_us_by(30 * MS, retry), Some(50 * MS));
+        assert_eq!(
+            pace.next_wait_us_by(80 * MS, retry),
+            Some(20 * MS),
+            "what is left of the bound"
+        );
+        assert_eq!(pace.next_wait_us_by(100 * MS, retry), None);
+        let mut own = RetryPace::from(OpenRetry::Endless, PaceRule::PICO, 0);
+        assert_eq!(own.next_wait_us_by(0, None), Some(100 * MS), "CONTROL");
     }
 
     /// Only a dial the network has not answered by its deadline is given up: one made, one

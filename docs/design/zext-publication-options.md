@@ -17,6 +17,7 @@ The items of the debt and the section that pays each:
 | a publisher declared for one node | 1 | `publication-options` |
 | a send report | 1 | `publication-options` |
 | one write to a set of nodes, all or none | 8 | `publication-targets` |
+| one write to the nodes of a list that are reached | 8.1 | `publication-reached-targets` |
 | change and read back a live publisher's settings | 2 | `publisher-settings` |
 | change a subscriber's or a queryable's options without undeclaring | 3 | `entity-settings` |
 | an exported locality check | 4 | `locality-check` |
@@ -712,3 +713,46 @@ client's send place is dropped on every face and told, the other client hearing 
 writes while one client reads nothing are heard by both up to the one that found no room, which is
 refused as expired and heard by neither; and a blocking write whose wait sees the other client's
 connection lost and the stalled client read again is unreached and heard by neither.
+
+### 8.1 One write to the nodes of a list that are reached
+
+```c
+/* appended to the four options structs, past their link report */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_ALL_OR_NONE or ZEXT_TARGETS_REACHED */
+  uint8_t reserved_targets_mode[7]; /* zero */
+```
+
+`targets_mode` says how the write goes to the nodes `targets` names
+(`publication-reached-targets`, off by default, implying `publication-fallback`, whose link report
+its answer reads). Zero, what a program built before it hands, is the set of section 8, whose
+meaning does not change. `ZEXT_TARGETS_REACHED` makes `targets` a list: the write goes to each node
+of it an established link reaches, once, and passes over the others.
+
+**What the door checks.** As for a set, but that a list may name no node, with a NULL `targets` or
+without, and may name a node more than once. A mode this library has no meaning for, or a reserved
+byte, is `ZEXT_ERR_UNSUPPORTED`. An empty list is the write's reach and never no statement: it is
+admitted by the policy as any list is, and sent to nobody.
+
+**What the engine does.** `TargetNodes::reached` holds the list (the engine's
+`publish-reached-targets`, without which `TargetNodes::all_or_none` is true of every publish) and
+`TargetNodes::all_or_none` says which of the two a publish states. A list takes none of the set's passes: it is an ordinary put whose
+reach names the list's nodes, so each link waits for its own room or drops for its own want of it,
+and no link's failure keeps the put from another. It is judged with the same take the set is, and
+answered `NodesUnreached` only where none of its nodes is reached, before a retry begins:
+`ZEXT_SEND_NO_ROUTE` and `Z_OK`. No multicast group takes it. A retry offers the put again to the
+links that had no room alone, and goes on past a link that failed, whose failure is the code once the
+retry ends; a list is the one publish whose retry and report compose, as each pass settles the entry
+its link was noted under.
+
+**What the write reads.** The code is what any write answers: the first failure's, or `Z_OK` where
+links only had no room. The report tells the rest apart: `ZEXT_SEND_SENT` where every link it was
+made for took it, `ZEXT_SEND_PARTIAL` where some did, or where the session's own subscribers alone
+did, `ZEXT_SEND_DROPPED` or `ZEXT_SEND_REFUSED` where none did, and `link_report` names each link's.
+The door lends the write a report of its own where the program hands none, with no entries and its
+counts alone, so an engine form that cannot tell its links apart refuses a list by name.
+
+**Tests.** The refusals and what the list lays on the write, the outcome over every mix of links
+taken and not, and a hub's writes to lists of the nodes that dialled it (`publication::`); in the
+engine, a list beside a set of the same nodes, a stalled link beside one with room for a blocking
+put, the report of each, and a retry that offers the stalled link alone again
+(`tests::put_targets::`).
