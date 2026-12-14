@@ -5201,7 +5201,7 @@ mod chain_cut_without_a_stop_fragment {
         let mut records = 0usize;
         let mut closed = false;
         for unit in link.sent.lock().expect("the sends").iter() {
-            let path = crate::drive::dispatch_datagram_rejoining_in(
+            let path = crate::drive::dispatch_datagram_in(
                 crate::drive::LentDatagram::bytes(unit),
                 &*peer,
                 &mut engine,
@@ -5221,6 +5221,99 @@ mod chain_cut_without_a_stop_fragment {
             records, 2,
             "the peer reads the frame's put and the second chain's, rejoined whole"
         );
+    }
+
+    /// A receive over a lent stage takes it out for a fragment and for a dropped `Frame`'s channel
+    /// alone: a `Frame`'s record is handed with the stage still lent, the record of a message
+    /// rejoined from fragments with it taken out, a `Frame` the SN gate dropped ends the message its
+    /// channel has under way in it, and outside the lend nothing of a unit is read. Turned red by a
+    /// receive that takes the stage out for every unit, by one that tells the stage of no dropped
+    /// `Frame` (the replayed one leaves the message to be rejoined), or by one that reads a unit
+    /// with no stage lent.
+    #[cfg(all(feature = "session-unicast", feature = "rx-in-place"))]
+    #[test]
+    fn a_lent_stage_is_taken_out_for_a_fragment_and_not_for_a_frame() {
+        use crate::drive::{DatagramPath, LentDatagram};
+        use crate::driver_loop::IterationEvent;
+        use crate::face_rejoin::FaceRejoin;
+        use crate::unicast_rx::{ChosenStage, RouterLend, UnicastRx};
+
+        const CAP: usize = 1 << 13;
+
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        assert_eq!(put(&actions, 1), Some(Ok(())), "a frame");
+        assert_eq!(
+            put(&actions, chain_len(&actions)),
+            Some(Ok(())),
+            "a chain behind it"
+        );
+        let sent = link.sent.lock().expect("the sends").clone();
+        assert!(sent.len() > 2, "CONTROL: the chain is of two fragments");
+
+        // Whether the stage was lent as each record was handed, over the units `order` names.
+        let read = |order: &[usize], lent: bool| {
+            let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
+            peer.core
+                .peer
+                .read_chains_at(crate::extpatch::CURRENT_PATCH);
+            let mut engine = crate::drive::new_session_engine::<PlainRuntime, StillClock>(
+                &peer,
+                super::NoEntropy,
+            );
+            engine.initialize().unwrap_or_else(|never| match never {});
+            let cells =
+                crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
+            let mut face = FaceRejoin::<2, CAP, crate::chain_staging::OwnStaging<2, CAP>>::new(
+                crate::chain_staging::OwnStaging::over(&cells, 2),
+            );
+            let lend = RouterLend::new();
+            let mut rx = UnicastRx::new(ChosenStage::<_, ()>::Router(lend.clone()));
+            let mut handed = Vec::new();
+            let mut paths = Vec::new();
+            let mut units = || {
+                for &at in order {
+                    paths.push(rx.dispatch_datagram(
+                        LentDatagram::bytes(&sent[at]),
+                        &*peer,
+                        &mut engine,
+                        0,
+                        &mut |event: IterationEvent<'_, '_>| {
+                            if matches!(event, IterationEvent::InPlace(_)) {
+                                handed.push(lend.is_lent());
+                            }
+                        },
+                    ));
+                }
+            };
+            if lent {
+                lend.lend_for(&mut face, &mut units);
+            } else {
+                units();
+            }
+            (handed, paths)
+        };
+
+        let whole: Vec<usize> = (0..sent.len()).collect();
+        let (handed, paths) = read(&whole, true);
+        assert_eq!(
+            handed,
+            [true, false],
+            "the frame's record, then the chain's"
+        );
+        assert_eq!(paths[0], DatagramPath::InPlace);
+        assert!(paths[1..]
+            .iter()
+            .all(|path| *path == DatagramPath::FragmentInPlace));
+
+        // The frame again, between the chain's first fragment and the rest of it.
+        let replayed: Vec<usize> = [0, 1, 0].into_iter().chain(2..sent.len()).collect();
+        let (handed, _) = read(&replayed, true);
+        assert_eq!(handed, [true], "the dropped frame ended the message");
+
+        let (handed, paths) = read(&whole, false);
+        assert!(handed.is_empty(), "nothing is read with no stage lent");
+        assert!(paths.iter().all(|path| *path == DatagramPath::RouterHeld));
     }
 
     /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
@@ -7047,6 +7140,30 @@ mod facts_lock {
         }
     }
 
+    /// A wait for room stated for the link is the one its senders read, none read as the
+    /// session's, and a reopen keeps it. Turned red by `wait_before_close` read off the session's
+    /// parameters alone, or a reopen that clears the stated wait.
+    #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
+    #[test]
+    fn a_stated_send_wait_is_the_links_and_kept_by_a_reopen() {
+        let (actions, _link) = bundle();
+        let session =
+            core::time::Duration::from_micros(super::params().tx_queue.wait_before_close_us);
+        assert_eq!(actions.stated_send_wait_us(), None, "the session's");
+        assert_eq!(actions.wait_before_close(), session);
+        actions.state_send_wait(150_000);
+        assert_eq!(actions.stated_send_wait_us(), Some(150_000));
+        assert_eq!(
+            actions.wait_before_close(),
+            core::time::Duration::from_millis(150)
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.stated_send_wait_us(), Some(150_000));
+        }
+    }
+
     /// A link taken on a listener answers the node its InitSyn names by the statement made for
     /// that node: the node's batch bounds the caps the InitAck answers, its lease is the one the
     /// link adopts at most, its keep-alives divide that lease, and its origin and crossing are
@@ -7087,14 +7204,14 @@ mod facts_lock {
         let crossing = [CrossingLinks::KeepEach, CrossingLinks::TieByZid]
             .into_iter()
             .find(|rule| <CrossingLinks as PolicyValue>::DOMAIN.contains(*rule));
-        let node = LinkSettings {
-            batch_size: Some(512),
-            lease_ms: Some(4_000),
-            keep_alive: Some(2),
-            initial_sn: Some(9),
-            crossing,
-            ..LinkSettings::default()
-        };
+        let node = LinkSettings::default()
+            .with_batch_size(Some(512))
+            .with_lease_ms(Some(4_000))
+            .with_keep_alive(Some(2))
+            .with_initial_sn(Some(9))
+            .with_crossing(crossing);
+        #[cfg(feature = "link-times")]
+        let node = node.with_send_ms(Some(6_000));
         let mut statements = LinkStatements::new();
         assert_eq!(statements.state_node(&NODE, node), Ok(()));
         let session = super::params();
@@ -7110,6 +7227,12 @@ mod facts_lock {
             "the node's batch bounds the InitAck"
         );
         assert_eq!(actions.adopted_lease_ms(), 4_000, "the node's lease");
+        #[cfg(feature = "link-times")]
+        assert_eq!(
+            actions.stated_send_wait_us(),
+            Some(4_000_000),
+            "the node's wait for room, within the lease the link advertises it"
+        );
         let paced = KeepAliveConf {
             per_lease: 2,
             ..session.keep_alive
@@ -7138,6 +7261,8 @@ mod facts_lock {
             "the session's batch, under the peer's"
         );
         assert_eq!(other.adopted_lease_ms(), session.lease_ms);
+        #[cfg(feature = "link-times")]
+        assert_eq!(other.stated_send_wait_us(), None);
         assert_eq!(other.with_facts(|f| f.handshake.stated_origin()), None);
 
         #[cfg(all(feature = "accept-cookie", not(feature = "tx-lend-only")))]

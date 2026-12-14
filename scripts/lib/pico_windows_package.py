@@ -694,7 +694,7 @@ RELEASE_BEHAVIOURS = (
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "listen-in-background", "multicast-send-hold", "outbound-key-canon", "prepared-group-puts",
     "push-runs", "query-replies-with-final",
-    "reassembly-router", "rx-key-plans",
+    "reader-never-waits", "reassembly-router", "rx-key-plans",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
     "tx-fragment-credit", "tx-held-wait", "window-joins",
 )
@@ -830,6 +830,13 @@ SYSTEM_IMPORTS = frozenset({
     "api-ms-win-crt-string-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll", "advapi32.dll",
     "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
 })
+# The system's DLLs the C library may import by named functions alone, in lower case, with the functions.
+# `ntdll.dll` is in every process of every Windows, and most of what it exports is no interface of the
+# system's, so no other name of it is taken. `NtSetInformationFile` is a documented call of the I/O
+# manager (the driver kit's `ntifs.h`), and the one way to move a socket from one completion port to
+# another (`FileReplaceCompletionInformation`), which Win32 has no form of: a library whose read task is a
+# team of threads moves a face's socket to its owner's port by it (wz-runtime-posix `owner-ports`).
+NAMED_SYSTEM_IMPORTS = {"ntdll.dll": frozenset({"NtSetInformationFile"})}
 # What each API set of the C runtime among `SYSTEM_IMPORTS` exports, by DLL, and the source the
 # lists are read from (its `source`). The name an x86 import entry holds is not the name the loader
 # is told (wz-capi-pico `src/os/windows.rs` says how a C name becomes it), so a link the compiler
@@ -2911,9 +2918,20 @@ def import_name_findings(image: bytes, exports: dict[str, frozenset[str]]) -> li
     return findings
 
 
+def unnamed_import_findings(image: bytes) -> list[str]:
+    """Each function the DLL `image` imports, early or late, from a DLL of `NAMED_SYSTEM_IMPORTS` that the
+    table does not name, one imported by ordinal among them: what such a DLL exports beside is no
+    interface of the system's."""
+    return [f"imports {name or 'a function by ordinal'} of {dll}, of which the library may import "
+            f"{', '.join(sorted(NAMED_SYSTEM_IMPORTS[dll.lower()]))} alone"
+            for dll, name, _ in pe_import_functions(image)
+            if dll.lower() in NAMED_SYSTEM_IMPORTS and name not in NAMED_SYSTEM_IMPORTS[dll.lower()]]
+
+
 def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     """What keeps the DLL `image` of the C library from loading on a machine that has the system
-    and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS` nor one of
+    and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS`, nor one of
+    `NAMED_SYSTEM_IMPORTS` with the functions named there alone (`unnamed_import_findings`), nor one of
     `package`, the DLLs of its package it may import from (`package_imports`), Visual Studio's C
     runtime, `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's
     redistributable; a function it imports from an API set of the C runtime by a name the set does
@@ -2923,7 +2941,9 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     findings = [f"imports {dll}, which is no DLL of the system a machine has without Visual Studio "
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
                 + (f" and no DLL of its package it runs over ({', '.join(package)})" if package else "")
-                for dll in pe_imports(image) if dll.lower() not in SYSTEM_IMPORTS | beside]
+                for dll in pe_imports(image)
+                if dll.lower() not in SYSTEM_IMPORTS | beside | NAMED_SYSTEM_IMPORTS.keys()]
+    findings += unnamed_import_findings(image)
     findings += import_name_findings(image, apiset_exports())
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
@@ -8169,6 +8189,20 @@ def selftest() -> int:
         found = allocator_import_findings(pe_with_functions(counted_imports + extra, delay))
         expect(f"a DLL that imports {label} is one finding that names it ({found})",
                len(found) == 1 and word in found[0])
+    # The one function of `ntdll.dll` a library whose read task is a team imports, and no other of it.
+    for pe32 in (False, True):
+        moved = pe_with_functions([("ntdll.dll", ["NtSetInformationFile"])], pe32=pe32)
+        expect(f"a DLL that imports the call that moves a socket's completion port is no finding (pe32 {pe32}, "
+               f"{library_findings(moved)})", library_findings(moved) == [])
+    for label, early, delay, word in (
+            ("another function of it", ["NtSetInformationFile", "NtClose"], [], "NtClose"),
+            ("a function of it by ordinal", [9], [], "by ordinal"),
+            ("another function of it late", [], [("NTDLL.dll", ["NtClose"])], "NtClose")):
+        found = library_findings(pe_with_functions([("ntdll.dll", early)] if early else [], delay))
+        expect(f"a DLL that imports {label} is one finding that names it ({found})",
+               len(found) == 1 and word in found[0])
+    expect("no DLL is both imported whole and by named functions, and each named one names some",
+           not SYSTEM_IMPORTS & NAMED_SYSTEM_IMPORTS.keys() and all(NAMED_SYSTEM_IMPORTS.values()))
     expect("the late imports are read from the delay-load directory as late",
            pe_import_functions(pe_with_functions([], [("KERNEL32.dll", ["HeapAlloc", 7])]))
            == [("KERNEL32.dll", "HeapAlloc", True), ("KERNEL32.dll", None, True)])

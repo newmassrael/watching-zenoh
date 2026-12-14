@@ -29,7 +29,7 @@ use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
 use crate::e2e_stream_sender::{SendError, StreamSender};
-use crate::segment_sender::{Refusal, SegmentSender, Split, SplitError};
+use crate::segment_sender::{join, Handed, Refusal, SegmentSender, Split};
 
 /// Why a transfer sender was not made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,22 +298,54 @@ impl TransferSender {
         area: &mut [u8],
         mut emit: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<Split, TransferError<E>> {
-        let refused = |why: SendRefused| -> Result<Split, TransferError<E>> {
-            Err(TransferError::Refused(why))
-        };
-        if let Err(why) = self.segments.admit(message, self.segment_bytes) {
-            return refused(SendRefused::Segment(why));
+        let mut failed = None;
+        let (handed, unprotected) = self
+            .frames(message, area, &mut |frame| {
+                failed = emit(frame).err();
+                failed.is_none()
+            })
+            .map_err(TransferError::Refused)?;
+        let Handed {
+            transfer,
+            sent,
+            pieces,
+        } = handed;
+        let failed = failed.map(Handout::Emit);
+        match failed.or(unprotected.map(Handout::Protect)) {
+            None => Ok(Split { transfer, pieces }),
+            Some(error) => Err(TransferError::Stopped {
+                error,
+                transfer,
+                sent,
+                pieces,
+            }),
         }
+    }
+
+    /// [`Self::send`], until `emit` answers `false`: how far the frames went, and why the
+    /// protection refused the one they stopped at, where it did.
+    // Not generic and out of line, so every caller's emitter shares one body.
+    #[inline(never)]
+    fn frames(
+        &mut self,
+        message: &[u8],
+        area: &mut [u8],
+        emit: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<(Handed, Option<SendError>), SendRefused> {
+        let transfer = self
+            .segments
+            .admit(message, self.segment_bytes)
+            .map_err(SendRefused::Segment)?;
         let need = message.len().div_ceil(self.segment_bytes);
         // The stream was held to the protection's when the sender was made.
         if let Ok(Some(left)) = self.protection.frames_left(self.stream) {
             if need as u64 > left {
-                return refused(SendRefused::CountersShort { need, left });
+                return Err(SendRefused::CountersShort { need, left });
             }
         }
         let area_bytes = self.area_bytes();
         if area.len() < area_bytes {
-            return refused(SendRefused::AreaShort {
+            return Err(SendRefused::AreaShort {
                 need: area_bytes,
                 have: area.len(),
             });
@@ -326,30 +358,18 @@ impl TransferSender {
             stream,
             segment_bytes,
         } = self;
-        segments
-            .split_into(
-                message,
-                *segment_bytes,
-                piece_area,
-                |piece| match protection.protect_into(*stream, piece, frame_area) {
-                    Ok(written) => emit(&frame_area[..written.len]).map_err(Handout::Emit),
-                    Err(why) => Err(Handout::Protect(why)),
-                },
-            )
-            .map_err(|error| match error {
-                SplitError::Refused(why) => TransferError::Refused(SendRefused::Segment(why)),
-                SplitError::Emit {
-                    error,
-                    transfer,
-                    sent,
-                    pieces,
-                } => TransferError::Stopped {
-                    error,
-                    transfer,
-                    sent,
-                    pieces,
-                },
-            })
+        let mut unprotected = None;
+        let handed = segments.hand_out(transfer, message, *segment_bytes, &mut |header, chunk| {
+            let piece = join(piece_area, header, chunk);
+            match protection.protect_into(*stream, piece, frame_area) {
+                Ok(written) => emit(&frame_area[..written.len]),
+                Err(why) => {
+                    unprotected = Some(why);
+                    false
+                }
+            }
+        });
+        Ok((handed, unprotected))
     }
 }
 

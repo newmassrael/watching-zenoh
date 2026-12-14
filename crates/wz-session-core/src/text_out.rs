@@ -60,6 +60,24 @@ pub trait TextOut: fmt::Write {
         self.push_str(decimal(n, &mut digits));
     }
 
+    /// Append the fraction `part` of `one`, a power of ten past it and no more than `10^18`, as
+    /// it stands after a whole number: a point and the digits down to the last that is not zero,
+    /// and nothing for none.
+    fn push_fraction(&mut self, part: u64, one: u64) {
+        debug_assert!(part < one);
+        // The one before the fraction keeps the zeros it opens with and stands where the point
+        // does.
+        let mut rest = one.wrapping_add(part);
+        while rest.is_multiple_of(10) {
+            rest /= 10;
+        }
+        if rest != 1 {
+            let mut digits = [0u8; 20];
+            self.push_str(".");
+            self.push_str(decimal(rest, &mut digits).get(1..).unwrap_or_default());
+        }
+    }
+
     /// Append `n` in lowercase hexadecimal with no leading zeros, as `{n:x}` prints it, without
     /// going through `core::fmt`.
     fn push_hex_u128(&mut self, n: u128) {
@@ -457,31 +475,33 @@ macro_rules! nested_pieces {
     )*};
 }
 
-/// Put `parts` to `out` in order: the sentence they make. One body for every sentence, so a
-/// place that says one carries the list of its pieces and a call.
+/// Put `text` to `out` with each NUL in it replaced by the next of `stated`: the sentence they
+/// make. One body for every sentence, and its literals one text, so a place that says one carries
+/// that text, the values it states and a call.
 #[inline(never)]
-pub fn put_all(out: &mut dyn PieceOut, parts: &[Piece<'_>]) {
-    for part in parts {
-        part.put(out);
+pub fn put_all(out: &mut dyn PieceOut, text: &str, stated: &[Piece<'_>]) {
+    let mut texts = text.split('\0');
+    let mut stated = stated.iter();
+    let mut text = texts.next();
+    while let Some(literal) = text {
+        if !literal.is_empty() {
+            out.put(literal);
+        }
+        text = texts.next();
+        if let (Some(_), Some(piece)) = (text, stated.next()) {
+            piece.put(out);
+        }
     }
 }
 
-/// `value` as it is: a literal piece of a [`sentence!`] or a [`put_pieces!`], handed by value
-/// from a call, which a constant is not made of, so the literal's address is computed by the code
-/// that says it.
-#[doc(hidden)]
-#[inline(always)]
-pub fn piece<T>(value: T) -> T {
-    value
-}
-
-/// The sentence `parts` make, on the heap: the text `format!` builds of the same pieces.
+/// The sentence `text` makes with `stated` ([`put_all`]), on the heap: what `format!` builds of
+/// the same pieces.
 #[cfg(feature = "alloc")]
 #[inline(never)]
-pub fn text_of(parts: &[Piece<'_>]) -> alloc::string::String {
-    let mut text = alloc::string::String::new();
-    put_all(&mut text, parts);
-    text
+pub fn text_of(text: &str, stated: &[Piece<'_>]) -> alloc::string::String {
+    let mut made = alloc::string::String::new();
+    put_all(&mut made, text, stated);
+    made
 }
 
 /// `value` written to a formatter: the `Display` of a type that puts its own pieces, so one body
@@ -514,7 +534,7 @@ impl PieceOut for Shown<'_, '_> {
 #[macro_export]
 macro_rules! sentence {
     ($($pieces:tt)+) => {
-        $crate::pieces_call!($crate::text_out::text_of, (), [] $($pieces)+)
+        $crate::pieces_call!($crate::text_out::text_of, (), [] [] $($pieces)+)
     };
 }
 
@@ -523,36 +543,43 @@ macro_rules! sentence {
 #[macro_export]
 macro_rules! put_pieces {
     ($out:expr, $($pieces:tt)+) => {
-        $crate::pieces_call!($crate::text_out::put_all, ($out), [] $($pieces)+)
+        $crate::pieces_call!($crate::text_out::put_all, ($out), [] [] $($pieces)+)
     };
 }
 
-/// `$call` of the arguments in parentheses and the list of the pieces that follow, each a
+/// `$call` of the arguments in parentheses, the text the literals among the pieces that follow
+/// make, a NUL where another piece stands, and the list of those others, each a
 /// [`crate::text_out::AsPiece`] made the [`crate::text_out::Piece`] it is: the body of
-/// [`sentence!`] and [`put_pieces!`].
+/// [`sentence!`] and [`put_pieces!`]. No literal holds a NUL of its own.
 ///
-/// A literal piece is handed through [`crate::text_out::piece`], so its text is addressed from the
-/// code that says the sentence: `&"..."` would make a constant that holds the text's address, which
-/// a shared library's loader relocates, writing its page in every process.
+/// The literals are one text, handed by value: a list of them would carry each one's address and
+/// length at every place that says a sentence, and a constant list would hold addresses a shared
+/// library's loader relocates, writing its page in every process.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! pieces_call {
-    ($call:path, ($($head:expr),*), [$($done:expr,)*]) => {
-        $call($($head,)* &[$($done),*])
+    ($call:path, ($($head:expr),*), [$($text:literal)*] [$($stated:expr,)*]) => {
+        $call($($head,)* concat!($($text),*), &[$($stated),*])
     };
-    ($call:path, ($($head:expr),*), [$($done:expr,)*] $text:literal $(, $($rest:tt)*)?) => {
+    (
+        $call:path, ($($head:expr),*), [$($text:literal)*] [$($stated:expr,)*]
+        $piece:literal $(, $($rest:tt)*)?
+    ) => {
         $crate::pieces_call!(
             $call,
             ($($head),*),
-            [$($done,)* $crate::text_out::AsPiece::as_piece(&$crate::text_out::piece($text)),]
+            [$($text)* $piece] [$($stated,)*]
             $($($rest)*)?
         )
     };
-    ($call:path, ($($head:expr),*), [$($done:expr,)*] $piece:expr $(, $($rest:tt)*)?) => {
+    (
+        $call:path, ($($head:expr),*), [$($text:literal)*] [$($stated:expr,)*]
+        $piece:expr $(, $($rest:tt)*)?
+    ) => {
         $crate::pieces_call!(
             $call,
             ($($head),*),
-            [$($done,)* $crate::text_out::AsPiece::as_piece(&$piece),]
+            [$($text)* "\0"] [$($stated,)* $crate::text_out::AsPiece::as_piece(&$piece),]
             $($($rest)*)?
         )
     };
@@ -1529,9 +1556,10 @@ mod tests {
         );
     }
 
-    /// A literal is a piece of its own, and one that a method or an operator continues is the
-    /// expression it begins; a trailing comma and a sentence of literals alone say the same text.
-    /// Turned red by a literal piece dropped or put out of order by the macro's walk.
+    /// A literal is put where it stands among the other pieces, and one that a method or an
+    /// operator continues is the expression it begins; a trailing comma, a sentence of literals
+    /// alone and one of none say the same text. Turned red by a literal dropped or put out of order
+    /// by the macro's walk.
     #[cfg(feature = "alloc")]
     #[test]
     fn a_sentences_literals_are_its_pieces_in_order() {
@@ -1539,11 +1567,22 @@ mod tests {
         assert_eq!(crate::sentence!["only"], "only");
         assert_eq!(crate::sentence!["four".len(), "=", 2 + 2], "4=4");
         assert_eq!(crate::sentence![-1, "/", 'x'.len_utf8()], "-1/1");
+        let (one, two) = ("\0", 2u8);
+        assert_eq!(
+            crate::sentence![one, two],
+            "\x002",
+            "a value's NUL is its own"
+        );
+        assert_eq!(
+            crate::sentence!["caf\u{e9} ", two, "\u{c548}"],
+            "caf\u{e9} 2\u{c548}"
+        );
     }
 
-    /// A sink is put a literal as a piece of its own, in order, whether the list holds other
-    /// pieces or literals alone, after a trailing comma too. Turned red by a literal piece dropped
-    /// or put out of order by `put_pieces!`'s walk, or a sink handed another argument.
+    /// A sink is put the literals in order, those that stand together as one piece, whether the
+    /// list holds other pieces or literals alone, after a trailing comma too. Turned red by a
+    /// literal dropped or put out of order by `put_pieces!`'s walk, or a sink handed another
+    /// argument.
     #[test]
     fn put_pieces_puts_its_literals_in_order() {
         let mut mixed: FixedText<32> = FixedText::new();
@@ -1563,6 +1602,26 @@ mod tests {
         assert!(write!(short, "{}", Named("id", 7)).is_err());
         assert_eq!(short.prefix(), "the field `");
         assert_eq!(short.demanded(), "the field `".len() + "id".len());
+    }
+
+    /// A fraction is its point and digits, the zeros it opens with kept and those it ends in left
+    /// out, and nothing where it is none. Turned red by an opening zero lost, an ending one kept,
+    /// or a bare point.
+    #[test]
+    fn a_fraction_keeps_its_opening_zeros_and_drops_its_ending_ones() {
+        const WIDEST: u64 = 1_000_000_000_000_000_000;
+        for (part, one, shown) in [
+            (0, 1_000_000_000, ""),
+            (0, 1, ""),
+            (500_000_000, 1_000_000_000, ".5"),
+            (1, 1_000_000_000, ".000000001"),
+            (20_300, 1_000_000, ".0203"),
+            (WIDEST - 1, WIDEST, ".999999999999999999"),
+        ] {
+            let mut text: FixedText<32> = FixedText::new();
+            text.push_fraction(part, one);
+            assert_eq!(text.finish(), Ok(shown), "{part} of {one}");
+        }
     }
 
     /// A signed number is its decimal, with a minus before a negative one, as `{n}` prints it,
@@ -1669,7 +1728,7 @@ mod tests {
             (&borrowed).as_piece(),
         ];
         assert_eq!(
-            text_of(&parts),
+            text_of(&"\0".repeat(parts.len()), &parts),
             std::format!(
                 "t 42-42{wide}{negative}0xbeef{:?}{:?}{named}{named}{named}",
                 "a\"b",

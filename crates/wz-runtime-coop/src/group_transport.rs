@@ -85,7 +85,8 @@ pub trait GroupTransport {
     /// Release the group link: the session machine's `release_multicast_link`
     /// duty. A transport that owns its socket gives it back; one that borrows
     /// it lets the borrow go. Either way it sends and receives nothing after,
-    /// and a later `open` fails.
+    /// and a later `open` fails. One closed already, or never opened, closes
+    /// the same way: what it holds of the stack's goes at the first close.
     fn close(&mut self);
 
     /// Advance the stack's input path and timers by one pass. A stack the loop

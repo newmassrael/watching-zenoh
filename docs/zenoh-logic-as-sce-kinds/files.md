@@ -108,13 +108,16 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/catalog_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/crc_table.rs` | S10 | |
 | `crates/wz-app-schema/src/e2e_profile.rs` | S10 | |
+| `crates/wz-app-schema/src/e2e_values.rs` | S10 | |
 | `crates/wz-app-schema/src/json_doc.rs` | S11 | |
 | `crates/wz-app-schema/src/judge_config.rs` | S10 | |
+| `crates/wz-app-schema/src/key_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/key_table.rs` | S11 | |
 | `crates/wz-app-schema/src/layout_table.rs` | S11 | |
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
 | `crates/wz-app-schema/src/message_layout.rs` | S11 | |
+| `crates/wz-app-schema/src/named.rs` | S11 | |
 | `crates/wz-app-schema/src/piece_runs.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |
@@ -364,6 +367,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/declare_on_use.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/dial_in_flight.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/direct_receive.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/direct_receive_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |

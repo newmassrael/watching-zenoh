@@ -1,8 +1,0 @@
-summary = '''
-One write to each node of a list that an established link reaches, the others passed over
-(targets_mode of the write doors' options, with ZEXT_TARGETS_REACHED), and an outcome for one that
-some of its links alone took (ZEXT_SEND_PARTIAL). The mode's zero is the set sent to every node of
-it or to none, as before, and ZEXT_SEND_PARTIAL is answered to such a list alone.
-'''
-change = "addition"
-adds = ["publication-reached-targets"]

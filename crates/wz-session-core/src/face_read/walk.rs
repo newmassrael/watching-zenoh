@@ -52,7 +52,9 @@ pub enum Walked {
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
-    /// One unit of what the link holds walked at `now_ms`: whether one was taken.
+    /// What the link holds walked at `now_ms`: a unit, and on a unit at a time for as long as the
+    /// next lies whole in it and `sink` runs on to it ([`EventSink::runs_on`]), nothing read of
+    /// the link's stack for those that follow. Whether one was taken.
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
@@ -98,8 +100,8 @@ pub trait HandedRx: FaceRx {
 
 /// The read half's walk of one face: the face's receive `R`, which the read owns where the face's
 /// row holds it, what the hand each walk hands records to is made of (`B`), owned beside the
-/// receive, and the units of the link's input its walks took, counted modulo `usize` so the
-/// difference of two readings is the units taken between them.
+/// receive, and the takes of the link's input its walks made, counted modulo `usize` so the
+/// difference of two readings is the takes made between them.
 pub struct FaceRead<R, B = ()> {
     rx: R,
     beside: B,
@@ -149,7 +151,8 @@ impl<R, B> FaceRead<R, B> {
         (&mut self.rx, &mut self.beside)
     }
 
-    /// The units of the link's input the walks of this read took, modulo `usize`.
+    /// The takes the walks of this read made that brought something of the link's input
+    /// ([`FaceRx::take_held`]), modulo `usize`.
     pub fn taken(&self) -> usize {
         self.taken
     }
@@ -353,7 +356,7 @@ fn serve_rx<R: FaceRx, H: EventSink>(rx: &mut R, now_ms: u64, hand: &mut H) -> W
 }
 
 /// The body of [`FaceRead::walk`]: `input` walked at `now_ms` by `rx`, each record handed to
-/// `hand`, each unit taken counted in `taken`.
+/// `hand`, each take that brought something counted in `taken`.
 fn walk_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
     taken: &mut usize,
@@ -371,15 +374,18 @@ fn walk_rx<R: FaceRx, H: EventSink>(
     // peer sent last. A read that comes after the lease's deadline, its thread held up behind
     // the session's lock or on a busy host, then finds the peer's keep-alive in the link before
     // the lease is judged, and does not take a peer heard within its lease for lost; a link that
-    // keeps sending holds the bookkeeping off for one unit at most. A walk that takes nothing
-    // serves it all the same, which tells the session of a link that is gone.
+    // keeps sending holds the bookkeeping off for one take at most, which reads the link's stack
+    // once. A walk that takes nothing serves it all the same, which tells the session of a link
+    // that is gone.
     //
     // A run that goes on past its first unit reads the session's clock between two units and
     // serves the session when its time came (its lease, the keep-alive it owes, a request from
     // outside its loop), at that reading, as a turn of the transport hands its timers the time
     // after every datagram: a peer that keeps the link holding input for as long as it sends
     // would otherwise hold off this end's keep-alive and its judge of the peer's lease for the
-    // whole run, and the run's units would be stamped at the clock it began at.
+    // whole run, and the run's units would be stamped at the clock it began at. Units that called
+    // nothing of the program come several in a take (`EventSink::runs_on`), with no reading
+    // between: what time passed is the receive's own over what it held.
     //
     // The first unit is taken ahead of the run, so the run asks nothing of a first turn: a flag
     // the first unit raised would have the compiler copy the whole run for it.

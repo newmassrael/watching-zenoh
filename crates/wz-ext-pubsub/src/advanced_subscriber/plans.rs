@@ -209,8 +209,7 @@ type Digits = wz_session_core::text_out::FixedText<U64_DIGITS>;
 
 /// `n` in decimal.
 #[cfg(feature = "advanced-recovery")]
-// Out of line: every number a get's parameters and an age's fraction write goes through this one
-// body.
+// Out of line: every number a get's parameters write goes through this one body.
 #[inline(never)]
 fn digits(n: u64) -> Digits {
     use wz_session_core::text_out::TextOut as _;
@@ -231,25 +230,7 @@ fn seconds_text(age: Duration) -> wz_session_core::text_out::FixedText<{ U64_DIG
     use wz_session_core::text_out::TextOut as _;
     let mut text = wz_session_core::text_out::FixedText::new();
     text.push_u64(age.as_secs());
-    let mut fraction = age.subsec_nanos();
-    if fraction != 0 {
-        // A nonzero fraction ends in a nonzero digit after at most eight of these.
-        let mut places: usize = 9;
-        // `%`: `u32::is_multiple_of` is newer than the workspace's `rust-version`.
-        while fraction.is_multiple_of(10) {
-            fraction /= 10;
-            places = places.saturating_sub(1);
-        }
-        let written = digits(u64::from(fraction));
-        let shown = written.prefix();
-        text.push_str(".");
-        text.push_str(
-            "00000000"
-                .get(..places.saturating_sub(shown.len()))
-                .unwrap_or_default(),
-        );
-        text.push_str(shown);
-    }
+    text.push_fraction(u64::from(age.subsec_nanos()), 1_000_000_000);
     text
 }
 
@@ -680,15 +661,19 @@ fn c_strtoul_u32(text: &str) -> Option<u32> {
         _ => false,
     };
     let digits = bytes.get(at..)?;
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+    if digits.is_empty() {
         return None;
     }
     // At most ten digits, so the magnitude fits a `u64` whatever `unsigned long` is; its greatest
     // is read off its width, which is the target's.
     let greatest = u64::MAX >> (64 - 8 * core::mem::size_of::<core::ffi::c_ulong>());
-    let magnitude = digits
-        .iter()
-        .fold(0u64, |n, digit| n * 10 + u64::from(digit - b'0'));
+    let mut magnitude = 0u64;
+    for digit in digits {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        magnitude = magnitude * 10 + u64::from(digit - b'0');
+    }
     let value = if magnitude > greatest {
         greatest
     } else if negative {

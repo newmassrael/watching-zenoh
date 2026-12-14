@@ -379,7 +379,44 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * session's crossing-links policy. Two such links are judged against each
  * other only where each is judged by its node, its own statement or the
  * session's, so both ends of a pair state alike. A program built before them
- * hands a struct that ends at reserved_group. */
+ * hands a struct that ends at reserved_group.
+ *
+ * Since revision @abi-revision(link-deadlines), send_ms is how long a message
+ * that may not be dropped (a blocking put, a declaration, a query, a reply)
+ * waits for room on the link or the group, in place of the session's wait for
+ * room, and on a link at most the lease it advertises; 0 for the session's. A
+ * message sent on several links waits on each for that link's: one whose wait
+ * is spent is settled as the session settles an expired wait, and the message
+ * goes on waiting on the rest. A put to a set of nodes, all of them or none,
+ * ends at the first. retry_ms is how long the session waits after a first try
+ * of the endpoint that failed, a dial, a listen or a join, in place of its own
+ * pace; each next wait is twice the last up to retry_most_ms, and every wait is
+ * retry_ms where retry_most_ms is 0 or no longer than it. Both 0 for the
+ * session's pace; a retry_most_ms with no retry_ms is refused. They are counted
+ * from the first again once the link was up. Whether the session tries again,
+ * and until when, stays the session's; where it dials several endpoints in
+ * turn, the turn comes again at the shortest wait one of them states, an
+ * endpoint that states none waiting the session's.
+ *
+ * init_phase_ms and open_phase_ms bound the two exchanges of a link's handshake
+ * within handshake_ms, each counted from its start: the Init's from the link's
+ * InitSyn to the InitAck, or on a link taken on the endpoint to the InitSyn, and
+ * the Open's from its OpenSyn to the OpenAck, or on a link taken from its
+ * InitAck to the OpenSyn. 0 leaves the exchange to the whole handshake's bound,
+ * which ends it in any case.
+ * first_open_ms, when first_open_stated is true, is how long z_open waits for
+ * the session's first link where the config dials the endpoint, dialling it
+ * again meanwhile, in place of Z_CONFIG_CONNECT_TIMEOUT_KEY's: the longest of
+ * the endpoints the config dials, one that states none waiting the config's.
+ * Where each states 0 z_open waits for none: it returns once its first dial is
+ * begun, and the session dials on behind it, without end, as its reads run.
+ * group_keep_alive is the keepalives a group sends in one lease, a group's
+ * alone, a group of zenoh's rules, which sends none of its own, among them; 0
+ * for the group's.
+ * A program built before send_ms hands a struct that ends at reserved_link. A
+ * build without link-times has none of the members from send_ms on: a
+ * statement that names one is refused there (ZEXT_ERR_UNSUPPORTED), and each is
+ * the session's. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -401,6 +438,15 @@ typedef struct zext_link_settings_t {
   zext_link_crossing_t crossing; /* ZEXT_LINK_CROSSING_SESSION: the session's;
                                     a link's alone */
   uint8_t reserved_link[7]; /* zero */
+  uint64_t send_ms;         /* 0: the session's */
+  uint64_t retry_ms;        /* 0: the session's pace */
+  uint64_t retry_most_ms;   /* 0: every wait is retry_ms */
+  uint64_t init_phase_ms;   /* 0: handshake_ms's alone; a link's alone */
+  uint64_t open_phase_ms;   /* 0: handshake_ms's alone; a link's alone */
+  uint64_t first_open_ms;   /* with first_open_stated; 0: no wait */
+  bool first_open_stated;   /* true: first_open_ms is the endpoint's */
+  uint8_t reserved_open[3]; /* zero */
+  uint32_t group_keep_alive; /* 0: the group's; a group's alone */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -416,13 +462,16 @@ zext_link_settings_default(zext_link_settings_t *settings);
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, locator or settings; Z_EINVAL for a
  * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
- * byte set past this library's, and for ZEXT_LINK_CARRIER_PROGRAM in a build
- * without the app-transport capability; Z_EINVAL for a locator that is
+ * byte set past this library's, for ZEXT_LINK_CARRIER_PROGRAM in a build
+ * without the app-transport capability, and for a member from send_ms on in one
+ * without link-times; Z_EINVAL for a locator that is
  * empty or not UTF-8, a width, carrier or crossing code no constant names, an
- * initial_sn_stated byte other than false or true, a reserved byte set, and
- * an origin past the ring of the width the same statement states;
- * ZEXT_ERR_POLICY_OFF for a width the build's sn-resolution domain leaves out,
- * and a crossing its crossing-links domain leaves out;
+ * initial_sn_stated or first_open_stated byte other than false or true, a
+ * first_open_ms without it, a reserved byte set, a retry_most_ms with no
+ * retry_ms, and an origin past the ring of the width the
+ * same statement states; ZEXT_ERR_POLICY_OFF for a width the build's
+ * sn-resolution domain leaves out, and a crossing its crossing-links domain
+ * leaves out;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for a new endpoint.
  * A refused call leaves the config as it was, the earlier statement included.
  *
@@ -431,12 +480,14 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * dials nor listens on, an origin past the ring of the session's width (a
  * group's: its own) when the statement leaves the width to it, a batch past
  * the session's (a group's: its own), a member cap past the group's, a
- * keep_alive, handshake_ms or crossing stated for a group or a
- * join_interval_ms or max_members for a link, and the program's transport stated for a link of a config handed
- * none; a link a statement moves to the system's sockets or to the program's
- * transport is judged as the same locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
- * engine for any statement. The cooperative engine opens a session whose
- * links ride both stacks over both, each link on the stack it states.
+ * keep_alive, handshake_ms, init_phase_ms, open_phase_ms, first_open_ms or
+ * crossing stated for a group or a join_interval_ms, max_members or
+ * group_keep_alive for a link, and the program's transport stated for a link of
+ * a config handed none; a link a statement moves to the system's sockets or to
+ * the program's transport is judged as the same locator over that stack is.
+ * ZEXT_ERR_UNSUPPORTED from z_open on the tokio engine for any statement. The
+ * cooperative engine opens a session whose links ride both stacks over both,
+ * each link on the stack it states.
  * Requires: link-settings. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
@@ -449,17 +500,18 @@ zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
  * statement, its width and batch no wider than the endpoint's. A link taken
  * on a listener answers the node its InitSyn names by it, over its listener's
  * statement: the node's width and batch bound what its InitAck answers, and
- * its lease_ms, keep_alive, initial_sn and crossing are read in place of the
- * listener's; the taken link's handshake keeps its listener's handshake_ms,
- * the node being named after it began. A node's statement names no carrier,
- * the stack being chosen before the node is known, and no join_interval_ms or
- * max_members.
+ * its lease_ms, keep_alive, initial_sn, crossing and send_ms are read in
+ * place of the listener's; the taken link's handshake keeps its listener's
+ * handshake_ms, init_phase_ms and open_phase_ms, the node being named after it
+ * began. A node's statement names no carrier and no first_open_ms, both read
+ * before the node is known, and no join_interval_ms, max_members or
+ * group_keep_alive.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, zid or settings; Z_EINVAL for a zid
- * of zeros, a carrier, join_interval_ms or max_members stated, and every
- * refusal zext_config_set_link_settings answers for the statement itself;
- * ZEXT_ERR_POLICY_OFF as it answers; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the
- * heap has no room for a new node. A refused call leaves the config as it
+ * of zeros, a carrier, first_open_ms, join_interval_ms, max_members or
+ * group_keep_alive stated, and every refusal zext_config_set_link_settings
+ * answers for the statement itself; ZEXT_ERR_POLICY_OFF as it answers;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for a new node. A refused call leaves the config as it
  * was, the earlier statement of the node included. z_open then refuses with
  * ZEXT_ERR_CONFIG_INVALID_VALUE a batch past the session's and an origin past
  * the ring of the session's width when the statement leaves the width to it.

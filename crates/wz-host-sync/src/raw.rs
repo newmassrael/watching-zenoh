@@ -39,6 +39,13 @@ pub unsafe trait RawMutex: Sized {
     /// Take the lock if no thread holds it, without waiting: whether it was taken.
     fn try_lock(&self) -> bool;
 
+    /// Whether a thread may be waiting for the hold the calling thread has, which a holder with
+    /// more to do under the lock reads to let that thread in first. A lock of threads that does not
+    /// count its waiters says one may be, so such a holder keeps nothing a thread might wait for.
+    fn is_awaited(&self) -> bool {
+        Self::WAITS
+    }
+
     /// Let the lock go: in line at each drop of a typed lock's guard, as [`Self::lock`] is at each
     /// take.
     ///

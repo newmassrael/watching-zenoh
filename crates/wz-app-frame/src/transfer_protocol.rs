@@ -14,17 +14,18 @@ pub use crate::transfer_message::{Message, NoMessage, Numbers};
 
 use crate::transfer_message::{self, read_by};
 
-/// Read `payload` as a message of `channel`, one of `protocol`'s.
+/// Read `payload` as a message of the channel at `channel` of `protocol`'s.
 pub fn read<'p>(
     protocol: &TransferProtocol,
-    channel: &Channel,
+    channel: usize,
     payload: &'p [u8],
 ) -> Result<Message<'p>, NoMessage> {
-    let rows = channel.classes().iter();
+    let carried = protocol.channels().get(channel);
+    let rows = protocol.classes(channel);
     let mut message = Message::NONE;
     read_by(
-        protocol.layout(channel).table(),
-        rows.map(|row| (row.class(), row.when(), row.roles())),
+        protocol.layout(carried.ok_or(NoMessage::NoClass)?).table(),
+        rows.map(|row| (row.class(), protocol.when(row), row.roles())),
         payload,
         &mut message,
     )?;

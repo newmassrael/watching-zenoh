@@ -109,6 +109,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_session_core::json5::Json5Value;
+use wz_session_core::text_out::Hex;
 
 use crate::crc_table::{width_mask, Crc};
 use crate::e2e_profile::{
@@ -309,16 +310,121 @@ impl SegmentProfile {
     /// reads the document of its text: a profile that stands inside a larger document is read
     /// where it stands, with no text written and read again.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
-        Self::read(root).map_err(DocError::from)
+        let mut made = Self::NOTHING;
+        made.read(root).map_err(|refused| *refused)?;
+        Ok(made)
     }
 
-    // Out of line, so the reader stays one body of this crate, which runs once and is built for
-    // size, and is not made again inside a door that is built for speed.
+    /// A profile nothing was read into.
+    const NOTHING: Self = Self {
+        name: String::new(),
+        fields: Vec::new(),
+        header_bytes: 0,
+        crc: None,
+        stream: Vec::new(),
+        transfer: 0,
+        total: 0,
+        offset: 0,
+        offset_unit: OffsetUnit::Bytes,
+        segment_bytes: None,
+        last: None,
+        total_max: 0,
+    };
+
+    /// The header every piece of a sender starts from: the `equals` values and those
+    /// `values_text` states written, every other byte 0.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a values text that states a field the profile or the mechanism writes, names
+    /// a field the profile does not have, holds a value past its field, or leaves one of the
+    /// caller's fields out, at its place.
+    pub fn stated_header(&self, values_text: &str) -> Result<Vec<u8>, DocError> {
+        self.state(values_text).map_err(|refused| *refused)
+    }
+
     #[inline(never)]
-    fn read(root: &Json5Value) -> Result<Self, Refused> {
+    fn state(&self, values_text: &str) -> Result<Vec<u8>, Refused> {
+        let root = read_json(values_text)?;
+        let doc = Pointer::text("");
+        let entries = doc.named(&root)?;
+        let mut header = alloc::vec![0; self.header_bytes];
+        for field in &self.fields {
+            if let Some(value) = field.equals {
+                field.write(&mut header, value);
+            }
+        }
+        for (key, value) in entries {
+            let at = doc.key(key);
+            let Some(index) = self.fields.iter().position(|f| f.name == *key) else {
+                return Err(at.refuse_named("the profile has no field called `", key, "`"));
+            };
+            if let Some(why) = self.written_by(index) {
+                return Err(refusal![
+                    at,
+                    "the field `",
+                    key,
+                    "` ",
+                    why,
+                    ": it cannot be stated"
+                ]);
+            }
+            let value = at.read_uint(value)?;
+            let field = &self.fields[index];
+            if value > field.max_value() {
+                return Err(refusal![
+                    at,
+                    Hex(value),
+                    " does not fit the field's ",
+                    field.bytes,
+                    " bytes"
+                ]);
+            }
+            field.write(&mut header, value);
+        }
+        for (index, field) in self.fields.iter().enumerate() {
+            let stated = entries.iter().any(|(key, _)| *key == field.name);
+            if !stated && self.written_by(index).is_none() {
+                return Err(doc.key(&field.name).refuse_named(
+                    "the field `",
+                    &field.name,
+                    "` is not stated: every field the profile and the mechanism do not write \
+                     needs a value",
+                ));
+            }
+        }
+        Ok(header)
+    }
+
+    /// What writes the field at `index`, as a refusal says it, where that is not the caller.
+    #[inline(never)]
+    fn written_by(&self, index: usize) -> Option<&'static str> {
+        Some(if self.fields.get(index)?.equals.is_some() {
+            "holds the profile's fixed value (`equals`)"
+        } else if index == self.transfer {
+            "is the transfer field, which the sender numbers"
+        } else if index == self.total {
+            "is the total field, which holds the message's length"
+        } else if index == self.offset {
+            "is the offset field, which holds where each chunk starts"
+        } else if self.last == Some(index) {
+            "is the last field, which flags the last piece"
+        } else if self.crc.as_ref().is_some_and(|crc| crc.field == index) {
+            "is the crc field, which holds the computed CRC"
+        } else {
+            return None;
+        })
+    }
+
+    /// Read `root` into this profile, which has nothing yet.
+    // Out of line, so the reader stays one body of this crate, which runs once and is built for
+    // size, and is not made again inside a door that is built for speed. What is read goes where
+    // it stays as it is read: a refusal then lets go of it in one place, not at every step.
+    #[inline(never)]
+    fn read(&mut self, root: &Json5Value) -> Result<(), Refused> {
         let doc = Pointer::text("");
         let members = doc.members(root, "name, segments")?;
-        let name = read_own_name(&members)?;
+        self.name.push_str(read_own_name(&members)?);
 
         let path = Pointer::text("/segments");
         let body = path.members(
@@ -326,14 +432,12 @@ impl SegmentProfile {
             "fields, crc, stream, transfer, total, offset, offset_unit, segment_bytes, last, \
              total_max",
         )?;
-        let fields = read_fields(body.required("fields")?, &path.key("fields"))?;
-        let header_bytes = fields.iter().map(|f| f.bytes).sum();
-
-        let crc = match body.get("crc") {
-            Some(value) => Some(read_crc(value, &path.key("crc"), &fields)?),
-            None => None,
-        };
-        if crc.is_none() && fields.iter().all(|f| f.equals.is_none()) {
+        read_fields(&body, &mut self.fields)?;
+        self.header_bytes = self.fields.iter().map(|f| f.bytes).sum();
+        if let Some(value) = body.get("crc") {
+            self.crc = Some(read_crc(value, &path.key("crc"), &self.fields)?);
+        }
+        if self.crc.is_none() && self.fields.iter().all(|f| f.equals.is_none()) {
             return Err(path.refuse(
                 "the profile has no `equals` field and no `crc`: nothing would tell a piece \
                  from any other payload",
@@ -342,57 +446,30 @@ impl SegmentProfile {
 
         // The roles. Each names one field, none of them the CRC's, none of them
         // a field with a fixed value, and no field takes two.
-        let mut taken: Vec<(usize, &'static str)> = Vec::new();
-        if let Some(crc) = &crc {
-            taken.push((crc.field, "crc"));
-        }
-        type Taken = Vec<(usize, &'static str)>;
-        let role = |taken: &mut Taken, key: &'static str| -> Result<usize, Refused> {
-            let role_at = path.key(key);
-            let name = body.string(key)?;
-            let index = field_called(&fields.as_slice(), name, &role_at)?;
-            claim(&fields, taken, index, key, &role_at)?;
-            Ok(index)
+        let mut taken = Taken {
+            fields: &self.fields,
+            roles: Vec::new(),
         };
-        let transfer = role(&mut taken, "transfer")?;
-        let total = role(&mut taken, "total")?;
-        let offset = role(&mut taken, "offset")?;
-
-        let stream_at = path.key("stream");
-        let mut stream = Vec::new();
+        if let Some(crc) = &self.crc {
+            taken.roles.push((crc.field, "crc"));
+        }
+        self.transfer = taken.member(&body, "transfer")?;
+        self.total = taken.member(&body, "total")?;
+        self.offset = taken.member(&body, "offset")?;
         if let Some(value) = body.get("stream") {
-            for (i, item) in stream_at.array(value)?.iter().enumerate() {
-                let here = stream_at.index(i);
+            let at = path.key("stream");
+            for (i, item) in at.array(value)?.iter().enumerate() {
+                let here = at.index(i);
                 let name = here.read_string(item)?;
-                let index = field_called(&fields.as_slice(), name, &here)?;
-                claim(&fields, &mut taken, index, "stream", &here)?;
-                stream.push(index);
+                self.stream.push(taken.claim(name, "stream", &here)?);
             }
         }
-
-        let last = match body.get("last") {
-            Some(_) => Some(role(&mut taken, "last")?),
-            None => None,
-        };
-
-        let total_max = read_bytes(&body, "total_max", "`total_max` is")?;
-
-        let (offset_unit, segment_bytes) = read_unit(&body)?;
-
-        Ok(Self {
-            name,
-            fields,
-            header_bytes,
-            crc,
-            stream,
-            transfer,
-            total,
-            offset,
-            offset_unit,
-            segment_bytes,
-            last,
-            total_max,
-        })
+        if body.get("last").is_some() {
+            self.last = Some(taken.member(&body, "last")?);
+        }
+        self.total_max = read_bytes(&body, "total_max", "`total_max` is")?;
+        (self.offset_unit, self.segment_bytes) = read_unit(&body)?;
+        Ok(())
     }
 
     /// The profile's name.
@@ -508,45 +585,60 @@ pub(crate) fn read_bytes(body: &Members<'_>, key: &str, what: &str) -> Result<u6
         .check_range(bytes, MAX_TOTAL_BYTES, what, " bytes")
 }
 
-/// Give `index` the role `role`, refusing a field that already has one or that
-/// holds a fixed value (a role names a field whose value varies from piece to
-/// piece or from sender to sender).
-fn claim(
-    fields: &[Field],
-    taken: &mut Vec<(usize, &'static str)>,
-    index: usize,
-    role: &'static str,
-    path: &Pointer<'_>,
-) -> Result<(), Refused> {
-    let name = &fields[index].name;
-    if let Some((_, earlier)) = taken.iter().find(|(i, _)| *i == index) {
-        return Err(refusal![
-            path,
-            "the field `",
-            name,
-            "` is already the ",
-            earlier,
-            " field: a field has one role"
-        ]);
-    }
-    if fields[index].equals.is_some() {
-        return Err(refusal![
-            path,
-            "the field `",
-            name,
-            "` holds a fixed value (`equals`), so it cannot be the ",
-            role,
-            " field"
-        ]);
-    }
-    taken.push((index, role));
-    Ok(())
+/// The roles of a profile's fields, as they are read.
+struct Taken<'f> {
+    fields: &'f [Field],
+    /// The fields that have a role, and which.
+    roles: Vec<(usize, &'static str)>,
 }
 
-fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Refused> {
-    let items = path.array(value)?;
+impl Taken<'_> {
+    /// Give the field the member `role` of `body` names that role, and answer which it is.
+    fn member(&mut self, body: &Members<'_>, role: &'static str) -> Result<usize, Refused> {
+        self.claim(body.string(role)?, role, &body.key(role))
+    }
+
+    /// Give the field called `name` the role `role`, and answer which it is, refusing a field that
+    /// already has one or that holds a fixed value (a role names a field whose value varies from
+    /// piece to piece or from sender to sender).
+    #[inline(never)]
+    fn claim(
+        &mut self,
+        name: &str,
+        role: &'static str,
+        path: &Pointer<'_>,
+    ) -> Result<usize, Refused> {
+        let index = field_called(&self.fields, name, path)?;
+        if let Some((_, earlier)) = self.roles.iter().find(|(i, _)| *i == index) {
+            return Err(refusal![
+                path,
+                "the field `",
+                name,
+                "` is already the ",
+                *earlier,
+                " field: a field has one role"
+            ]);
+        }
+        if self.fields[index].equals.is_some() {
+            return Err(refusal![
+                path,
+                "the field `",
+                name,
+                "` holds a fixed value (`equals`), so it cannot be the ",
+                role,
+                " field"
+            ]);
+        }
+        self.roles.push((index, role));
+        Ok(index)
+    }
+}
+
+#[inline(never)]
+fn read_fields(body: &Members<'_>, fields: &mut Vec<Field>) -> Result<(), Refused> {
+    let path = body.key("fields");
+    let items = path.array(body.required("fields")?)?;
     path.check_count(items.len(), MAX_FIELDS, "a segment profile", "fields")?;
-    let mut fields: Vec<Field> = Vec::with_capacity(items.len());
     let mut offset = 0usize;
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
@@ -557,7 +649,7 @@ fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Ref
         let order = read_order(&field)?;
         let equals = read_equals(&field, bytes)?;
         fields.push(Field {
-            name,
+            name: String::from(name),
             bytes,
             offset,
             order,
@@ -565,7 +657,7 @@ fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Ref
         });
         offset += bytes;
     }
-    Ok(fields)
+    Ok(())
 }
 
 impl CrcFields for &[Field] {

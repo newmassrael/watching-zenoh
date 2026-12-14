@@ -2451,6 +2451,29 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         core::iter::from_fn(move || self.next_from_in(lend, &mut cursor))
     }
 
+    /// Whether `asks` holds of a live row, asked of each in slot order until one does, `lend` what
+    /// the table's set lends it: the columns' place is read once for the walk and each step is
+    /// inline, where a walk of [`Self::iter_in`] reads the place again at each call of a step.
+    #[inline]
+    pub fn any_in(&self, lend: SlotsLend<T, N, P>, mut asks: impl FnMut(&T) -> bool) -> bool {
+        let at = self.cols.at(lend);
+        // SAFETY: the metadata of the slots made, which the table's borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        let stride = core::mem::size_of::<Option<T>>();
+        let mut cursor = 0;
+        while let Some((_, row)) = next_in_slots(meta, at.rows, stride, &mut cursor, State::Live) {
+            // SAFETY: the place of a slot this table made, whose `Option<T>` the table's borrow
+            // keeps from change.
+            if unsafe { row.cast::<Option<T>>().as_ref() }
+                .as_ref()
+                .is_some_and(&mut asks)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The walk of [`Self::next_from_in`] and [`Self::next_retired_from_in`].
     fn next_lent(
         &self,

@@ -839,6 +839,140 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// [`open_with`] of `config` whose endpoints read the statements `statements`.
+    #[cfg(feature = "link-times")]
+    fn open_stating(
+        sim: &Sim,
+        transport: &Arc<AppTransport>,
+        config: CoopConfig,
+        statements: wz_session_core::link_settings::LinkStatements,
+    ) -> Held {
+        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        let policy = crate::engine::resolve_policy(&config);
+        Session::open_made_in(
+            links,
+            sim.clock(),
+            sim.entropy(),
+            crate::tests::sim::Stated { config, statements },
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .unwrap_or_else(|refused| panic!("a statement refused the open: {refused:?}"))
+    }
+
+    /// A group whose endpoint states how many keepalives it sends in a lease sends that many in
+    /// each quiet one. The CONTROL is the same group with the lease and the beacon interval stated
+    /// alone, which sends its preset's. Turned red by a join that does not tell its session the
+    /// count (`GroupPlace::open`).
+    #[cfg(all(feature = "group", feature = "link-times"))]
+    #[test]
+    fn a_group_sends_the_keepalives_its_endpoint_states_in_each_lease() {
+        use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+
+        let group_at = crate::tests::group_stack::GROUP;
+        let sent_in_a_lease = |group_keep_alive| {
+            let sim = Sim::new(SEED);
+            let (transport, asked, word) = bound_transport();
+            let mut statements = LinkStatements::new();
+            let stated = LinkSettings::default()
+                .with_lease_ms(Some(3_000))
+                .with_join_interval_ms(Some(60_000))
+                .with_group_keep_alive(group_keep_alive);
+            statements
+                .state(group_at, stated)
+                .expect("a lease, a beacon and a count");
+            let config = crate::tests::group_stack::member_config(1, group_at);
+            let engine = open_stating(&sim, &transport, config, statements);
+            let group = asked.port(group_at);
+            transport.event(group, ProgramEvent::Connected).unwrap();
+            let sent = |asked: &Asked| {
+                let sent = asked.sent.lock().unwrap();
+                sent.iter().filter(|on| **on == group).count()
+            };
+            let mut before = 0;
+            for now_ms in (0..=6_000).step_by(100) {
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                if now_ms == 3_000 {
+                    before = sent(&asked);
+                }
+                sim.advance_ms(100);
+            }
+            let in_a_lease = sent(&asked) - before;
+            drop(engine);
+            transport.release_drive(word);
+            in_a_lease
+        };
+        let preset = sent_in_a_lease(None);
+        assert_ne!(preset, 10, "CONTROL: the preset's own count");
+        assert_eq!(sent_in_a_lease(Some(10)), 10);
+    }
+
+    /// A port and a group whose endpoints state the waits between their tries, refused after the
+    /// open returned, are tried again at those waits, the second longer than the first, and not at
+    /// the pace of the open's persistence, whose first wait is 100 ms. The CONTROL is the step a
+    /// millisecond before each wait is over. Turned red by a port or a group tried again at the
+    /// persistence's pace (`OpenPersistence::listen_next` or the group's life given no statement).
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_port_and_a_group_refused_are_tried_again_at_their_own_waits() {
+        use wz_session_core::link_settings::{LinkRetry, LinkSettings, LinkStatements};
+
+        let persistence = OpenPersistence {
+            listen: OpenRetry::For { ms: 60_000 },
+            ..OpenPersistence::default()
+        };
+        let port = format!("tcp/{LATE}");
+        let tried = [
+            (
+                port.clone(),
+                CoopConfig {
+                    listen: vec![port],
+                    persistence,
+                    ..client_config()
+                },
+            ),
+            #[cfg(feature = "group")]
+            (
+                String::from(crate::tests::group_stack::GROUP),
+                CoopConfig {
+                    persistence,
+                    ..crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
+                },
+            ),
+        ];
+        for (endpoint, config) in tried {
+            let sim = Sim::new(SEED);
+            let (transport, asked, word) = bound_transport();
+            let mut statements = LinkStatements::new();
+            let retry = LinkSettings::default().with_retry(Some(LinkRetry {
+                first_ms: 20,
+                most_ms: 30,
+            }));
+            statements
+                .state(&endpoint, retry)
+                .expect("waits of at least a millisecond");
+            let engine = open_stating(&sim, &transport, config, statements);
+            for (wait_ms, opens) in [(20, 2), (30, 3), (30, 4)] {
+                transport
+                    .event(asked.port(&endpoint), ProgramEvent::Closed)
+                    .unwrap();
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                sim.advance_ms(wait_ms - 1);
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                assert_eq!(asked.opens(&endpoint), opens - 1, "CONTROL: {endpoint}");
+                sim.advance_ms(1);
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                assert_eq!(asked.opens(&endpoint), opens, "{endpoint}: {wait_ms} ms");
+            }
+            drop(engine);
+            transport.release_drive(word);
+        }
+    }
+
     /// A session that dials an endpoint no one answers and holds a port the program reports only
     /// later: the open rests the dial on the port while it is under way, and does not count it as
     /// listening, so an open told to reach its endpoints fails as unreachable, not as partial
@@ -1103,7 +1237,9 @@ mod under_way {
     /// persistence (`group_link_times` not reading `OpenPersistence::listen`), by one joined
     /// again at the redial (the row's life given `LinkRole::Taken`, or a refusal read as a loss),
     /// by a pace counted anew at each refusal, whose bound would never pass, and by one never
-    /// joined again (`GroupFace::life_input` holding back a refused join as one under way).
+    /// joined again (`GroupFace::life_input` holding back a refused join as one under way). Where
+    /// the session plans no link beside its group, turned red too by a refused join that keeps its
+    /// row of the stack's links (`GroupTx::close_link` passing over a link never opened).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_refused_after_the_open_is_joined_again_at_the_opens_pace() {
@@ -1179,7 +1315,9 @@ mod under_way {
     /// deadline (`group_link_times` or the dial's deadline not read for a group), by one given up
     /// and never joined again (`DirectIo::give_up_dial` with no group arm, whose answer the
     /// life keeps waiting on), and by a late report built into a session (`GroupPump::give_up`
-    /// keeping the join).
+    /// keeping the join). Where the session plans no link beside its group, turned red too by a
+    /// join given up whose send half keeps its row of the stack's links (`GroupPump::give_up`
+    /// closing no link).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_under_way_past_the_open_timeout_is_joined_again_at_the_opens_pace() {

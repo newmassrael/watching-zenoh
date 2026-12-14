@@ -554,3 +554,275 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
         );
     });
 }
+
+/// How long the first link's statement has a blocking put wait for its room, in milliseconds:
+/// shorter than the session's whole wait.
+#[cfg(feature = "link-times")]
+const SHORT_WAIT_MS: u64 = 150;
+
+/// How long a link's statement has one wait past the session's whole wait, in milliseconds.
+#[cfg(feature = "link-times")]
+const LONG_WAIT_MS: u64 = 5_000;
+
+/// A publisher whose queue is [`keeping`]'s with no window, dialling every one of `links`, each a
+/// stand-in's address and how long its statement says a blocking put waits for its room, in
+/// milliseconds, `None` for one that states nothing: one link in a build without `listen`, whose
+/// session dials no second. Its lease is longer than every wait.
+#[cfg(feature = "link-times")]
+fn publisher_stating(
+    sim: &Sim,
+    links: &[(std::net::SocketAddr, Option<u64>)],
+) -> EngineHold<IpEngine> {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+
+    let mut statements = LinkStatements::new();
+    for (at, send_ms) in links {
+        let stated = LinkSettings::default().with_send_ms(*send_ms);
+        if send_ms.is_some() {
+            statements
+                .state(&format!("tcp/{at}"), stated)
+                .expect("a wait of at least a millisecond");
+        }
+    }
+    sim.open_ip_stating(
+        CoopConfig {
+            zid: config_zid(0xbe),
+            tx_queue: keeping(None),
+            lease_ms: 60_000,
+            endpoints: links.iter().map(|(at, _)| format!("tcp/{at}")).collect(),
+            #[cfg(feature = "listen")]
+            dial_set: crate::DialSet::Every,
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..sim.config()
+        },
+        statements,
+    )
+}
+
+/// Blocking puts by `publisher`, whose links take nothing more, until one is refused, at most
+/// [`PUT_AT_MOST`]: the refusal, how long that put took on the world's clock, and its payload.
+#[cfg(feature = "link-times")]
+fn refused_put(sim: &Sim, publisher: &EngineHold<IpEngine>) -> (FanoutError, u64, Vec<u8>) {
+    let clock = sim.clock();
+    for n in 0..PUT_AT_MOST {
+        let payload = format!("stalled {n}").into_bytes();
+        let started = clock.now_us();
+        if let Err(refusal) = Put::Options.put(publisher, &payload) {
+            return (refusal, clock.now_us() - started, payload);
+        }
+    }
+    panic!("every put was answered as sent on a link that takes nothing");
+}
+
+/// A link whose statement names its wait for room is waited on for that and not for the
+/// session's whole wait, whether it is the shorter or the longer of the two, and its put is
+/// refused as any past its deadline, the session kept. CONTROL: a link that states none is waited
+/// on for the session's. Turned red by a wait that reads the session's queue alone.
+#[cfg(feature = "link-times")]
+#[test]
+fn a_links_own_wait_for_room_ends_its_blocking_put() {
+    each_seed(|seed| {
+        for (stated, least_us, most_us) in [
+            (Some(SHORT_WAIT_MS), SHORT_WAIT_MS * 1_000, CLOSE_WAIT_US),
+            (Some(LONG_WAIT_MS), LONG_WAIT_MS * 1_000, u64::MAX),
+            (None, CLOSE_WAIT_US, LONG_WAIT_MS * 1_000),
+        ] {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = publisher_stating(&sim, &[(STAND_IN_AT, stated)]);
+            sim.rest(&publisher);
+            sim.withhold_room(STAND_IN_AT);
+            let (refusal, took_us, _) = refused_put(&sim, &publisher);
+            assert_eq!(refusal, FanoutError::Expired, "{stated:?}");
+            assert!(
+                (least_us..most_us).contains(&took_us),
+                "a link stated {stated:?} refused its put after {took_us} us"
+            );
+            assert!(
+                !SessionDrive::is_closed(&*publisher),
+                "the policy closed the session"
+            );
+        }
+    });
+}
+
+/// The payloads of [`KEY`] the stand-in `peer` received.
+#[cfg(all(feature = "link-times", feature = "listen"))]
+fn received_by(peer: &StandIn) -> Vec<Vec<u8>> {
+    peer.seen(|seen| {
+        seen.samples
+            .iter()
+            .filter(|(key, _)| key == KEY)
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    })
+}
+
+/// A blocking put on two links that take nothing waits on each for the wait of that link: the
+/// link whose wait is spent first is refused the put then, and the put goes on waiting on the
+/// other, whose peer reads again later and is sent it. With the first link's wait the shorter by
+/// its statement, the put ends once the second took it, before the session's whole wait; with the
+/// second's the longer by its statement, the second takes it after the session's whole wait was
+/// spent on the first. The caller is told of the link that was refused. Turned red by one wait
+/// for every link, by a wait that ends every link at the first one's, or by a last pass that
+/// asks a link whose wait is not spent as one whose wait is.
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
+    each_seed(|seed| {
+        for (first, second, reads_at_us, most_us) in [
+            (Some(SHORT_WAIT_MS), None, 1_000_000, CLOSE_WAIT_US),
+            (None, Some(LONG_WAIT_MS), 3_000_000, LONG_WAIT_MS * 1_000),
+        ] {
+            let sim = Sim::new(seed);
+            let gone = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let publisher = publisher_stating(&sim, &[(STAND_IN_AT, first), (SECOND_AT, second)]);
+            sim.steps_until(&publisher, 0, "both faces to be up", || {
+                publisher.faces_up() == 2
+            });
+            sim.rest(&publisher);
+            sim.withhold_room(STAND_IN_AT);
+            sim.withhold_room(SECOND_AT);
+            // The puts that fill the links wait for nothing, so the clock stands until one waits.
+            sim.room_again_at(SECOND_AT, sim.clock().now_us() + reads_at_us);
+            let (refusal, took_us, payload) = refused_put(&sim, &publisher);
+            assert_eq!(refusal, FanoutError::Expired);
+            assert!(
+                (reads_at_us..most_us).contains(&took_us),
+                "links stated {first:?} and {second:?}: the put ended after {took_us} us"
+            );
+            assert!(
+                !SessionDrive::is_closed(&*publisher),
+                "the policy closed the session"
+            );
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&publisher);
+            assert!(
+                received_by(&reading).contains(&payload),
+                "the link that went on waiting was sent the put"
+            );
+            assert!(
+                !received_by(&gone).contains(&payload),
+                "the link whose wait was spent was not"
+            );
+        }
+    });
+}
+
+/// A blocking get asked while two links take nothing waits on each for that link's wait as a put
+/// does: it ends once the second link's peer reads again, before the session's whole wait, the
+/// first link's own having ended its leg. CONTROL: the second's peer read again inside the get's
+/// wait. Turned red by a pass for the link whose wait is spent that writes the other's leg as
+/// one whose wait is (`Again::leaves`), or by one wait for every leg of the operation.
+#[cfg(all(feature = "link-times", feature = "listen", feature = "query"))]
+#[test]
+fn a_get_waits_on_each_link_for_that_links_wait() {
+    use super::get::{ask, remote_get};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let gone = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+        let publisher = publisher_stating(
+            &sim,
+            &[(STAND_IN_AT, Some(SHORT_WAIT_MS)), (SECOND_AT, None)],
+        );
+        sim.steps_until(&publisher, 0, "both faces to be up", || {
+            publisher.faces_up() == 2
+        });
+        sim.rest(&publisher);
+        sim.withhold_room(STAND_IN_AT);
+        sim.withhold_room(SECOND_AT);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        sim.room_again_at(SECOND_AT, started + 1_000_000);
+        let options = remote_get().with_congestion_control(CongestionControl::Block);
+        let mut asked = 0;
+        // The links take the first gets' frames; one past them waits.
+        while clock.now_us() == started && asked < PUT_AT_MOST {
+            let _ = ask(&*publisher, KEY, &options, None);
+            asked += 1;
+        }
+        let took_us = clock.now_us() - started;
+        assert_eq!(
+            sim.rooms_on_the_clock(),
+            0,
+            "CONTROL: the second peer read again within the get's wait"
+        );
+        assert!(
+            (1_000_000..CLOSE_WAIT_US).contains(&took_us),
+            "the get was asked after {took_us} us"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&publisher);
+        let heard = |peer: &StandIn| peer.seen(|seen| seen.request_wire.len());
+        assert_eq!(heard(&reading), asked, "the second was asked every get");
+        // A leg refused for want of room may take the face out of the view with what its link
+        // owed (`declaration-refusal-excludes`).
+        assert!(heard(&gone) < asked, "the first was not asked the last");
+    });
+}
+
+/// A put to a set of nodes goes to all of them or to none, so the first link whose own wait is
+/// spent ends the wait on every other: the put is refused at that wait, before the second's
+/// peer reads again, and neither is sent it. Turned red by a set's wait split by link
+/// (`SendWait::every_face_or_none`), which waits on for the second's room.
+#[cfg(all(
+    feature = "link-times",
+    feature = "listen",
+    feature = "publish-targets"
+))]
+#[test]
+fn a_put_to_a_set_ends_at_the_first_wait_spent() {
+    use wz_session_core::peer_target::{TargetNodes, MAX_PEER_ID_BYTES};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let gone = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+        let publisher = publisher_stating(
+            &sim,
+            &[(STAND_IN_AT, Some(SHORT_WAIT_MS)), (SECOND_AT, None)],
+        );
+        sim.steps_until(&publisher, 0, "both faces to be up", || {
+            publisher.faces_up() == 2
+        });
+        sim.rest(&publisher);
+        let set = [ROUTER_ZID, 0xc8].map(|byte| {
+            let mut id = [0_u8; MAX_PEER_ID_BYTES];
+            let zid = config_zid(byte).expect("the peer's id");
+            id[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+            id
+        });
+        sim.withhold_room(STAND_IN_AT);
+        sim.withhold_room(SECOND_AT);
+        let clock = sim.clock();
+        sim.room_again_at(SECOND_AT, clock.now_us() + 1_000_000);
+        let refused = (0..PUT_AT_MOST).find_map(|n| {
+            let payload = format!("set {n}").into_bytes();
+            let started = clock.now_us();
+            publisher
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &payload,
+                    &blocking().with_target_nodes(TargetNodes::new(&set).expect("a set of nodes")),
+                )
+                .err()
+                .map(|refusal| (refusal, clock.now_us() - started, payload))
+        });
+        let (refusal, took_us, payload) = refused.expect("links that take nothing refuse one");
+        assert_eq!(refusal, FanoutError::Expired);
+        assert!(
+            (SHORT_WAIT_MS * 1_000..1_000_000).contains(&took_us),
+            "the set waited {took_us} us"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.give_room(SECOND_AT);
+        sim.rest(&publisher);
+        for peer in [&gone, &reading] {
+            assert!(!received_by(peer).contains(&payload), "a node was sent it");
+        }
+    });
+}

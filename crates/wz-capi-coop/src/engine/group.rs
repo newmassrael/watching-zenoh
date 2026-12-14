@@ -1511,21 +1511,26 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         #[cfg(feature = "link-settings")]
         let stated = plan.stated();
         #[cfg(feature = "link-settings")]
-        let params = match stated {
-            Some(stated) => MulticastParams {
-                seq_num_res: stated
-                    .sn_resolution
-                    .map_or(params.seq_num_res, |width| width as u8),
-                batch_size: stated.batch(params.batch_size),
-                lease_ms: stated.lease(params.lease_ms),
-                join_interval_ms: stated.join_interval_ms.unwrap_or(params.join_interval_ms),
-                max_sessions: stated.max_members.or(params.max_sessions),
-                ..params
+        let params = MulticastParams {
+            seq_num_res: stated
+                .sn_resolution()
+                .map_or(params.seq_num_res, |width| width as u8),
+            batch_size: stated.batch(params.batch_size),
+            lease_ms: stated.lease(params.lease_ms),
+            join_interval_ms: stated.join_interval_ms().unwrap_or(params.join_interval_ms),
+            max_sessions: stated.max_members().or(params.max_sessions),
+            #[cfg(feature = "link-times")]
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                // A group's link is ended by no lease of its own, which bounds no wait.
+                wait_before_close_us: stated
+                    .send_wait_us(u64::MAX)
+                    .unwrap_or(params.tx_queue.wait_before_close_us),
+                ..params.tx_queue
             },
-            None => params,
+            ..params
         };
         #[cfg(feature = "link-settings")]
-        let initial_sn = stated.and_then(|stated| stated.initial_sn);
+        let initial_sn = stated.initial_sn();
         // A cap the member table cannot hold is refused by its name before the stack is asked to
         // join, as the table built from the same config would refuse to bring the group up.
         let members_config = MulticastConfig::of_group(&params, true);
@@ -1652,6 +1657,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             shared,
             #[cfg(feature = "transport-stats")]
             InRow(stats.0),
+            #[cfg(feature = "link-times")]
+            stated.group_keep_alive(),
         );
         let counts = tx.part(Stage::<L, C>::counts);
         let join = GroupJoinPart {
@@ -2784,13 +2791,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
-    /// its holder the caller: what the driver is handed after it is lost with the link. A link let
-    /// go of already stays so.
+    /// its holder the caller: what the driver is handed after it is lost with the link. One the
+    /// group's session never opened goes as well: its transport holds the stack's link from the
+    /// join on, opened or not. A link let go of already stays so.
     // Out of line: each loss and leave of a group inlined the let go of its link.
     #[inline(never)]
     pub(super) fn close_link(&self) {
         if let Some(mut link) = self.link {
-            link.let_go();
+            link.close();
         }
     }
 
@@ -3104,6 +3112,10 @@ struct GroupRun<T> {
     /// the messages of the members of a session before it, whose rows are this one's members'
     /// again.
     fresh: bool,
+    /// How many keepalives the group sends in a lease where its endpoint states it
+    /// (`link-times`), told the session's step as it is opened.
+    #[cfg(feature = "link-times")]
+    keep_alives: Option<u32>,
 }
 
 /// The state the session core's one step body keeps for a group's session between its steps.
@@ -3288,6 +3300,7 @@ impl<T> Vacant<'_, T> {
         transport: T,
         shared: JoinShared,
         #[cfg(feature = "transport-stats")] stats: InRow<RunStats>,
+        #[cfg(feature = "link-times")] keep_alives: Option<u32>,
     ) {
         let Self(place) = self;
         place.table = Some(table);
@@ -3299,6 +3312,8 @@ impl<T> Vacant<'_, T> {
             stats,
             step: None,
             fresh: true,
+            #[cfg(feature = "link-times")]
+            keep_alives,
         });
     }
 }
@@ -3398,11 +3413,15 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: as above, under the session's lock, and nothing is handed out while the session is
         // opened.
         let dispatcher = prepared.exclusive(unsafe { Hold::assume() });
-        run.step = Some(SessionStep::opened(
+        let step = run.step.insert(SessionStep::opened(
             dispatcher,
             &mut StepLink(&mut run.transport),
             due,
         ));
+        #[cfg(feature = "link-times")]
+        step.state_keep_alives(run.keep_alives);
+        #[cfg(not(feature = "link-times"))]
+        let _ = step;
     }
 
     /// One step of the session the place holds, its members' chains staged in `chains`, the
@@ -4088,7 +4107,8 @@ impl<
     /// send part, so what the transport holds of the stack's goes back before the group is joined
     /// again, and the place stays for that join. Nothing where the slot holds no join unopened.
     pub(super) fn give_up(&mut self) {
-        if self.pending.take().is_some() {
+        if let Some(pending) = self.pending.take() {
+            pending.send.close_link();
             self.place_mut().leave();
         }
     }
@@ -5378,6 +5398,8 @@ mod place_tests {
                 shared,
                 #[cfg(feature = "transport-stats")]
                 stats,
+                #[cfg(feature = "link-times")]
+                None,
             );
         place.open(due);
     }
@@ -5937,6 +5959,8 @@ mod place_tests {
                 cells,
                 #[cfg(feature = "transport-stats")]
                 stats,
+                #[cfg(feature = "link-times")]
+                None,
             );
         assert!(!place.holds(), "a join not opened yet holds no session");
         assert!(

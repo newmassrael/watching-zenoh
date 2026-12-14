@@ -281,7 +281,7 @@ pub struct GroupPlan {
     /// What the session states of the group beside its endpoint, which its joins carry.
     options: crate::group_transport::GroupOptions,
     #[cfg(feature = "link-settings")]
-    stated: Option<LinkSettings>,
+    stated: LinkSettings,
 }
 
 #[cfg(feature = "group")]
@@ -291,10 +291,10 @@ impl GroupPlan {
         &self.locator
     }
 
-    /// The statement made for the group's endpoint, `None` where none was.
+    /// The statement made for the group's endpoint, which states nothing where none was made.
     #[cfg(feature = "link-settings")]
-    pub fn stated(&self) -> Option<LinkSettings> {
-        self.stated
+    pub fn stated(&self) -> &LinkSettings {
+        &self.stated
     }
 }
 
@@ -789,15 +789,18 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The statement the link dialled to or taken on `endpoint` reads before its handshake, apart
     /// from the session's (`link-settings`): its endpoint's, and where it is dialled for `node`
-    /// the statement made for that node read inside it ([`LinkStatements::of_node`]); `None` when
-    /// neither states anything.
+    /// the statement made for that node read inside it ([`LinkStatements::of_node`]); one that
+    /// states nothing when neither does, or for a link of no endpoint.
     #[cfg(feature = "link-settings")]
     pub fn link_settings_of(
         &self,
         endpoint: Option<&DialEndpoint>,
         node: Option<&crate::faces::NodeZid>,
-    ) -> Option<LinkSettings> {
-        self.link_settings_for(endpoint?.text(&self.endpoints), node)
+    ) -> LinkSettings {
+        match endpoint {
+            Some(endpoint) => self.link_settings_for(endpoint.text(&self.endpoints), node),
+            None => LinkSettings::default(),
+        }
     }
 
     /// [`Self::link_settings_of`] of the endpoint whose text, as the config writes it, is
@@ -807,33 +810,41 @@ impl<T: TransportFaces> TransportState<T> {
         &self,
         endpoint: &str,
         node: Option<&crate::faces::NodeZid>,
-    ) -> Option<LinkSettings> {
-        match node {
-            Some(node) => self.link_settings.of_node(Some(endpoint), node),
-            None => self.link_settings.of(Some(endpoint)),
-        }
+    ) -> LinkSettings {
+        let node: &[u8] = node.map_or(&[], |node| node);
+        self.link_settings.of_node(Some(endpoint), node)
     }
 
-    /// The bound, in milliseconds, the dial of a link to `endpoint`, as the config writes it, and
-    /// its handshake, or the handshake of a link taken on it, are given where its statement states
-    /// one apart from the session's (`link-settings`), the statement of `node`, the node it is
-    /// dialled for, read inside it; `None` for the session's.
+    /// The rule the tries of the port in `row` are paced by, where the session's ports' is
+    /// `session`: its endpoint's, where that states the waits between them.
+    // Out of line: the open's tries of a port and the ones after it read the one rule.
+    #[cfg(all(feature = "link-times", feature = "listen"))]
+    #[inline(never)]
+    pub fn port_pace(
+        &self,
+        row: usize,
+        session: wz_session_core::link_life::PaceRule,
+    ) -> wz_session_core::link_life::PaceRule {
+        session.of_endpoint(&self.link_settings_for(self.endpoints.listen_text(row), None))
+    }
+
+    /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
+    /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
+    /// read inside it.
     #[cfg(feature = "link-settings")]
-    pub fn handshake_bound_ms(
+    pub fn life_times(
         &self,
         endpoint: &str,
         node: Option<&crate::faces::NodeZid>,
-    ) -> Option<u64> {
-        self.link_settings_for(endpoint, node)?.handshake_ms
+    ) -> wz_session_core::link_settings::LifeTimes {
+        self.link_settings_for(endpoint, node).life_times()
     }
 
     /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
     /// config's where it has none (`link-settings`).
     #[cfg(feature = "link-settings")]
     fn carrier_of(&self, endpoint: &str) -> LinkCarrier {
-        self.link_settings
-            .of(Some(endpoint))
-            .map_or(LinkCarrier::Config, |stated| stated.carrier)
+        self.link_settings.of(Some(endpoint)).carrier()
     }
 
     /// The session of a link built in `place`, which its owner
@@ -901,8 +912,7 @@ impl<T: TransportFaces> TransportState<T> {
             endpoint,
             &plan.locator,
             plan.options,
-            plan.stated
-                .map_or(LinkCarrier::Config, |stated| stated.carrier),
+            plan.stated.carrier(),
         );
         #[cfg(not(feature = "link-settings"))]
         self.links
@@ -1146,29 +1156,38 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-settings")]
         let stated = self.link_settings_of(endpoint, node.as_ref());
         // A handshake bound stated for the endpoint holds the link's handshake to it in either
-        // role, as the life of its face holds its dial and its handshake to it.
+        // role, as the life of its face holds its dial and its handshake to it, and a bound of one
+        // of its exchanges ends it there.
         #[cfg(feature = "link-settings")]
-        let timeouts = match stated.and_then(|stated| stated.handshake_ms) {
-            Some(ms) => SessionTimeouts {
-                opening_ms: ms,
-                accepting_inactivity_ms: ms,
-                ..timeouts
+        let timeouts = SessionTimeouts {
+            opening_ms: stated.handshake(timeouts.opening_ms),
+            accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
+            #[cfg(feature = "link-times")]
+            phases: wz_session_core::session_timeouts::PhaseBounds {
+                init_ms: stated.init_phase_ms(),
+                open_ms: stated.open_phase_ms(),
             },
-            None => timeouts,
+            ..timeouts
         };
+        #[cfg(feature = "link-times")]
+        let send_wait_us = stated.send_wait_us(stated.lease(params.lease_ms));
         #[cfg(feature = "link-settings")]
-        let params = match stated {
-            Some(stated) => SessionInitParams {
-                seq_num_res: stated.width(params.seq_num_res),
-                batch_size: stated.batch(params.batch_size),
-                lease_ms: stated.lease(params.lease_ms),
-                keep_alive: wz_session_core::session_init_params::KeepAliveConf {
-                    per_lease: stated.keep_alive.unwrap_or(params.keep_alive.per_lease),
-                    ..params.keep_alive
-                },
-                ..params
+        let params = SessionInitParams {
+            seq_num_res: stated.width(params.seq_num_res),
+            batch_size: stated.batch(params.batch_size),
+            lease_ms: stated.lease(params.lease_ms),
+            // What a wait made inside the link's own send reads; one made apart from the link
+            // reads the actions' (`SessionLinkActions::stated_send_wait_us`).
+            #[cfg(feature = "link-times")]
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                wait_before_close_us: send_wait_us.unwrap_or(params.tx_queue.wait_before_close_us),
+                ..params.tx_queue
             },
-            None => params,
+            keep_alive: wz_session_core::session_init_params::KeepAliveConf {
+                per_lease: stated.keep_alive().unwrap_or(params.keep_alive.per_lease),
+                ..params.keep_alive
+            },
+            ..params
         };
         // The request-id resolution the session's offer states, in the parameters both the
         // InitSyn a link dials with and the InitAck a link it takes answers are written from.
@@ -1187,13 +1206,17 @@ impl<T: TransportFaces> TransportState<T> {
         // The rule a second link to the node, gone the other way, is judged by, where the endpoint
         // states one, is read back by the supervisor as the link reaches its node.
         #[cfg(feature = "link-settings")]
-        if let Some(stated) = stated {
-            if let Some(origin) = stated.initial_sn {
+        {
+            if let Some(origin) = stated.initial_sn() {
                 actions.state_initial_sn(origin);
             }
-            if let Some(crossing) = stated.crossing {
+            if let Some(crossing) = stated.crossing() {
                 actions.state_crossing(crossing);
             }
+        }
+        #[cfg(feature = "link-times")]
+        if let Some(wait_us) = send_wait_us {
+            actions.state_send_wait(wait_us);
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);

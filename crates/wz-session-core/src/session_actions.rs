@@ -1329,6 +1329,12 @@ pub struct HandshakeFacts {
     /// as `stated_initial_sn` is, so a re-handshake does not reset it.
     #[cfg(feature = "link-settings")]
     pub(crate) stated_crossing: Option<crate::policy::CrossingLinks>,
+    /// How long, in microseconds, a message that may not be dropped waits for room on this link,
+    /// stated for the link's endpoint in place of the session's `wait_before_close`
+    /// ([`SessionLinkActions::state_send_wait`]); `None` for the session's. An input of the link,
+    /// as `stated_initial_sn` is, so a re-handshake does not reset it.
+    #[cfg(feature = "link-times")]
+    pub(crate) stated_send_wait_us: Option<u64>,
     /// The statements made for nodes, by which this link, taken on a listener, answers the node
     /// its InitSyn names ([`SessionLinkActions::answer_nodes_with`]); empty for a link that answers
     /// every node alike. An input of the link, as `stated_initial_sn` is: a stateless acceptor
@@ -1446,7 +1452,11 @@ impl HandshakeFacts {
     #[cfg(feature = "link-settings")]
     pub(crate) fn stated_origin(&self) -> Option<u64> {
         #[cfg(feature = "session-unicast-accept")]
-        if let Some(origin) = self.answered_node.and_then(|node| node.initial_sn) {
+        if let Some(origin) = self
+            .answered_node
+            .as_ref()
+            .and_then(|node| node.initial_sn())
+        {
             return Some(origin);
         }
         self.stated_initial_sn
@@ -1457,7 +1467,7 @@ impl HandshakeFacts {
     #[cfg(feature = "link-settings")]
     pub(crate) fn stated_crossing_rule(&self) -> Option<crate::policy::CrossingLinks> {
         #[cfg(feature = "session-unicast-accept")]
-        if let Some(crossing) = self.answered_node.and_then(|node| node.crossing) {
+        if let Some(crossing) = self.answered_node.as_ref().and_then(|node| node.crossing()) {
             return Some(crossing);
         }
         self.stated_crossing
@@ -1485,11 +1495,11 @@ impl HandshakeFacts {
             return caps;
         };
         PeerInitCaps {
-            seq_num_res: node.sn_resolution.map_or(caps.seq_num_res, |width| {
+            seq_num_res: node.sn_resolution().map_or(caps.seq_num_res, |width| {
                 width.wire_code().min(caps.seq_num_res)
             }),
             batch_size: node
-                .batch_size
+                .batch_size()
                 .map_or(caps.batch_size, |batch| batch.min(caps.batch_size)),
             ..caps
         }
@@ -4471,6 +4481,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         stated_initial_sn: None,
                         #[cfg(feature = "link-settings")]
                         stated_crossing: None,
+                        #[cfg(feature = "link-times")]
+                        stated_send_wait_us: None,
                         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                         node_answers: crate::link_settings::NodeAnswers::default(),
                         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
@@ -10636,6 +10648,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wait_before_close`, R2924). A sender that holds such messages itself, in place of
     /// waiting inside the send, owes the same deadline.
     pub fn wait_before_close(&self) -> core::time::Duration {
+        #[cfg(feature = "link-times")]
+        if let Some(wait_us) = self.stated_send_wait_us() {
+            return core::time::Duration::from_micros(wait_us);
+        }
         core::time::Duration::from_micros(self.params.tx_queue.wait_before_close_us)
     }
 
@@ -10746,6 +10762,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "link-settings")]
     pub fn stated_crossing(&self) -> Option<crate::policy::CrossingLinks> {
         self.with_facts(|facts| facts.handshake.stated_crossing_rule())
+    }
+
+    /// States how long, in microseconds, a message that may not be dropped waits for room on this
+    /// link, in place of the session's `wait_before_close`: the engine that makes the link calls
+    /// it before the handshake starts, for a link whose endpoint states one, and each sender that
+    /// waits apart from the link reads it back ([`Self::stated_send_wait_us`]). A wait made inside
+    /// the link's own send reads the parameters the link was opened with, which that engine
+    /// writes the same wait in.
+    #[cfg(feature = "link-times")]
+    pub fn state_send_wait(&self, wait_us: u64) {
+        self.with_facts(|facts| facts.handshake.stated_send_wait_us = Some(wait_us));
+    }
+
+    /// How long, in microseconds, a message that may not be dropped waits for room on this link,
+    /// where one is stated for it: by the statement of the node it answers
+    /// ([`Self::answer_nodes_with`]), within the lease the link advertises that node, else by its
+    /// endpoint's ([`Self::state_send_wait`]); `None` for the session's.
+    #[cfg(feature = "link-times")]
+    pub fn stated_send_wait_us(&self) -> Option<u64> {
+        #[cfg(feature = "session-unicast-accept")]
+        let lease_ms = self.own_lease_ms();
+        self.with_facts(|facts| {
+            #[cfg(feature = "session-unicast-accept")]
+            if let Some(wait_us) = facts
+                .handshake
+                .answered_node
+                .as_ref()
+                .and_then(|node| node.send_wait_us(lease_ms))
+            {
+                return Some(wait_us);
+            }
+            facts.handshake.stated_send_wait_us
+        })
     }
 
     /// Hands this link, taken on a listener, the statements made for nodes: once its InitSyn names
@@ -16307,7 +16356,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the statement of the node it answers states (`link-settings`).
     fn own_lease_ms(&self) -> u64 {
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-        if let Some(lease) = self.with_facts(|f| f.handshake.answered_node?.lease_ms) {
+        if let Some(lease) = self.with_facts(|f| f.handshake.answered_node.as_ref()?.lease_ms()) {
             return lease;
         }
         self.params.lease_ms
@@ -16325,7 +16374,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
         if let Some(node) = self.with_facts(|f| f.handshake.answered_node) {
             let keep_alive = crate::session_init_params::KeepAliveConf {
-                per_lease: node.keep_alive.unwrap_or(self.params.keep_alive.per_lease),
+                per_lease: node
+                    .keep_alive()
+                    .unwrap_or(self.params.keep_alive.per_lease),
                 ..self.params.keep_alive
             };
             return keep_alive

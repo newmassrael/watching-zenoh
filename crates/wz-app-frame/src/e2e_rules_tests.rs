@@ -23,16 +23,29 @@ use alloc::vec::Vec;
 
 use crate::e2e_crc::{Crc, CrcParams};
 use crate::e2e_frame::{
-    build, build_template, check_template, expect, logical_value, open, open_view, part_value,
-    BuildError, OpenError, Values, ADDRESS,
+    build, build_template, check_template, expect, open, open_view, BuildError, OpenError, Values,
+    ADDRESS,
 };
 use crate::e2e_judge::CounterWidthError;
-use crate::e2e_profile::{CounterErrors, DocError, JudgeRules, Profile};
+use crate::e2e_profile::{CounterErrors, DocError, ExpectedField, JudgeRules, Profile};
 use crate::e2e_receiver::{
     Keying, NewError, ReceiveError, Receiver, Status, Unslotted, FAILED_CRC, FAILED_IDENT,
     FAILED_LENGTH, FAILED_SHORT,
 };
 use crate::e2e_stream_sender::{describe, Rollover, SendError, SenderOptions, StreamSender};
+
+/// The value a receiver that judges `parts` of the field at `field`, or all of it, expects in a
+/// frame built from `values`.
+fn expected(
+    profile: &Profile,
+    field: usize,
+    parts: &[usize],
+    values: &Values,
+) -> Result<u64, BuildError> {
+    let parts = parts.to_vec();
+    let bits = values.expected(profile, &ExpectedField { field, parts });
+    Ok(bits.map(|(_, value)| value)?)
+}
 
 /// The counter first on the wire and LAST in the feeding order, a one-byte
 /// counter, a 32-bit CRC inside the header, a split identifier XORed with a
@@ -386,9 +399,10 @@ fn a_derived_part_is_the_masked_address_xored_and_the_identifier_is_its_parts_xo
     assert_eq!(ident.value, (0x5A1 << 20) | 0x0BEEF);
     assert_eq!(ident.raw, ident.value ^ 0x00C0_FFEE);
     assert_eq!(
-        logical_value(
+        expected(
             &p,
             p.field_index("ident").expect("ident"),
+            &[],
             &left_values(ADDR_A)
         ),
         Ok(ident.value)
@@ -2058,7 +2072,7 @@ fn the_values_of_a_frame_are_refused_in_these_words() {
     ));
     texts.push((
         "the value a computed field is expected to carry",
-        said(logical_value(&profile, profile.crc().field, &whole())),
+        said(expected(&profile, profile.crc().field, &[], &whole())),
         "/crc: the field `crc` is computed: it has no value to expect",
     ));
 
@@ -2124,7 +2138,7 @@ fn the_values_of_a_frame_are_refused_in_these_words() {
     for (what, (field, part, values), held) in &part_rows {
         texts.push((
             *what,
-            said(part_value(&profile, *field, *part, values)),
+            said(expected(&profile, *field, &[*part], values)),
             *held,
         ));
     }
@@ -2395,7 +2409,7 @@ fn a_receiver_and_a_sender_refuse_in_these_words() {
 /// A field or a part the profile does not have reads as 0 from an opened frame and is refused
 /// as a value to expect, and a frame opened under another profile is refused as what an
 /// expectation is compared with. Turned red by `OpenedView::raw`, `value` or `part`,
-/// `logical_value`, `part_value` or `expect` reading a place the profile does not name.
+/// `Values::expected` or `expect` reading a place the profile does not name.
 #[test]
 fn a_place_the_profile_does_not_have_reads_as_nothing_and_is_refused_as_a_value() {
     let p = left();
@@ -2418,15 +2432,15 @@ fn a_place_the_profile_does_not_have_reads_as_nothing_and_is_refused_as_a_value(
         other => panic!("expected a refusal, got {other:?}"),
     };
     assert_eq!(
-        refused(logical_value(&p, past, &values)),
+        refused(expected(&p, past, &[], &values)),
         (String::new(), format!("the profile has no field {past}"))
     );
     assert_eq!(
-        refused(part_value(&p, past, 0, &values)),
+        refused(expected(&p, past, &[0], &values)),
         (String::new(), format!("the profile has no field {past}"))
     );
     assert_eq!(
-        refused(part_value(&p, ident, 2, &values)),
+        refused(expected(&p, ident, &[2], &values)),
         ("/ident".into(), "the field `ident` has no part 2".into())
     );
 

@@ -65,6 +65,10 @@ To split a run: fill each part by `turn_s` with `--until` at the part's end, the
 deadline left NOT-MEASURED again in a run of its own (`--only ID`), its `--until` `worst_s` away, since its
 pairs start again from none.
 
+`--check-arguments HOST` refuses, with nothing built, what a run on HOST would refuse of the other arguments that no
+library is needed to tell (`arguments_checked`: a scenario of no such name, a part, ports, groups), for a caller that
+builds before it runs this one.
+
 `--host-program-env` prints the `WZ_LIMIT_<NAME>=<n>` words of the counts zenoh-pico's own tests hold
 a host session to (`HOST_PROGRAM_LIMITS`), which `scripts/lib/wz-builds.sh` hands the build of the
 integration arm's library those tests link, as the release profiles state them.
@@ -314,6 +318,7 @@ import ast
 import base64
 import concurrent.futures
 import contextlib
+import difflib
 import hashlib
 import io
 import ipaddress
@@ -2907,17 +2912,29 @@ def sanitizer_build_args(sanitizer: str, target: str, target_dir: pathlib.Path) 
             f"target.{target}.rustflags={sanitizer_flags(sanitizer)}", "--target-dir", str(target_dir)]
 
 
+# How a DLL under AddressSanitizer registers its globals: by an array each module's constructor
+# hands the runtime. LLVM's other way on COFF puts each global in a COMDAT keyed by the global's own
+# name, and an internal global's name is not its own once modules instrumented apart are linked
+# into one, as the library's fat LTO does: the linker renames the global and not its COMDAT, so a
+# global of one module stands as the key of another's, and where the names fall so the code
+# generator ends with "Associative COMDAT symbol '...' is not a key for its COMDAT"
+# (llvm/llvm-project#126936). Without those COMDATs no name decides whether the build passes.
+WINDOWS_ASAN_GLOBALS = "-Cllvm-args=-asan-globals-live-support=0"
+
+
 def windows_sanitizer_configs(sanitizer: str, target: str, linker: pathlib.PurePath,
                               coverage: tuple[str, ...] = ()) -> tuple[str, ...]:
     """The configuration past the release's own that links the DLL for the MSVC target `target`
     under `sanitizer`: the standard library rebuilt under it (`BUILD_STD`), the flags given to the
-    target, which cargo joins after the configuration's own, with a fuzzer's `coverage` flags and
-    the MSVC linker's flavor last so it takes the place of the toolchain's own linker's, and that
-    linker by its path `linker`.
+    target, which cargo joins after the configuration's own, with the way its globals are registered
+    (`WINDOWS_ASAN_GLOBALS`: AddressSanitizer is the one sanitizer here, `windows_sanitizer_refusal`),
+    a fuzzer's `coverage` flags and the MSVC linker's flavor last so it takes the place of the
+    toolchain's own linker's, and that linker by its path `linker`.
     rustc links MSVC's runtime of the sanitizer through the MSVC linker alone; with the toolchain's
     own linker it looks for a runtime of its own, which no toolchain ships for an MSVC target."""
     return (f"unstable.build-std={json.dumps(list(BUILD_STD))}",
-            f"target.{target}.rustflags={sanitizer_flags(sanitizer, *coverage, '-Clinker-flavor=msvc')}",
+            f"target.{target}.rustflags="
+            f"{sanitizer_flags(sanitizer, WINDOWS_ASAN_GLOBALS, *coverage, '-Clinker-flavor=msvc')}",
             f"target.{target}.linker={json.dumps(str(linker))}")
 
 
@@ -3100,6 +3117,13 @@ def host_header(profile: str, target: str) -> tuple[dict, list[str], str]:
     return plan, features, pwp.arm_header(decl, features, plan["env"], platform)
 
 
+def windows_sanitizer_target(sanitizer: str, coverage: bool) -> str:
+    """The target directory of a Windows build under `sanitizer`, a fuzzer's (`coverage`) apart from it, by its
+    place in the tree. The name is kept short: a crate's CMake check writes its state far below it
+    (`pwp.deepest_build_path`), and Windows opens no path past `pwp.PATH_LIMIT`."""
+    return f"target/pico-{sanitizer}{'-cov' if coverage else ''}"
+
+
 def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, host: Windows,
                          coverage: tuple[str, ...] = ()) -> tuple[Library, list[str]]:
     """The DLL of a profile (`resolved_library`) built on a Windows host under `sanitizer` as the release builds
@@ -3135,7 +3159,7 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, ho
     refusal = build_std_refusal(nightly, toolchain_sysroot(env))
     if refusal:
         raise Refusal(refusal)
-    target_dir = artifact(f"target/pico-upstream-{sanitizer}{'-coverage' if coverage else ''}")
+    target_dir = artifact(windows_sanitizer_target(sanitizer, bool(coverage)))
     configs = windows_sanitizer_configs(sanitizer, target, linker, coverage)
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
         features, plan["env"], target, target_dir, configs)}
@@ -5569,6 +5593,7 @@ class Runner:
 def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
     sets = [s for s in args.sets.split(",") if s] if args.sets else None
     only = [s for s in args.only.split(",") if s] if args.only else None
+    arguments_checked(args, "windows" if args.package or sys.platform == "win32" else "linux")
     if getattr(args, "build_into", None):
         return cmd_build(args, sets, run)
     if getattr(args, "prebuilt", None):
@@ -5578,14 +5603,6 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
     if sanitizer:
         # Read by every process of the run; one not built under the sanitizer reads nothing of it.
         os.environ.setdefault(SANITIZERS[sanitizer].options_variable, SANITIZERS[sanitizer].options)
-    # The sets are judged before anything is built; the scenarios are the library's arm's, once its
-    # header has said which.
-    selected(host_name, sets, None)
-    if getattr(args, "part", None) is not None:
-        part_asked(args.part)
-    refusal = timing_refusal(args)
-    if refusal:
-        raise Refusal(refusal)
     if args.package and sys.platform != "win32":
         raise Refusal("a package is run on a Windows host: its programs are compiled with MSVC's cl")
     if host_name == "windows":
@@ -5973,7 +5990,6 @@ def cmd_build(args: argparse.Namespace, sets: list[str] | None, run: Callable[[s
     if on_windows != bool(args.package):
         raise Refusal(PREBUILT_HOST)
     host_name = "windows" if on_windows else "linux"
-    selected(host_name, sets, None)
     top = pathlib.Path(args.build_into).resolve()
     if not top.exists():
         top.mkdir(parents=True)
@@ -6056,10 +6072,6 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
     subject, reference = libs[LIBRARY], libs[REFERENCE]
     host_name = "windows" if on_windows else "linux"
     sets = sets if sets is not None else list(manifest.get("sets") or HOST_SETS[host_name])
-    selected(host_name, sets, None)
-    refusal = timing_refusal(args)
-    if refusal:
-        raise Refusal(refusal)
     if subject.sanitizer:
         os.environ.setdefault(SANITIZERS[subject.sanitizer].options_variable, SANITIZERS[subject.sanitizer].options)
     if on_windows and not args.zenohd:
@@ -6180,6 +6192,26 @@ def list_library(args: argparse.Namespace,
 # wait, and the pair passes only where its one droppable end packet finds the receiver caught up with the
 # flood before it (`PERF_END_SITES`), which two pairs on one host would decide for each other.
 ONE_PART = (("tests/z_perf_tx", "tests/z_perf_rx"),)
+
+
+def arguments_checked(args: argparse.Namespace, host_name: str) -> None:
+    """Refuse what the arguments of a run on `host_name` get wrong that no library is needed to tell, so a run
+    says it before it builds anything: a set the host does not run, an id of no scenario of either threading arm,
+    a part, a timing's counts and bounds, and ports or groups that could hold no play."""
+    sets, only = ([w for w in (getattr(args, name, None) or "").split(",") if w] or None for name in ("sets", "only"))
+    known = {sc.id: sc for multi in BOTH_ARMS for sc in selected(host_name, sets, None, multi)}
+    unknown = [i for i in only or [] if i not in known]
+    if unknown:
+        near = [i for name in unknown for i in difflib.get_close_matches(name, known, 2, 0.5)]
+        raise Refusal(f"no scenario {', '.join(unknown)} among those of a {host_name} host's "
+                      f"{'sets ' + ', '.join(sets) if sets else 'sets'}"
+                      + (f" (near it: {', '.join(dict.fromkeys(near))})" if near else "") + "; --list prints them")
+    if getattr(args, "part", None) is not None:
+        part_asked(args.part)
+    refusal = timing_refusal(args) or (timing_refusal(args, [known[i] for i in only]) if only else None)
+    if refusal:
+        raise Refusal(refusal)
+    addresses_asked(getattr(args, "ports", None), getattr(args, "groups", None))
 
 
 def part_asked(text: str) -> tuple[int, int]:
@@ -7195,18 +7227,29 @@ def selftest() -> int:
     windows_configs = windows_sanitizer_configs("address", "x86_64-pc-windows-msvc",
                                                 pathlib.PureWindowsPath(r"C:\VS\bin\link.exe"))
     expect("a DLL under a sanitizer rebuilds its standard library with the abort runtime, gives the flags to its "
-           "target with the MSVC linker's flavor last, and names that linker by its path",
+           "target with its globals in no COMDAT of their name and the MSVC linker's flavor last, and names that "
+           "linker by its path",
            windows_configs[:2] == ('unstable.build-std=["std", "panic_abort"]',
                                    'target.x86_64-pc-windows-msvc.rustflags=["-Zsanitizer=address", '
-                                   '"-Cforce-frame-pointers=yes", "-Clinker-flavor=msvc"]')
+                                   '"-Cforce-frame-pointers=yes", "-Cllvm-args=-asan-globals-live-support=0", '
+                                   '"-Clinker-flavor=msvc"]')
            and windows_configs[2].startswith("target.x86_64-pc-windows-msvc.linker=")
            and json.loads(windows_configs[2].split("=", 1)[1]) == r"C:\VS\bin\link.exe", windows_configs)
     covered = windows_sanitizer_configs("address", "x86_64-pc-windows-msvc", pathlib.PureWindowsPath(r"C:\l.exe"),
                                         ("-Cpasses=sancov-module",))
     expect("a fuzzer's coverage flags go after the sanitizer's and before the linker's flavor, which stays last",
            json.loads(covered[1].split("=", 1)[1]) == ["-Zsanitizer=address", "-Cforce-frame-pointers=yes",
-                                                       "-Cpasses=sancov-module", "-Clinker-flavor=msvc"]
+                                                       WINDOWS_ASAN_GLOBALS, "-Cpasses=sancov-module",
+                                                       "-Clinker-flavor=msvc"]
            and covered[0] == windows_configs[0], covered)
+    checkouts = (pathlib.PureWindowsPath(pwp.HOSTED_CHECKOUT), pathlib.PureWindowsPath("C:\\" + "c" * 41))
+    deepest = [str(pwp.deepest_build_path(str(at / windows_sanitizer_target("address", coverage)),
+                                          "x86_64-pc-windows-msvc", [pwp.profile_dir(args) for _, args in pwp.NOSTD_BUILDS],
+                                          ["wz-tls-mbedtls"])) for at in checkouts for coverage in (False, True)]
+    expect("a sanitized build and a fuzzer's write in directories apart, with no path past Windows' limit in a hosted "
+           "runner's checkout or a build machine's, 44 characters long",
+           len(set(deepest)) == len(deepest) and all(len(path) <= pwp.PATH_LIMIT for path in deepest),
+           [(len(path), path) for path in deepest])
 
     def windows_args(**given) -> argparse.Namespace:
         return argparse.Namespace(**{"package": None, "host_library": None, "zenohd": "d", **given})
@@ -8102,6 +8145,36 @@ def selftest() -> int:
                                      for _, args, _ in (cxx_calls[1], c_calls[0])), (cxx_calls, c_calls))
     expect("a set the host does not run is refused", refused(lambda: selected("linux", ["windows"], None)))
     expect("an unknown id is refused", refused(lambda: selected("linux", None, ["c11/z_nothing"])))
+    # Red when a run builds before it says what its arguments got wrong.
+    def wrong(host: str, **given: object) -> str:
+        try:
+            arguments_checked(argparse.Namespace(**{"sets": None, "only": None, **given}), host)
+        except Refusal as err:
+            return str(err)
+        return ""
+
+    expect("arguments no run could take are refused with no library read, naming the scenarios near a wrong name",
+           "near it: c11/z_pub" in wrong("windows", only="tests/c11/z_pub")
+           and "z_nowhere" in wrong("linux", only="z_nowhere")
+           and "does not run the set" in wrong("linux", sets="windows") and "K/N" in wrong("windows", part="3/2")
+           and "--ports" in wrong("windows", ports="21000") and "--groups" in wrong("windows", groups="10.0.0.0/8")
+           and "shorter" in wrong("windows", only="tests/z_perf_tx", measure=1, measure_bound=1.0)
+           and "--only" in wrong("windows", measure=1, measure_bound=900.0),
+           [wrong("windows", only="tests/c11/z_pub"), wrong("linux", sets="windows")])
+    expect("arguments a run could take pass, a scenario of either threading arm and one of the host alone among them",
+           all(wrong(host, only=",".join(sc.id for sc in selected(host, None, None, multi)), part="1/2",
+                     ports="21000-21999", groups="239.200.0.0/16") == "" for host in HOSTS for multi in BOTH_ARMS)
+           and wrong("linux") == "")
+    nowhere = argparse.Namespace(package=None, host_library="no-such-profile", zenohd=None, sets=None, only="z_nowhere",
+                                 build_into=None, prebuilt=None)
+    began_nothing: list[str] = []
+    try:
+        cmd_run(nowhere, lambda script, env: began_nothing.append(script) or 0)
+        said_first = ""
+    except Refusal as err:
+        said_first = str(err)
+    expect("a run refuses an id of no scenario before it provides or builds anything",
+           "z_nowhere" in said_first and began_nothing == [], (said_first, began_nothing))
     expect("an id narrows to its one scenario",
            [sc.id for sc in selected("windows", None, ["c99/z_sub"])] == ["c99/z_sub"])
     st_ids = {host: {sc.id for sc in selected(host, None, None, False)} for host in HOSTS}
@@ -9038,6 +9111,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--host-program-env", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--play")
+    parser.add_argument("--check-arguments", choices=HOSTS)
     args = parser.parse_args(argv)
     try:
         if args.play:
@@ -9046,6 +9120,9 @@ def main(argv: list[str]) -> int:
             return selftest()
         if args.list:
             return cmd_list(args)
+        if args.check_arguments:
+            arguments_checked(args, args.check_arguments)
+            return 0
         if args.record_seconds:
             if not args.source:
                 raise Refusal("a record of seconds says the run it was read of (--source)")

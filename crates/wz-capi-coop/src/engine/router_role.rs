@@ -2037,12 +2037,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many of the session's publishers and queriers the router holds the interest of
     /// (`Self::ask_in_router`), the queriers where `queryables`; `None` while no router is made.
-    // Read by the one test of them, which only the builds it names compile.
-    #[cfg(all(
-        test,
-        feature = "local-subscriber",
-        any(feature = "query", feature = "queryable")
-    ))]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn router_held_interests(&self, queryables: bool) -> Option<usize> {
         self.router.get().map(|role| {
             role.local
