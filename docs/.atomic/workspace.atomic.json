@@ -11066,6 +11066,22 @@
       "carry_forward_bullets": [
         "payload_write and payload_read are still +0.50 % and +0.18 % against the form before transfer-read."
       ]
+    },
+    "Round 5865": {
+      "decision_summary": "Let the release DLL import the one ntdll call that moves a socket to another completion port, and hold reader-never-waits apart with rows of its own.",
+      "changes_bullets": [
+        "fix(package): Give reader-never-waits its rows over the release's twin.",
+        "fix(package): Take the one ntdll call that moves a socket's port."
+      ],
+      "verification_bullets": [
+        "The packager selftest, red on main, is green; the late, ordinal and second-name imports of ntdll are each refused; release ledger, package and size register gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No lane of this repository builds a release DLL with a read team, so the refusal was first seen in a pinning package."
+      ]
     }
   },
   "inventory_entries": {
