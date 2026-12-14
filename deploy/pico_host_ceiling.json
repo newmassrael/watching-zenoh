@@ -13,12 +13,6 @@
       "x64": 4327,
       "x86": 4906,
       "lane": "the open plan read in place (docs/design/control-plane-one-body.md CP-7)"
-    },
-    "WR-4": {
-      "landing": "the rest of the 43 landings between e940ec1b2a and 04501dcc43",
-      "x64": 13806,
-      "x86": 8524,
-      "lane": "each body over 500 B taken back by the lane of the landing docs/size/steps/size-steps.md section 7.5 names it to"
     }
   },
   "cases": {
@@ -226,8 +220,7 @@
       },
       "owes": [
         "WR-1",
-        "WR-3",
-        "WR-4"
+        "WR-3"
       ]
     },
     "pico-release-windows-x86": {
@@ -247,8 +240,7 @@
       },
       "owes": [
         "WR-1",
-        "WR-3",
-        "WR-4"
+        "WR-3"
       ]
     },
     "pico-release-st-windows-x64": {
@@ -268,8 +260,7 @@
       },
       "owes": [
         "WR-1",
-        "WR-3",
-        "WR-4"
+        "WR-3"
       ]
     },
     "pico-release-st-windows-x86": {
@@ -289,8 +280,7 @@
       },
       "owes": [
         "WR-1",
-        "WR-3",
-        "WR-4"
+        "WR-3"
       ]
     },
     "pico-api-windows-x64": {
