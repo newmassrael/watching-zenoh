@@ -10749,6 +10749,92 @@
       "carry_forward_bullets": [
         "wz-capi-pico and wz-capi-c suites and the coop clippy of the off form were not rerun on this tip."
       ]
+    },
+    "Round 5848": {
+      "decision_summary": "Close the pico doors register: judge a key by one yes-or-no body, lend values and samples instead of copying them.",
+      "changes_bullets": [
+        "docs(c-abi): Wrap the doors note's lines.",
+        "docs(c-abi): Close the doors step in the api image.",
+        "refactor(ext-pubsub): Lend a cache the sample it keeps.",
+        "refactor(ext-pubsub): Lend what the advanced doors copied (LD-8).",
+        "refactor(session-core): Ask a key's gate yes or no in one body.",
+        "test(capi-pico): Refuse a cache's queryable and hold nothing.",
+        "docs(c-abi): Measure the doors step again after LD-7.",
+        "refactor(capi-pico): Refuse an advanced publisher by one way out (LD-7).",
+        "refactor(session-core): Judge a key and walk a pool in one body each."
+      ],
+      "verification_bullets": [
+        "Release DLL -3,892 B against the last doors tip, api -8,466, pdef -1,132, nostd -464 in all, RAM +0; 259 + 47 + 349 + 234 named tests, clippy of three crates, 14 static gates and the size register gate green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "default and client doors have a row of their own, left-doors-small."
+      ]
+    },
+    "Round 5849": {
+      "decision_summary": "Read the digests a landing plan judges by in a process held to its own budget, and analyse only the lanes a plan names.",
+      "changes_bullets": [
+        "fix(hosted-ranges): Digest a red lane's commits in their own process.",
+        "fix(postsubmit): Read the lanes in a process that may hold them."
+      ],
+      "verification_bullets": [
+        "A plan of one lane and a plan of the whole tip are made where the planner stopped itself at its 512 MB; no budget raised; tool memory, changed-selftest, selftest-layer and 16 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The hosted culprit search reads digests the same way and has not run since."
+      ]
+    },
+    "Round 5850": {
+      "decision_summary": "Find a group frame's member once and lend its records from the row its head was judged in.",
+      "changes_bullets": [
+        "feat(session-core): Find a frame's member once on a group."
+      ],
+      "verification_bullets": [
+        "api and pdef -192 B, nostd +0, RAM +0; 135 + 116 + 109 session-core and 151 coop tests, clippy of four forms and 16 static gates green; a new test counts two finds for two frames."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instruction count on the group path is being measured beside this landing."
+      ]
+    },
+    "Round 5851": {
+      "decision_summary": "Let go what a group join holds when its session never opened it, so the next join finds its row.",
+      "changes_bullets": [
+        "test(group): Name what turns a lone group's join again red.",
+        "test(legs): Run the app listens with a group that stands alone.",
+        "fix(group): Let a join go that its session never opened."
+      ],
+      "verification_bullets": [
+        "app_listen 20 of 20 with and without threads and 23 of 23 in two group forms, red before the fix and under two mutations; flash 0 in nostd, api and ship and -96 in pdef, RAM 0; clippy of the forms and 14 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The prose-feature and facade-forward gates are read by their lane; the new leg has not run through its own script."
+      ]
+    },
+    "Round 5852": {
+      "decision_summary": "Build the router interest reader for every test build that reads it.",
+      "changes_bullets": [
+        "fix(capi-coop): Read a router's held interests in every router build."
+      ],
+      "verification_bullets": [
+        "The coop tests compile in the two forms that were red, clippy of all targets green in both, and the named test runs and passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The nondefault leg of this form is read by its lane after the landing."
+      ]
     }
   },
   "inventory_entries": {

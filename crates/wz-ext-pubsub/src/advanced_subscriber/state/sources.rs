@@ -185,7 +185,10 @@ impl<K, V> Row<K, V> {
 
 impl<K, V> Drop for Row<K, V> {
     fn drop(&mut self) {
-        self.let_go();
+        // A source that holds nothing leaves nothing to walk the table for as it goes.
+        if core::mem::needs_drop::<(K, V)>() {
+            self.let_go();
+        }
     }
 }
 
