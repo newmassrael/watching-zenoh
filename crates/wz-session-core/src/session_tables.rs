@@ -1079,14 +1079,18 @@ pub enum KeyexprStage {
     Retired,
 }
 
-/// What the session's policies say of its declarations' life on the wire ([`KeyexprStage`]):
-/// upstream's at all zero bytes, as tables told nothing are.
+/// What the session's policies, and a close it began, say of its declarations' life on the wire
+/// ([`KeyexprStage`]): upstream's at all zero bytes, as tables told nothing are.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct KeyexprRules {
     /// `declared-key-announce` `at-first-entity`: a new declaration is made `Local`.
     local_until_entity: bool,
     /// `declared-key-retire` `at-close`: a told declaration's last holder retires it.
     retire_at_close: bool,
+    /// The program's close has begun undeclaring the session's entities
+    /// ([`SessionTables::begin_close_undeclarations`]): a told declaration's last holder retires
+    /// it whatever `declared-key-retire` says, for the close that follows takes it with the links.
+    close_begun: bool,
     /// `redeclared-key-announce` `again`: a told declaration held once more is told again.
     again: bool,
 }
@@ -4272,7 +4276,7 @@ fn release_keyexpr<P: Storage>(
         links: row.links(),
         told: row.told(),
     };
-    if rules.retire_at_close && row.stage == KeyexprStage::OnWire {
+    if (rules.retire_at_close || rules.close_begun) && row.stage == KeyexprStage::OnWire {
         if let Some(row) = entry.get_mut() {
             row.stage = KeyexprStage::Retired;
         }
@@ -5496,6 +5500,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
         let rules = KeyexprRules {
             retire_at_close: false,
+            close_begun: false,
             ..self.keyexpr_rules
         };
         let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
@@ -5535,8 +5540,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.keyexpr_rules = KeyexprRules {
             local_until_entity: announce == crate::policy::DeclaredKeyAnnounce::AtFirstEntity,
             retire_at_close: retire == crate::policy::DeclaredKeyRetire::AtClose,
+            close_begun: self.keyexpr_rules.close_begun,
             again: redeclared == crate::policy::RedeclaredKeyAnnounce::Again,
         };
+    }
+
+    /// State whether the session's undeclarations from here on are its close's, `begun`, or,
+    /// with `false`, that a close stopped and left the session open. While begun, a told
+    /// declaration whose last holder goes stays `Retired` and nothing is answered to retract, as
+    /// under `declared-key-retire` `at-close`: upstream's close takes the session's way to its
+    /// peers before it lets go of any declaration, so no key's retraction goes
+    /// (`zenoh/src/api/session.rs` @ `let primitives = zwrite!(self.0.state).primitives.take();`).
+    /// A declaration kept so stays one under its id after a close that stopped.
+    pub fn begin_close_undeclarations(&mut self, begun: bool) {
+        self.keyexpr_rules.close_begun = begun;
     }
 
     /// State what the session's policies rule of its own declarations, before anything is

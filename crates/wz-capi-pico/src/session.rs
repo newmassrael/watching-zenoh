@@ -6434,6 +6434,20 @@ pub(crate) unsafe fn begin_closing(zs: *const z_loaned_session_t) {
     }
 }
 
+/// State that the undeclarations of the session `zs` from here on are its close's, `begun`, or,
+/// with `false`, that the close stopped and left it open
+/// ([`wz_capi_coop::Session::begin_close_undeclarations`]): `zext_close`'s steps. Nothing for a
+/// null or vacant one.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn begin_close_undeclarations(zs: *const z_loaned_session_t, begun: bool) {
+    if let Some(handle) = session_handle(zs) {
+        handle.drive.begin_close_undeclarations(begun);
+    }
+}
+
 /// Whether the session `zs` owes its program nothing it asked for
 /// ([`wz_capi_coop::Session::is_settled`]); `true` for a null or closed one, whose close answers
 /// for it.
