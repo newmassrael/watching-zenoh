@@ -254,5 +254,10 @@ fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
             &format!("seed {seed:#x}: the listener to read the link synced"),
             || synced(&listener),
         );
+        assert_eq!(
+            listener.face_declared_to(0),
+            Some(true),
+            "seed {seed:#x}: handed to the router, which tells the peer for the session"
+        );
     });
 }
