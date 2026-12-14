@@ -59,11 +59,12 @@ impl Relay {
     /// A relay to `127.0.0.1:{to}`, which may not listen yet: a connection taken before it does
     /// is joined to it once it listens, as a connect that is answered late.
     fn to(to: u16) -> Self {
-        Self::on(0, to)
+        Self::on(0, to, Upstream::Waits)
     }
 
-    /// [`Self::to`], taking connections on `127.0.0.1:{port}`, any free port where `port` is 0.
-    fn on(port: u16, to: u16) -> Self {
+    /// [`Self::to`], taking connections on `127.0.0.1:{port}`, any free port where `port` is 0,
+    /// joining each to the node as `upstream` says.
+    fn on(port: u16, to: u16, upstream: Upstream) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).expect("the relay's port");
         let port = listener.local_addr().expect("its address").port();
         listener
@@ -80,7 +81,7 @@ impl Relay {
                         Ok((dialler, _)) => {
                             let count = Arc::new(Mutex::new((0, 0)));
                             carried.lock().unwrap().push(count.clone());
-                            pumps.extend(join(dialler, to, count));
+                            pumps.extend(join(dialler, to, upstream.clone(), count));
                         }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(2));
@@ -116,12 +117,33 @@ impl Relay {
     }
 }
 
-/// Join `dialler` to a connection to `127.0.0.1:{to}`, made once that port listens, and pump each
-/// way until either end is done, counting into `count`. A port that does not listen within the
-/// wait refuses the dialler, which is let go of.
-fn join(dialler: TcpStream, to: u16, count: Arc<Mutex<Carried>>) -> Vec<JoinHandle<()>> {
+/// How a relay joins a connection it took to the node's port.
+#[derive(Clone)]
+enum Upstream {
+    /// Dial the port until it listens, for a while: the dialler's connect is answered late.
+    Waits,
+    /// Dial the port once, and let the dialler go with nothing sent where it refuses: the dialler
+    /// reads its connect made and the stream ended at once, as through a recording relay in front
+    /// of a node that does not listen yet. Until `listens` is set the node is taken not to.
+    Once { listens: Arc<AtomicBool> },
+}
+
+/// Join `dialler` to a connection to `127.0.0.1:{to}`, made as `upstream` says, and pump each way
+/// until either end is done, counting into `count`. A port that refuses the relay's dial refuses
+/// the dialler, which is let go of.
+fn join(
+    dialler: TcpStream,
+    to: u16,
+    upstream: Upstream,
+    count: Arc<Mutex<Carried>>,
+) -> Vec<JoinHandle<()>> {
     dialler.set_nonblocking(false).expect("a blocking stream");
-    let until = Instant::now() + Duration::from_secs(5);
+    let wait = match upstream {
+        Upstream::Waits => Duration::from_secs(5),
+        Upstream::Once { listens } if listens.load(Ordering::Acquire) => Duration::ZERO,
+        Upstream::Once { .. } => return Vec::new(),
+    };
+    let until = Instant::now() + wait;
     let node = loop {
         match TcpStream::connect(("127.0.0.1", to)) {
             Ok(node) => break node,
@@ -321,18 +343,21 @@ fn three_peers_that_dial_each_other_at_once_dial_each_node_once() {
 /// How long a node dials an endpoint that refuses again, as the program this stands for states it.
 const RETRY_MS: &CStr = c"10000";
 
-/// The first node opens while nothing listens where it dials, and dials those endpoints again
-/// while its retry lasts; the other two open, dial it and are held by it, and only then is the
-/// first node's dial of each answered (a relay to its port starts taking connections): what each
-/// connection the first node made to the second and to the third carried, in that order.
-fn first_dials_refused() -> [Vec<Carried>; 2] {
+/// The first node opens while the other two do not listen yet, and dials their endpoints again
+/// while its retry lasts; the other two open, dial it and are held by it, and only then do they
+/// listen where it dials. Its dials pass relays that `upstream` says how they answer: a relay that
+/// only starts taking connections then (`Upstream::Waits`), so the first dials are refused, or
+/// one that takes each from the start and ends it unanswered until then (`Upstream::Once`). What
+/// each connection the first node made to the second and to the third carried, in that order.
+fn first_dials_unanswered(upstream: Upstream) -> [Vec<Carried>; 2] {
     let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
     let relayed = [free_port(), free_port()];
+    let relay = |at: usize| Relay::on(relayed[at], ports[at + 1], upstream.clone());
     let (ran, close) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(4)));
     let node = |at: usize, connect: Vec<u16>, ran: Arc<Barrier>, close: Arc<Barrier>| {
         let listen = ports[at];
         std::thread::spawn(move || unsafe {
-            let mut session = open(listen, &connect, ZIDS[at], Some(RETRY_MS));
+            let mut session = open(listen, &connect, ZIDS[2 - at], Some(RETRY_MS));
             let until = Instant::now() + RUN;
             while Instant::now() < until {
                 put(&session);
@@ -344,23 +369,29 @@ fn first_dials_refused() -> [Vec<Carried>; 2] {
             z_session_drop(z_session_move(&mut session));
         })
     };
+    let early = match &upstream {
+        Upstream::Once { .. } => Some([relay(0), relay(1)]),
+        Upstream::Waits => None,
+    };
     let first = node(0, relayed.to_vec(), ran.clone(), close.clone());
     std::thread::sleep(Duration::from_millis(200));
-    let second = node(1, vec![ports[0], ports[2]], ran.clone(), close.clone());
-    let third = node(2, vec![ports[0], ports[1]], ran.clone(), close.clone());
+    let back = [Relay::to(ports[0]), Relay::to(ports[0])];
+    let second = node(1, vec![back[0].port, ports[2]], ran.clone(), close.clone());
+    let third = node(2, vec![back[1].port, ports[1]], ran.clone(), close.clone());
     std::thread::sleep(Duration::from_millis(500));
-    let relays = [
-        Relay::on(relayed[0], ports[1]),
-        Relay::on(relayed[1], ports[2]),
-    ];
+    let relays = early.unwrap_or_else(|| [relay(0), relay(1)]);
+    if let Upstream::Once { listens } = &upstream {
+        listens.store(true, Ordering::Release);
+    }
     ran.wait();
-    for relay in &relays {
+    for relay in relays.iter().chain(&back) {
         relay.stop.store(true, Ordering::Release);
     }
     close.wait();
     for node in [first, second, third] {
         node.join().expect("a node's thread");
     }
+    eprintln!("PROBE back {:?}", back.map(Relay::stop));
     relays.map(Relay::stop)
 }
 
@@ -371,9 +402,30 @@ fn first_dials_refused() -> [Vec<Carried>; 2] {
 /// behind it held.
 #[test]
 fn a_peer_whose_first_dials_were_refused_dials_each_endpoint_once_answered() {
-    let carried = first_dials_refused();
+    let carried = first_dials_unanswered(Upstream::Waits);
     assert!(
         carried.iter().all(|links| links.len() == 1),
+        "the first node's connections to the second and the third, the bytes each carried out \
+         and back: {carried:?}"
+    );
+}
+
+/// A node whose first dials were made and ended unanswered dials each endpoint again until a
+/// dial of it is answered, and not after: the dial answered reaches a node held by the link it
+/// dialled to the first, and is joined to that session or cut, so the endpoint has its answer.
+/// Turned red by a dial of an endpoint made after a dial of it was answered (the node's `InitAck`
+/// carried back), or by two dials of it answered.
+#[test]
+fn a_peer_whose_first_dials_ended_unanswered_dials_no_endpoint_past_its_answer() {
+    let carried = first_dials_unanswered(Upstream::Once {
+        listens: Arc::default(),
+    });
+    eprintln!("PROBE once {carried:?}");
+    assert!(
+        carried.iter().all(|links| {
+            let answered = links.iter().filter(|(_, back)| *back > 0).count();
+            answered == 1 && links.last().is_some_and(|(_, back)| *back > 0)
+        }),
         "the first node's connections to the second and the third, the bytes each carried out \
          and back: {carried:?}"
     );
