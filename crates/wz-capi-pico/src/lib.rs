@@ -648,7 +648,7 @@ mod last_timestamp;
 #[cfg(any(
     feature = "advanced",
     feature = "memory-provider",
-    feature = "object-pool",
+    feature = "object-pool-region",
     feature = "placed-channels",
     feature = "scout",
     feature = "scout-mcu",
