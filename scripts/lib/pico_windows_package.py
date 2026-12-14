@@ -2322,7 +2322,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
     (`package_statement`), then one threading arm in that statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
     library of either arm has one file name, an example of a capability the build lacks
-    (`example_findings`), the core's names in what it ships
+    (`example_findings`) or of a function its `config.h` has off (`config_off_findings`), a file
+    its notes name that it does not carry (`reference_findings`), the core's names in what it ships
     (`package_core_name_findings`), a library of a build no package ships
     (`unshipped_library_findings`), and its licence grants as its build judged them, against
     `grants` when given (`grant_findings`)."""
@@ -2355,6 +2356,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
             + example_findings(directory, statement)
+            + config_off_findings(directory)
+            + reference_findings(directory)
             + grant_findings(directory, manifest, grants)
             + package_core_name_findings(directory, manifest)
             + unshipped_library_findings([path.relative_to(directory).as_posix()
@@ -2755,13 +2758,15 @@ def build_examples(multi: bool, statement: dict) -> tuple[list[pathlib.Path], di
 
 def example_lines(statement: dict) -> list[str]:
     """What the notes of a build say of its examples: those it carries, and those it leaves out,
-    each with the capabilities the build lacks of those the example calls (`build_examples`)."""
+    each with the capabilities the build lacks of those the example calls (`build_examples`); a file
+    the package does not carry is named outside backticks, which name what it does
+    (`reference_findings`)."""
     shipped, left = build_examples(statement_multi_threaded(statement), statement)
     out = [f"- The examples of the C API this build compiles, with the files they read: "
            f"{', '.join(f'`{path.name}`' for path in shipped)}."]
     if left:
         out.append("- Not carried, since this build lacks capabilities whose functions they call: "
-                   + "; ".join(f"`{name}` ({capability_list(lacked)})" for name, lacked in sorted(left.items()))
+                   + "; ".join(f"{name} ({capability_list(lacked)})" for name, lacked in sorted(left.items()))
                    + ".")
     return out
 
@@ -2782,6 +2787,61 @@ def example_findings(directory: pathlib.Path, statement: dict) -> list[str]:
         if lacked:
             out.append(f"examples/{path.name} calls the functions of {capability_list(lacked)}, which the build "
                        "statement states the build lacks: a package of this build does not carry it")
+    return out
+
+
+# A `#define` of a feature macro in a package's `config.h`, by its value.
+FEATURE_DEFINE_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+((?:ZEXT|Z)_FEATURE_[A-Z0-9_]+)[ \t]+([01])\b", re.M)
+# A file or a directory of a package the usage or the release notes name, in backticks: a name with
+# one of the extensions a package's files carry, or a path that ends in a slash.
+NOTES_REFERENCE_RE = re.compile(
+    r"`([A-Za-z0-9_][A-Za-z0-9_.\\/-]*\.(?:md|json5?|h|c|txt|dll|lib|pdb)|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*/)`")
+
+
+def build_added_files(naming: Naming, licensing: Licensing) -> list[str]:
+    """The files of a package in `naming`'s names, with `licensing`'s licence, that its build
+    writes beside the texts of its source (`stage_source_texts`): what `--check` stands in for, with
+    no build, to hold what the notes name to what a package carries (`reference_findings`)."""
+    return [STATEMENT, MANIFEST, "THIRD-PARTY-NOTICES.md", "RELEASE-NOTES.md", "licenses/NOTICE",
+            "include/zenoh-pico/config.h", f"release/lib/{naming.library}.lib",
+            f"release/bin/{package_dll(naming)}", *(src.name for src in licensing.files)]
+
+
+def config_off_findings(directory: pathlib.Path) -> list[str]:
+    """The calls by an example a package `directory` carries of a function its own headers declare
+    under a feature macro its own `config.h` has off (0, or not defined), outside a condition of the
+    example's own on that macro (`conditioned_doors`): an example that would not compile against
+    the package, read from what it ships and not from what its examples state."""
+    config = directory / "include" / "zenoh-pico" / "config.h"
+    examples = directory / "examples"
+    if not config.is_file() or not examples.is_dir():
+        return []
+    on = {macro for macro, value in FEATURE_DEFINE_RE.findall(config.read_text(encoding="utf-8")) if value == "1"}
+    needs = header_needs(sorted((directory / "include").rglob("*.h")))
+    out = []
+    for path in sorted(examples.glob("*.c")):
+        off = sorted({f"{name} ({macro})" for name, _on, reads in conditioned_doors(program_text(path))
+                      for macro in needs.get(name, frozenset()) - reads if macro not in on})
+        if off:
+            out.append(f"examples/{path.name} calls what the package's config.h has off: {', '.join(off)}")
+    return out
+
+
+def reference_findings(directory: pathlib.Path) -> list[str]:
+    """The files and directories the usage and the release notes of a package `directory` name
+    (`NOTES_REFERENCE_RE`) that the package does not carry: a path is found at that path, a bare
+    name anywhere in the package."""
+    present = {path.relative_to(directory).as_posix() + ("/" if path.is_dir() else "")
+               for path in directory.rglob("*")}
+    names = {pathlib.PurePosixPath(rel.rstrip("/")).name + ("/" if rel.endswith("/") else "") for rel in present}
+    out = []
+    for notes in ("README.md", "RELEASE-NOTES.md"):
+        if not (directory / notes).is_file():
+            continue
+        for named in dict.fromkeys(NOTES_REFERENCE_RE.findall((directory / notes).read_text(encoding="utf-8"))):
+            rel = named.replace("\\", "/")
+            if rel not in (present if "/" in rel.rstrip("/") else names):
+                out.append(f"{notes} names `{named}`, which the package does not carry")
     return out
 
 
@@ -4652,6 +4712,14 @@ def check() -> int:
                 stage_source_texts(stage, naming, CHECK_LICENSING, multi, None)
                 (stage / "RELEASE-NOTES.md").write_text(release_notes_template(multi, CHECK_LICENSING),
                                                         encoding="utf-8", newline="\n")
+                with tempfile.TemporaryDirectory() as whole:
+                    carried = pathlib.Path(whole) / "package"
+                    shutil.copytree(stage, carried)
+                    for rel in build_added_files(naming, CHECK_LICENSING):
+                        (carried / rel).parent.mkdir(parents=True, exist_ok=True)
+                        (carried / rel).touch()
+                    for finding in reference_findings(carried):
+                        found.setdefault(finding, []).append(f"{label}, {THREAD_WORDS[multi]} arm")
                 for finding in (source_text_findings(stage, naming, CHECK_LICENSING)
                                 + revision_history_findings(stage, summaries)):
                     found.setdefault(finding, []).append(f"{label}, {THREAD_WORDS[multi]} arm")
@@ -7678,6 +7746,14 @@ def selftest() -> int:
     expect("every program a package may carry states exactly the capabilities whose functions it calls, and "
            "a file a program reads needs none the program does not state",
            example_requirement_findings(statement_decl) == [])
+    sender_only = built_statement([THREAD_SWITCH, "e2e-sender"])
+    carried_lines = carries_lines(sender_only, statement_decl)
+    own_rows = [cid for cid, _ in statement_rows(sender_only) if cid in own_door_capabilities(statement_decl)]
+    expect("the notes name each of the library's own capabilities once, among those the build has when its "
+           "statement says it has it and among those it lacks otherwise",
+           own_rows and "e2e-sender" in own_rows
+           and all(sum(f"`{cid}`" in line for line in carried_lines) == 1 for cid in own_rows)
+           and "`e2e-sender`" in carried_lines[1] and "`e2e-receiver`" in carried_lines[2])
     expect("the capabilities a program calls the functions of are read from the headers that declare them",
            called_capabilities(program_text(EXAMPLES_DIR / "e2e.c"), statement_decl)[0]
            == {"e2e-receiver", "e2e-sender"})
@@ -7711,8 +7787,9 @@ def selftest() -> int:
         "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc", "profile": "release",
         "features": ["std"], "statement": trimmed, "abi_major": 1})
     expect("the notes of a build that leaves examples out name each with what the build lacks of it",
-           "`e2e.c` (`e2e-receiver`, `e2e-sender`)" in trimmed_notes
-           and "`keyed.c` (`instance-key`)" in trimmed_notes and "`periodic.c`" in trimmed_notes)
+           "e2e.c (`e2e-receiver`, `e2e-sender`)" in trimmed_notes
+           and "keyed.c (`instance-key`)" in trimmed_notes and "`periodic.c`" in trimmed_notes
+           and "`e2e.c`" not in trimmed_notes)
     with tempfile.TemporaryDirectory() as tmp:
         carried = pathlib.Path(tmp)
         (carried / "examples").mkdir()
@@ -7724,6 +7801,47 @@ def selftest() -> int:
                len(found) == 1 and "examples/e2e.c" in found[0] and "`e2e-sender`" in found[0])
         expect("a package whose statement covers every example it carries is not",
                example_findings(carried, built_statement([THREAD_SWITCH, "e2e-sender", "e2e-receiver"])) == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        shipped_tree = pathlib.Path(tmp)
+        (shipped_tree / "include" / "zenoh-pico").mkdir(parents=True)
+        (shipped_tree / "examples").mkdir()
+        (shipped_tree / "include" / "zext.h").write_text(
+            "#if defined(ZEXT_FEATURE_FOO) && ZEXT_FEATURE_FOO == 1\nint zext_foo(void);\n#endif\n"
+            "#if Z_FEATURE_BAR == 1\nint z_bar(void);\n#endif\nint z_open(void);\n", encoding="utf-8")
+        (shipped_tree / "examples" / "a.c").write_text(
+            "int main(void) { z_open(); zext_foo();\n#if Z_FEATURE_BAR == 1\nz_bar();\n#endif\nreturn 0; }\n",
+            encoding="utf-8")
+        config = shipped_tree / "include" / "zenoh-pico" / "config.h"
+        config.write_text("#define ZEXT_FEATURE_FOO 0\n#define Z_FEATURE_BAR 0\n", encoding="utf-8")
+        off = config_off_findings(shipped_tree)
+        expect("an example that calls a function its package's config.h has off is found, and one it calls "
+               "under its own condition on that switch is not",
+               len(off) == 1 and "examples/a.c" in off[0] and "zext_foo (ZEXT_FEATURE_FOO)" in off[0]
+               and "z_bar" not in off[0])
+        config.write_text("#define ZEXT_FEATURE_FOO 1\n#define Z_FEATURE_BAR 0\n", encoding="utf-8")
+        expect("an example whose functions its package's config.h has on is not",
+               config_off_findings(shipped_tree) == [])
+        (shipped_tree / "README.md").write_text(
+            "See `examples/`, `zext.h`, `include/zenoh-pico/config.h`, `manual.md` and `docs/`.\n",
+            encoding="utf-8")
+        (shipped_tree / "RELEASE-NOTES.md").write_text("Read `include\\zext.h`.\n", encoding="utf-8")
+        staged_whole = shipped_tree / "whole"
+        full = built_statement([THREAD_SWITCH, DIGEST_DOOR, CATALOG_DOOR, "multicast-transport", "config-limits"],
+                               {"PICO_MULTICAST_BATCH_BYTES": 8192})
+        stage_source_texts(staged_whole, Naming(), CHECK_LICENSING, True, full)
+        for rel in build_added_files(Naming(), CHECK_LICENSING):
+            (staged_whole / rel).parent.mkdir(parents=True, exist_ok=True)
+            (staged_whole / rel).touch()
+        (staged_whole / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(True, CHECK_LICENSING), {
+            "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
+            "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc", "profile": "release",
+            "features": ["std"], "statement": full, "abi_major": 1}), encoding="utf-8")
+        expect("every file the usage and the release notes of a package name, the parts its build writes "
+               f"among them, is one the package carries ({reference_findings(staged_whole)})",
+               reference_findings(staged_whole) == [])
+        expect("the notes' names of files the package does not carry are found, and the rest are not",
+               reference_findings(shipped_tree) == ["README.md names `manual.md`, which the package does not carry",
+                                                    "README.md names `docs/`, which the package does not carry"])
     single_source = SINGLE_THREAD_EXAMPLE.read_text(encoding="utf-8")
     expect("the roles the single-threaded example is run in are the ones its source takes, and it is "
            "a program of that arm",
