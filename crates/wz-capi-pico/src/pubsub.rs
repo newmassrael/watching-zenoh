@@ -117,16 +117,17 @@ fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     }
 }
 
-/// What a write or a get made at a door answers for where its session stands in its life (`life`),
-/// read once before anything of it is taken: `closed`, the door's own answer to a closed session,
+/// What a write or a get made at a door answers for where its session `engine` stands in its life
+/// (`wz_capi_coop::Session::life`), read once before anything of it is taken: `closed`, the door's own answer to a closed session,
 /// once the session is closed or its close has begun (`Z_OK` for a door that leaves a closed
 /// session's refusal to the engine); `ZEXT_ERR_SESSION_NOT_STARTED` while it is prepared and not
 /// started; `Z_OK` for one the session takes. A close that begins after this reading finds the
 /// write taken already, as zenoh-pico's session check is read once at its door
 /// (`vendor/zenoh-pico/src/api/api.c` @ `_z_session_weak_upgrade_if_open(&pub->_zn);`).
-// Out of line, and of no engine's type: every door reads this one body.
+// Out of line: every door calls this one body, the reading of the session in it alone.
 #[inline(never)]
-pub(crate) fn life_refusal(life: wz_capi_coop::Life, closed: ZResult) -> ZResult {
+pub(crate) fn life_refusal(engine: &crate::session::Engine, closed: ZResult) -> ZResult {
+    let life = engine.life();
     if life.is_closed() {
         closed
     } else if life.waits_for_start() {
@@ -2335,7 +2336,7 @@ impl PlainPublisher {
         // default), and before the write filter is consulted; one on a prepared session is
         // refused as not started.
         let filter = &self.filter;
-        let refused = life_refusal(engine.life(), Z_ERR_SESSION_CLOSED);
+        let refused = life_refusal(engine, Z_ERR_SESSION_CLOSED);
         if refused != Z_OK {
             return refused;
         }
@@ -5062,7 +5063,7 @@ unsafe fn send_on_session<'a>(
     } else {
         Z_OK
     };
-    let refused = life_refusal(engine.life(), closed);
+    let refused = life_refusal(engine, closed);
     if refused != Z_OK {
         return refused;
     }

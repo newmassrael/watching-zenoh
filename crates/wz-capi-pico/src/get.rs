@@ -1730,7 +1730,7 @@ impl Getting<'_> {
         // A get of any kind on a prepared session has no one to ask, and would end at once as one
         // nobody answered: refused as a put on it is. One on a closed session, or one whose close
         // has begun, is the engine's to refuse.
-        let refused = crate::pubsub::life_refusal(engine.life(), Z_OK);
+        let refused = crate::pubsub::life_refusal(engine, Z_OK);
         if refused != Z_OK {
             return refused;
         }
