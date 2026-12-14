@@ -6944,6 +6944,8 @@ mod path_lease;
 #[cfg(feature = "listen")]
 mod dial_set;
 mod direct_receive;
+#[cfg(all(feature = "push", feature = "threads", feature = "std"))]
+mod direct_receive_host;
 #[cfg(all(not(wz_on_use), feature = "runtime-plan"))]
 mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
