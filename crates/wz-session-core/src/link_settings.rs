@@ -281,12 +281,11 @@ impl LinkMember {
     }
 
     /// The bits of `members`.
-    const fn bits(members: &[Self]) -> u32 {
+    const fn bits(mut members: &[Self]) -> u32 {
         let mut bits = 0;
-        let mut at = 0;
-        while at < members.len() {
-            bits |= members[at].bit();
-            at += 1;
+        while let [member, rest @ ..] = members {
+            bits |= member.bit();
+            members = rest;
         }
         bits
     }
@@ -294,10 +293,11 @@ impl LinkMember {
 
 // A member's place in the table is its place among the members.
 const _: () = {
-    let mut at = 0;
-    while at < MEMBERS {
-        assert!(LinkMember::ALL[at] as usize == at);
-        at += 1;
+    let (mut members, mut at) = (LinkMember::ALL, 0u32);
+    while let [member, rest @ ..] = members {
+        assert!(*member as u32 == at);
+        members = rest;
+        at = at.wrapping_add(1);
     }
 };
 
