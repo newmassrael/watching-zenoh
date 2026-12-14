@@ -126,9 +126,12 @@ struct Row {
     callback: MissCallback,
 }
 
-/// The callbacks a retraction of every listener took out of the table, let go of by its caller
-/// once it left the column's turn.
+/// The callbacks a retraction of every listener took out of the table, kept where its caller lets
+/// go of them once it left the column's turn.
 pub(crate) type Taken = [MissCallback; MAX_SAMPLE_MISS_LISTENERS];
+
+/// What [`MissListeners::retract_all`] is handed to take the callbacks into.
+pub(crate) const NONE_TAKEN: Taken = [const { MissCallback::NONE }; MAX_SAMPLE_MISS_LISTENERS];
 
 /// The listeners of one subscriber; see the module doc.
 pub(crate) struct MissListeners {
@@ -199,14 +202,13 @@ impl MissListeners {
         }
     }
 
-    /// Retract every listener, as the subscriber goes: the callbacks of the rows no walk calls,
-    /// for the caller to let go of once it left the turn; a row called now lets its callback go as
-    /// its call returns.
+    /// Retract every listener, as the subscriber goes: the callbacks of the rows no walk calls are
+    /// written in `taken`, for the caller to let go of once it left the turn; a row called now lets
+    /// its callback go as its call returns.
     ///
     /// # Safety
     /// As [`Self::insert`]'s.
-    pub(crate) unsafe fn retract_all(&self) -> Taken {
-        let mut taken: Taken = [const { MissCallback::NONE }; MAX_SAMPLE_MISS_LISTENERS];
+    pub(crate) unsafe fn retract_all(&self, taken: &mut Taken) {
         for (row, out) in self.rows.iter().zip(taken.iter_mut()) {
             // SAFETY: the caller's.
             unsafe {
@@ -216,7 +218,6 @@ impl MissListeners {
                 }
             }
         }
-        taken
     }
 
     /// The row held, retracted: freed with its callback handed back, or marked leaving when a walk
@@ -403,8 +404,10 @@ mod tests {
         unsafe { table.tell(core::ptr::null()) };
         assert_eq!(first.calls.load(SeqCst), 1, "told nothing after");
         assert_eq!(second.calls.load(SeqCst), 2);
+        let mut taken = NONE_TAKEN;
         // SAFETY: as above.
-        drop(unsafe { table.retract_all() });
+        unsafe { table.retract_all(&mut taken) };
+        drop(taken);
         assert_eq!(
             second.drops.load(SeqCst),
             1,

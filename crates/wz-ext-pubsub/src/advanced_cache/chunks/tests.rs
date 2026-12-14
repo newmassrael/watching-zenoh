@@ -64,7 +64,7 @@ fn keep(
 ) -> Result<(), PublishError> {
     let reserved = queue.admit(table, &body, overflow)?;
     let (source, time) = stamps(sn);
-    queue.keep(table, reserved, body, Some(&source), &time);
+    queue.keep(table, reserved, &body, Some(&source), &time);
     Ok(())
 }
 
@@ -196,7 +196,7 @@ fn the_room_an_admission_took_is_held_for_its_put() {
         "the second cache has nothing of its own to let go"
     );
     let (source, time) = stamps(4);
-    first.keep(&mut table, reserved, put(&payload), Some(&source), &time);
+    first.keep(&mut table, reserved, &put(&payload), Some(&source), &time);
     assert_eq!(numbers(&first, &table), [4]);
     assert!(numbers(&second, &table).is_empty());
 }
@@ -251,7 +251,7 @@ fn a_cache_that_refuses_counts_its_admissions_against_its_depth() {
     );
     queue.withdraw(&mut table, second);
     let (source, time) = stamps(0);
-    queue.keep(&mut table, first, put(b"a"), Some(&source), &time);
+    queue.keep(&mut table, first, &put(b"a"), Some(&source), &time);
     keep(&queue, &mut table, put(b"c"), 1, Overflow::RefuseNew).expect("one kept, none admitted");
     assert_eq!(
         keep(&queue, &mut table, put(b"d"), 2, Overflow::RefuseNew),

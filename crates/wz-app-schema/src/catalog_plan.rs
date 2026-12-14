@@ -16,16 +16,18 @@
 //! A reader walks the document with a [`Pointer`], so a catalog that is accepted writes no path
 //! out, and a refusal writes the one it names.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wz_session_core::json5::{self, Json5Value};
-use wz_session_core::json5_lex::{Json5Error, Lexer};
+use wz_session_core::json5::Json5Value;
 use wz_session_core::keyexpr_canon::validate_keyexpr;
 use wz_session_core::sentence;
-use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::text_out::{show, text_of, Piece, PieceOut, Pieces};
 
-use crate::json_doc::{describe, key_names, Entries, Pointer, MAX_JSON_DEPTH};
+use crate::json_doc::{
+    key_names, read_tree, uint_of, DocError, Entries, NotUint, Pointer, MAX_JSON_DEPTH,
+};
 use crate::message_catalog_table::Limits;
 
 /// Deepest nesting a catalog may have: a profile document's own depth ([`MAX_JSON_DEPTH`]),
@@ -231,164 +233,76 @@ impl Refusal {
     }
 }
 
-/// A refusal whose reason does not depend on the document.
-fn fixed(kind: RefusalKind, at: &Pointer<'_>, reason: &str) -> Refusal {
-    Refusal::new(kind, at, String::from(reason))
+/// A refusal on its way out of the reader: one word, where [`Refusal`] is the several its place and its
+/// reason take. [`CatalogPlan::read`] and [`read_catalog`] give the refusal itself.
+type Refused = Box<Refusal>;
+
+/// The refusal of the rule `$kind` at `$at`, its reason the sentence the pieces after them make. One
+/// call, whatever the sentence is made of.
+macro_rules! refused {
+    ($kind:expr, $at:expr, $($pieces:tt)+) => {
+        wz_session_core::pieces_call!(refuse, ($kind, &$at), [] [] $($pieces)+)
+    };
 }
 
-/// A value of another type than its member's: `expected` names the type wanted.
-fn wrong_type(at: &Pointer<'_>, expected: &str, found: &Json5Value) -> Refusal {
-    Refusal::new(
-        RefusalKind::WrongType,
-        at,
-        sentence!["expected ", expected, ", found ", describe(found)],
-    )
+#[inline(never)]
+fn refuse(kind: RefusalKind, at: &Pointer<'_>, text: &str, stated: &[Piece<'_>]) -> Refused {
+    refuse_for(kind, at, text_of(text, stated))
 }
 
-fn object<'v>(value: &'v Json5Value, at: &Pointer<'_>) -> Result<&'v Entries, Refusal> {
-    match value {
-        Json5Value::Object(entries) => Ok(entries),
-        other => Err(wrong_type(at, "an object", other)),
-    }
+/// The refusal of the rule `kind` at `at`, for a `reason` already written.
+#[inline(never)]
+fn refuse_for(kind: RefusalKind, at: &Pointer<'_>, reason: String) -> Refused {
+    Box::new(Refusal::new(kind, at, reason))
 }
 
-fn array<'v>(value: &'v Json5Value, at: &Pointer<'_>) -> Result<&'v [Json5Value], Refusal> {
-    match value {
-        Json5Value::Array(items) => Ok(items),
-        other => Err(wrong_type(at, "an array", other)),
-    }
+/// A refusal for something `name` is, between what the sentence says `before` it and `after`. One
+/// call of few words, as most refusals name one thing.
+#[inline(never)]
+fn refuse_named(
+    kind: RefusalKind,
+    at: &Pointer<'_>,
+    before: &str,
+    name: &str,
+    after: &str,
+) -> Refused {
+    refused![kind, at, before, name, after]
 }
 
-fn string<'v>(value: &'v Json5Value, at: &Pointer<'_>) -> Result<&'v str, Refusal> {
-    match value {
-        Json5Value::String(text) => Ok(text),
-        other => Err(wrong_type(at, "a string", other)),
-    }
-}
-
-fn boolean(value: &Json5Value, at: &Pointer<'_>) -> Result<bool, Refusal> {
-    match value {
-        Json5Value::Bool(b) => Ok(*b),
-        other => Err(wrong_type(at, "true or false", other)),
+impl From<Box<DocError>> for Refused {
+    /// What the readers every document shares refuse a value for: it is of another type than its
+    /// member's.
+    #[inline(never)]
+    fn from(refused: Box<DocError>) -> Self {
+        let (path, reason) = match *refused {
+            DocError::Invalid { path, reason } => (path, reason),
+            syntax => (String::new(), sentence![syntax]),
+        };
+        Self::new(Refusal {
+            kind: RefusalKind::WrongType,
+            path,
+            reason,
+        })
     }
 }
 
 /// Refuse a member twice: a repeat that resolved silently would make a typo read as a choice.
-fn check_distinct(entries: &Entries, at: &Pointer<'_>) -> Result<(), Refusal> {
+#[inline(never)]
+fn check_distinct(entries: &Entries, at: &Pointer<'_>) -> Result<(), Refused> {
     for (i, (key, _)) in entries.iter().enumerate() {
         if entries.iter().take(i).any(|(earlier, _)| earlier == key) {
-            return Err(Refusal::new(
-                RefusalKind::DuplicateField,
-                &at.key(key),
-                sentence!["the member `", key, "` is stated twice"],
+            let at = at.key(key);
+            let kind = RefusalKind::DuplicateField;
+            return Err(refuse_named(
+                kind,
+                &at,
+                "the member `",
+                key,
+                "` is stated twice",
             ));
         }
     }
     Ok(())
-}
-
-/// The object at `at`, whose members are those of the schema's `def`: an unknown member, a
-/// repeated one and a missing required one are refused, in that order.
-fn members<'v>(
-    value: &'v Json5Value,
-    at: &Pointer<'_>,
-    shape: Shape,
-) -> Result<&'v Entries, Refusal> {
-    let entries = object(value, at)?;
-    let allowed = shape.members();
-    for (key, _) in entries {
-        if !key_names(allowed).any(|name| name == key) {
-            return Err(Refusal::new(
-                RefusalKind::UnknownField,
-                &at.key(key),
-                sentence!["unknown member `", key, "` (allowed here: ", allowed, ")"],
-            ));
-        }
-    }
-    check_distinct(entries, at)?;
-    for key in key_names(shape.required()) {
-        if get(entries, key).is_none() {
-            return Err(Refusal::new(
-                RefusalKind::MissingField,
-                at,
-                sentence!["the member `", key, "` is required"],
-            ));
-        }
-    }
-    Ok(entries)
-}
-
-fn get<'v>(entries: &'v Entries, key: &str) -> Option<&'v Json5Value> {
-    entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-}
-
-/// What [`present`] answers for a member that is not there, which [`members`] has ruled out.
-static ABSENT: Json5Value = Json5Value::Null;
-
-/// A required member, which [`members`] has already found.
-fn present<'v>(entries: &'v Entries, key: &str) -> &'v Json5Value {
-    get(entries, key).unwrap_or(&ABSENT)
-}
-
-fn is_plain_decimal(text: &str) -> bool {
-    !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text.len() == 1 || !text.starts_with('0'))
-}
-
-/// An unsigned integer as the catalog writes one: a plain decimal number, or a string of decimal
-/// or `0x` hex digits. Another spelling is [`RefusalKind::WrongType`]; digits that do not fit in
-/// 64 bits are [`RefusalKind::ValueOutOfRange`].
-fn uint(value: &Json5Value, at: &Pointer<'_>) -> Result<u64, Refusal> {
-    fn too_large(at: &Pointer<'_>, text: &str) -> Refusal {
-        Refusal::new(
-            RefusalKind::ValueOutOfRange,
-            at,
-            sentence!["`", text, "` does not fit in 64 bits"],
-        )
-    }
-    match value {
-        Json5Value::Number(text) if is_plain_decimal(text) => {
-            text.parse().map_err(|_| too_large(at, text))
-        }
-        Json5Value::Number(text) => Err(Refusal::new(
-            RefusalKind::WrongType,
-            at,
-            sentence![
-                "`",
-                text,
-                "` is not a plain unsigned decimal number: write hexadecimal as a string such as \
-                 \"0x1f\""
-            ],
-        )),
-        Json5Value::String(text) => {
-            if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-                if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return u64::from_str_radix(hex, 16).map_err(|_| too_large(at, text));
-                }
-            } else if is_plain_decimal(text) {
-                return text.parse().map_err(|_| too_large(at, text));
-            }
-            Err(Refusal::new(
-                RefusalKind::WrongType,
-                at,
-                sentence![
-                    "`",
-                    text,
-                    "` is not decimal digits, nor `0x` and hex digits"
-                ],
-            ))
-        }
-        other => Err(Refusal::new(
-            RefusalKind::WrongType,
-            at,
-            sentence![
-                "expected an unsigned integer (a number, or a string of decimal or 0x hex \
-                 digits), found ",
-                describe(other)
-            ],
-        )),
-    }
 }
 
 /// The refusals of the two ends of a range.
@@ -403,78 +317,189 @@ const PLAIN: Ends = Ends {
     above: RefusalKind::ValueOutOfRange,
 };
 
-/// An unsigned integer from `min` to `max`.
-fn bounded(
-    value: &Json5Value,
+/// An object of the catalog whose members are those of its shape, read by their keys: each is
+/// refused at its own place.
+// Out of line, each read: a catalog is read once, and each inlined copy carried the search of the
+// members, the comparison of a key's text and the building of a refusal.
+#[derive(Clone, Copy)]
+struct Body<'a> {
+    at: &'a Pointer<'a>,
+    entries: &'a Entries,
+}
+
+impl<'a> Body<'a> {
+    /// The object `value` at `at`, whose members are those of the schema's `shape`: an unknown member,
+    /// a repeated one and a missing required one are refused, in that order.
+    #[inline(never)]
+    fn read(value: &'a Json5Value, at: &'a Pointer<'a>, shape: Shape) -> Result<Self, Refused> {
+        let entries = at.object(value)?;
+        let allowed = shape.members();
+        for (key, _) in entries {
+            if !key_names(allowed).any(|name| name == key) {
+                return Err(refused![
+                    RefusalKind::UnknownField,
+                    at.key(key),
+                    "unknown member `",
+                    key,
+                    "` (allowed here: ",
+                    allowed,
+                    ")"
+                ]);
+            }
+        }
+        check_distinct(entries, at)?;
+        let body = Self { at, entries };
+        for key in key_names(shape.required()) {
+            if body.get(key).is_none() {
+                let kind = RefusalKind::MissingField;
+                return Err(refuse_named(kind, at, "the member `", key, "` is required"));
+            }
+        }
+        Ok(body)
+    }
+
+    /// The member `key`, when there is one.
+    #[inline(never)]
+    fn get(&self, key: &str) -> Option<&'a Json5Value> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// Where the member `key` stands.
+    fn key<'b>(&self, key: &'b str) -> Pointer<'b>
+    where
+        'a: 'b,
+    {
+        self.at.key(key)
+    }
+
+    /// The member `key`, which its shape requires, so [`Self::read`] has found it.
+    fn present(&self, key: &str) -> &'a Json5Value {
+        self.get(key).unwrap_or(&ABSENT)
+    }
+
+    /// The string the required member `key` is.
+    #[inline(never)]
+    fn string(&self, key: &str) -> Result<&'a str, Refused> {
+        let at = self.key(key);
+        Ok(at.read_string(self.present(key))?)
+    }
+
+    /// The number from `min` to `max` the member `key` is; 0 for one left out.
+    #[inline(never)]
+    fn bounded(&self, key: &str, min: u64, max: u64, ends: Ends) -> Result<u64, Refused> {
+        let Some(value) = self.get(key) else {
+            return Ok(0);
+        };
+        let at = self.key(key);
+        let number = uint(value, &at)?;
+        let (kind, says, end) = if number < min {
+            (ends.below, " is below ", min)
+        } else if number > max {
+            (ends.above, " is above ", max)
+        } else {
+            return Ok(number);
+        };
+        Err(refused![kind, at, number, says, end])
+    }
+
+    /// The number from 1 to `max` the member `key` is, when there is one.
+    fn optional(&self, key: &str, max: u32, ends: Ends) -> Result<Option<u32>, Refused> {
+        // One left out is the only one that reads as 0.
+        let number = self.bounded(key, 1, u64::from(max), ends)?;
+        Ok(Some(number as u32).filter(|number| *number != 0))
+    }
+}
+
+/// What a required member that is not there is read as, which [`Body::read`] has ruled out.
+static ABSENT: Json5Value = Json5Value::Null;
+
+/// The items of the list `value` at `at`, refused for `none` when it has none.
+#[inline(never)]
+fn items<'v>(
+    value: &'v Json5Value,
     at: &Pointer<'_>,
-    min: u64,
-    max: u64,
-    ends: Ends,
-) -> Result<u64, Refusal> {
-    let v = uint(value, at)?;
-    if v < min {
-        return Err(Refusal::new(
-            ends.below,
-            at,
-            sentence![v, " is below ", min],
-        ));
+    none: &str,
+) -> Result<&'v [Json5Value], Refused> {
+    let items = at.array(value)?;
+    match items.is_empty() {
+        true => Err(refused![RefusalKind::Empty, at, none]),
+        false => Ok(items),
     }
-    if v > max {
-        return Err(Refusal::new(
-            ends.above,
-            at,
-            sentence![v, " is above ", max],
-        ));
-    }
-    Ok(v)
 }
 
-fn name(value: &Json5Value, at: &Pointer<'_>) -> Result<String, Refusal> {
-    let text = string(value, at)?;
-    check_name(text, at)?;
-    Ok(String::from(text))
+/// Refuse more than `most` `what`, as many as the capacity `under` the catalog is read under.
+#[inline(never)]
+fn check_under(
+    kind: RefusalKind,
+    at: &Pointer<'_>,
+    (count, what): (usize, &str),
+    (most, under): (usize, &str),
+) -> Result<(), Refused> {
+    if count <= most {
+        return Ok(());
+    }
+    Err(refused![
+        kind,
+        at,
+        count,
+        " ",
+        what,
+        ", and the ",
+        under,
+        " it is read under is ",
+        most
+    ])
 }
 
-fn check_name(text: &str, at: &Pointer<'_>) -> Result<(), Refusal> {
+/// An unsigned integer as the catalog writes one: a plain decimal number, or a string of decimal
+/// or `0x` hex digits. Another spelling is [`RefusalKind::WrongType`]; digits that do not fit in
+/// 64 bits are [`RefusalKind::ValueOutOfRange`].
+fn uint(value: &Json5Value, at: &Pointer<'_>) -> Result<u64, Refused> {
+    uint_of(value).map_err(|not| {
+        let kind = match not {
+            NotUint::TooLarge(_) => RefusalKind::ValueOutOfRange,
+            _ => RefusalKind::WrongType,
+        };
+        let digits = "` is not decimal digits, nor `0x` and hex digits";
+        refuse_for(kind, at, not.reason(digits, digits))
+    })
+}
+
+#[inline(never)]
+fn check_name(text: &str, at: &Pointer<'_>) -> Result<(), Refused> {
     let fits = !text.is_empty()
         && text.len() <= 64
         && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-    if fits {
-        Ok(())
-    } else {
-        Err(Refusal::new(
+    match fits {
+        true => Ok(()),
+        false => Err(refuse_named(
             RefusalKind::InvalidName,
             at,
-            sentence![
-                "`",
-                text,
-                "` is not a name: letters, digits, `_`, `-` and `.`, 1 to 64 bytes"
-            ],
-        ))
+            "`",
+            text,
+            "` is not a name: letters, digits, `_`, `-` and `.`, 1 to 64 bytes",
+        )),
     }
 }
 
 /// A literal key: a key expression with no wildcard, which a publisher can put on.
-fn check_key_expr(text: &str, at: &Pointer<'_>) -> Result<(), Refusal> {
+fn check_key_expr(text: &str, at: &Pointer<'_>) -> Result<(), Refused> {
+    let kind = RefusalKind::KeyExpr;
     if let Err(refusal) = validate_keyexpr(text) {
-        return Err(Refusal::new(
-            RefusalKind::KeyExpr,
+        return Err(refused![
+            kind,
             at,
-            sentence!["`", text, "` is not a key expression: ", refusal],
-        ));
+            "`",
+            text,
+            "` is not a key expression: ",
+            refusal
+        ]);
     }
-    if text.contains('*') || text.contains('$') {
-        return Err(Refusal::new(
-            RefusalKind::KeyExpr,
-            at,
-            sentence![
-                "`",
-                text,
-                "` is a pattern: a message is put on a literal key"
-            ],
-        ));
+    if text.contains(['*', '$']) {
+        let why = "` is a pattern: a message is put on a literal key";
+        return Err(refuse_named(kind, at, "`", text, why));
     }
     Ok(())
 }
@@ -482,17 +507,13 @@ fn check_key_expr(text: &str, at: &Pointer<'_>) -> Result<(), Refusal> {
 /// A catalog's text read by the workspace's JSON reader, bounded as a profile's is: a text that is
 /// not JSON5, or nests deeper than [`MAX_CATALOG_JSON_DEPTH`], is [`RefusalKind::Syntax`].
 pub fn read_catalog(text: &str) -> Result<Json5Value, Refusal> {
-    let syntax = |e: Json5Error| {
+    read_tree(text, MAX_CATALOG_JSON_DEPTH).map_err(|e| {
         Refusal::new(
             RefusalKind::Syntax,
             &Pointer::text(""),
             sentence!["not JSON5 at byte ", e.offset, ": expected ", e.expected],
         )
-    };
-    let mut lexer = Lexer::new(text);
-    lexer.skip_trivia().map_err(syntax)?;
-    lexer.skip_value(MAX_CATALOG_JSON_DEPTH).map_err(syntax)?;
-    json5::parse(text).map_err(syntax)
+    })
 }
 
 /// An object the catalog reads, by its schema's `$defs` name. The schema's own lists of each
@@ -719,77 +740,372 @@ pub struct CatalogPlan {
     messages: Vec<Message>,
 }
 
-/// The documents of a profile map, each judged by `judge`.
+/// Where the node called `wanted`, which the string at `at` is, stands among `nodes`.
+#[inline(never)]
+fn node_called(nodes: &[Node], wanted: &str, at: &Pointer<'_>) -> Result<usize, Refused> {
+    let called = nodes.iter().position(|node| node.name == wanted);
+    called.ok_or_else(|| {
+        let kind = RefusalKind::UnknownNode;
+        refuse_named(kind, at, "no node is named `", wanted, "`")
+    })
+}
+
+/// Where the document the member `key` of `body` names stands among `documents`, refused as `none` says
+/// when none is called so.
+#[inline(never)]
+fn document_called(
+    documents: &[Document],
+    body: &Body<'_>,
+    key: &str,
+    (kind, none): (RefusalKind, &str),
+) -> Result<usize, Refused> {
+    let wanted = body.string(key)?;
+    let called = documents.iter().position(|d| d.name == wanted);
+    called.ok_or_else(|| refuse_named(kind, &body.key(key), none, wanted, "`"))
+}
+
+/// The documents of the profile map `key` of `body`, each judged by `judge`.
 ///
 /// A profile is judged on its tree: the catalog is read under [`MAX_CATALOG_JSON_DEPTH`], two
 /// levels above a profile's own bound, so the tree is one the profile's text reader would read
 /// whole, and its numbers keep the spelling they were written with.
-fn documents(
-    value: Option<&Json5Value>,
-    at: &Pointer<'_>,
+#[inline(never)]
+fn read_documents(
+    body: &Body<'_>,
+    key: &str,
     invalid: RefusalKind,
     judge: &dyn Fn(&Json5Value) -> Result<(), String>,
-) -> Result<Vec<Document>, Refusal> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
+    out: &mut Vec<Document>,
+) -> Result<(), Refused> {
+    let Some(value) = body.get(key) else {
+        return Ok(());
     };
-    let entries = object(value, at)?;
-    check_distinct(entries, at)?;
+    let at = body.key(key);
+    let entries = at.object(value)?;
+    check_distinct(entries, &at)?;
     if entries.len() > MAX_NUMBERED {
-        return Err(Refusal::new(
+        return Err(refused![
             RefusalKind::ValueOutOfRange,
             at,
-            sentence!["at most ", MAX_NUMBERED, " profiles of one kind"],
-        ));
+            "at most ",
+            MAX_NUMBERED,
+            " profiles of one kind"
+        ]);
     }
-    let mut out = Vec::with_capacity(entries.len());
     for (key, tree) in entries {
         let here = at.key(key);
         check_name(key, &here)?;
-        object(tree, &here)?;
-        judge(tree).map_err(|reason| Refusal::new(invalid, &here, reason))?;
+        here.object(tree)?;
+        judge(tree).map_err(|reason| refuse_for(invalid, &here, reason))?;
         out.push(Document {
             name: key.clone(),
             tree: tree.clone(),
         });
     }
-    Ok(out)
+    Ok(())
 }
 
-/// The nodes a message's list names, each once.
-fn node_list(
-    value: &Json5Value,
-    at: &Pointer<'_>,
-    nodes: &[Node],
-    may_be_empty: bool,
-) -> Result<Vec<usize>, Refusal> {
-    let items = array(value, at)?;
-    if items.is_empty() && !may_be_empty {
-        return Err(fixed(RefusalKind::Empty, at, "the list names no node"));
+#[inline(never)]
+fn read_nodes(body: &Body<'_>, out: &mut Vec<Node>) -> Result<(), Refused> {
+    let at = body.key("nodes");
+    let items = items(
+        body.present("nodes"),
+        &at,
+        "a catalog has at least one node",
+    )?;
+    if items.len() > MAX_NUMBERED {
+        return Err(refused![
+            RefusalKind::ValueOutOfRange,
+            at,
+            "at most ",
+            MAX_NUMBERED,
+            " nodes"
+        ]);
     }
-    let mut names = Vec::with_capacity(items.len());
-    for (j, item) in items.iter().enumerate() {
-        names.push(string(item, &at.index(j))?);
-    }
-    let mut out: Vec<usize> = Vec::with_capacity(names.len());
-    for (j, wanted) in names.iter().enumerate() {
-        let Some(index) = nodes.iter().position(|n| n.name == *wanted) else {
-            return Err(Refusal::new(
-                RefusalKind::UnknownNode,
-                &at.index(j),
-                sentence!["no node is named `", wanted, "`"],
-            ));
-        };
-        if out.contains(&index) {
-            return Err(Refusal::new(
+    for (i, item) in items.iter().enumerate() {
+        let here = at.index(i);
+        let body = Body::read(item, &here, Shape::Node)?;
+        let name = body.string("name")?;
+        check_name(name, &body.key("name"))?;
+        let address = body.bounded("address", 0, u64::MAX, PLAIN)?;
+        if out.iter().any(|node| node.name == name) {
+            return Err(refuse_named(
                 RefusalKind::DuplicateNode,
-                &at.index(j),
-                sentence!["`", wanted, "` is named twice"],
+                &body.key("name"),
+                "a node is already named `",
+                name,
+                "`",
             ));
         }
-        out.push(index);
+        out.push(Node {
+            name: String::from(name),
+            address: body.get("address").map(|_| address),
+        });
     }
-    Ok(out)
+    Ok(())
+}
+
+/// The `nodes` the list `items` at `at` names, each once.
+#[inline(never)]
+fn read_node_list(
+    items: &[Json5Value],
+    at: &Pointer<'_>,
+    nodes: &[Node],
+    out: &mut Vec<usize>,
+) -> Result<(), Refused> {
+    // Every item is a name before any is looked up.
+    for named in [false, true] {
+        for (j, item) in items.iter().enumerate() {
+            let here = at.index(j);
+            let wanted = here.read_string(item)?;
+            if !named {
+                continue;
+            }
+            let index = node_called(nodes, wanted, &here)?;
+            if out.contains(&index) {
+                let kind = RefusalKind::DuplicateNode;
+                return Err(refuse_named(kind, &here, "`", wanted, "` is named twice"));
+            }
+            out.push(index);
+        }
+    }
+    Ok(())
+}
+
+/// The senders of the message `body`, at most `slots` of them.
+#[inline(never)]
+fn read_senders(
+    body: &Body<'_>,
+    nodes: &[Node],
+    slots: usize,
+    out: &mut Vec<Sender>,
+) -> Result<(), Refused> {
+    let Some(value) = body.get("senders") else {
+        return Ok(());
+    };
+    let at = body.key("senders");
+    let items = items(value, &at, "the list names no sender")?;
+    check_under(
+        RefusalKind::TooManySenders,
+        &at,
+        (items.len(), "senders"),
+        (slots, "E2E_SENDER_SLOTS"),
+    )?;
+    // Every item is a sender before any node is looked up.
+    for named in [false, true] {
+        for (j, item) in items.iter().enumerate() {
+            let here = at.index(j);
+            let body = Body::read(item, &here, Shape::Sender)?;
+            let wanted = body.string("node")?;
+            let id = body.bounded("id", 0, u64::MAX, PLAIN)?;
+            if !named {
+                continue;
+            }
+            let node = node_called(nodes, wanted, &body.key("node"))?;
+            if out.iter().any(|s| s.node == node || s.id == id) {
+                return Err(refused![
+                    RefusalKind::DuplicateSender,
+                    here,
+                    "`",
+                    wanted,
+                    "` or the identity ",
+                    id,
+                    " is stated twice"
+                ]);
+            }
+            out.push(Sender { node, id });
+        }
+    }
+    Ok(())
+}
+
+/// The instance key of the message `body`, within the `INSTANCE_KEY_FIELDS` and
+/// `INSTANCES_PER_MESSAGE` the catalog is read under, as `limits` states them: the bounds a keyer of
+/// the message is made under, so a catalog cannot declare an instance key its nodes would refuse to
+/// key by.
+#[inline(never)]
+fn read_instance_key(
+    body: &Body<'_>,
+    limits: &Limits,
+    out: &mut Vec<KeyField>,
+) -> Result<(), Refused> {
+    let Some(value) = body.get("instance_key") else {
+        return Ok(());
+    };
+    let at = body.key("instance_key");
+    let listed = items(value, &at, "the instance key names no field")?;
+    check_under(
+        RefusalKind::TooManyKeyFields,
+        &at,
+        (listed.len(), "fields"),
+        (limits.key_fields, "INSTANCE_KEY_FIELDS"),
+    )?;
+    let mut instances = Some(1usize);
+    for (j, item) in listed.iter().enumerate() {
+        let here = at.index(j);
+        let body = Body::read(item, &here, Shape::KeyField)?;
+        let name = body.string("field")?;
+        let field_at = body.key("field");
+        if name.is_empty() {
+            let why = "the field is not named";
+            return Err(refused![RefusalKind::Empty, field_at, why]);
+        }
+        let known = out.iter().any(|f| f.field == name);
+        out.push(KeyField {
+            field: String::from(name),
+            values: Vec::new(),
+        });
+        let Some(field) = out.last_mut() else {
+            continue;
+        };
+        let values_at = body.key("values");
+        let values = items(
+            body.present("values"),
+            &values_at,
+            "the field takes no value",
+        )?;
+        for (k, item) in values.iter().enumerate() {
+            let value_at = values_at.index(k);
+            let value = match item {
+                Json5Value::String(text) => KeyValue::Text(text.clone()),
+                other => KeyValue::Number(uint(other, &value_at)?),
+            };
+            if field.values.contains(&value) {
+                let why = "the value is listed twice";
+                return Err(refused![RefusalKind::DuplicateInstanceKey, value_at, why]);
+            }
+            field.values.push(value);
+        }
+        if known {
+            return Err(refuse_named(
+                RefusalKind::DuplicateInstanceKey,
+                &field_at,
+                "the field `",
+                name,
+                "` is named twice",
+            ));
+        }
+        instances = instances.and_then(|product| product.checked_mul(values.len()));
+    }
+    if instances.is_none_or(|product| product > limits.instances) {
+        return Err(refused![
+            RefusalKind::TooManyInstances,
+            at,
+            "the lists of values make more instances than the INSTANCES_PER_MESSAGE it is read \
+             under, ",
+            limits.instances
+        ]);
+    }
+    Ok(())
+}
+
+/// The rules that relate `message`, read from `body`, to its own members and to the messages `earlier`
+/// than it.
+#[inline(never)]
+fn check_message(
+    body: &Body<'_>,
+    message: &Message,
+    earlier: &[Message],
+    nodes: &[Node],
+) -> Result<(), Refused> {
+    if earlier.iter().any(|m| m.key_expr == message.key_expr) {
+        return Err(refuse_named(
+            RefusalKind::DuplicateKeyExpr,
+            &body.key("key_expr"),
+            "another message is put on `",
+            &message.key_expr,
+            "`",
+        ));
+    }
+    if earlier.iter().any(|m| m.id == message.id) {
+        return Err(refused![
+            RefusalKind::DuplicateId,
+            body.key("id"),
+            "another message has the id ",
+            message.id
+        ]);
+    }
+    if let Some(supervision) = message.supervision {
+        let at = body.key("supervision");
+        let Some(period) = message.period_ms else {
+            let why = "only a periodic message has a reception deadline";
+            return Err(refused![RefusalKind::SupervisionWithoutPeriod, at, why]);
+        };
+        let deadline = u64::from(period) * u64::from(supervision.factor);
+        if deadline > MAX_DEADLINE_MS {
+            return Err(refused![
+                RefusalKind::DeadlineOutOfRange,
+                at.key("factor"),
+                "the deadline ",
+                deadline,
+                " ms is above ",
+                MAX_DEADLINE_MS,
+                " ms"
+            ]);
+        }
+    }
+    if message.senders.is_empty() {
+        return Ok(());
+    }
+    let at = body.key("senders");
+    if message.protection.is_none() {
+        let why = "a receiver tells senders apart by the protection header";
+        return Err(refused![RefusalKind::SendersWithoutProtection, at, why]);
+    }
+    for (j, sender) in message.senders.iter().enumerate() {
+        if !message.publishers.contains(&sender.node) {
+            return Err(refuse_named(
+                RefusalKind::SenderNotPublisher,
+                &at.index(j).key("node"),
+                "`",
+                nodes.get(sender.node).map_or("", |node| &node.name),
+                "` does not publish the message",
+            ));
+        }
+    }
+    if !message.instance_key.is_empty() {
+        let why = "a message keeps its streams by sender or by instance, not both";
+        let at = body.key("instance_key");
+        return Err(refused![RefusalKind::InstanceKeyWithSenders, at, why]);
+    }
+    Ok(())
+}
+
+/// The protection `value` of the message `body`, under one of `profiles`.
+fn read_protection(
+    body: &Body<'_>,
+    value: &Json5Value,
+    profiles: &[Document],
+) -> Result<Protection, Refused> {
+    let at = body.key("protection");
+    let body = Body::read(value, &at, Shape::Protection)?;
+    // Both members are judged for their type before the profile is looked up.
+    body.string("profile")?;
+    let values = body.present("values");
+    body.key("values").object(values)?;
+    let none = (RefusalKind::UnknownE2eProfile, "no e2e profile is named `");
+    Ok(Protection {
+        profile: document_called(profiles, &body, "profile", none)?,
+        values: values.clone(),
+    })
+}
+
+/// The `refusal` of the protection of the message `body`, at its place.
+fn refused_protection(body: &Body<'_>, refusal: ProtectionRefusal) -> Refused {
+    let at = body.key("protection");
+    let (kind, reason) = match refusal {
+        ProtectionRefusal::Profile(reason) => (RefusalKind::E2eProfileInvalid, reason),
+        ProtectionRefusal::Values(reason) => (RefusalKind::ValuesInvalid, reason),
+        ProtectionRefusal::SendersUnsupported => {
+            return refused![
+                RefusalKind::SendersUnsupportedByProfile,
+                body.key("senders"),
+                "the profile's message cell names no sender part, or the part cannot hold every \
+                 identity"
+            ]
+        }
+    };
+    refuse_for(kind, &at.key("values"), reason)
 }
 
 impl CatalogPlan {
@@ -799,326 +1115,147 @@ impl CatalogPlan {
         limits: Limits,
         judge: &dyn CatalogJudge,
     ) -> Result<Self, Refusal> {
-        let entries = members(root, &Pointer::text(""), Shape::Catalog)?;
-
-        let nodes = read_nodes(present(entries, "nodes"))?;
-        let e2e_profiles = documents(
-            get(entries, "e2e_profiles"),
-            &Pointer::text("/e2e_profiles"),
-            RefusalKind::E2eProfileInvalid,
-            &|tree| judge.e2e_profile(tree),
-        )?;
-        let segment_profiles = documents(
-            get(entries, "segment_profiles"),
-            &Pointer::text("/segment_profiles"),
-            RefusalKind::SegmentProfileInvalid,
-            &|tree| judge.segment_profile(tree),
-        )?;
-        let start_delay_ms = match get(entries, "supervision") {
-            None => 0,
-            Some(value) => {
-                let at = Pointer::text("/supervision");
-                let body = members(value, &at, Shape::CatalogSupervision)?;
-                bounded(
-                    present(body, "start_delay_ms"),
-                    &at.key("start_delay_ms"),
-                    0,
-                    MAX_START_DELAY_MS,
-                    PLAIN,
-                )? as u32
-            }
-        };
-
         let mut plan = Self {
-            nodes,
-            e2e_profiles,
-            segment_profiles,
-            start_delay_ms,
+            nodes: Vec::new(),
+            e2e_profiles: Vec::new(),
+            segment_profiles: Vec::new(),
+            start_delay_ms: 0,
             messages: Vec::new(),
         };
-        let at = Pointer::text("/messages");
-        let items = array(present(entries, "messages"), &at)?;
-        if items.len() > limits.messages {
-            return Err(Refusal::new(
-                RefusalKind::TooManyMessages,
-                &at,
-                sentence![
-                    items.len(),
-                    " messages, and the MESSAGE_CATALOG_ENTRIES it is read under is ",
-                    limits.messages
-                ],
-            ));
+        match plan.read_in(root, &limits, judge) {
+            Ok(()) => Ok(plan),
+            Err(refused) => Err(*refused),
         }
-        for (i, item) in items.iter().enumerate() {
-            let message = plan.read_message(item, &at.index(i), limits, judge)?;
-            plan.messages.push(message);
-        }
-        Ok(plan)
     }
 
-    /// One message at `at`: its shape, then the rules that relate it to the rest, then the rules
-    /// `judge` answers for its protection.
-    fn read_message(
-        &self,
-        value: &Json5Value,
-        at: &Pointer<'_>,
-        limits: Limits,
+    /// Read `root` into this plan, which has nothing yet.
+    // What is read goes where it stays as it is read: a refusal then lets go of it in one place,
+    // not at every step.
+    #[inline(never)]
+    fn read_in(
+        &mut self,
+        root: &Json5Value,
+        limits: &Limits,
         judge: &dyn CatalogJudge,
-    ) -> Result<Message, Refusal> {
-        let body = members(value, at, Shape::Message)?;
-        let key_at = at.key("key_expr");
-        let key_expr = String::from(string(present(body, "key_expr"), &key_at)?);
-        check_key_expr(&key_expr, &key_at)?;
-        let id_at = at.key("id");
-        let id = bounded(present(body, "id"), &id_at, 0, u32::MAX.into(), PLAIN)? as u32;
-        let publishers = node_list(
-            present(body, "publishers"),
-            &at.key("publishers"),
-            &self.nodes,
-            false,
+    ) -> Result<(), Refused> {
+        let doc = Pointer::text("");
+        let body = Body::read(root, &doc, Shape::Catalog)?;
+        read_nodes(&body, &mut self.nodes)?;
+        read_documents(
+            &body,
+            "e2e_profiles",
+            RefusalKind::E2eProfileInvalid,
+            &|tree| judge.e2e_profile(tree),
+            &mut self.e2e_profiles,
         )?;
-        let subscribers = node_list(
-            present(body, "subscribers"),
-            &at.key("subscribers"),
-            &self.nodes,
-            true,
+        read_documents(
+            &body,
+            "segment_profiles",
+            RefusalKind::SegmentProfileInvalid,
+            &|tree| judge.segment_profile(tree),
+            &mut self.segment_profiles,
         )?;
-        let period_ms = match get(body, "period_ms") {
-            Some(value) => Some(bounded(
-                value,
-                &at.key("period_ms"),
-                1,
-                u32::MAX.into(),
-                Ends {
-                    below: RefusalKind::PeriodZero,
-                    above: RefusalKind::ValueOutOfRange,
-                },
-            )? as u32),
-            None => None,
-        };
-        let protection_at = at.key("protection");
-        let protection = match get(body, "protection") {
-            Some(value) => Some(self.read_protection(value, &protection_at)?),
-            None => None,
-        };
-        let senders_at = at.key("senders");
-        let senders = match get(body, "senders") {
-            Some(value) => self.read_senders(value, &senders_at, limits)?,
-            None => Vec::new(),
-        };
-        let instance_key_at = at.key("instance_key");
-        let instance_key = match get(body, "instance_key") {
-            Some(value) => read_instance_key(value, &instance_key_at, limits)?,
-            None => Vec::new(),
-        };
-        let replay_depth = match get(body, "replay_depth") {
-            Some(value) => Some(bounded(
-                value,
-                &at.key("replay_depth"),
-                1,
-                limits.replay_depth_max as u64,
-                Ends {
-                    below: RefusalKind::ReplayDepthOutOfRange,
-                    above: RefusalKind::ReplayDepthOutOfRange,
-                },
-            )? as u32),
-            None => None,
-        };
-        let supervision_at = at.key("supervision");
-        let supervision = match get(body, "supervision") {
-            Some(value) => Some(read_supervision(value, &supervision_at)?),
-            None => None,
-        };
-        let segment_profile = match get(body, "segment_profile") {
-            Some(value) => {
-                let here = at.key("segment_profile");
-                let wanted = string(value, &here)?;
-                let Some(index) = self.segment_profiles.iter().position(|d| d.name == wanted)
-                else {
-                    return Err(Refusal::new(
-                        RefusalKind::UnknownSegmentProfile,
-                        &here,
-                        sentence!["no segment profile is named `", wanted, "`"],
-                    ));
-                };
-                Some(index)
-            }
-            None => None,
-        };
-
-        if self.messages.iter().any(|m| m.key_expr == key_expr) {
-            return Err(Refusal::new(
-                RefusalKind::DuplicateKeyExpr,
-                &key_at,
-                sentence!["another message is put on `", key_expr, "`"],
-            ));
+        if let Some(value) = body.get("supervision") {
+            let at = body.key("supervision");
+            let body = Body::read(value, &at, Shape::CatalogSupervision)?;
+            let delay = body.bounded("start_delay_ms", 0, MAX_START_DELAY_MS, PLAIN)?;
+            self.start_delay_ms = delay as u32;
         }
-        if self.messages.iter().any(|m| m.id == id) {
-            return Err(Refusal::new(
-                RefusalKind::DuplicateId,
-                &id_at,
-                sentence!["another message has the id ", id],
-            ));
+        let at = body.key("messages");
+        let items = at.array(body.present("messages"))?;
+        check_under(
+            RefusalKind::TooManyMessages,
+            &at,
+            (items.len(), "messages"),
+            (limits.messages, "MESSAGE_CATALOG_ENTRIES"),
+        )?;
+        for (i, item) in items.iter().enumerate() {
+            self.read_message(item, &at.index(i), limits, judge)?;
         }
-        if let Some(supervision) = supervision {
-            let Some(period) = period_ms else {
-                return Err(fixed(
-                    RefusalKind::SupervisionWithoutPeriod,
-                    &supervision_at,
-                    "only a periodic message has a reception deadline",
-                ));
-            };
-            let deadline = u64::from(period) * u64::from(supervision.factor);
-            if deadline > MAX_DEADLINE_MS {
-                return Err(Refusal::new(
-                    RefusalKind::DeadlineOutOfRange,
-                    &supervision_at.key("factor"),
-                    sentence![
-                        "the deadline ",
-                        deadline,
-                        " ms is above ",
-                        MAX_DEADLINE_MS,
-                        " ms"
-                    ],
-                ));
-            }
-        }
-        if !senders.is_empty() {
-            if protection.is_none() {
-                return Err(fixed(
-                    RefusalKind::SendersWithoutProtection,
-                    &senders_at,
-                    "a receiver tells senders apart by the protection header",
-                ));
-            }
-            for (j, sender) in senders.iter().enumerate() {
-                if !publishers.contains(&sender.node) {
-                    let item = senders_at.index(j);
-                    return Err(Refusal::new(
-                        RefusalKind::SenderNotPublisher,
-                        &item.key("node"),
-                        sentence![
-                            "`",
-                            self.nodes.get(sender.node).map_or("", |node| &node.name),
-                            "` does not publish the message"
-                        ],
-                    ));
-                }
-            }
-            if !instance_key.is_empty() {
-                return Err(fixed(
-                    RefusalKind::InstanceKeyWithSenders,
-                    &instance_key_at,
-                    "a message keeps its streams by sender or by instance, not both",
-                ));
-            }
-        }
-
-        let message = Message {
-            key_expr,
-            id,
-            publishers,
-            subscribers,
-            period_ms,
-            protection,
-            senders,
-            instance_key,
-            replay_depth,
-            supervision,
-            segment_profile,
-        };
-        // A protection names a profile the catalog read: `read_protection` refused any other.
-        let profile = (message.protection.as_ref()).and_then(|p| self.e2e_profiles.get(p.profile));
-        if let Some(profile) = profile {
-            let values_at = protection_at.key("values");
-            judge
-                .protection(&profile.tree, &message, &self.nodes, limits.sender_slots)
-                .map_err(|refusal| match refusal {
-                    ProtectionRefusal::Profile(reason) => {
-                        Refusal::new(RefusalKind::E2eProfileInvalid, &values_at, reason)
-                    }
-                    ProtectionRefusal::Values(reason) => {
-                        Refusal::new(RefusalKind::ValuesInvalid, &values_at, reason)
-                    }
-                    ProtectionRefusal::SendersUnsupported => fixed(
-                        RefusalKind::SendersUnsupportedByProfile,
-                        &senders_at,
-                        "the profile's message cell names no sender part, or the part cannot \
-                         hold every identity",
-                    ),
-                })?;
-        }
-        Ok(message)
+        Ok(())
     }
 
-    fn read_protection(&self, value: &Json5Value, at: &Pointer<'_>) -> Result<Protection, Refusal> {
-        let body = members(value, at, Shape::Protection)?;
-        let profile_at = at.key("profile");
-        let wanted = string(present(body, "profile"), &profile_at)?;
-        let values = present(body, "values");
-        object(values, &at.key("values"))?;
-        let Some(profile) = self.e2e_profiles.iter().position(|d| d.name == wanted) else {
-            return Err(Refusal::new(
-                RefusalKind::UnknownE2eProfile,
-                &profile_at,
-                sentence!["no e2e profile is named `", wanted, "`"],
-            ));
-        };
-        Ok(Protection {
-            profile,
-            values: values.clone(),
-        })
-    }
-
-    fn read_senders(
-        &self,
+    /// One message more at `at`: its shape, then the rules that relate it to the rest, then the
+    /// rules `judge` answers for its protection.
+    #[inline(never)]
+    fn read_message(
+        &mut self,
         value: &Json5Value,
         at: &Pointer<'_>,
-        limits: Limits,
-    ) -> Result<Vec<Sender>, Refusal> {
-        let items = array(value, at)?;
-        if items.is_empty() {
-            return Err(fixed(RefusalKind::Empty, at, "the list names no sender"));
+        limits: &Limits,
+        judge: &dyn CatalogJudge,
+    ) -> Result<(), Refused> {
+        let body = Body::read(value, at, Shape::Message)?;
+        self.messages.push(Message {
+            key_expr: String::new(),
+            id: 0,
+            publishers: Vec::new(),
+            subscribers: Vec::new(),
+            period_ms: None,
+            protection: None,
+            senders: Vec::new(),
+            instance_key: Vec::new(),
+            replay_depth: None,
+            supervision: None,
+            segment_profile: None,
+        });
+        let Some((message, earlier)) = self.messages.split_last_mut() else {
+            return Ok(());
+        };
+        let nodes = self.nodes.as_slice();
+        message.key_expr = String::from(body.string("key_expr")?);
+        check_key_expr(&message.key_expr, &body.key("key_expr"))?;
+        message.id = body.bounded("id", 0, u32::MAX.into(), PLAIN)? as u32;
+        let at = body.key("publishers");
+        let named = items(body.present("publishers"), &at, "the list names no node")?;
+        read_node_list(named, &at, nodes, &mut message.publishers)?;
+        let at = body.key("subscribers");
+        let named = at.array(body.present("subscribers"))?;
+        read_node_list(named, &at, nodes, &mut message.subscribers)?;
+        let ends = Ends {
+            below: RefusalKind::PeriodZero,
+            above: RefusalKind::ValueOutOfRange,
+        };
+        message.period_ms = body.optional("period_ms", u32::MAX, ends)?;
+        if let Some(value) = body.get("protection") {
+            message.protection = Some(read_protection(&body, value, &self.e2e_profiles)?);
         }
-        if items.len() > limits.sender_slots {
-            return Err(Refusal::new(
-                RefusalKind::TooManySenders,
-                at,
-                sentence![
-                    items.len(),
-                    " senders, and the E2E_SENDER_SLOTS it is read under is ",
-                    limits.sender_slots
-                ],
-            ));
-        }
-        let mut read = Vec::with_capacity(items.len());
-        for (j, item) in items.iter().enumerate() {
-            let here = at.index(j);
-            let body = members(item, &here, Shape::Sender)?;
-            let node = string(present(body, "node"), &here.key("node"))?;
-            let id = bounded(present(body, "id"), &here.key("id"), 0, u64::MAX, PLAIN)?;
-            read.push((node, id));
-        }
-        let mut out: Vec<Sender> = Vec::with_capacity(read.len());
-        for (j, &(wanted, id)) in read.iter().enumerate() {
-            let here = at.index(j);
-            let Some(node) = self.nodes.iter().position(|n| n.name == wanted) else {
-                return Err(Refusal::new(
-                    RefusalKind::UnknownNode,
-                    &here.key("node"),
-                    sentence!["no node is named `", wanted, "`"],
-                ));
+        read_senders(&body, nodes, limits.sender_slots, &mut message.senders)?;
+        read_instance_key(&body, limits, &mut message.instance_key)?;
+        let deepest = u32::try_from(limits.replay_depth_max).unwrap_or(u32::MAX);
+        let ends = Ends {
+            below: RefusalKind::ReplayDepthOutOfRange,
+            above: RefusalKind::ReplayDepthOutOfRange,
+        };
+        message.replay_depth = body.optional("replay_depth", deepest, ends)?;
+        if let Some(value) = body.get("supervision") {
+            let at = body.key("supervision");
+            let body = Body::read(value, &at, Shape::MessageSupervision)?;
+            let factor = body.bounded("factor", 1, u16::MAX.into(), PLAIN)? as u16;
+            let awaited = match body.get("awaited") {
+                Some(value) => body.key("awaited").read_bool(value)?,
+                None => true,
             };
-            if out.iter().any(|s| s.node == node || s.id == id) {
-                return Err(Refusal::new(
-                    RefusalKind::DuplicateSender,
-                    &here,
-                    sentence!["`", wanted, "` or the identity ", id, " is stated twice"],
-                ));
-            }
-            out.push(Sender { node, id });
+            message.supervision = Some(Supervision { factor, awaited });
         }
-        Ok(out)
+        if body.get("segment_profile").is_some() {
+            let none = (
+                RefusalKind::UnknownSegmentProfile,
+                "no segment profile is named `",
+            );
+            let profiles = &self.segment_profiles;
+            let profile = document_called(profiles, &body, "segment_profile", none)?;
+            message.segment_profile = Some(profile);
+        }
+        check_message(&body, message, earlier, nodes)?;
+        // A protection names a profile the catalog read: `read_protection` refused any other.
+        let protection = message.protection.as_ref();
+        let Some(profile) = protection.and_then(|p| self.e2e_profiles.get(p.profile)) else {
+            return Ok(());
+        };
+        judge
+            .protection(&profile.tree, message, nodes, limits.sender_slots)
+            .map_err(|refusal| refused_protection(&body, refusal))
     }
 
     /// The nodes, in the catalog's order.
@@ -1145,156 +1282,6 @@ impl CatalogPlan {
     pub fn messages(&self) -> &[Message] {
         &self.messages
     }
-}
-
-fn read_nodes(value: &Json5Value) -> Result<Vec<Node>, Refusal> {
-    let at = Pointer::text("/nodes");
-    let items = array(value, &at)?;
-    if items.is_empty() {
-        return Err(fixed(
-            RefusalKind::Empty,
-            &at,
-            "a catalog has at least one node",
-        ));
-    }
-    if items.len() > MAX_NUMBERED {
-        return Err(Refusal::new(
-            RefusalKind::ValueOutOfRange,
-            &at,
-            sentence!["at most ", MAX_NUMBERED, " nodes"],
-        ));
-    }
-    let mut out: Vec<Node> = Vec::with_capacity(items.len());
-    for (i, item) in items.iter().enumerate() {
-        let here = at.index(i);
-        let body = members(item, &here, Shape::Node)?;
-        let name_at = here.key("name");
-        let node_name = name(present(body, "name"), &name_at)?;
-        let address = match get(body, "address") {
-            Some(value) => Some(bounded(value, &here.key("address"), 0, u64::MAX, PLAIN)?),
-            None => None,
-        };
-        if out.iter().any(|n| n.name == node_name) {
-            return Err(Refusal::new(
-                RefusalKind::DuplicateNode,
-                &name_at,
-                sentence!["a node is already named `", node_name, "`"],
-            ));
-        }
-        out.push(Node {
-            name: node_name,
-            address,
-        });
-    }
-    Ok(out)
-}
-
-fn read_supervision(value: &Json5Value, at: &Pointer<'_>) -> Result<Supervision, Refusal> {
-    let body = members(value, at, Shape::MessageSupervision)?;
-    let factor = bounded(
-        present(body, "factor"),
-        &at.key("factor"),
-        1,
-        u16::MAX.into(),
-        PLAIN,
-    )? as u16;
-    let awaited = match get(body, "awaited") {
-        Some(value) => boolean(value, &at.key("awaited"))?,
-        None => true,
-    };
-    Ok(Supervision { factor, awaited })
-}
-
-/// The instance key at `at`, within the `INSTANCE_KEY_FIELDS` and `INSTANCES_PER_MESSAGE` the
-/// catalog is read under, as `limits` states them: the bounds a keyer of the message is made
-/// under, so a catalog cannot declare an instance key its nodes would refuse to key by.
-fn read_instance_key(
-    value: &Json5Value,
-    at: &Pointer<'_>,
-    limits: Limits,
-) -> Result<Vec<KeyField>, Refusal> {
-    let items = array(value, at)?;
-    if items.is_empty() {
-        return Err(fixed(
-            RefusalKind::Empty,
-            at,
-            "the instance key names no field",
-        ));
-    }
-    if items.len() > limits.key_fields {
-        return Err(Refusal::new(
-            RefusalKind::TooManyKeyFields,
-            at,
-            sentence![
-                items.len(),
-                " fields, and the INSTANCE_KEY_FIELDS it is read under is ",
-                limits.key_fields
-            ],
-        ));
-    }
-    let mut out: Vec<KeyField> = Vec::with_capacity(items.len());
-    for (j, item) in items.iter().enumerate() {
-        let here = at.index(j);
-        let body = members(item, &here, Shape::KeyField)?;
-        let field_at = here.key("field");
-        let field = String::from(string(present(body, "field"), &field_at)?);
-        if field.is_empty() {
-            return Err(fixed(
-                RefusalKind::Empty,
-                &field_at,
-                "the field is not named",
-            ));
-        }
-        let values_at = here.key("values");
-        let listed = array(present(body, "values"), &values_at)?;
-        if listed.is_empty() {
-            return Err(fixed(
-                RefusalKind::Empty,
-                &values_at,
-                "the field takes no value",
-            ));
-        }
-        let mut values: Vec<KeyValue> = Vec::with_capacity(listed.len());
-        for (k, item) in listed.iter().enumerate() {
-            let value_at = values_at.index(k);
-            let value = match item {
-                Json5Value::String(text) => KeyValue::Text(text.clone()),
-                other => KeyValue::Number(uint(other, &value_at)?),
-            };
-            if values.contains(&value) {
-                return Err(fixed(
-                    RefusalKind::DuplicateInstanceKey,
-                    &value_at,
-                    "the value is listed twice",
-                ));
-            }
-            values.push(value);
-        }
-        if out.iter().any(|f| f.field == field) {
-            return Err(Refusal::new(
-                RefusalKind::DuplicateInstanceKey,
-                &field_at,
-                sentence!["the field `", field, "` is named twice"],
-            ));
-        }
-        out.push(KeyField { field, values });
-    }
-    let instances = out
-        .iter()
-        .try_fold(1usize, |product, f| product.checked_mul(f.values.len()))
-        .filter(|&product| product <= limits.instances);
-    if instances.is_none() {
-        return Err(Refusal::new(
-            RefusalKind::TooManyInstances,
-            at,
-            sentence![
-                "the lists of values make more instances than the \
-                 INSTANCES_PER_MESSAGE it is read under, ",
-                limits.instances
-            ],
-        ));
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -1437,6 +1424,64 @@ mod tests {
         let refusal = read(text, &judge).expect_err("refused");
         assert_eq!(refusal.kind, RefusalKind::DuplicateKeyExpr);
         assert_eq!(refusal.path, "/messages/1/key_expr");
+    }
+
+    /// A list is wholly of its type before any of its names is looked up, and a key's value is
+    /// refused before its field is for being named twice. Turned red by a list read in one pass.
+    #[test]
+    fn what_a_list_is_of_is_refused_before_what_it_names() {
+        let message = |members: &str| {
+            alloc::format!(
+                "{{nodes: [{{name: 'n'}}], messages: [{{key_expr: 'k', id: 1, \
+                 subscribers: [], {members}}}]}}"
+            )
+        };
+        let cases = [
+            (
+                "publishers: ['nobody', 7]",
+                RefusalKind::WrongType,
+                "/messages/0/publishers/1",
+            ),
+            (
+                "publishers: ['n'], senders: [{node: 'nobody', id: 1}, {node: 'n'}]",
+                RefusalKind::MissingField,
+                "/messages/0/senders/1",
+            ),
+            (
+                "publishers: ['n'], instance_key: [{field: 'f', values: [1]}, \
+                 {field: 'f', values: [true]}]",
+                RefusalKind::WrongType,
+                "/messages/0/instance_key/1/values/0",
+            ),
+        ];
+        for (members, kind, path) in cases {
+            let refusal = read(&message(members), &ACCEPTS).expect_err(members);
+            assert_eq!((refusal.kind, refusal.path.as_str()), (kind, path));
+        }
+    }
+
+    /// A number a message leaves out is none, and one it states is that number. Turned red by a
+    /// number left out that reads as 0.
+    #[test]
+    fn a_number_left_out_is_none() {
+        let text = "{nodes: [{name: 'a', address: 0}, {name: 'b'}], messages: [\
+             {key_expr: 'k', id: 0, publishers: ['a'], subscribers: []}, \
+             {key_expr: 'l', id: 1, publishers: ['a'], subscribers: [], period_ms: 40, \
+              replay_depth: 4, supervision: {factor: 2}}]}";
+        let plan = read(text, &ACCEPTS).expect("accepted");
+        let addresses: alloc::vec::Vec<_> = plan.nodes().iter().map(|n| n.address).collect();
+        assert_eq!(addresses, [Some(0), None]);
+        let [event, periodic] = plan.messages() else {
+            panic!("two messages");
+        };
+        assert_eq!((event.period_ms, event.replay_depth), (None, None));
+        assert_eq!(
+            (periodic.period_ms, periodic.replay_depth),
+            (Some(40), Some(4))
+        );
+        let supervision = periodic.supervision.expect("supervised");
+        assert_eq!((supervision.factor, supervision.awaited), (2, true));
+        assert!(event.supervision.is_none());
     }
 
     /// Two refusals no case of the reader's corpus reaches, in their words at their place.

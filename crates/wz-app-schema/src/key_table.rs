@@ -61,7 +61,7 @@ impl KeyTable {
     fn read(root: &Json5Value) -> Result<Self, Refused> {
         let doc = Pointer::text("");
         let body = doc.members(root, "name, keys")?;
-        let name = read_own_name(&body)?;
+        let name = String::from(read_own_name(&body)?);
         let path = doc.key(KEYS_KEY);
         let members = path.object(body.required(KEYS_KEY)?)?;
         path.check_count(members.len(), MAX_KEYS, "a key table", "keys")?;

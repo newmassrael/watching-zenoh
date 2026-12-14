@@ -904,6 +904,8 @@ where
         lets_go,
     } = walk;
     let (reliable, sn, priority) = (head.reliable, head.sn, head.priority());
+    // The member is looked up once, for its head and for its records.
+    let peer_idx = dispatcher.get(on_event.hold()).peer_index_by_src(src);
     // A frame read on from where an earlier walk stopped was counted and admitted then.
     if resume.is_none() {
         stats.transport_message_received();
@@ -914,7 +916,7 @@ where
         };
         let judged = dispatcher
             .get(on_event.hold())
-            .admit_member_head(src, head, now_ms);
+            .admit_head_of(peer_idx, head, now_ms);
         if lets_go && judged.reliable_gap(reliable).is_some() {
             let_go_of_member::<LENT, MAX_PEERS, _, _, _, _>(
                 dispatcher,
@@ -939,7 +941,7 @@ where
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
     let walked = lend_member_records(
         dispatcher,
-        src,
+        peer_idx,
         bytes.get(records_at..).unwrap_or_default(),
         (reliable, sn, priority),
         may_stop,
@@ -959,14 +961,14 @@ where
     }
 }
 
-/// Lend `records`, the records of a frame the member at `src` sent, each at the frame's place
-/// (`place`: its reliability, SN and band), through what the group keeps of that member (its
-/// scope, its declarations, aliases and namespace) and the host's admission gate, as the group's
-/// receive lends a frame it admitted. Answers what the walk answers
-/// ([`EventSink::walk_lent`]).
+/// Lend `records`, the records of a frame the member in row `peer_idx` of the table sent (`None`
+/// for an address no member holds), each at the frame's place (`place`: its reliability, SN and
+/// band), through what the group keeps of that member (its scope, its declarations, aliases and
+/// namespace) and the host's admission gate, as the group's receive lends a frame it admitted.
+/// Answers what the walk answers ([`EventSink::walk_lent`]).
 pub(crate) fn lend_member_records<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    src: SocketAddr,
+    peer_idx: Option<usize>,
     records: &[u8],
     place: (bool, u64, crate::qos::Priority),
     may_stop: bool,
@@ -980,10 +982,11 @@ where
     let (reliable, sn, priority) = place;
     #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
     let _ = stats;
-    let member = dispatcher
-        .get(on_event.hold())
-        .peer_zid_by_src(src)
+    let member = peer_idx
+        .and_then(|row| dispatcher.get(on_event.hold()).peer_zid(row))
         .map(MulticastPeerId::from_wire);
+    // The name is told with the lock held, as no host dispatches it, so the row is the member's
+    // still where the walk is made below.
     if let Some(member) = member {
         on_event.event(IterationEvent::MulticastSource(member));
     }
@@ -1004,7 +1007,8 @@ where
         &mut counted,
     );
     #[cfg(all(feature = "alloc", feature = "codec-declare",))]
-    let walk = walk.with_member(dispatcher.get(on_event.hold()).member_sender(src));
+    let walk = walk
+        .with_member(peer_idx.and_then(|row| dispatcher.get(on_event.hold()).member_sender(row)));
     // SAFETY: the walk holds the sink's lock again after each record one of these is asked of, so
     // it is held as the next is asked, and as they are let go of.
     #[cfg(any(
@@ -1017,16 +1021,16 @@ where
     // record's key or drops the record, before the record is lent; a key it named through its own
     // alias is carried as its literal.
     #[cfg(feature = "multicast-declarations")]
-    let mut ingress = rows.member_ingress(src);
+    let mut ingress = peer_idx.and_then(|row| rows.member_ingress(row));
     #[cfg(feature = "multicast-declarations")]
     let walk = match ingress.as_mut() {
         Some(ingress) => walk.with_admission(ingress),
         None => walk,
     }
-    .with_aliases(rows.member_aliases(src));
+    .with_aliases(peer_idx.and_then(|row| rows.member_aliases(row)));
     // The member's namespace strips each record's key, or drops the record, before it is lent.
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
-    let mut namespace = rows.namespace_scope(src);
+    let mut namespace = peer_idx.and_then(|row| rows.namespace_scope(row));
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
     let walk = match namespace.as_deref_mut() {
         Some(ingress) => walk.with_admission(ingress),
@@ -3605,6 +3609,7 @@ mod batch_walk_tests {
         };
         let mut sink = crate::group_hold::Locked::default();
         let mut table = TableRef::of(&mut d);
+        let _ = crate::multicast_dispatch::member_lookups::take();
         if kept {
             let whole = GroupWalk {
                 resume: None,
@@ -3654,6 +3659,28 @@ mod batch_walk_tests {
         for kept in [false, true] {
             let walked = locked_walk(kept, false);
             assert_eq!((walked.takes, walked.handed), expected, "kept: {kept}");
+        }
+    }
+
+    /// The walk of a datagram finds its member once for each message: a frame's records, whatever
+    /// the session asks of the member's row for each, are lent from the row its head was judged in.
+    /// Turned red by a walk that asks the table for the member by its address again
+    /// (`member_frame_in_place`).
+    #[cfg(all(feature = "reassembly", feature = "codec-push", feature = "rx-push"))]
+    #[test]
+    fn a_frames_records_are_lent_from_the_row_its_head_was_judged_in() {
+        for kept in [false, true] {
+            let walked = locked_walk(kept, true);
+            assert_eq!(
+                walked.handed.len(),
+                3,
+                "CONTROL: two frames of three records"
+            );
+            assert_eq!(
+                crate::multicast_dispatch::member_lookups::take(),
+                2,
+                "kept: {kept}"
+            );
         }
     }
 
