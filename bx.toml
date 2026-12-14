@@ -539,6 +539,18 @@ check = "rustc {version}"
 install = "Bx-Rustup {version} @('x86_64-pc-windows-msvc', 'i686-pc-windows-msvc')"
 needed_by = ["pico_upstream_windows_run.py", "windows_crate_test.py"]
 
+# The fuzz targets' nightly, which the fuzzed DLL is built with (pico_upstream_windows_run.py
+# NIGHTLY_PLACE), installed beside the pinned compiler by the rustup that one brings and never made the
+# default. Its `path` is a file of rust-src, the sources that build rebuilds the standard library from:
+# there when both are, and no program, since a nightly prints no channel to check it by.
+[platform.windows.tools.rust-nightly]
+version_file = "crates/wz-fuzz/rust-toolchain.toml"
+version_pattern = '^channel = "(nightly-[0-9]+-[0-9]+-[0-9]+)"'
+path = "~/.rustup/toolchains/{version}-x86_64-pc-windows-msvc/lib/rustlib/src/rust/library/Cargo.toml"
+library = true
+install = "& (Join-Path $env:USERPROFILE '.cargo/bin/rustup.exe') toolchain install {version} --profile minimal --component rust-src --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { throw 'rustup could not install {version}' }"
+needed_by = ["pico_upstream_windows_run.py --run-fuzz"]
+
 # zenoh's Windows release, the stock router of the pin; pico_upstream_windows_run.py ZENOHD_PLACE names
 # this place, and its selftest holds the two together.
 [platform.windows.tools.zenohd]
@@ -554,9 +566,10 @@ needed_by = ["pico_upstream_windows_run.py"]
 # the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py), and
 # so does the commit a Windows run builds from: bx sends that machine the files and no `.git`, so the
 # caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
-# `WZ_WIN_TEST` is the crate and the tests of windows-crate-test (windows_crate_test.py).
+# `WZ_WIN_TEST` is the crate and the tests of windows-crate-test (windows_crate_test.py), and
+# `WZ_FUZZ_PROFILE` and `WZ_FUZZ_SECONDS` are the library and the length of pico-fuzz-windows.
 [env]
-pass = ["WZ_BUILD_SOURCE", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS", "WZ_WIN_TEST"]
+pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS", "WZ_WIN_TEST"]
 
 # A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
 # RFC 0011): the file the repository that ships the library keeps, put in this checkout by
@@ -633,6 +646,19 @@ run = "python -I scripts/lib/windows_crate_test.py --run"
 network = "allow"
 keep = false
 memory = { floor_mb = 2560, want_mb = 2560 }
+
+# THE RELEASE DLL FUZZED ON WINDOWS, as the Fuzz workflow's `fuzz-windows` job fuzzes it: a registered
+# profile's library built under AddressSanitizer with a fuzzer's coverage, and a peer's bytes handed to it.
+# `WZ_FUZZ_PROFILE=host-peer-ext-admin WZ_FUZZ_SECONDS=60 bx --command pico-fuzz-windows`; each run starts
+# from the seeds of the tree, in a corpus of its own that is gone when it ends. It ends 0 only when the
+# library was built, its sanitizer was shown to see a fault in a DLL's global, and the fuzzer ran its
+# seconds with no finding. The record, the fuzzer's log and what crashed come back.
+[commands.pico-fuzz-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-fuzz build/pico-fuzz-windows"
+artifacts = ["build/pico-fuzz-windows/report"]
+network = "allow"
+keep = false
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"
