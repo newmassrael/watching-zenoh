@@ -3568,17 +3568,18 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
-    /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes.
-    #[cfg(wz_prepared_puts)]
+    /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes. Read by the
+    /// tests of the build with `std`, as are the two below.
+    #[cfg(all(wz_prepared_puts, feature = "std"))]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
     /// Of those, the sends written and handed over in one step on a link at rest
     /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes, over links
     /// that lend their one ring record.
-    #[cfg(wz_prepared_puts)]
+    #[cfg(all(wz_prepared_puts, feature = "std"))]
     pub(crate) at_rest: core::sync::atomic::AtomicUsize,
     /// Of the sends in one step, those of a prepared put to one face, made before any pass of the
     /// put's faces was (`Session::on_one_face`).
-    #[cfg(wz_prepared_puts)]
+    #[cfg(all(wz_prepared_puts, feature = "std"))]
     pub(crate) unpassed: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     #[cfg(feature = "push")]

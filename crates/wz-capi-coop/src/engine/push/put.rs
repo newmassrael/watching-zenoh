@@ -2284,13 +2284,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
                 self.takes.planned.fetch_add(1, Ordering::Relaxed);
-                self.takes.unpassed.fetch_add(1, Ordering::Relaxed);
-                #[cfg(wz_window_joins)]
-                if self.batching.load(Ordering::Relaxed) {
-                    self.takes.joined.fetch_add(1, Ordering::Relaxed);
-                    return Ok(0);
+                #[cfg(feature = "std")]
+                {
+                    self.takes.unpassed.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(wz_window_joins)]
+                    let joined = self.batching.load(Ordering::Relaxed);
+                    #[cfg(not(wz_window_joins))]
+                    let joined = false;
+                    if joined {
+                        self.takes.joined.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
-                self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
             }
             return Ok(0);
         }
@@ -3218,6 +3224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(test)]
                         {
                             self.takes.planned.fetch_add(1, Ordering::Relaxed);
+                            #[cfg(feature = "std")]
                             self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
                         }
                         #[cfg(wz_write_reports)]
@@ -3316,6 +3323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         {
             self.takes.planned.fetch_add(1, Ordering::Relaxed);
+            #[cfg(feature = "std")]
             self.takes.joined.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(wait) = wait {
