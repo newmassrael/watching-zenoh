@@ -123,7 +123,10 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
                 OpenKeyIds::none(),
                 OpenStorage {
                     memory: &Counting,
-                    plan: PlanFrom::Regions(region),
+                    plan: PlanFrom::Regions {
+                        regions: region,
+                        at: 0,
+                    },
                 },
             )
         })
