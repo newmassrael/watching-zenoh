@@ -12051,6 +12051,72 @@ mod room_ask {
         );
     }
 
+    /// A retraction owed for want of room is rebuilt, once the link has room, in the form the
+    /// session's `retraction-naming` gives it, as its first send was: by the id alone under
+    /// `none`, naming the subscriber's key under `declared` and `whole`. Turned red by a
+    /// rebuilt retraction that names the key whatever the session's value (`send_retraction_of`).
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_retraction_owed_for_room_is_rebuilt_as_the_sessions_policy_says() {
+        use crate::declare_build::{
+            build_undeclare_subscriber, build_undeclare_subscriber_on_wire,
+        };
+        use crate::policy::RetractionNaming;
+        for (value, named) in [
+            (RetractionNaming::None, false),
+            (RetractionNaming::Declared, true),
+            (RetractionNaming::Whole, true),
+        ] {
+            let link = RoomLink::new(true);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let mut params = params();
+            params
+                .policy
+                .select_retraction_naming(value)
+                .expect("the test build selects every value");
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink, params, StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.set_room_ask(RoomAsk::Tries);
+            assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+            link.room.store(false, Ordering::SeqCst);
+            assert_eq!(
+                actions.send_undeclare_subscriber_naming(3, 0, "home/room"),
+                Err(SendWireError::NoRoom)
+            );
+            link.free();
+            assert_eq!(actions.send_owed_retractions(), Ok(()));
+            let form = actions.declare_form();
+            let expected = if named {
+                build_undeclare_subscriber_on_wire(form, 3, 0, "home/room").expect("a short key")
+            } else {
+                build_undeclare_subscriber(form, 3)
+            };
+            let expected = expected
+                .try_as_borrowed()
+                .expect("a retraction carries its few extensions")
+                .encode_to_vec();
+            let sent = link.sent();
+            assert_eq!(
+                sent.len(),
+                2,
+                "{value:?}: the declaration and the retraction"
+            );
+            assert!(
+                sent[1]
+                    .windows(expected.len())
+                    .any(|at| at == expected.as_slice()),
+                "{value:?}: the retraction names the key: {named}"
+            );
+        }
+    }
+
     /// A retraction its link had no room for is sent by the session once the link has room
     /// (`send_owed_retractions`), and once; while it is owed a declaration finds no room either
     /// and is kept by none; one asked again by its caller is the one owed, not a second; and a
@@ -15100,10 +15166,11 @@ mod retraction_naming {
                 build_undeclare_token_on_wire(form, id, m, s).expect("a key within the bound")
             }
         };
-        declare
+        let bytes = declare
             .try_as_borrowed()
             .expect("a retraction carries its few extensions")
-            .encode_to_vec()
+            .encode_to_vec();
+        bytes
     }
 
     /// A session under `value`, established, holding its own declaration of `demo` as 5.
