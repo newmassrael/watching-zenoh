@@ -465,3 +465,32 @@ Two parts have no body in zenoh-pico and stay, so every other job has to pay for
 | LD-6 | R4 in the advanced publish: an admitted sample kept or withdrawn at one end. R5: the five chunks of an `@adv` key by one walk, and a source named once. R1: a kept sample and a kept query written in their place | this branch |
 
 The branch is measured at its tip, and a step that leaves an image larger is undone.
+
+### 11.6 What was measured
+
+`0a879dd1d5` against its base `7018e3b413`, flash: the api image -5,465 B, the default -1,228, the
+client -464; RAM the same in the three. That is 5,465 of the 7,940 B the targets of 11.3 take back.
+**2,475 B are left, so the step stays open.** By the count of 11.1 the doors read about 137,675 B
+against zenoh-pico's 135,263 B.
+
+In the api image, by body:
+
+| body | target | measured | |
+|---|---:|---:|---|
+| the publisher's declaration | -689 | about -1,117 | met |
+| `get::get_family` | -746 | -862 | met |
+| `Block::publish`, with the one put's end it now calls | -275 | -707 | met |
+| `pico_time_range::age_seconds_text` | -1,332 | -1,098 | short |
+| `advanced::declare_subscriber_state` | -1,819 | -700 | short |
+| `session::place_session`, with the body taken out of it | -811 | -467 | short |
+| the three retracts | -313 | about -86 | short |
+| `advanced::detect_publishers_on` | -106 | -63 | short |
+| `z_owned_query_t::keep_copy` | -236 | -29 | short |
+| `plans::parse_pico_adv_key`, with the two bodies taken out of it | -214 | -20 | short |
+| `QueryMarshal::reply`, `RowCall::keep` | -169 | -6 | short |
+| `session::open_request`, `z_scout` | -359 | 0 | not begun |
+| `advanced_subscriber::host::step` | -144 | +11 | grew |
+| `SampleParts::write_kept` | -149 | +20 | grew |
+| `advanced::declare_advanced_in` | -578 | +538 | grew |
+
+The last is the first to take up: no part of it is undone yet.
