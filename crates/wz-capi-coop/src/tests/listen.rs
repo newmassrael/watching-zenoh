@@ -1623,10 +1623,7 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
         let retried = PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Drop)
-            .with_admission_retry(AdmissionRetry {
-                attempts: 3,
-                delay_ms: 1,
-            });
+            .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass"));
         let dropped = listener
             .holding_the_send_place_of(1, || {
                 listener.publish_on_wire_all("demo/retried/x", &WireKey::literal(), b"v", &retried)
@@ -1713,10 +1710,7 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
         let retried = PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Drop)
-            .with_admission_retry(AdmissionRetry {
-                attempts: 3,
-                delay_ms: 1,
-            });
+            .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass"));
         let put =
             |key: &str| listener.publish_on_wire_all(key, &WireKey::literal(), b"v", &retried);
         let pauses = || listener.takes.retry_pauses.load(Ordering::Relaxed);
@@ -1970,7 +1964,10 @@ fn behind_a_wait_on(
 /// which hears it once, and its caller is answered as sent, as zenoh-pico's put fails only where
 /// it wrote the message to no peer: a caller told of a failure sends again and hands those three
 /// faces a second copy. Made while the blocking put waits on all four faces, it is dropped on
-/// each, heard by none, and its caller told (`FanoutError::HeldConduit`). Turned red by the
+/// each, heard by none, and its caller told (`FanoutError::HeldConduit`). In a build whose sends
+/// end in their calls the blocking put waits under the one send lock, as zenoh-pico's under its
+/// transmit lock, so a droppable put behind it is dropped on every face either way, and its caller
+/// told. Turned red by the
 /// put's answer read off the last face's drop alone (`SendWait::answer` not asked where the put's
 /// passes end, `Session::put_on_links`), or by one that reads a face that took nothing as one that
 /// took the put. Run under each seed of `SEEDS`, every session handed to the world.
@@ -1986,15 +1983,20 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
     );
     each_seed(|seed| {
         let (answer, heard) = behind_a_wait_on(seed, &[0]);
+        #[cfg(not(wz_in_place))]
         assert_eq!(
-            answer,
-            Some(Ok(0)),
+            (answer, heard),
+            (Some(Ok(0)), vec![0, 1, 1, 1]),
             "dropped on the face waited on alone, and answered as sent"
         );
+        #[cfg(wz_in_place)]
         assert_eq!(
-            heard,
-            [0, 1, 1, 1],
-            "each other face once, the one waited on none"
+            (answer, heard),
+            (
+                Some(Err(wz_capi_port::FanoutError::HeldConduit)),
+                vec![0; 4]
+            ),
+            "dropped behind the send lock, and told"
         );
 
         let (answer, heard) = behind_a_wait_on(seed, &[0, 1, 2, 3]);

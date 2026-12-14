@@ -666,6 +666,11 @@ pub(crate) fn sleep_us(us: u64) {
     }
 }
 
+/// [`sleep_us`], which `nanosleep` takes to the microsecond.
+pub(crate) fn sleep_fine_us(us: u32) {
+    sleep_us(u64::from(us));
+}
+
 /// Fill `buf` from the kernel's generator: whether it did. Each call is asked for at most
 /// [`RANDOM_CALL_MAX`] bytes, the most `getrandom(2)` and `getentropy(2)` fill whole and, once the
 /// generator is seeded, without an interruption, so a call that gives none failed and the fill

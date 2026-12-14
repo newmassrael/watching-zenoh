@@ -6653,6 +6653,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         refused
     }
 
+    /// The answer to a blocking message whose wait was spent on a session its expiry kept, told
+    /// also as a refusal for want of room ([`Self::take_room_refused`]) where the links wait in the
+    /// send itself ([`SessionRuntime::LINKS_WAIT_FOR_ROOM`]): its sender reads there that the link
+    /// made no room, whatever the typed send it called makes of the error.
+    #[cfg(wz_data_send)]
+    fn kept_expiry(&self) -> SendWireError {
+        #[cfg(feature = "alloc")]
+        if R::LINKS_WAIT_FOR_ROOM {
+            crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
+        }
+        SendWireError::Expired
+    }
+
     /// Tell the owner a message of its own was left unsent for want of room, as a send refused under
     /// [`RoomAsk::Tries`] tells it ([`Self::take_room_refused`]): what a sender says of a message
     /// it does not send behind others its link had no room for, so the owner waits for room and
@@ -11585,7 +11598,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(SendWireError::HeldConduit);
                 }
                 if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
-                    return Err(SendWireError::Expired);
+                    return Err(self.kept_expiry());
                 }
                 // Answered as sent and on no wire: lost on the link it was for. A sender told of
                 // its drop above holds no message the session accepted.
@@ -11599,7 +11612,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-stats")]
                 self.count_congestion_drop(wire_reliability, priority, _count.class());
                 if self.settle_blocking_expiry() == TxExpiry::Kept {
-                    return Err(SendWireError::Expired);
+                    return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
                 self.count_lost_message(wire_reliability, priority);

@@ -119,6 +119,7 @@ default = [
     "unheld-token-retraction",
     "key-matching-listener",
     "shared-application-half",
+    "link-end-names",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -1938,6 +1939,14 @@ link-quic-datagram = []
 # link's facts (the pico ABI's `link-facts`).
 link-loss-count = []
 
+# `link-end-names`: a link's end may be a name (`link::LinkEnd::Named`: a socket path, a vsock
+# address, a pipe, a device) or a locator written whole, as an engine that reports its faces by
+# their snapshots keeps one (`face::RowEnds::Written`), and a face's row and what is handed with it
+# hold the two texts in place (`face::EndNames`, `face::LinkTexts`). Named by the links whose ends
+# are names and by the engines that keep snapshots; a build whose links are all IP sockets writes
+# each locator from its address and holds neither text. On by default.
+link-end-names = []
+
 # `row-said-at`: each row of a face's link names where the engine that made it keeps what the link
 # said as it came up (`face::SaidAt`, two words; of no size without it), so a reader handed the row
 # with no lock of the engine's asks it back for those facts while the link stands. Off by default,
@@ -2223,7 +2232,7 @@ libc = { version = "0.2", default-features = false, optional = true }
 # the test build alone; the library an image links is unchanged. The tests
 # select every value of a policy, which `policy-selection` keeps in its domain, and
 # read the process's snapshot of its runtime limits, which `process-runtime` holds.
-wz-session-core = { path = ".", default-features = false, features = ["transport-tx-lend", "action-trace", "rx-path-counts", "policy-selection", "process-runtime"] }
+wz-session-core = { path = ".", default-features = false, features = ["transport-tx-lend", "action-trace", "rx-path-counts", "policy-selection", "process-runtime", "link-end-names"] }
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }

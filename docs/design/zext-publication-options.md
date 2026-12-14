@@ -75,7 +75,7 @@ typedef struct zext_qos_t {     /* a bundle: no struct_size of its own */
 
 typedef struct zext_retry_t {   /* a bundle (docs/design/publish-retry-and-group-gap.md) */
   uint32_t attempts;
-  uint32_t delay_ms;
+  uint32_t delay_us;
 } zext_retry_t;
 
 typedef struct zext_put_options_t {
@@ -254,6 +254,7 @@ and changes none of them; zenoh-pico does neither: its publisher keeps what
 #define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
 #define ZEXT_QOS_TIMESTAMP ((uint32_t)1u << 5)
 #define ZEXT_QOS_RETRY ((uint32_t)1u << 6)
+#define ZEXT_QOS_MATCHING ((uint32_t)1u << 7)
 
 typedef struct zext_publisher_settings_t {
   size_t struct_size;
@@ -265,8 +266,9 @@ typedef struct zext_publisher_settings_t {
   uint8_t allowed_destination;     /* a z_locality_t value */
   uint8_t reserved[7];
   bool is_timestamped;             /* past the base */
-  uint8_t reserved_end[7];
-  zext_retry_t retry;              /* publish-retry; all zero for none */
+  bool is_matching;                /* where a reserved byte was */
+  uint8_t reserved_end[6];
+  zext_retry_t retry;              /* publish-retry; no attempts for none */
 } zext_publisher_settings_t;
 
 z_result_t zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
@@ -306,10 +308,19 @@ base: a program whose struct ends before it reads settings whose `stated` does n
 handing them back leaves it as it is, and one that states it all the same is refused with
 `Z_EINVAL`.
 
+A publisher whose `is_matching` is cleared takes no matching listener:
+`z_publisher_declare_matching_listener` and its background form refuse it with
+`ZEXT_ERR_POLICY_OFF`, the closure let go of and no listener declared, until a change sets it again;
+the listeners it has stay and are told, since the program holds their handles. A publisher is
+declared with it set, as upstream's takes listeners. The flag is a bit of the publisher's word,
+which the encoding's id gives up (17 bits, an encoding and its schema's mark), and it lies in a byte
+that was reserved: a program that knows no such member reads a byte it was told to ignore, and
+`stated` as it read it hands the flag back as it is.
+
 A publisher given a `retry` offers each put and delete that states none of its own again to the
 links that had no room, as a write's own retry is offered (`docs/design/publish-retry-and-group-gap.md`),
-and all zero takes it away. The change is refused as a write's retry is: `Z_EINVAL` past its
-ranges, `ZEXT_ERR_POLICY_OFF` while the session's `publisher-admission-retry` is off,
+and no attempts take it away; a put or a delete no link had room for on any pass is then
+`ZEXT_ERR_BUSY`. The change is refused as a write's retry is: `ZEXT_ERR_POLICY_OFF` while the session's `publisher-admission-retry` is off,
 `ZEXT_ERR_UNSUPPORTED` from an engine that carries none out; a build without `publish-retry` has no
 such member, so its settings read back state none and stating one is `ZEXT_ERR_UNSUPPORTED`. The
 word has no bits left for a retry, and a 32-bit publisher's block has no room beside it

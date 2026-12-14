@@ -181,4 +181,6 @@ crates/sweep.timestamp
 # does not look).
 /build/pico-upstream-windows/
 /build/pico-size-windows/
+/build/pico-size-windows-st/
+/build/pico-size-features-windows/
 /build/pico-upstream-windows-measure/

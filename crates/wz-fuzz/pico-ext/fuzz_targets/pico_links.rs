@@ -117,7 +117,7 @@ use wz_capi_pico::{
     z_view_keyexpr_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use wz_fuzz_ingress_common::units;
-use wz_fuzz_pico_ext::contract::{self, chained, invalid, retry_refusal, Moment};
+use wz_fuzz_pico_ext::contract::{self, chained, invalid, Moment};
 use wz_fuzz_pico_ext::far_end::FarEnd;
 use wz_fuzz_pico_ext::Reader;
 
@@ -175,6 +175,7 @@ fn at(far: &FarEnd, stated: bool) -> Moment {
         link_ended: far.link_ended(),
         link_up: far.link_up(),
         stated,
+        retried: false,
         chained: false,
     }
 }
@@ -1144,21 +1145,11 @@ fn retry(a: &mut Reader) -> Option<(zext_retry_t, bool)> {
         return None;
     }
     let cut = shape & 0x10 != 0;
-    let raw_attempts = a.u32();
-    let raw_delay = a.u32();
-    // A retry in range is cut to one or two passes a millisecond or two apart: a send that may
-    // wait is bounded so an input cannot stall the target.
-    let attempts = if (1..=255).contains(&raw_attempts) {
-        1 + raw_attempts % 2
-    } else {
-        raw_attempts
-    };
-    let delay_ms = if (1..=65_535).contains(&raw_delay) {
-        1 + raw_delay % 2
-    } else {
-        raw_delay
-    };
-    Some((zext_retry_t { attempts, delay_ms }, cut))
+    // Cut to two passes a millisecond or two apart at most: a send that may wait is bounded so an
+    // input cannot stall the target.
+    let attempts = a.u32() % 3;
+    let delay_us = a.u32() % 3 * 1_000;
+    Some((zext_retry_t { attempts, delay_us }, cut))
 }
 
 fn write_with_retry(far: &FarEnd, held: &[Entity], a: &mut Reader) {
@@ -1240,9 +1231,10 @@ fn write_with_retry(far: &FarEnd, held: &[Entity], a: &mut Reader) {
     } else {
         contract::PUBLISHER_WRITE
     };
-    let refused = stated_retry.and_then(|(retry, cut)| retry_refusal(!cut, retry));
-    let stated = stated_retry.is_some_and(|(retry, _)| retry != zext_retry_t::default());
+    let refused = invalid(stated_retry.is_some_and(|(_, cut)| cut));
+    let stated = stated_retry.is_some_and(|(retry, _)| retry.attempts > 0);
     let moment = Moment {
+        retried: stated,
         chained,
         ..at(far, stated)
     };

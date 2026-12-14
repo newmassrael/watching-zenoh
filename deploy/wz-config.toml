@@ -1171,7 +1171,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["advanced", "connectivity", "link-peer"]
-help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query of that link's node or the wait has passed."
+help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends, where no other link reaches the node; a second link to it has the history asked again and drops nothing. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query that came over it or the wait has passed, while another link to the same node takes each of them."
 
 # The node clock an advanced publisher stamps its samples from (upstream zenoh's HLC, under the
 # `clock-quality-stamping` policy). Off in a build that names nothing, as in the zenoh-pico preset:
@@ -1945,7 +1945,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["publication-options"]
+implies = ["publication-options", "reader-never-waits"]
 help = "One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors)."
 
 # A write to one node that no established link reaches, sent to the one multicast group whose
@@ -2444,7 +2444,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-implies = ["unstable-api"]
+implies = ["unstable-api", "reader-never-waits"]
 help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors)."
 
 [[capability]]
@@ -3117,7 +3117,9 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "pico", "c"]
-implies = ["peer", "interest-future"]
+# The declarations an Interest asks for may be more than its link has room for, and the rest of the
+# answer is kept for the read to send once it has, which is reader-never-waits' to do.
+implies = ["peer", "interest-future", "reader-never-waits"]
 help = "The answering end of a peer's Interest on a unicast face: the session's declarations the Interest reaches and its DeclareFinal, and for a future Interest the ones declared later, kept current (wz-own). Off, a peer's Interest on a unicast face is not answered, as zenoh-pico's unicast session does, and a new peer is told the session's declarations once, ended by the DeclareFinal of interest 0."
 
 [[capability]]
@@ -3165,14 +3167,16 @@ kconfig = "WZ_CAP_MULTICAST_LOCATOR_KEYS"
 default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's multicast link reads
 # iface and join and no other key of a group's endpoint, so it sets no hop limit, binds its send
-# socket to no address it is given and marks no traffic class. A behaviour of a group's sockets
-# (wz-session-core's feature of the same name, read where a group's endpoint is read), not a door;
-# the tokio engine reads the keys whatever is named.
+# socket to no address it is given and marks no traffic class; and it compares iface with the
+# interfaces' names alone, so an address names none. A behaviour of a group's sockets and a
+# scout's (wz-session-core's feature of the same name, read where a group's endpoint is read, and
+# wz-runtime-posix's interface-by-address), not a door; the tokio engine reads the keys whatever is
+# named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends (wz-own). Off, each is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone."
+help = "A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends; and an #iface= that is an address the interface holds, for a group and for a scout (wz-own). Off, each of the three is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone, and iface is an interface's name."
 
 [[capability]]
 id = "query-replies-with-final"
@@ -3390,8 +3394,30 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["peer"]
+implies = ["peer", "reader-never-waits"]
 help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either."
+
+[[capability]]
+id = "reader-never-waits"
+kconfig = "WZ_CAP_READER_NEVER_WAITS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico writes each message in
+# the call that makes it and waits for its socket there, its read task among the senders
+# (`vendor/zenoh-pico/src/session/rx.c` @ `return _z_trigger_queryables(transport, &req->_body._query,`),
+# so the core's default is that (owner, 2026-12-14). What a build without it does is
+# docs/design/reader-stops-for-room.md section 7, and what one with it does is sections 1 to 6. A
+# behaviour of the cooperative engine (wz-capi-coop's feature of the same name). A build whose links
+# are given room only by the program's own steps (`app-transport`), whose faces are sent to apart so
+# that one's wait holds no other (`face-send-places`), or which sends to a set of nodes or to none
+# (`publication-targets`) names it, so each implies it. The zenoh-c ABI's
+# cooperative build always has it, as zenoh reads each link on a task of its own and one link's wait
+# holds no other's read there; the tokio engine's runtime writes each link through a writer of its
+# own.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies."
 
 [[capability]]
 id = "window-joins"

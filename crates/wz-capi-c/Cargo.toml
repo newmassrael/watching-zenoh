@@ -234,6 +234,7 @@ os-host = [
     "wz-capi-coop/tx-held-wait",
     "wz-capi-coop/dial-in-flight",
     "wz-capi-coop/dial-address-reader",
+    "wz-capi-coop/endpoint-metadata",
     "wz-capi-coop/handshake-regions",
     "wz-capi-coop/ext-body-rules",
     "wz-capi-coop/scouting-ext-read-past",
@@ -245,6 +246,7 @@ os-host = [
     "wz-capi-coop/multicast-send-hold",
     "wz-capi-coop/accept-cookie",
     "wz-capi-coop/face-send-places",
+    "wz-capi-coop/reader-never-waits",
     "wz-capi-coop/push-runs",
     "wz-capi-coop/window-joins",
     "wz-capi-coop/rest-puts",
@@ -880,7 +882,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # and a get's registration on it are shared by (`lodge::Strong`). Already in the graph through
 # the engine; named here because those doors are this crate's own and use it directly.
 # `shared-sinks`: a matching listener's C closure is shared by every face's watch.
-wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
+wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "admission-retry"] }
 # The node's clock, its wall clock and a program's time base, which the doors name from where they
 # live, and what the doors of the observation plane do (`observation`), shared with the pico
 # ABI's doors. At its defaults (`std`'s wall clock).

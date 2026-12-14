@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use wz_integration_tests::common::NetnsPair;
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::host::UdpSocket;
-use wz_runtime_posix::interfaces::walk_multicast_interface_addresses;
+use wz_runtime_posix::interfaces::{walk_multicast_interfaces, MulticastInterface};
 use wz_runtime_posix::multicast::{bind_link, Loopback, SocketConfig};
 use wz_runtime_posix::scouting::ScoutMembers;
 
@@ -129,13 +129,13 @@ fn in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not() {
     );
 
     // POSITIVE: the production enumeration, which now includes the veth.
-    let mut locals: Vec<Ipv4Addr> = Vec::new();
+    let mut locals: Vec<MulticastInterface> = Vec::new();
     assert!(
-        walk_multicast_interface_addresses(&mut |local| locals.push(local)),
+        walk_multicast_interfaces(false, &mut |local| locals.push(local)),
         "this host lists its interfaces"
     );
     assert!(
-        locals.contains(&HOST_ADDR),
+        locals.iter().any(|local| local.address == HOST_ADDR),
         "the veth must be IN the enumeration or this leg is not testing the \
          fan-out; got {locals:?}"
     );

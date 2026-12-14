@@ -113,7 +113,7 @@ pub(in crate::engine) fn lend_session<
     // wait is placed (`LinkRooms::make`).
     let room_places = RoomPlaces::counted(plan.peers().sets())?;
     // The Requests the reader keeps take a place of their own too, held by their store.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     let kept = crate::arena::OwnHandle::taken(plan.session().kept_bytes())?;
     // The looks' place is the lookup's own, taken here.
     #[cfg(feature = "lookup-walk")]
@@ -224,7 +224,7 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).plane).write(plane);
         #[cfg(feature = "lookup-walk")]
         addr_of_mut!((*core).engine.lookup).write(lookup);
-        #[cfg(feature = "queryable")]
+        #[cfg(wz_owes_answers)]
         parked::KeptRequests::init_at(
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
             kept,

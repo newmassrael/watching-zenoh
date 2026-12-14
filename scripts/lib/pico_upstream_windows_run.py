@@ -30,7 +30,8 @@ nothing. That directory plays on any Windows machine, whatever it names its adap
 of its own: a `--run` whose programs' arguments name it (`WZ_PICO_PROGRAMS="--prebuilt DIR --only ..."`)
 builds no package and nothing else, and is refused where the directory is not of this commit, of the
 width asked, of the pinned toolchain, or not whole. Several such runs, each of its own scenarios, play on
-one machine at once: each play holds ports and a multicast group of its own.
+one machine at once: each play holds ports and a multicast group of its own, from a range the caller may
+give them (`--ports`, `--groups`).
 
 The width and the programs come from the caller's environment, since a declared command takes no
 arguments: `WZ_PICO_ARCH` (`x64`, the default, or `x86`) and `WZ_PICO_PROGRAMS`, the arguments of
@@ -80,6 +81,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -173,12 +175,25 @@ def programs_command(python: pathlib.Path, zenohd: pathlib.Path, arch: str, buil
     return [python, LIB / "pico_upstream_programs.py", *of, "--zenohd", zenohd, *words]
 
 
-def package_zip(directory: pathlib.Path, arch: str) -> pathlib.Path:
-    """The one package without `std` of `arch` that `--build` left in `directory`."""
-    found = sorted(directory.glob(f"*-windows-{arch}-nostd-*.zip"))
+def package_zip(directory: pathlib.Path, arch: str, commit: str) -> pathlib.Path:
+    """The package without `std` of `arch` that `--build` left in `directory` of the tree at `commit`, by
+    its name (`pico_windows_package.package_name`): another commit's package may lie beside it."""
+    found = sorted(directory.glob(f"*-windows-{arch}-nostd-{commit[:10]}.zip"))
     if len(found) != 1:
-        raise Refusal(f"{directory} holds {len(found)} packages without std of {arch}, not one")
+        raise Refusal(f"{directory} holds {len(found)} packages without std of {arch} made from {commit[:10]}, not one")
     return found[0]
+
+
+def emptied(directory: pathlib.Path) -> pathlib.Path:
+    """`directory`, with nothing in it: the next run of a command is made in the checkout the last one
+    was, so what that one left there would be read, or sent back, as this one's."""
+    if directory.exists():
+        try:
+            shutil.rmtree(directory)
+        except OSError as err:
+            raise Refusal(f"{directory}, left by an earlier run, cannot be emptied: {err}") from err
+    directory.mkdir(parents=True)
+    return directory
 
 
 def venv_python(venv: pathlib.Path) -> pathlib.Path:
@@ -195,6 +210,14 @@ def source_command(sizes: bool) -> list:
     return [sys.executable, LIB / "pico_windows_package.py", "--source", *(["--clean"] if sizes else [])]
 
 
+def commit_of(said: str) -> str:
+    """The commit `pico_windows_package.py --source`, which printed `said`, has the tree at."""
+    found = re.search(r"^commit=([0-9a-f]{40}),", said, re.MULTILINE)
+    if found is None:
+        raise Refusal(f"the packager names no commit of the tree: {said.strip()!r}")
+    return found.group(1)
+
+
 def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tuple[pathlib.Path, dict]:
     """The interpreter of the run's venv, with the pinned CMake and Kconfig interpreter in it, and the
     environment its commands run in, on a host held to the pinned MSVC toolset and CMake where the run
@@ -202,9 +225,11 @@ def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tu
     if call(source_command(sizes), dict(os.environ)) != 0:
         raise Refusal("the tree's source is not one the run can build from")
     venv = out / "venv"
-    if not venv_python(venv).is_file() and call([sys.executable, "-m", "venv", venv], dict(os.environ)) != 0:
-        raise Refusal(f"no venv could be made at {venv}")
     python = venv_python(venv)
+    # One a stopped run left half made, or whose interpreter has moved since, starts no pip.
+    if not (python.is_file() and call([python, "-m", "pip", "--version"], dict(os.environ)) == 0) \
+            and call([sys.executable, "-m", "venv", "--clear", venv], dict(os.environ)) != 0:
+        raise Refusal(f"no venv could be made at {venv}")
     env = {**os.environ, "PATH": os.pathsep.join([str(python.parent), os.environ.get("PATH", "")])}
     if call([python, "-m", "pip", "install", "-q", "--require-hashes", "--no-deps",
              *[a for r in REQUIREMENTS for a in ("-r", r)]], env) != 0:
@@ -215,17 +240,17 @@ def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tu
 
 
 def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: str, arch: str) -> pathlib.Path:
-    """The package of `profile` for `arch`, built in `directory`."""
-    if call([python, LIB / "pico_windows_package.py", "--build", directory, "--profile", profile, "--arch", arch,
+    """The package of `profile` for `arch`, built in `directory`, which then holds nothing else."""
+    if call([python, LIB / "pico_windows_package.py", "--build", emptied(directory), "--profile", profile, "--arch", arch,
              "--form", "single", *LICENSING], env) != 0:
         raise Refusal(f"the package of {profile} did not build")
-    return package_zip(directory, arch)
+    said = subprocess.run([str(a) for a in source_command(False)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8").stdout
+    return package_zip(directory, arch, commit_of(said))
 
 
-def report_into(out: pathlib.Path, env: dict) -> None:
-    """Have each verdict line of the commands run in `env` written to the run's report too."""
-    report = out / "report"
-    report.mkdir(parents=True, exist_ok=True)
+def report_into(report: pathlib.Path, env: dict) -> None:
+    """Have each verdict line of the commands run in `env` written to the run's `report` too."""
     env["GITHUB_STEP_SUMMARY"] = str(report / "summary.md")
 
 
@@ -261,6 +286,7 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
         raise Refusal("WZ_PICO_PROGRAMS names programs, and a reading of sizes runs none")
     if sys.platform != "win32":
         raise Refusal("the run builds and reads Windows DLLs: a Windows host makes them")
+    report = emptied(out / "report")
     python, env = build_environment(out, sizes=True)
 
     def rustc(*words: str) -> str:
@@ -270,11 +296,9 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
     linker = toolchain_linker(rustc("--print", "sysroot"), rustc("-vV"))
     if not linker.is_file():
         raise Refusal(f"the Rust toolchain ships no {linker}")
-    report_into(out, env)
+    report_into(report, env)
     built = built_package(python, env, out / "package", profile, arch)
-    work = out / "size"
-    work.mkdir(parents=True, exist_ok=True)
-    *make, grade = size_steps(python, built, work, linker, features)
+    *make, grade = size_steps(python, built, emptied(out / "size"), linker, features)
     if any(call(argv, env) != 0 for argv in make):
         said = "no reading was made"
     elif call(grade, env) != 0:
@@ -298,9 +322,10 @@ def build_into(out: pathlib.Path) -> int:
     words = build_arguments(os.environ)
     if sys.platform != "win32":
         raise Refusal("the run builds a Windows package and programs of it: a Windows host makes them")
+    report = emptied(out / "report")
     python, env = build_environment(out, sizes=False)
     built = tested_package(python, env, out, arch)
-    report_into(out, env)
+    report_into(report, env)
     return call([python, LIB / "pico_upstream_programs.py", "--package", built, "--build-into", out / "programs",
                  *words], env)
 
@@ -315,9 +340,10 @@ def run(out: pathlib.Path, measure: bool) -> int:
     if not zenohd.is_file():
         raise Refusal(f"no router at {zenohd}: bx installs it as [platform.windows.tools.zenohd]")
     prebuilt = plays_prebuilt(programs)
+    report = emptied(out / "report")
     python, env = build_environment(out, sizes=False, builds=not prebuilt)
     built = None if prebuilt else tested_package(python, env, out, arch)
-    report_into(out, env)
+    report_into(report, env)
     return call(programs_command(python, zenohd, arch, built, programs), env)
 
 
@@ -347,6 +373,32 @@ def bx_commands(text: str) -> dict[str, dict[str, str]]:
             value = key.group(2)
             here[key.group(1)] = value[1:-1] if re.fullmatch(r'"[^"]*"', value) else value
     return found
+
+
+def brought_back(text: str) -> list[str]:
+    """The places in the tree the commands and steps of bx.toml bring files of a run back to, in its order."""
+    return [place for listed in re.findall(r"^artifacts\s*=\s*\[(.*?)\]", text, re.MULTILINE | re.DOTALL)
+            for place in re.findall(r'"([^"]*)"', listed)]
+
+
+def not_ignored(places: list[str], rules: str) -> list[str]:
+    """Those of `places` git would not ignore in a tree whose one `.gitignore` holds `rules`.
+
+    Read in an empty tree: in a checkout the machine's own ignore rules are read beside these, and a
+    `target` that is a symbolic link to a build cache has git refuse each place under it.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        (tree / ".gitignore").write_text(rules, encoding="utf-8")
+        git = ["git", "-C", tmp, "-c", f"core.excludesFile={os.devnull}"]
+        subprocess.run([*git, "init", "-q", "--template="], env=env, check=True, capture_output=True)
+        done = subprocess.run([*git, "check-ignore", "-z", "--stdin"], env=env, text=True, encoding="utf-8",
+                              input="".join(f"{place}\0" for place in places), capture_output=True)
+    if done.returncode not in (0, 1):
+        raise Refusal(f"git check-ignore answered {done.returncode}: {done.stderr.strip()}")
+    ignored = set(done.stdout.split("\0"))
+    return [place for place in places if place not in ignored]
 
 
 def selftest() -> int:
@@ -411,7 +463,7 @@ def selftest() -> int:
            == ["--package", zipped, "--zenohd", router, "--only", "x"])
     expect("a build of the programs takes their sets", build_arguments({"WZ_PICO_PROGRAMS": "--sets tests,c11"})
            == ["--sets", "tests,c11"] and build_arguments({}) == [])
-    for words in ("--only tests/c11/z_sub", "--prebuilt d", "--no-control"):
+    for words in ("--only tests/c11/z_sub", "--prebuilt d", "--no-control", "--ports 21000-21999"):
         try:
             build_arguments({"WZ_PICO_PROGRAMS": words})
             expect(f"a build of the programs refuses what is of a play ({words})", False)
@@ -433,17 +485,30 @@ def selftest() -> int:
             expect(f"a measurement with no scenario or no repetitions is refused ({words!r})", True)
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)
-        (d / "wz-pico-1.0-windows-x64-nostd-single.zip").write_bytes(b"")
-        (d / "wz-pico-1.0-windows-x86-nostd-single.zip").write_bytes(b"")
-        (d / "wz-pico-1.0-windows-x64-std-single.zip").write_bytes(b"")
-        expect("the package of the width without std is found among the others",
-               package_zip(d, "x64").name == "wz-pico-1.0-windows-x64-nostd-single.zip")
-        (d / "wz-pico-1.1-windows-x64-nostd-single.zip").write_bytes(b"")
+        here, before = "a" * 40, "b" * 40
+        named = {at: f"{pico_windows_package.package_name('1.0', 'p', *at)}.zip"
+                 for at in (("x64", here), ("x64", before), ("x86", here))}
+        for name in (*named.values(), named["x64", here].replace("-nostd-", "-std-")):
+            (d / name).write_bytes(b"")
+        # Red when the packages in a directory are counted: an earlier run's, of another commit, is there.
+        expect("the package of the width and the commit is found among the others",
+               [package_zip(d, *at).name for at in named] == list(named.values()), named)
         try:
-            package_zip(d, "x64")
-            expect("two packages of one width are refused", False)
+            package_zip(d, "x64", "c" * 40)
+            expect("a package of another commit is not taken for the one that was built", False)
         except Refusal:
-            expect("two packages of one width are refused", True)
+            expect("a package of another commit is not taken for the one that was built", True)
+        (d / "in").mkdir()
+        (d / "in" / "left").write_bytes(b"")
+        expect("what an earlier run left is gone from a directory that is emptied, and one that is not there is made",
+               [list(emptied(at).iterdir()) for at in (d, d / "a" / "b")] == [[], []])
+    expect("the commit a package is named by is read from what the packager says of the tree",
+           commit_of("a warning\n" + pico_windows_package.Source(here, True, 1, before).word() + "\n") == here)
+    try:
+        commit_of("REFUSED: no commit\n")
+        expect("a tree the packager names no commit of is refused", False)
+    except Refusal:
+        expect("a tree the packager names no commit of is refused", True)
     sized = [size_steps(pathlib.Path("py"), pathlib.Path("p.zip"), pathlib.Path("w"), pathlib.Path("l.exe"), features)
              for features in (False, True)]
     expect("the release DLL's row is read without a library built over it, and the table without that row",
@@ -462,11 +527,32 @@ def selftest() -> int:
            and len(read) == len(SIZE_PROFILES) + 1
            and all(declared[name]["artifacts"] == f'["{words[1]}/report"]' for name, words in asked)
            and len({words[1] for _, words in asked}) == len(asked), asked)
+    programs = {name: declared.get(name, {}) for name in ("pico-upstream-windows", "pico-upstream-windows-measure")}
+    # Red when a run that judges the library holds its machine alone, whose plays hold addresses of their own, or a
+    # time is read beside another run.
+    expect("runs of the programs share a machine, and a measurement holds one alone",
+           "alone" not in programs["pico-upstream-windows"] and "run" in programs["pico-upstream-windows"]
+           and programs["pico-upstream-windows-measure"].get("alone") == "true", programs)
+    given = ["--ports", "21000-21999", "--groups", "239.200.0.0/16"]
+    expect("a run hands the programs the ports and the groups its caller gives",
+           program_arguments({"WZ_PICO_PROGRAMS": " ".join(given)}, False) == given)
+    # bx lands what a run leaves only where git does not look, and refuses the command before it starts.
+    places = brought_back((ROOT / "bx.toml").read_text(encoding="utf-8"))
+    rules = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    expect("git ignores each place bx.toml brings files of a run back to",
+           {f"{words[1]}/report" for _, words in asked} <= set(places) and not_ignored(places, rules) == [],
+           not_ignored(places, rules))
+    expect("a place no rule names is found, whatever stands beside it, and an array over lines is read whole",
+           not_ignored(["build/a/report", "build/a-st/report"], "/build/a/\n") == ["build/a-st/report"]
+           and not_ignored(["build/a/report"], "") == ["build/a/report"]
+           and brought_back('artifacts = ["a/b",\n             "c"]\nneeds = ["d"]\n') == ["a/b", "c"])
     reserved = re.search(r"want_mb = (\d+)", declared.get("pico-size-features-windows", {}).get("memory", ""))
-    expect("the table's command asks for the memory of a build on each core of the machine it was read on",
-           reserved is not None and pico_windows_package.build_width(200, {}, wz_jobs.Limits(
-               18, None, int(int(reserved.group(1)) * wz_jobs.GRANT_SHARE)))[0] == 18,
-           reserved and reserved.group(0))
+    floor = re.search(r"floor_mb = (\d+)", declared.get("pico-size-features-windows", {}).get("memory", ""))
+    at_once = [pico_windows_package.build_width(200, {}, wz_jobs.Limits(
+        22, None, int(int(asks.group(1)) * wz_jobs.GRANT_SHARE)))[0] for asks in (floor, reserved) if asks is not None]
+    # Red when the memory of a build moves and the command still asks for what four of them held before.
+    expect("the table's command asks for the memory of the four builds at once it was read at, and starts on no less",
+           at_once == [4, 4], at_once)
     # Red when a step reads another directory than the one the step before it left.
     for planned, reference, grade in sized:
         expect("the reference is built from the plan and the pinned zenoh-pico, and graded where it was left",
