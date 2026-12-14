@@ -246,3 +246,21 @@ the table does not hold changes nothing. No step changes what a callback is told
 
 Finished: the bodies named as deleted are gone, and the count of both builds is at or under
 zenoh-pico's.
+
+The whole, counted as above at 9dc3894d29 on one machine, every step in:
+
+| build | zenoh-pico | wz | wz over zenoh-pico |
+|---|---:|---:|---:|
+| preset | 4,120 | 3,094 | 0.75 |
+| package | 4,097 | 4,001 | 0.98 |
+
+Both builds are under zenoh-pico, and neither reaches its target (2,720 and 3,320). The package's
+largest bodies are the one that reads a Declare and hands it on (540), the one a link hands its
+datagram to (512) and the session's and its peer's rows (365), over the spans those rows lie in. The images are smaller than the tree the steps started from, by
+the sections the size verdict reads: `api` 136 bytes, `pdef` 296, `nostd` 1,008, and the RAM of
+each unchanged. Two things hold that down where a record is read for links and for groups alike:
+
+- the head of a unit and the judgement of a chain are one body each, out of line, and the read a
+  link needs of a `Frame` with no chain is the one copy kept in line;
+- a Declare alone is handed on inside the body that reads it. The other kinds are handed through
+  one shared body, as a declaration is what a link carries in runs and they are not.
