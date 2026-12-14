@@ -48,6 +48,7 @@ pub struct LinkFacts {
     /// for want of room before that, and a control message, are none of them. `None` where the
     /// engine keeps no such count, and for a group's member, whose group's link is counted by
     /// [`SessionLinkCounts::groups_framed_data_lost_this_life`].
+    #[cfg(feature = "link-loss-detail")]
     pub framed_data_lost_this_life: Option<u64>,
 }
 
@@ -64,6 +65,7 @@ impl LinkFacts {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
         }
     }
@@ -92,6 +94,7 @@ pub struct SessionLinkCounts {
     /// Of those, the links whose peer the session had begun to tell its declarations before they
     /// went: its first send of them was made ready, or it had none to send and its telling ended.
     /// Saturating; `None` where the engine keeps no such count.
+    #[cfg(feature = "link-loss-detail")]
     pub declared_links_lost: Option<u32>,
     /// The messages the links of the groups the session joined lost in their joins' current
     /// lives, each group's link once however many members it has, saturating; `None` where the
@@ -100,6 +103,7 @@ pub struct SessionLinkCounts {
     /// The data messages the links of the groups the session joined lost in their joins' current
     /// lives after a frame had taken them, each group's link once, saturating; `None` where the
     /// engine keeps no such count.
+    #[cfg(feature = "link-loss-detail")]
     pub groups_framed_data_lost_this_life: Option<u64>,
 }
 
@@ -166,6 +170,7 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
             }
         );
@@ -176,6 +181,7 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
             }
         );

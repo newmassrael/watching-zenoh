@@ -100,10 +100,9 @@ fn each_end_of_a_link_says_which_side_opened_it() {
 
 /// The listener counts each link that came up and went, once a client's link goes and again when
 /// another comes and goes, with no watcher of its faces set, and of them those whose peer it was
-/// telling its declarations where the build tells the detail of a loss, none kept where it does
-/// not. The CONTROL is the count with the first link up, which no link's going moved yet. Turned
-/// red by a count kept only where a watcher is told, one a link's life resets, or a detail count
-/// answered by a build that keeps none.
+/// telling its declarations where the build tells the detail of a loss, which a build without it
+/// has no room for. The CONTROL is the count with the first link up, which no link's going moved
+/// yet. Turned red by a count kept only where a watcher is told, or one a link's life resets.
 #[test]
 fn links_lost_count_each_link_that_came_up_and_went() {
     use wz_capi_port::{SessionApi, SessionDrive};
@@ -112,6 +111,7 @@ fn links_lost_count_each_link_that_came_up_and_went() {
         let sim = Sim::new(seed);
         let listener = listening(&sim, |_| {});
         let lost = || SessionApi::session_link_counts(&*listener).links_lost;
+        #[cfg(feature = "link-loss-detail")]
         let declared = || SessionApi::session_link_counts(&*listener).declared_links_lost;
         for (life, id) in [(1, 0xc1), (2, 0xc3)] {
             let client = dialling(&sim, id, |_| {});
@@ -128,9 +128,10 @@ fn links_lost_count_each_link_that_came_up_and_went() {
                 facts(&listener).is_none()
             });
             assert_eq!(lost(), Some(life), "seed {seed:#x}: life {life}");
+            #[cfg(feature = "link-loss-detail")]
             assert_eq!(
                 declared().map(u64::from),
-                cfg!(feature = "link-loss-detail").then_some(life),
+                Some(life),
                 "seed {seed:#x}: life {life}, whose peer was told the declarations"
             );
         }

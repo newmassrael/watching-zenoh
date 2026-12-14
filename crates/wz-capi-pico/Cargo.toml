@@ -1493,7 +1493,7 @@ session-state = ["unstable-api", "wz-capi-coop?/session-state"]
 # links lost, those whose peer the session had begun to tell its declarations
 # (`declared_links_lost`), with `loss_detail_result` saying they were read. Off by default, as
 # zenoh-pico counts neither; without it both are 0 and the result `ZEXT_ERR_UNSUPPORTED`.
-link-loss-detail = ["link-facts", "wz-capi-coop?/link-loss-detail"]
+link-loss-detail = ["link-facts", "wz-capi-port/link-loss-detail", "wz-capi-coop?/link-loss-detail"]
 # `link-accessors`: the link accessors zenoh-pico leaves as stubs answer what the session's link
 # said: `z_link_interfaces` the NICs the link's stack named as it came up, `z_link_auth_identifier`
 # the common name of the certificate a `tls/` or `quic/` peer presented and `z_link_priorities` the

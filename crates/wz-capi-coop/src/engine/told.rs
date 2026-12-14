@@ -368,9 +368,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
                     #[cfg(feature = "link-loss-detail")]
                     framed_data_lost_this_life: loss.map(|loss| loss.framed_data_this_life),
-                    // A build that tells no detail of a loss keeps no such count.
-                    #[cfg(not(feature = "link-loss-detail"))]
-                    framed_data_lost_this_life: None,
                 };
                 #[cfg(feature = "router")]
                 {
@@ -421,19 +418,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .fold(0, u64::saturating_add);
         #[cfg(all(feature = "link-loss-detail", not(feature = "group")))]
         let groups_framed_data = 0;
-        #[cfg(feature = "link-loss-detail")]
-        let (declared_links_lost, groups_framed_data_lost_this_life) = (
-            Some(self.engine.declared_links_lost),
-            Some(groups_framed_data),
-        );
-        // A build that tells no detail of a loss keeps neither count.
-        #[cfg(not(feature = "link-loss-detail"))]
-        let (declared_links_lost, groups_framed_data_lost_this_life) = (None, None);
         wz_capi_port::SessionLinkCounts {
             links_lost: Some(self.engine.links_lost),
-            declared_links_lost,
+            #[cfg(feature = "link-loss-detail")]
+            declared_links_lost: Some(self.engine.declared_links_lost),
             groups_messages_lost_this_life: Some(groups_messages),
-            groups_framed_data_lost_this_life,
+            #[cfg(feature = "link-loss-detail")]
+            groups_framed_data_lost_this_life: Some(groups_framed_data),
         }
     }
 

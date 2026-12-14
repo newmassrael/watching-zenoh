@@ -227,10 +227,12 @@ impl zext_session_links_t {
         if let Some(lost) = facts.messages_lost_this_life {
             self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(lost);
         }
+        #[cfg(feature = "link-loss-detail")]
         self.add_framed_data(facts.framed_data_lost_this_life);
     }
 
     /// Add `lost` data messages lost after a frame took them, none for a count not kept.
+    #[cfg(feature = "link-loss-detail")]
     fn add_framed_data(&mut self, lost: Option<u64>) {
         self.framed_data_lost_this_life = self
             .framed_data_lost_this_life
@@ -239,13 +241,21 @@ impl zext_session_links_t {
 
     /// Add what the engine counts of its links as a whole, after the links: its groups' links,
     /// which no member's facts are summed for, and the links the session lost. A session whose
-    /// engine keeps no count of a loss's detail leaves both of them 0, whatever a link said.
+    /// engine keeps no count of a loss's detail leaves both of them 0, whatever a link said. A
+    /// build without `link-loss-detail` reads none, so both stay as `Default` wrote them.
     fn add_session(&mut self, counts: SessionLinkCounts) {
         if let Some(lost) = counts.groups_messages_lost_this_life {
             self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(lost);
         }
-        self.add_framed_data(counts.groups_framed_data_lost_this_life);
         self.links_lost = counts.links_lost.unwrap_or(ZEXT_LINKS_LOST_UNREAD);
+        #[cfg(feature = "link-loss-detail")]
+        self.add_loss_detail(counts);
+    }
+
+    /// Add the engine's counts of a loss's detail, or refuse both where it keeps none.
+    #[cfg(feature = "link-loss-detail")]
+    fn add_loss_detail(&mut self, counts: SessionLinkCounts) {
+        self.add_framed_data(counts.groups_framed_data_lost_this_life);
         match counts.declared_links_lost {
             Some(lost) => {
                 self.declared_links_lost = lost;
@@ -375,6 +385,7 @@ mod tests {
             declarations_synced,
             lost_frames: Some(0),
             messages_lost_this_life: Some(0),
+            #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: Some(0),
         }
     }
@@ -581,6 +592,7 @@ mod tests {
     /// ceiling, in a session whose engine keeps the detail of a loss. The CONTROL is the messages
     /// lost, which another count moves. Turned red by one count written in the other's place, or a
     /// sum over the members.
+    #[cfg(feature = "link-loss-detail")]
     #[test]
     fn framed_data_lost_is_summed_over_the_links_and_each_group_once() {
         let mut counts = zext_session_links_t::default();
@@ -642,6 +654,7 @@ mod tests {
     /// The CONTROL is the count of every link lost, which another member of the engine's answer
     /// moves. Turned red by one count written for the other, an unkept count that reads as none
     /// lost, or a link's data count kept beside a refusal.
+    #[cfg(feature = "link-loss-detail")]
     #[test]
     fn the_detail_of_a_loss_is_the_engines_count_or_a_refusal_of_both() {
         let mut counts = zext_session_links_t::default();
@@ -664,6 +677,31 @@ mod tests {
         });
         assert_eq!(counts.framed_data_lost_this_life, 7, "a link's own count");
         counts.add_session(SessionLinkCounts::default());
+        assert_eq!(
+            (
+                counts.loss_detail_result,
+                counts.declared_links_lost,
+                counts.framed_data_lost_this_life
+            ),
+            (ZEXT_ERR_UNSUPPORTED, 0, 0)
+        );
+    }
+
+    /// A build that keeps no detail of a loss answers both of its counts 0 and refuses them by their
+    /// result, whatever the engine counted of its links. The CONTROL is the count of every link
+    /// lost, which the engine's answer moves. Turned red by a refusal that a session's counts
+    /// overwrite, or a detail count written where none is read.
+    #[cfg(not(feature = "link-loss-detail"))]
+    #[test]
+    fn a_build_without_the_detail_of_a_loss_refuses_both_counts() {
+        let mut counts = zext_session_links_t::default();
+        counts.count(facts(LinkRole::Dialled, true));
+        counts.add_session(SessionLinkCounts {
+            links_lost: Some(3),
+            groups_messages_lost_this_life: Some(2),
+            ..SessionLinkCounts::default()
+        });
+        assert_eq!(counts.links_lost, 3, "CONTROL: their own count");
         assert_eq!(
             (
                 counts.loss_detail_result,
@@ -781,6 +819,7 @@ mod world_tests {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
         });
         // SAFETY: the session the walk is of, the link it handed, and a local struct.
@@ -904,6 +943,7 @@ mod world_tests {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
         });
         // SAFETY: a session of the world's, a local link and a local struct.

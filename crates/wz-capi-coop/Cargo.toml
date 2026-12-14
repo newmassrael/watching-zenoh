@@ -1274,6 +1274,7 @@ session-state = []
 # replay's first turn. The pico ABI's `link-loss-detail`; without it the engine answers neither.
 link-loss-detail = [
     "link-facts",
+    "wz-capi-port/link-loss-detail",
     "wz-session-core/link-loss-detail",
     "wz-session-mcu/link-loss-detail",
     "wz-runtime-coop/link-loss-detail",
