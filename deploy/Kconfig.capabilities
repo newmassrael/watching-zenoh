@@ -1508,13 +1508,6 @@ config WZ_CAP_WINDOW_JOINS
 	  A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies.
 	  Exported by: pico.
 
-config WZ_CAP_REST_PUTS
-	bool "rest-puts"
-	default n
-	help
-	  A publisher's plain put on a link at rest (no frame open, no batch window, nothing kept to go first, and room now) is written into the bytes the link lends and handed over in one step, under its face's own send place; such a put to one face, and with `window-joins` one of the program's batch window, makes no walk of the session's faces; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico sends each put through its transport's serialization of a message, each such put is sent as any send is and the library links none of the step's bodies.
-	  Exported by: pico.
-
 config WZ_CAP_PREPARED_GROUP_PUTS
 	bool "prepared-group-puts"
 	default n
