@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Measure what a TCP link and keys written whole allocate after open, the last two capabilities of the release profile without a family.
+'''
+changes = '''
+- test(capi-pico): Count what a TCP link and whole keys allocate.
+'''
+verification = '''
+- Both families allocate nothing after open; 54 families of the form that takes its memory at open are all zero; clippy and 16 static gates rc 0.
+'''
+carry = '''
+- The layer has not run in the release profile with these two.
+'''
