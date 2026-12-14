@@ -17,6 +17,9 @@
     digests(root, rev, *, env_reader=None, tables=None) -> list[tuple[str, str]]
         each unit of G(rev) and its digest, in G's order: with `lanes`, what `wz-plan parity`
         compares with the Rust port's.
+    keyed_lanes(root, rev, names=None, *, decls_from=None, env_reader=None, tables=None) -> list[dict]
+        the units of `lanes` that `names` names (a unit by its id, every part of a lane by the
+        lane's; every unit when None), each with its "digest"; a lane not named is not analysed.
     record(root, rev, lane_id, *, env_reader=None, decls_from=None) -> dict
         what the digest hashes, so an auditor recomputes it from the record alone with
         `digest_of(record)`: {"schema", "lane", "opaque", "spec", "env", "inputs"}.
@@ -61,7 +64,11 @@
     GitError          (`git_tree`'s) raised for a revision git cannot read.
 
     python3 scripts/lib/lane_digest.py --lanes   [--rev R]                JSON lines of lanes()
-    python3 scripts/lib/lane_digest.py --digest ID  [--rev R]
+    python3 scripts/lib/lane_digest.py --keyed [IDS] [--rev R] [--decls-from D]
+                                       JSON lines of keyed_lanes(), IDS comma-separated: what a
+                                       tool that holds less than an analysis asks in a process
+                                       of its own (`postsubmit.LaneReader`)
+    python3 scripts/lib/lane_digest.py --digest ID  [--rev R] [--decls-from D]
     python3 scripts/lib/lane_digest.py --digests    [--rev R]             `<id> <digest>` a unit a line
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
@@ -7830,6 +7837,17 @@ def digests(root: Path, rev: str, *, env_reader: EnvReader | None = None,
     return [(u["id"], digest(root, rev, u["id"], env_reader=env_reader)) for u in lanes(root, rev, tables=tables)]
 
 
+def keyed_lanes(root: Path, rev: str, names: Iterable[str] | None = None, *, decls_from: str | None = None,
+                env_reader: EnvReader | None = None, tables: dict | None = None) -> list[dict]:
+    """The units of G(rev) that `names` names, each with its D(L, t): a unit by its id, every part
+    of a lane by the lane's, every unit when None. A lane not named is not analysed."""
+    named = None if names is None else set(names)
+    only = None if named is None else {_split_id(name)[0] for name in named}
+    return [{**u, "digest": digest(root, rev, u["id"], env_reader=env_reader, decls_from=decls_from)}
+            for u in lanes(root, rev, tables=tables, decls_from=decls_from, only=only)
+            if named is None or u["id"] in named or u["lane"] in named]
+
+
 #: The digests of each checkout and reader this process asked for (`digest`).
 _DIGESTS: dict[tuple[str, EnvReader], "_Digests"] = {}
 
@@ -9672,6 +9690,12 @@ def selftest() -> int:
         asked = lanes(root, first, tables=tables, only={"G", "W"})
         expect("lanes asked for by name are those lanes alone, as the whole plan reads them",
                asked == [u for u in got if u["id"] in ("G", "W")], asked)
+        # Red if a unit is keyed by another digest than its own, or one not named is returned.
+        keyed = keyed_lanes(root, first, ["W"], tables=tables, env_reader=reader)
+        expect("units asked for with their digests are those units, each with the digest of its record",
+               keyed == [{**u, "digest": d(first, u["id"])} for u in got if u["id"] == "W"]
+               and [u["id"] for u in keyed_lanes(root, first, tables=tables, env_reader=reader)] == [u["id"] for u in got]
+               and keyed_lanes(root, first, ["Nope"], tables=tables, env_reader=reader) == [], keyed)
         ctx0 = context(root, first)
         computed_p = analyse(ctx0, "P")
         # Red if an argv list whose package is computed builds less than every package of every
@@ -13190,10 +13214,14 @@ def main() -> int:
     ap.add_argument("--base")
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--from", dest="source", metavar="REV")
+    ap.add_argument("--decls-from", metavar="REV",
+                    help="with --keyed or --digest, read a lane --rev does not declare by REV's entry")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--selftest", action="store_true")
     group.add_argument("--check", action="store_true")
     group.add_argument("--lanes", action="store_true")
+    group.add_argument("--keyed", nargs="?", const="", metavar="IDS",
+                       help="each unit of IDS, comma-separated, or every one, with its digest")
     group.add_argument("--digest", metavar="ID")
     group.add_argument("--digests", action="store_true")
     group.add_argument("--record", metavar="ID")
@@ -13206,8 +13234,8 @@ def main() -> int:
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not (args.explain or args.tests) and any(
-            (args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.select,
-             args.plan_for_paths)):
+            (args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests, args.record,
+             args.select, args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone, with --explain or with --tests")
     if args.selftest:
         with wz_jobs.fixed(2):
@@ -13217,21 +13245,29 @@ def main() -> int:
             return check(args.root)
         finally:
             print(report(), file=sys.stderr)
-    if not any((args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.explain,
-                args.tests, args.select, args.plan_for_paths, args.plan_for_diff)):
-        ap.error("say what to do: --selftest, --check, --lanes, --digest, --digests, --record, --explain, "
+    if not any((args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests,
+                args.record, args.explain, args.tests, args.select, args.plan_for_paths, args.plan_for_diff)):
+        ap.error("say what to do: --selftest, --check, --lanes, --keyed, --digest, --digests, --record, --explain, "
                  "--tests, --select, --plan-for-paths or --plan-for-diff")
     if ((args.explain or args.tests) and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain, --tests and --select compare two trees: give --base (or --plan-for-diff with "
                  "--explain or --tests)")
+    if args.decls_from and args.keyed is None and not args.digest:
+        ap.error("--decls-from says whose entries --keyed and --digest read")
     if args.source and not args.plan_for_paths:
         ap.error("--from says what --plan-for-paths changes its paths to")
     try:
         if args.lanes:
             for u in lanes(args.root, args.rev):
                 print(json.dumps(u, sort_keys=True, separators=(",", ":")))
+        elif args.keyed is not None:
+            names = [name for name in args.keyed.split(",") if name] or None
+            for u in keyed_lanes(args.root, args.rev, names, decls_from=args.decls_from):
+                print(json.dumps(u, sort_keys=True, separators=(",", ":")))
+            keep_stores()
         elif args.digest:
-            print(digest(args.root, args.rev, args.digest))
+            print(digest(args.root, args.rev, args.digest, decls_from=args.decls_from))
+            keep_stores()
         elif args.digests:
             for lane_id, value in digests(args.root, args.rev):
                 print(lane_id, value)
