@@ -205,18 +205,18 @@
     },
     "pico-release-windows-x64": {
       "target": "ratchet",
-      "ratio_at_most": 4.8666,
+      "ratio_at_most": 4.573,
       "reading": {
-        "date": "2026-12-09",
-        "wz_text": 2090677,
-        "pico_text": 429598,
+        "date": "2026-12-14",
+        "wz_text": 1956361,
+        "pico_text": 427810,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
-        "build_digest": "sha256:1ae4db1265e5e596d0d7c0d0daa92df47dbd149e64927bd3b7f18a168edb286a"
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
+        "build_digest": "sha256:12229b5b908c339044799b1956d8ce1861b9eadae1fe88807f36db145e403307"
       },
       "landing": {
-        "commit": "4670bc5540",
-        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, and its text read +9,212 B over the reading at 04501dcc43; the same two commits linked on a Linux host (scripts/size-verdict.sh, ship) read +8,708, of which serialize-quota is 584 and the growth of the capabilities both had 8,124; read by Platform run 48194602401 at bdb818ed19"
+        "commit": "3b40409975",
+        "why": "read on pc3-win at 3b40409975 (pico-size-windows): text 2,090,677 -> 1,956,361 against the 2026-12-09 reading, ratio 4.8666 -> 4.5730, the toolchain moved to rust 1.100 (LLD 23.1.5) between them; WR-4 left the owed growth at 9bc9039c3, WR-1 and WR-3 stay owed"
       },
       "owes": [
         "WR-1",
@@ -225,18 +225,18 @@
     },
     "pico-release-windows-x86": {
       "target": "ratchet",
-      "ratio_at_most": 5.7537,
+      "ratio_at_most": 5.4247,
       "reading": {
-        "date": "2026-12-09",
-        "wz_text": 1907656,
-        "pico_text": 331555,
+        "date": "2026-12-14",
+        "wz_text": 1794452,
+        "pico_text": 330795,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
-        "build_digest": "sha256:1ae4db1265e5e596d0d7c0d0daa92df47dbd149e64927bd3b7f18a168edb286a"
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
+        "build_digest": "sha256:12229b5b908c339044799b1956d8ce1861b9eadae1fe88807f36db145e403307"
       },
       "landing": {
-        "commit": "4670bc5540",
-        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, and its text read +6,448 B over the reading at 04501dcc43; how much of that is serialize-quota's was not measured at this width; read by Platform run 48194602401 at bdb818ed19"
+        "commit": "3b40409975",
+        "why": "read on pc3-win at 3b40409975 (pico-size-windows, x86): text 1,907,656 -> 1,794,452 against the 2026-12-09 reading, ratio 5.7537 -> 5.4247, the toolchain moved to rust 1.100 (LLD 23.1.5) between them; WR-1 and WR-3 stay owed"
       },
       "owes": [
         "WR-1",
@@ -245,18 +245,18 @@
     },
     "pico-release-st-windows-x64": {
       "target": "ratchet",
-      "ratio_at_most": 5.2234,
+      "ratio_at_most": 4.6665,
       "reading": {
-        "date": "2026-12-13",
-        "wz_text": 2123105,
-        "pico_text": 406462,
+        "date": "2026-12-14",
+        "wz_text": 1888329,
+        "pico_text": 404658,
         "pico_pin": "6a881c21dad1",
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
-        "build_digest": "sha256:018fd60c757c13e2db8c3d13c6fe1cacf0ac88365036813fbccea116d1bbba6d"
+        "build_digest": "sha256:ff3f0407987ceaf5315ffe4e375876bdf5813fb9fbe7a9d7bc79710b7c468dce"
       },
       "landing": {
-        "commit": "e79d4bd392",
-        "why": "the single-threaded library's first reading on Windows, its row unfilled until then: Platform run 49127693343 at e79d4bd392, wz text 2123105 against zenoh-pico 406462 built in that arm; its symbols carry the bodies its owes name, at the multi-threaded library's sizes within the arm's difference"
+        "commit": "3b40409975",
+        "why": "read on pc3-win at 3b40409975 (pico-size-windows-st): text 2,123,105 -> 1,888,329 against the 2026-12-13 reading, ratio 5.2234 -> 4.6665; WR-1 and WR-3 stay owed"
       },
       "owes": [
         "WR-1",
@@ -265,18 +265,18 @@
     },
     "pico-release-st-windows-x86": {
       "target": "ratchet",
-      "ratio_at_most": 6.1804,
+      "ratio_at_most": 5.4684,
       "reading": {
-        "date": "2026-12-13",
-        "wz_text": 1951880,
-        "pico_text": 315819,
+        "date": "2026-12-14",
+        "wz_text": 1722864,
+        "pico_text": 315059,
         "pico_pin": "6a881c21dad1",
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
-        "build_digest": "sha256:018fd60c757c13e2db8c3d13c6fe1cacf0ac88365036813fbccea116d1bbba6d"
+        "build_digest": "sha256:ff3f0407987ceaf5315ffe4e375876bdf5813fb9fbe7a9d7bc79710b7c468dce"
       },
       "landing": {
-        "commit": "e79d4bd392",
-        "why": "the single-threaded library's first reading on Windows, its row unfilled until then: Platform run 49127693343 at e79d4bd392, wz text 1951880 against zenoh-pico 315819 built in that arm; the same build as its x64 row, whose symbols carry the bodies its owes name"
+        "commit": "3b40409975",
+        "why": "read on pc3-win at 3b40409975 (pico-size-windows-st, x86): ratio 6.1804 -> 5.4684 against the 2026-12-13 reading; WR-1 and WR-3 stay owed"
       },
       "owes": [
         "WR-1",
