@@ -302,6 +302,7 @@ pub unsafe extern "C" fn zext_link_event_with_cause_drop(
 ///
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
+#[cfg(feature = "link-event-cause")]
 unsafe fn free_with_cause(handle: *mut c_void) {
     // SAFETY: a live handle is a clone `zext_link_event_with_cause_clone` allocated with the
     // global allocator's layout of the value, written whole.
@@ -310,6 +311,7 @@ unsafe fn free_with_cause(handle: *mut c_void) {
     unsafe { z_link_event_drop(z_link_event_move(&mut value.event)) };
 }
 
+#[cfg(feature = "link-event-cause")]
 crate::abi::impl_type_facts!(
     zext_owned_link_event_with_cause_t,
     Some(free_with_cause as unsafe fn(*mut c_void))

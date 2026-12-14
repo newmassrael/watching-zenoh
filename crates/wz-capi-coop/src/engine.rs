@@ -24713,15 +24713,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
         let core = self.live()?;
         let faces = &core.0.faces;
-        // A local of its own, dropped before the guard whose rows it walks.
-        let members = core
-            .0
-            .engine
-            .groups
-            .placed()
-            .filter_map(|(at, _)| faces.peer_from(at, from))
-            .map(|(id, facts)| (id.arrival(), facts.zid));
-        members.min_by_key(|(key, _)| *key)
+        // One walk that keeps the least key it met: a minimum taken of an iterator reads its first
+        // item apart from the rest, and so laid the search of a group's peers out twice.
+        let mut least: Option<(u64, SessionZid)> = None;
+        for (at, _) in core.0.engine.groups.placed() {
+            let Some((id, facts)) = faces.peer_from(at, from) else {
+                continue;
+            };
+            let key = id.arrival();
+            if least.is_none_or(|(held, _)| key < held) {
+                least = Some((key, facts.zid));
+            }
+        }
+        least
     }
 
     /// Send each group the session joined its JOIN now, as the tokio engine's group sends one when

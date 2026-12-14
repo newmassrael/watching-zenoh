@@ -12004,6 +12004,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5926": {
+      "decision_summary": "WR-1 and WR-3, the growth the release DLL owed back since e940ec1b2a, are taken back: a document's rows and the open's dial views keep only what they filled (BoundedVec in place of arrays initialised whole), the next group member is found in one walk; read against e940ec1b2a by one compiler (rust 1.100), every named body is at or below its size there, a predecessor inlined into its successor counted with it once, and the unnamed rests are judged by the whole: release code with the three doors off is 1,460,942 B against 1,554,473 B at e940ec1b2a (size-steps.md section 7.5). The table then owes nothing: owed and every owes leave, and the four release rows lock lower from their Windows reading of this code (x64 4.5730 -> 4.5661, x86 5.4247 -> 5.414, single-threaded x64 4.6665 -> 4.6592, x86 5.4684 -> 5.4572).",
+      "changes_bullets": [
+        "wz-capi-pico config_members.rs, config_policy.rs, session.rs; wz-capi-coop engine.rs next_group_member; docs/size/steps/size-steps.md section 7.5; deploy/pico_host_ceiling.json rows and owed. The lane's commits are cherry-picked onto main with their Change-Ids."
+      ],
+      "verification_bullets": [
+        "Size at b5c4cdd4ab against 3b40409975: nostd -160, pdef -160, api -128, ship -2,976. pc3-win pico-size-windows and -st at 07d70d2cd9 (the same code as this tip): x64 4.5661, x86 5.414, st x64 4.6592, st x86 5.4572. New test each_value_is_handed_in_order_until_the_first_refusal red first; wz-capi-pico lib default 2/2, document form; coop group reader 1/1; clippy -D warnings in four forms; pico_host_ceiling.py --view --json rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

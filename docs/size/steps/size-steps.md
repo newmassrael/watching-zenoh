@@ -328,6 +328,31 @@ less the compiler's move that `bdb818ed19` built by both compilers reads):
 WR-1's and WR-3's bytes in `owed` stay as read on Windows, as no x86 reading was made, and the
 release rows keep their ratio until a Windows reading of the same statement locks them lower.
 
+Read again at `b5c4cdd4ab` against `e940ec1b2a` built by the same compiler (rustc 1.100,
+`e940ec1b2a` with its denied lints as warnings, as `scripts/size-verdict.sh` builds a base under
+the head's toolchain): each side the x64 DLL of `host-peer-ext-admin` linked by
+`scripts/lib/ship_image.py`'s `link()` as `scripts/size-verdict.sh` hands it to a tree (`build
+--profile host-peer-ext-admin`), a body's bytes its `.text` pieces in the link's map. The tip is
+read whole and with the three doors `e940ec1b2a` did not carry turned off (`--only` the profile's
+capabilities less `config-e2e`, `log-sink` and `session-groups`): what a body loses with them off
+is the doors' by their pair, the same target and compiler with those switches apart. A body whose
+name is gone and whose code went into a successor is read with that successor, each byte once.
+
+| body at `b5c4cdd4ab` | `e940ec1b2a` | `b5c4cdd4ab` | doors off | read as |
+|---|---:|---:|---:|---|
+| `apply_document`, `write_document`, `judge_document` | 6,807 | 7,303 | 4,536 | -2,271; the doors' 2,767 by their pair |
+| `place_session`, its closures, `session_links`, `open_placed` | 13,927 | 14,831 | 13,362 | -565; at `e940ec1b2a` `open_on_coop` 12,044, its closure 146, `app_links_on` 465, and `with_drive_thread` 298, `with_entity_links` 156, the links' `both` 605 and `clock_moves` 213, which have no body now |
+| `Session::next_group_member` | 660 | 383 | 383 | -277 |
+| `OpenHold::face_slots`, `group_table` | 1,705 | 812 | 812 | -893; at `e940ec1b2a` `direct::lend_face_rows` 782 and `GroupTable::lent_in` 923, so their -1,838 in the table above leaves WR-3's rest, counted here |
+| `link_wait` | 4,998 | 4,537 | 4,537 | -461; at `e940ec1b2a` `link_wait` 3,965 and `dues` 1,033, inlined into it |
+| the group's `open_group` bodies | 11,602 | 9,371 | 8,229 | -3,373 |
+
+The unnamed rests of WR-1 (930) and WR-3 (2,225) have no body to read and are judged whole: by the
+same reading, the release's code with the three doors off is 1,460,942 B at `b5c4cdd4ab` against
+1,554,473 at `e940ec1b2a` (-93,531; 1,505,491 with the doors on). WR-1 and WR-3 are paid. Their ids
+leave `owed` and the rows' `owes` in the commit that locks the release rows lower from a Windows
+reading of this tree.
+
 ## 8. Order, and what needs no other lane
 
 1. **SS-0**, built (`fed551d2ff`): the gate places a generated source by its `include!` site (no

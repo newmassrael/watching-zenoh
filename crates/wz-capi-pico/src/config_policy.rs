@@ -1496,21 +1496,23 @@ fn write_document(
     }
     #[cfg(not(feature = "session-groups"))]
     let _ = candidate;
-    // The all-or-none write walks the values several times, and each walk of `written.values()`
-    // lexes the document's locator lists again, its code a copy in this body per walk: they are
-    // read once here and walked as a slice. The list lies on the stack, as the door may be called
-    // after a session opens and takes no memory then; a config holds at most `CONFIG_ENTRIES`
-    // values, one a row, so a document naming more is refused as the write refuses it.
-    let mut values = [(0u8, crate::config_members::Value::Nothing); caps::CONFIG_ENTRIES];
-    let mut listed = 0usize;
-    for value in written.values() {
-        let Some(slot) = values.get_mut(listed) else {
-            return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
-        };
-        *slot = value;
-        listed = listed.saturating_add(1);
+    // The all-or-none write walks the values several times: they are read once here, the
+    // document's locator lists lexed once, and walked as a slice. The list lies on the stack, as
+    // the door may be called after a session opens and takes no memory then, and only the rows
+    // filled are written; a config holds at most `CONFIG_ENTRIES` values, one a row, so a
+    // document naming more is refused as the write refuses it.
+    let mut values = wz_session_core::bounded::BoundedVec::<
+        (u8, crate::config_members::Value<'_>),
+        { caps::CONFIG_ENTRIES },
+        wz_session_core::bounded::Static,
+    >::new_static();
+    if written
+        .each_value(|key, value| values.push((key, value)))
+        .is_err()
+    {
+        return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
     }
-    state.insert_each(values.get(..listed).unwrap_or_default().iter().copied())
+    state.insert_each(values.iter().copied())
 }
 
 /// The most bytes a config file holds (`zext_config_apply_file`): the read stops one past it.
@@ -2171,12 +2173,21 @@ mod tests {
             Err(code) => format!("refused {code}"),
             Ok(()) => match keys.written(None) {
                 Err(code) => format!("{} unwritten {code}", rows_of(&rows)),
-                Ok(written) => format!(
-                    "{} keys {:?} beside {:?}",
-                    rows_of(&rows),
-                    written.values().collect::<Vec<_>>(),
-                    written.listened_beside().collect::<Vec<_>>()
-                ),
+                Ok(written) => {
+                    let mut values = Vec::new();
+                    written
+                        .each_value(|key, value| {
+                            values.push((key, value));
+                            Ok::<(), core::convert::Infallible>(())
+                        })
+                        .unwrap_or_else(|never| match never {});
+                    format!(
+                        "{} keys {:?} beside {:?}",
+                        rows_of(&rows),
+                        values,
+                        written.listened_beside().collect::<Vec<_>>()
+                    )
+                }
             },
         };
         let mut rows = DocumentRows::default();
