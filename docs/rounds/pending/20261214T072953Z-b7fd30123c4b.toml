@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A slice and a string are one held run with one store, one free, one loan and one copy, so the made values of the payload family keep one body each way.
+'''
+changes = '''
+- wz-capi-pico bytes: SliceState and StringState become HeldRun; copy_run folds clone and take_from_loaned; store_payload_over becomes HeldRun::store_shared.
+'''
+verification = '''
+size-verdict --base fddad795a7: nostd -292, pdef -260, api -260, ship -252. wz-capi-pico named tests ran=57 pass; clippy -D warnings --all-targets; 14 static gates.
+'''
+carry = '''
+api doors/payload still reads 11,095 over its 11,000 ceiling (95 B); edge-parity 2.4 D-P2 status moves to landed after this lands.
+'''
