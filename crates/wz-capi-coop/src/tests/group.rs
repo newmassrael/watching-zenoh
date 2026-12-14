@@ -2646,8 +2646,30 @@ mod asked {
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
         SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        serve(&second, "demo/group/two", b"two");
-        serve(&third, "demo/group/three", b"three");
+        // Each member answers on a key of its own, so the get's consolidation keeps both.
+        let answers_on = |engine: &crate::EngineHold<Engine>, key: &'static str| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(engine, move |_query, out| {
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                key,
+                                key.as_bytes(),
+                            ))
+                            .expect("a reply on a key under the query's");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+        };
+        answers_on(&second, "demo/group/two");
+        answers_on(&third, "demo/group/three");
         let knows = |engine: &Engine, others: [u8; 2]| {
             let zids = engine.group_member_zids();
             others.iter().all(|member| zids.contains(&vec![*member; 4]))
