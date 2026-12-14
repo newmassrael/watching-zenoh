@@ -808,10 +808,12 @@ mod tests {
         }
     }
 
-    /// `take` is the struct copy pico's macro expands to, with no status: the destination holds
-    /// the source's bytes after it, and a NULL on either side copies nothing.
+    /// `take` moves the host object, with no status: the destination holds the source's bytes
+    /// after it and the source is left all zero, whose drop passes over it; a NULL on either side
+    /// copies nothing and leaves the source live. Turned red by a take that leaves its source as it
+    /// was, pico's own copy.
     #[test]
-    fn take_copies_the_host_object_and_a_null_copies_nothing() {
+    fn take_moves_the_host_object_and_a_null_copies_nothing() {
         unsafe {
             let mut src: z_owned_mutex_t = std::mem::zeroed();
             assert_eq!(z_mutex_init(&mut src), Z_OK);
@@ -825,9 +827,12 @@ mod tests {
                 before,
                 "a NULL source copied into the mutex"
             );
+            let live = bytes_of(&src);
             z_mutex_take(&mut dst, z_mutex_move(&mut src));
-            assert_eq!(bytes_of(&dst), bytes_of(&src));
+            assert_eq!(bytes_of(&dst), live);
+            assert!(bytes_of(&src).iter().all(|&byte| byte == 0));
             assert_eq!(z_mutex_drop(z_mutex_move(&mut src)), Z_OK);
+            assert_eq!(z_mutex_drop(z_mutex_move(&mut dst)), Z_OK);
 
             let mut csrc: z_owned_condvar_t = std::mem::zeroed();
             assert_eq!(z_condvar_init(&mut csrc), Z_OK);
@@ -841,9 +846,12 @@ mod tests {
                 cbefore,
                 "a NULL source copied into the condvar"
             );
+            let clive = bytes_of(&csrc);
             z_condvar_take(&mut cdst, z_condvar_move(&mut csrc));
-            assert_eq!(bytes_of(&cdst), bytes_of(&csrc));
+            assert_eq!(bytes_of(&cdst), clive);
+            assert!(bytes_of(&csrc).iter().all(|&byte| byte == 0));
             assert_eq!(z_condvar_drop(z_condvar_move(&mut csrc)), Z_OK);
+            assert_eq!(z_condvar_drop(z_condvar_move(&mut cdst)), Z_OK);
         }
     }
 }
