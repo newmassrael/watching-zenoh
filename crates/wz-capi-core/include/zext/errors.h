@@ -136,11 +136,13 @@
                                            still waits for its end or a query
                                            for its Final; the session was not
                                            closed */
-#define ZEXT_ERR_SESSION_NOT_STARTED (-24) /* a read task asked of a session
+#define ZEXT_ERR_SESSION_NOT_STARTED (-24) /* a read task, a put, a delete,
+                                              a publisher's put or delete or
+                                              a get asked of a session
                                               opened prepared
                                               (ZEXT_OPEN_START_LATER) before
                                               zext_session_start: nothing was
-                                              started or read */
+                                              started, read or sent */
 
 /* ---- -25 to -32: the program's transport -------------------------------- */
 

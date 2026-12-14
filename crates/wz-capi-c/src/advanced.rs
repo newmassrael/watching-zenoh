@@ -65,12 +65,13 @@
 //! ABI's fan-in is a set for the same reason.
 
 use std::ffi::c_void;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::{
-    AdvancedPublisherOptions, MissDetectionConfig, Sequencing,
+    AdvancedPublisherError, AdvancedPublisherOptions, MissDetectionConfig, Sequencing,
 };
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
@@ -87,8 +88,11 @@ use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::publisher::{z_publisher_options_t, z_publisher_put_options_t};
-use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use crate::result::{
+    ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK,
+};
 use crate::session::{session_handle, EngineHold};
+use crate::sized::{read_in, SizedIn};
 use crate::sub::{state_handle, z_subscriber_options_t, CClosure, SubscriberHolder};
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
@@ -717,64 +721,197 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     key_expr: *const z_loaned_keyexpr_t,
     options: *mut ze_advanced_publisher_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if publisher.is_null() {
-            return Z_ENULL;
-        }
-        // The gravestone contract, written before any fallible work.
-        // SAFETY: the caller's contract.
-        unsafe { *publisher = ze_owned_advanced_publisher_t::null_value() };
+    // SAFETY: the caller's contract, delegated.
+    guarded(|| unsafe { declare_advanced_publisher(session, publisher, key_expr, options, None) })
+}
 
-        // SAFETY: the caller's contract for both handles.
-        let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
-            keyexpr_str(key_expr)
-        }) else {
-            return Z_ENULL;
-        };
-        let ke = ke.to_owned();
-        // The same outbound canon gate every declare in this crate hoists: the
-        // per-face declare is best-effort, so a per-face reject would be
-        // swallowed and the call would report success for a dead SSOT entry.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
-            return Z_EINVAL;
-        }
-        // A heartbeat mode with a ZERO period is a publisher that would beacon in
-        // a tight loop. Rejected before anything is declared, which is what the
-        // pico ABI does and what upstream's own advanced publisher does.
-        // SAFETY: the caller's contract.
-        if !options.is_null()
-            && unsafe {
-                (*options).sample_miss_detection.is_enabled
-                    && (*options).sample_miss_detection.heartbeat_mode
-                        != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
-                    && (*options).sample_miss_detection.heartbeat_period_ms == 0
+/// What an advanced publisher's declaration states beside upstream's options
+/// ([`wz_capi_c_declare_advanced_publisher_ext`]), sized by the program (`crate::sized`): all
+/// zero states nothing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct wz_capi_c_advanced_publisher_ext_t {
+    /// The size of this struct the program was compiled with.
+    pub struct_size: usize,
+    /// Above 0: each link that comes up after the declaration takes none of the publisher's puts
+    /// until its cache's queryable has returned from a query that came over it, or this many
+    /// milliseconds have passed since it came up (`link-history-gate`). 0 gates nothing.
+    pub link_history_ms: u32,
+    /// Zero; anything else is `WZ_CAPI_C_E_UNSUPPORTED`.
+    pub reserved: [u8; 4],
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a valid value that states nothing.
+unsafe impl SizedIn for wz_capi_c_advanced_publisher_ext_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// `ze_declare_advanced_publisher`, stating more than its options do (`ext`, null for nothing).
+/// With `link_history_ms` above 0, each link that comes up after the declaration carries none of
+/// the publisher's puts until the cache's queryable has returned from a query that came over it,
+/// or `link_history_ms` has passed since it came up. The links that stand at the declaration are
+/// not gated.
+///
+/// Every code `ze_declare_advanced_publisher` answers; `Z_EINVAL` for an `ext` whose
+/// `struct_size` is short of the struct, or a gate asked of options that enable no cache;
+/// `WZ_CAPI_C_E_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte
+/// set, a gate asked of a build without `link-history-gate`, or a gate the session's engine does
+/// not keep; `Z_EUNAVAILABLE` for a gate past the session's table of gated publishers. A refused declaration leaves `publisher` in its gravestone state.
+///
+/// # Safety
+/// As `ze_declare_advanced_publisher`'s; `ext` is null or holds its `struct_size` readable
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_declare_advanced_publisher_ext(
+    session: *const z_loaned_session_t,
+    publisher: *mut ze_owned_advanced_publisher_t,
+    key_expr: *const z_loaned_keyexpr_t,
+    options: *mut ze_advanced_publisher_options_t,
+    ext: *const wz_capi_c_advanced_publisher_ext_t,
+) -> ZResult {
+    guarded(|| {
+        let link_history = match unsafe { link_history_of(ext) } {
+            Ok(link_history) => link_history,
+            Err(code) => {
+                if !publisher.is_null() {
+                    // SAFETY: the caller's contract: a non-null handle is writable.
+                    unsafe { *publisher = ze_owned_advanced_publisher_t::null_value() };
+                }
+                return code;
             }
-        {
-            return Z_EINVAL;
-        }
-        // SAFETY: the caller's contract.
-        let opts = unsafe { advanced_publisher_options(options) };
-        let declared = ke.clone();
-        // The publisher's source identity is the zid its session's handshake carries. A
-        // declaration the session refuses is refused with upstream's code: its
-        // `ze_declare_advanced_publisher` answers any construction error `Z_EGENERIC`.
-        let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
-        let plane = crate::advanced_plane::CPlane::new(held.engine());
-        let Ok(advanced) = crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
-        else {
-            return Z_EGENERIC;
         };
-        let mut boxed = Box::new(AdvPubState {
-            publisher: advanced,
-            zid: held.zid(),
-            keyexpr: crate::keyexpr::DeclaredKeyexpr::new(declared),
-        });
-        // Bind AFTER boxing — the state is at its final address only here.
-        boxed.keyexpr.bind();
-        // SAFETY: `publisher` was checked non-null above.
-        unsafe { (*publisher).handle = Box::into_raw(boxed) as Handle };
-        Z_OK
+        // SAFETY: the caller's contract, delegated.
+        unsafe { declare_advanced_publisher(session, publisher, key_expr, options, link_history) }
     })
+}
+
+/// The wait of each new link's gate `ext` states, `None` for none or a null `ext`: refused as
+/// `crate::sized::read_in` refuses the struct, and with `WZ_CAPI_C_E_UNSUPPORTED` for a reserved
+/// byte set or, in a build without `link-history-gate`, a wait stated.
+///
+/// # Safety
+/// `ext` is null or holds its `struct_size` readable bytes.
+unsafe fn link_history_of(
+    ext: *const wz_capi_c_advanced_publisher_ext_t,
+) -> Result<Option<NonZeroU32>, ZResult> {
+    if ext.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: the caller's.
+    let ext = unsafe { read_in(ext) }?;
+    if ext.reserved != [0; 4] {
+        return Err(WZ_CAPI_C_E_UNSUPPORTED);
+    }
+    let wait = NonZeroU32::new(ext.link_history_ms);
+    if wait.is_some() && cfg!(not(feature = "link-history-gate")) {
+        return Err(WZ_CAPI_C_E_UNSUPPORTED);
+    }
+    Ok(wait)
+}
+
+/// The code a refused declaration answers: upstream's `Z_EGENERIC` for each refusal of its own,
+/// as its `ze_declare_advanced_publisher` answers any construction error (MEASURED, R3064); and
+/// for a gate of each new link the facts the pico ABI's door answers, in this ABI's codes:
+/// `Z_EINVAL` for a gate with no cache, `WZ_CAPI_C_E_UNSUPPORTED` for an engine that keeps no
+/// such gate, `Z_EUNAVAILABLE` for a session with no room for one more.
+#[cfg(feature = "link-history-gate")]
+fn declaration_refused(error: &AdvancedPublisherError) -> ZResult {
+    match error {
+        AdvancedPublisherError::LinkGateWithoutCache => Z_EINVAL,
+        AdvancedPublisherError::LinkGate(Refusal::NotHonoured(_) | Refusal::NotBuilt) => {
+            WZ_CAPI_C_E_UNSUPPORTED
+        }
+        AdvancedPublisherError::LinkGate(Refusal::TableFull | Refusal::NoRoom) => Z_EUNAVAILABLE,
+        _ => Z_EGENERIC,
+    }
+}
+
+/// The code a refused declaration answers: upstream's `Z_EGENERIC` for each, as its
+/// `ze_declare_advanced_publisher` answers any construction error (MEASURED, R3064).
+#[cfg(not(feature = "link-history-gate"))]
+fn declaration_refused(_error: &AdvancedPublisherError) -> ZResult {
+    Z_EGENERIC
+}
+
+/// The body of [`ze_declare_advanced_publisher`] and [`wz_capi_c_declare_advanced_publisher_ext`]:
+/// each link that comes up after the declaration gated on the cache for at most `link_history`
+/// milliseconds, `None` for no gate.
+///
+/// # Safety
+/// As `ze_declare_advanced_publisher`'s.
+unsafe fn declare_advanced_publisher(
+    session: *const z_loaned_session_t,
+    publisher: *mut ze_owned_advanced_publisher_t,
+    key_expr: *const z_loaned_keyexpr_t,
+    options: *mut ze_advanced_publisher_options_t,
+    link_history: Option<NonZeroU32>,
+) -> ZResult {
+    if publisher.is_null() {
+        return Z_ENULL;
+    }
+    // The gravestone contract, written before any fallible work.
+    // SAFETY: the caller's contract.
+    unsafe { *publisher = ze_owned_advanced_publisher_t::null_value() };
+
+    // SAFETY: the caller's contract for both handles.
+    let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
+        keyexpr_str(key_expr)
+    }) else {
+        return Z_ENULL;
+    };
+    let ke = ke.to_owned();
+    // The same outbound canon gate every declare in this crate hoists: the
+    // per-face declare is best-effort, so a per-face reject would be
+    // swallowed and the call would report success for a dead SSOT entry.
+    if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        return Z_EINVAL;
+    }
+    // A heartbeat mode with a ZERO period is a publisher that would beacon in
+    // a tight loop. Rejected before anything is declared, which is what the
+    // pico ABI does and what upstream's own advanced publisher does.
+    // SAFETY: the caller's contract.
+    if !options.is_null()
+        && unsafe {
+            (*options).sample_miss_detection.is_enabled
+                && (*options).sample_miss_detection.heartbeat_mode
+                    != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
+                && (*options).sample_miss_detection.heartbeat_period_ms == 0
+        }
+    {
+        return Z_EINVAL;
+    }
+    // SAFETY: the caller's contract.
+    let opts = unsafe { advanced_publisher_options(options) };
+    // A build without the gate refused a stated wait before this, so it has none to hand on.
+    #[cfg(feature = "link-history-gate")]
+    let opts = {
+        let mut opts = opts;
+        opts.link_history = link_history;
+        opts
+    };
+    #[cfg(not(feature = "link-history-gate"))]
+    let _ = link_history;
+    let declared = ke.clone();
+    // The publisher's source identity is the zid its session's handshake carries. A
+    // declaration the session refuses is refused with upstream's code
+    // (`declaration_refused`, which answers a refused link gate by its own codes): its
+    // `ze_declare_advanced_publisher` answers any construction error `Z_EGENERIC`.
+    let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
+    let plane = crate::advanced_plane::CPlane::new(held.engine());
+    let advanced = match crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid) {
+        Ok(advanced) => advanced,
+        Err(error) => return declaration_refused(&error),
+    };
+    let mut boxed = Box::new(AdvPubState {
+        publisher: advanced,
+        zid: held.zid(),
+        keyexpr: crate::keyexpr::DeclaredKeyexpr::new(declared),
+    });
+    // Bind AFTER boxing — the state is at its final address only here.
+    boxed.keyexpr.bind();
+    // SAFETY: `publisher` was checked non-null above.
+    unsafe { (*publisher).handle = Box::into_raw(boxed) as Handle };
+    Z_OK
 }
 
 /// Publish through an advanced publisher (zenoh-c
@@ -2027,6 +2164,153 @@ mod tests {
             Z_EGENERIC,
             "a blocking sample dropped past its deadline is told, as the ordinary publish tells it"
         );
+    }
+
+    /// The statement beside the options reads its wait, and refuses what this build lacks: a
+    /// reserved byte set, and a wait stated in a build without `link-history-gate`; a null one and
+    /// one of zeros state nothing, and one short of the struct is refused as the size rule
+    /// refuses it. Turned red by the reserved bytes not read, or a wait taken by a build that
+    /// keeps no gate.
+    #[test]
+    fn the_publisher_ext_reads_its_wait_and_refuses_what_this_build_lacks() {
+        let ext = |link_history_ms, reserved| wz_capi_c_advanced_publisher_ext_t {
+            struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+            link_history_ms,
+            reserved,
+        };
+        // SAFETY: each pointer is null or a local of this test's, readable for its size.
+        unsafe {
+            assert_eq!(link_history_of(std::ptr::null()), Ok(None));
+            assert_eq!(link_history_of(&ext(0, [0; 4])), Ok(None));
+            let stated = link_history_of(&ext(500, [0; 4]));
+            if cfg!(feature = "link-history-gate") {
+                assert_eq!(stated, Ok(NonZeroU32::new(500)));
+            } else {
+                assert_eq!(stated, Err(WZ_CAPI_C_E_UNSUPPORTED));
+            }
+            assert_eq!(
+                link_history_of(&ext(0, [0, 1, 0, 0])),
+                Err(WZ_CAPI_C_E_UNSUPPORTED)
+            );
+            let short = wz_capi_c_advanced_publisher_ext_t {
+                struct_size: core::mem::size_of::<usize>(),
+                ..ext(500, [0; 4])
+            };
+            assert_eq!(link_history_of(&short), Err(Z_EINVAL));
+        }
+    }
+
+    /// The gate of each link that comes up after an advanced publisher's declaration
+    /// (`link-history-gate`): the wait read, the codes of its refusals, and the door on a session of
+    /// each engine.
+    #[cfg(feature = "link-history-gate")]
+    mod link_gates {
+        use super::*;
+
+        /// A build with the gate reads the wait stated. Turned red by a wait refused, or read as
+        /// another number.
+        #[test]
+        fn a_build_with_the_gate_reads_the_wait_stated() {
+            let ext = wz_capi_c_advanced_publisher_ext_t {
+                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+                link_history_ms: 500,
+                reserved: [0; 4],
+            };
+            // SAFETY: a local of this test's, readable for its size.
+            assert_eq!(unsafe { link_history_of(&ext) }, Ok(NonZeroU32::new(500)));
+        }
+
+        /// A refused gate of each new link answers the facts the pico ABI's door answers, in this
+        /// ABI's codes, and every other refusal upstream's `Z_EGENERIC`. Turned red by an arm of
+        /// `declaration_refused` missing, which falls to `Z_EGENERIC`.
+        #[test]
+        fn a_refused_link_gate_answers_the_facts_the_pico_door_answers() {
+            let gate = AdvancedPublisherError::LinkGate;
+            assert_eq!(
+                declaration_refused(&AdvancedPublisherError::LinkGateWithoutCache),
+                Z_EINVAL
+            );
+            assert_eq!(
+                declaration_refused(&gate(Refusal::NotHonoured(
+                    wz_capi_port::StatementNotHonoured::LinkHistory
+                ))),
+                WZ_CAPI_C_E_UNSUPPORTED
+            );
+            assert_eq!(
+                declaration_refused(&gate(Refusal::TableFull)),
+                Z_EUNAVAILABLE
+            );
+            assert_eq!(declaration_refused(&gate(Refusal::Closed)), Z_EGENERIC);
+            assert_eq!(
+                declaration_refused(&AdvancedPublisherError::TimestampingDisabled),
+                Z_EGENERIC
+            );
+        }
+
+        /// The door on a session: a gate asked of options with no cache is `Z_EINVAL`, the
+        /// gravestone left; with the cache the session's engine keeps the gate and the publisher is
+        /// declared. CONTROL: the same options with no gate are declared. Turned red by the wait not
+        /// handed to the host (the cacheless form would declare), or the cache check missing
+        /// (`Z_EGENERIC` or a declaration).
+        #[cfg(feature = "peer")]
+        #[test]
+        fn a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it() {
+            use std::ffi::CString;
+
+            use crate::abi::z_view_keyexpr_t;
+            use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+            let key = CString::new("wz/adv/gate").unwrap();
+            let ext = wz_capi_c_advanced_publisher_ext_t {
+                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+                link_history_ms: 500,
+                reserved: [0; 4],
+            };
+            // SAFETY: every handle is a local of the test's, used on this thread; the session is
+            // closed once each publisher declared on it is undeclared.
+            unsafe {
+                let session = crate::session::quiet_peer::open();
+                let loaned = crate::session::z_session_loan(&session);
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+                let ke = z_view_keyexpr_loan(&view);
+                let declare =
+                    |options: &mut ze_advanced_publisher_options_t,
+                     ext: *const wz_capi_c_advanced_publisher_ext_t| {
+                        let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+                        let code = wz_capi_c_declare_advanced_publisher_ext(
+                            loaned,
+                            &mut publisher,
+                            ke,
+                            options,
+                            ext,
+                        );
+                        let declared = ze_internal_advanced_publisher_check(&publisher);
+                        if declared {
+                            assert_eq!(
+                                ze_undeclare_advanced_publisher(
+                                    (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                                        .cast::<ze_moved_advanced_publisher_t>()
+                                ),
+                                Z_OK
+                            );
+                        }
+                        (code, declared)
+                    };
+                let mut no_cache: ze_advanced_publisher_options_t = std::mem::zeroed();
+                ze_advanced_publisher_options_default(&mut no_cache);
+                assert_eq!(declare(&mut no_cache, &ext), (Z_EINVAL, false));
+
+                // Numbered, so the cache needs no clock of the session's.
+                let mut cached: ze_advanced_publisher_options_t = std::mem::zeroed();
+                ze_advanced_publisher_options_default(&mut cached);
+                cached.cache.is_enabled = true;
+                cached.sample_miss_detection.is_enabled = true;
+                assert_eq!(declare(&mut cached, &ext), (Z_OK, true));
+                assert_eq!(declare(&mut cached, std::ptr::null()), (Z_OK, true));
+                crate::session::quiet_peer::close(session);
+            }
+        }
     }
 
     /// A miss closure that does nothing — only its MEMBERSHIP in the set is

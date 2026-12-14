@@ -6,7 +6,8 @@
  * and a query to its reply on each.
  *
  *   tcp/  a stream pair: one session listens on the loopback, a client dials it;
- *   udp/  a datagram pair: one session listens for datagrams, a client sends to it;
+ *   udp/  a datagram pair, where the library listens on udp/: one session listens for
+ *         datagrams, a client sends to it;
  *   udp/ with #iface=, a group: two peers join one multicast group.
  *
  * The group needs an interface the host carries multicast on, which differs by host (the
@@ -14,12 +15,20 @@
  * carry a group). The program takes it from ZEXT_EXAMPLE_GROUP_IFACE, in the form #iface=
  * reads on that host; without it the group is not joined and the program says so.
  *
+ * A datagram pair needs a library that listens on udp/ (the udp-listen capability, stated by
+ * ZEXT_FEATURE_UDP_LISTEN in the library's config.h); a library without it refuses a udp/
+ * endpoint to listen on, as zenoh-pico's own sockets have no such listener, and the program
+ * says the pair was not opened.
+ *
  * The same three configs over a network stack the program supplies, with no socket of the
  * system's, are the example own_transport.c, the guide to plugging in a stack of one's own:
  * it builds against the library with the app-transport capability and carries a burst over a
  * stream pair, a datagram pair and a two-member group of its own stack. The test program
  * tests/c/pico_app_transport.c carries this example's exchange over such a transport with
  * partial sends and would-blocks injected.
+ *
+ * requires: query
+ * requires: queryable
  */
 
 #define EXAMPLE_NAME "example-transports"
@@ -184,9 +193,13 @@ static void run_group(const char *iface) {
 
 int main(void) {
     run_pair("tcp");
+#if defined(ZEXT_FEATURE_UDP_LISTEN) && ZEXT_FEATURE_UDP_LISTEN == 1
     run_pair("udp");
-    const char *iface = getenv("ZEXT_EXAMPLE_GROUP_IFACE");
-    if (iface != NULL && iface[0] != '\0') {
+#else
+    printf("%s: the datagram pair was not opened: the library listens on no udp/ endpoint\n", EXAMPLE_NAME);
+#endif
+    char iface[256];
+    if (ex_env("ZEXT_EXAMPLE_GROUP_IFACE", iface, sizeof iface) && iface[0] != '\0') {
         run_group(iface);
     } else {
         printf("%s: the group was not joined: ZEXT_EXAMPLE_GROUP_IFACE names no interface\n", EXAMPLE_NAME);

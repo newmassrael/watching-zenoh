@@ -25,9 +25,11 @@ const WRAP_ACTIONS: &str = "DEP_WZ_SESSION_CORE_WRAP_ACTIONS";
 
 /// The features of this crate an item an engine implements or writes is under, and the metadata
 /// key each is stated as.
-const IMPLEMENTED_ITEMS: [(&str, &str); 3] = [
+const IMPLEMENTED_ITEMS: [(&str, &str); 4] = [
     // `FaceSession::message_reading`, `WireParts::Count` and `MessageCount::reading`.
     ("CARGO_FEATURE_RESOURCE_SNAPSHOT", "resource_snapshot"),
+    // `MessageCount::stats`.
+    ("CARGO_FEATURE_LIFETIME_COUNTS", "lifetime_counts"),
     // `TransportState::peer_links`.
     ("CARGO_FEATURE_TRANSPORT_MULTILINK", "transport_multilink"),
     // `TransportState::shm`.

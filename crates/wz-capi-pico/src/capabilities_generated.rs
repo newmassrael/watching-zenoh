@@ -161,6 +161,11 @@ capabilities! {
     156 "reader-never-waits"
     157 "link-times"
     158 "publication-reached-targets"
+    159 "rest-puts"
+    160 "advanced-lent-storage"
+    161 "e2e-cell-expect"
+    162 "session-counts"
+    163 "session-state"
 }
 
 retired_capabilities! {

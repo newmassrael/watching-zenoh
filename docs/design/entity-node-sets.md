@@ -135,6 +135,15 @@ own.
   (cooperative engine, three members, the other member answering first),
   `a_fallback_to_the_groups_is_refused_where_the_build_joins_none`,
   `the_groups_fallback_is_read_only_with_a_destination` (pico door).
+- `fallback = ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER` (2,
+  `NodeFallback::GroupsEveryMember`) asks the same groups under the same
+  rules and takes every member's answers: the leg owes one Final for each
+  member the query's target counts, as a get to every node asked of the group
+  does, and the row is not narrowed. A write that states it falls back as
+  under `Groups`, whose datagram every member takes anyway. Tests:
+  `a_get_to_a_node_that_falls_back_for_every_member_takes_each_members_answer`
+  (cooperative engine, the other member answering late),
+  `a_get_that_falls_back_says_whose_answers_it_takes` (its reach).
 
 ### 4.1 A write's group fallback
 
@@ -172,7 +181,8 @@ wz chooses the group by the node it holds.
 ## 5. F5: the link report
 
 ```text
-zext_link_outcome_t { uint8_t slot; zext_send_outcome_t outcome; uint8_t reserved[6]; z_id_t node; }
+zext_link_outcome_t { uint8_t slot; zext_send_outcome_t outcome; z_result_t result;
+                      uint8_t reserved[5]; z_id_t node; }
 zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *entries;
                       size_t capacity; size_t count; size_t past_capacity; }
 ```
@@ -181,6 +191,36 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   group is one entry with its slot and an all-zero node.
 - `count` is the entries written; `past_capacity` the links that had no room
   in the array. Nothing is allocated.
+- `group_entries` (appended past the report's base, so an older program
+  notes a group once): `ZEXT_GROUP_ENTRIES_PER_MEMBER` notes a group once for
+  each member its table holds as the send is decided, by the member's id. A
+  get reads the members under the hold that writes its group leg
+  (`ReportedLegs::note_group_of`); a write's take keeps an entry for each
+  member, noted dropped, which the group's leg settles once it was sent
+  (`keep_members`, `note_group`), as a face's entry is.
+- `result` is the code the operation answers for a send that came to the
+  entry's outcome: the engine names why a link refused a send
+  (`LinkRefusal`), and the door maps outcome and cause to the code it answers
+  the whole get or write with (`outcome_result`), a get's drop and a write's
+  apart.
+- `reason` (the byte at offset 3, `zext_send_reason_t`) says why a send came
+  to its outcome where the engine judged it, and is `NONE` everywhere else:
+  `ABORTED` for a face decided on a live link whose link ended within the call
+  that sent it, or before: its reaching the peer is not known. A get's or a
+  write's face whose link has its sends closed once the send returns
+  (`GetSend::cut`, `LinkLeg::settle_on`), in a client's session as in a peer's,
+  or whose plan's or leg's write found no link, is noted or settled cut off
+  (`LinkOutcome::Aborted`), whose entry the door writes `NO_ROUTE` with this
+  reason (`outcome_reason`). Two cases are this
+  definition and not exceptions to it: a send the program's batch window holds
+  unwritten, whose call wrote the batch before it into the link's end, will not
+  leave by that link; and, where sends of the same face run on two threads, a
+  send whose bytes the link was handed just before another send found its end
+  is told so too, bytes a stream was handed not being bytes the peer read. A
+  send whose link ends after its call returned, its batch left to a later
+  write, stays sent. A send cut within its call leaves the program's answer of
+  the get or the write as it is with the link up. `NO_PEER` is for a write's
+  group whose table held no member as its take read it (`keep_members`).
 - Read from the column of each face's outcome the get's send already keeps
   (`GetSend::told`), and the put's per-face fan-out result.
 - A write's report (`link_report` past the fallback in the write's options,

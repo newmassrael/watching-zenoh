@@ -129,6 +129,9 @@ fi
 roles="${WZ_PICO_PROGRAM_ROLES:-}"
 # wz's extension header, for a program that uses a zext_* door.
 ext_inc="$PWD/crates/wz-capi-core/include"
+# The examples' own headers, for a program a package ships beside them that lives in another
+# directory of the tree (tests/c/pico_app_transport.c, which reads their number reader).
+example_inc="$PWD/crates/wz-capi-pico/examples/c"
 os="${RUNNER_OS:-$(uname -s)}"
 # Products of this checkout, under the artifact root (scripts/lib/artifact-root.sh).
 # shellcheck source=scripts/lib/artifact-root.sh
@@ -326,13 +329,13 @@ compiler=none
 case "$os" in
     macOS)
         compiler=cc
-        cc -std=gnu11 -DZENOH_MACOS -I"$inc" -I"$ext_inc" "$src" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" && compiled=PASS
+        cc -std=gnu11 -DZENOH_MACOS -I"$inc" -I"$ext_inc" -I"$example_inc" "$src" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" && compiled=PASS
         ;;
     Linux)
         compiler=cc
         if [ "$sanitizer" = undefined ]; then
             cc -std=gnu11 -DZENOH_LINUX -fsanitize=undefined -fno-sanitize-recover=undefined \
-                -fno-omit-frame-pointer -g -I"$inc" -I"$ext_inc" "$src" -o "$exe" \
+                -fno-omit-frame-pointer -g -I"$inc" -I"$ext_inc" -I"$example_inc" "$src" -o "$exe" \
                 -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" && compiled=PASS
         elif [ -n "$sanitizer" ]; then
             case "$sanitizer" in
@@ -349,13 +352,13 @@ case "$os" in
                 say "pico-program-probe on ${os}: the pinned nightly ships no ${runtime_name} runtime NOT-MEASURED"
                 exit 1
             fi
-            cc -std=gnu11 -DZENOH_LINUX -fsanitize="$sanitizer" -fno-omit-frame-pointer -g -I"$inc" -I"$ext_inc" \
+            cc -std=gnu11 -DZENOH_LINUX -fsanitize="$sanitizer" -fno-omit-frame-pointer -g -I"$inc" -I"$ext_inc" -I"$example_inc" \
                 -c "$src" -o "$exe.o" &&
                 cc "$exe.o" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" \
                     -Wl,--whole-archive "$runtime" -Wl,--no-whole-archive -Wl,--export-dynamic \
                     -lpthread -lm -ldl -lrt && compiled=PASS
         else
-            cc -std=gnu11 -DZENOH_LINUX -I"$inc" -I"$ext_inc" "$src" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" && compiled=PASS
+            cc -std=gnu11 -DZENOH_LINUX -I"$inc" -I"$ext_inc" -I"$example_inc" "$src" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" && compiled=PASS
         fi
         ;;
     Windows)
@@ -367,8 +370,9 @@ case "$os" in
             printf '@echo off\r\n'
             printf 'call "%s\\VC\\Auxiliary\\Build\\vcvars64.bat" > nul\r\n' "$vsroot"
             printf 'cd /d "%s"\r\n' "$(cygpath -w "$temp")"
-            printf 'cl /nologo /std:c11 /DZENOH_WINDOWS /I"%s" /I"%s" "%s" "%s" /Fe:"%s"\r\n' \
-                "$(cygpath -w "$inc")" "$(cygpath -w "$ext_inc")" "$(cygpath -w "$PWD/$src")" \
+            printf 'cl /nologo /std:c11 /DZENOH_WINDOWS /I"%s" /I"%s" /I"%s" "%s" "%s" /Fe:"%s"\r\n' \
+                "$(cygpath -w "$inc")" "$(cygpath -w "$ext_inc")" "$(cygpath -w "$example_inc")" \
+                "$(cygpath -w "$PWD/$src")" \
                 "$(cygpath -w "$lib_dir/wz_capi_pico.dll.lib")" "$(cygpath -w "$exe.exe")"
         } > "$bat"
         cmd.exe //c "$(cygpath -w "$bat")" && compiled=PASS

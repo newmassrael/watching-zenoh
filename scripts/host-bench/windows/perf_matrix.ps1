@@ -580,14 +580,19 @@ function Stop-Probe($probe) {
     $probe.Ended = $true
 }
 
-# The whole CPU of the ended process and its peak working set (its own last line; 0 when it was ended before
-# it printed one, as a child Linux could not reap has no rusage).
+# The whole CPU of the ended process, its peak working set and the peak of its private commit (its own last
+# line; 0 when it was ended before it printed one, as a child Linux could not reap has no rusage, and the commit
+# $null when its line carries none, as a probe built before the figure prints).
 function Get-Usage($probe) {
     $times = [WzPerfNative]::Times($probe.Child)
     $rss = 0
+    $commit = $null
     $line = Get-Fields (Read-Text $probe.Out) 'usage' @('peak_rss_kib')
-    if ($null -ne $line) { $rss = [long]$line['peak_rss_kib'] }
-    return @{ User = [double]$times[0]; Sys = [double]$times[1]; Rss = $rss }
+    if ($null -ne $line) {
+        $rss = [long]$line['peak_rss_kib']
+        if ($line.Contains('commit_peak_kib')) { $commit = [long]$line['commit_peak_kib'] }
+    }
+    return @{ User = [double]$times[0]; Sys = [double]$times[1]; Rss = $rss; Commit = $commit }
 }
 
 function Close-Probe($probe) {
@@ -611,6 +616,12 @@ function Get-ProcessFigures($client, $server) {
     $figures['rss_kib_client'] = $client.Rss
     $figures['rss_kib_server'] = $server.Rss
     $figures['rss_kib'] = $client.Rss + $server.Rss
+    # Only where both sides printed it, as process_figures of perf_matrix.py keeps it.
+    if ($null -ne $client.Commit -and $null -ne $server.Commit) {
+        $figures['commit_peak_kib_client'] = $client.Commit
+        $figures['commit_peak_kib_server'] = $server.Commit
+        $figures['commit_peak_kib'] = $client.Commit + $server.Commit
+    }
     return $figures
 }
 

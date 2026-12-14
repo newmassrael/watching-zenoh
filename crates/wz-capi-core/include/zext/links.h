@@ -900,6 +900,44 @@ zext_session_get_links(const z_loaned_session_t *session,
                        zext_session_links_t *out);
 #endif
 
+/* ================================================ what a session counted since it opened
+ *
+ * What a session counted since it opened, over every link it held and every
+ * join of a group, those up and those gone: no link's life resets a count,
+ * and each saturates. The transport counters carry upstream's names, which
+ * upstream keeps for a transport's life and reads through its admin space;
+ * zenoh-pico keeps none. Read with no callback; nothing is sent and nothing
+ * waits. Sized by the program, struct_size first: 80 bytes on every target. */
+typedef struct zext_session_counts_t {
+  size_t struct_size;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t tx_bytes;     /* bytes written on the links, as on the wire */
+  uint64_t rx_bytes;     /* bytes read off the links, as on the wire */
+  uint64_t tx_n_msgs;    /* network messages sent */
+  uint64_t rx_n_msgs;    /* network messages received */
+  uint64_t tx_n_dropped; /* messages not put on the wire: no room, or a
+                            write the link refused */
+  uint64_t rx_n_dropped; /* messages received and dropped */
+  uint64_t messages_lost; /* the sum of every life's messages_lost_this_life,
+                             every link and every join of a group */
+  uint64_t frames_lost;   /* frames a link did not write, every link */
+  uint64_t links_lost;    /* as zext_session_links_t's links_lost */
+} zext_session_counts_t;
+
+#if defined(ZEXT_FEATURE_SESSION_COUNTS) && ZEXT_FEATURE_SESSION_COUNTS == 1
+/* What session counted since it opened, written to out no further than its
+ * struct_size. Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a
+ * struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED for a closed
+ * session. out is written only with Z_OK.
+ * Since revision @abi-revision(session-counts).
+ * Requires: session-counts. Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_get_counts(const z_loaned_session_t *session,
+                        zext_session_counts_t *out);
+#endif
+
 /* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_link_set_from_slots_t)(
@@ -965,6 +1003,8 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_link_event_with_cause_check_t)(
     const zext_owned_link_event_with_cause_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_links_t)(
     const z_loaned_session_t *session, zext_session_links_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_counts_t)(
+    const z_loaned_session_t *session, zext_session_counts_t *out);
 
 /* The functions that name zenoh-pico's connectivity types. */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1

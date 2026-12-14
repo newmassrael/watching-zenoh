@@ -835,7 +835,7 @@ mod runs {
     /// The puts of one publisher written in one batch window reach the listener's one subscriber.
     /// Where the build hands runs, its read takes the session's lock about once a frame, not once a
     /// put: each frame's Pushes after the first are the run of the one its read kept, begun once
-    /// under that lock (`Session::begin_repeat`). Where it does not (no `push-runs`), each Push is
+    /// with no lock (`Session::begin_repeat`). Where it does not (no `push-runs`), each Push is
     /// pinned and called by a walk of its own (`Session::call_pinned`). The CONTROL is every put
     /// heard once. Turned red by a build that names `push-runs` and hands no run, whose read takes
     /// the lock for each Push, or by one that does not name it and hands a Push in a run.

@@ -62,7 +62,7 @@ use crate::abi::z_moved_bytes_t;
     feature = "publish-retry",
     feature = "switch-doors"
 ))]
-use crate::door_links::{DoorLinks, DoorRetry};
+use crate::door_links::DoorRetry;
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -72,6 +72,12 @@ use crate::door_links::{DoorLinks, DoorRetry};
 use crate::link_slots::zext_link_set_t;
 #[cfg(feature = "publication-options")]
 use crate::pubsub::MovedBytes;
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
+use crate::pubsub::{WriteOf, WriteSource};
 #[cfg(feature = "publication-options")]
 use crate::result::ZEXT_ERR_POLICY_OFF;
 #[cfg(any(
@@ -626,6 +632,71 @@ struct Stated {
     fallback: NodeFallback,
 }
 
+#[cfg(feature = "publication-options")]
+impl Stated {
+    /// What `members`, options this build reads whole, state: `ZEXT_ERR_UNSUPPORTED` for a QoS
+    /// bit, a fallback or a way to send to a set this build does not know, `Z_EINVAL` for a value
+    /// out of its range and for a node stated beside a set of them.
+    ///
+    /// # Safety
+    /// The destination of `members` is null or a readable id, and its set null or that many.
+    unsafe fn of(members: &WriteMembers) -> Result<Self, ZResult> {
+        let qos = StatedQos::of(
+            QosBytes {
+                stated: members.qos.stated,
+                congestion_control: members.qos.congestion_control,
+                priority: members.qos.priority,
+                reliability: members.qos.reliability,
+                is_express: members.qos.is_express,
+            },
+            QOS_KNOWN,
+        )?;
+        // SAFETY: the caller's: a readable id or null.
+        let destination = match unsafe { members.destination.as_ref() } {
+            Some(id) => Some(node_of(id)?),
+            None => None,
+        };
+        // Read before the set it says how to read: another value states nothing this build sends.
+        #[cfg(feature = "publication-reached-targets")]
+        let reached = match members.targets_mode {
+            ZEXT_TARGETS_ALL_OR_NONE => false,
+            ZEXT_TARGETS_REACHED => true,
+            _ => return Err(ZEXT_ERR_UNSUPPORTED),
+        };
+        // SAFETY: the caller's: null or `target_count` readable ids.
+        #[cfg(feature = "publication-targets")]
+        let targets = unsafe {
+            Targets::of(
+                members.targets,
+                members.target_count,
+                #[cfg(feature = "publication-reached-targets")]
+                reached,
+            )
+        }?;
+        // One node and a set of them name the write's reach twice.
+        #[cfg(feature = "publication-targets")]
+        if destination.is_some() && targets.is_some() {
+            return Err(Z_EINVAL);
+        }
+        // A fallback falls back from the one node a write is addressed to: another value, or one
+        // with no node, states nothing this build sends.
+        #[cfg(feature = "publication-fallback")]
+        let fallback = match members.fallback {
+            ZEXT_WRITE_FALLBACK_NONE => NodeFallback::Nothing,
+            ZEXT_WRITE_FALLBACK_GROUP if destination.is_some() => NodeFallback::Groups,
+            _ => return Err(ZEXT_ERR_UNSUPPORTED),
+        };
+        Ok(Self {
+            qos,
+            destination,
+            #[cfg(feature = "publication-targets")]
+            targets,
+            #[cfg(feature = "publication-fallback")]
+            fallback,
+        })
+    }
+}
+
 /// The set of nodes a write's options name, checked as a set (`TargetNodes::new`) as the options
 /// were read: where the program's ids lie, BORROWED for the call.
 #[cfg(feature = "publication-targets")]
@@ -729,29 +800,24 @@ const fn target_refusal(refused: PeerTargetError) -> ZResult {
     }
 }
 
-/// Whether an established link of `engine`'s session reaches the node `node` names: the test a
-/// write addressed to it is reported `ZEXT_SEND_NO_ROUTE` by, made as the write is.
+/// Whether an established link of `engine`'s session reaches the node `node` names, or, for a write
+/// that falls back to its groups (`falls_back`), a member of a group the session joined is that
+/// node: the test a write addressed to it is reported `ZEXT_SEND_NO_ROUTE` by, made as the write is.
 #[cfg(feature = "publication-options")]
-pub(crate) fn reaches<E: wz_capi_port::SessionApi + ?Sized>(engine: &E, node: &[u8]) -> bool {
-    let mut reached = false;
-    wz_capi_port::each_peer(engine, |peer| {
-        reached |= wz_session_core::peer_target::names_node(node, peer.zid.as_slice());
-    });
-    reached
-}
-
-/// Whether a member of a group `engine`'s session joined is the node `node` names: where a write
-/// to that node that falls back to its groups is sent once no established link reaches it.
-#[cfg(feature = "publication-fallback")]
-pub(crate) fn held_by_a_group<E: wz_capi_port::SessionApi + ?Sized>(
+pub(crate) fn reaches<E: wz_capi_port::SessionApi + ?Sized>(
     engine: &E,
     node: &[u8],
+    falls_back: bool,
 ) -> bool {
-    let mut held = false;
-    wz_capi_port::each_group_member(engine, |member| {
-        held |= wz_session_core::peer_target::names_node(node, member.as_slice());
-    });
-    held
+    let mut reached = false;
+    let mut meet = |zid: &SessionZid| {
+        reached |= wz_session_core::peer_target::names_node(node, zid.as_slice());
+    };
+    wz_capi_port::each_peer(engine, |peer| meet(&peer.zid));
+    if falls_back {
+        wz_capi_port::each_group_member(engine, |member| meet(&member));
+    }
+    reached
 }
 
 /// The members a write door's options hold, each struct's own laid out as the rule N1 table
@@ -783,15 +849,16 @@ pub(crate) struct WriteMembers {
 
 /// Whether the reserved bytes of the members a write's options hold past its set are zero.
 #[cfg(feature = "publication-fallback")]
-fn fallback_reserved_zero(
+fn fallback_reserved_zero<const N: usize>(
     fallback: &[u8; 7],
-    link_report: &[u8],
+    link_report: &[u8; N],
     #[cfg(feature = "publication-reached-targets")] targets_mode: &[u8; 7],
 ) -> bool {
-    let reserved = fallback.iter().chain(link_report);
     #[cfg(feature = "publication-reached-targets")]
-    let reserved = reserved.chain(targets_mode);
-    reserved.copied().all(|byte| byte == 0)
+    if *targets_mode != [0; 7] {
+        return false;
+    }
+    *fallback == [0; 7] && *link_report == [0; N]
 }
 
 /// The options struct of one write door.
@@ -1382,108 +1449,21 @@ impl WriteStatements {
         let attachment = unsafe { crate::pubsub::read_moved_bytes(members.attachment) };
         #[cfg(feature = "publication-options")]
         let statements = {
-            let report = if members.report.is_null() {
-                Ok(None)
-            } else {
-                // SAFETY: the caller's: a report of `struct_size` writable bytes.
-                unsafe { Out::of(members.report) }.map(Some)
-            };
-            let (report, refused) = match report {
-                Ok(report) => (report, None),
-                Err(code) => (None, Some(code)),
-            };
-            // Read after the send report, as its member lies after it: a report it refuses is
-            // refused as a short send report is, and one read is written back on every path.
-            #[cfg(feature = "publication-fallback")]
-            let (link_report, refused) = match (refused, members.link_report.is_null()) {
-                (Some(code), _) => (None, Some(code)),
-                (None, true) => (None, None),
-                // SAFETY: the caller's: a report of `struct_size` writable bytes whose entries are
-                // `capacity` writable entries.
-                (None, false) => {
-                    match unsafe { crate::link_report::ReportOut::of(members.link_report) } {
-                        Ok(read) => (Some(read), None),
-                        Err(code) => (None, Some(code)),
-                    }
-                }
-            };
-            // A list is answered by what each of its links made of the write, which its report
-            // counts whether or not the program handed one.
-            #[cfg(feature = "publication-reached-targets")]
-            let link_report = match link_report {
-                None if refused.is_none() && members.targets_mode == ZEXT_TARGETS_REACHED => {
-                    Some(crate::link_report::ReportOut::unread())
-                }
-                read => read,
-            };
-            let stated = match refused {
-                _ if !whole => Err(ZEXT_ERR_UNSUPPORTED),
-                Some(code) => Err(code),
-                None => StatedQos::of(
-                    QosBytes {
-                        stated: members.qos.stated,
-                        congestion_control: members.qos.congestion_control,
-                        priority: members.qos.priority,
-                        reliability: members.qos.reliability,
-                        is_express: members.qos.is_express,
-                    },
-                    QOS_KNOWN,
-                )
-                .and_then(|qos| {
-                    // SAFETY: the caller's: a readable id or null.
-                    let destination = match unsafe { members.destination.as_ref() } {
-                        Some(id) => Some(node_of(id)?),
-                        None => None,
-                    };
-                    // Read before the set it says how to read: another value states nothing this
-                    // build sends.
-                    #[cfg(feature = "publication-reached-targets")]
-                    let reached = match members.targets_mode {
-                        ZEXT_TARGETS_ALL_OR_NONE => false,
-                        ZEXT_TARGETS_REACHED => true,
-                        _ => return Err(ZEXT_ERR_UNSUPPORTED),
-                    };
-                    // SAFETY: the caller's: null or `target_count` readable ids.
-                    #[cfg(feature = "publication-targets")]
-                    let targets = unsafe {
-                        Targets::of(
-                            members.targets,
-                            members.target_count,
-                            #[cfg(feature = "publication-reached-targets")]
-                            reached,
-                        )
-                    }?;
-                    // One node and a set of them name the write's reach twice.
-                    #[cfg(feature = "publication-targets")]
-                    if destination.is_some() && targets.is_some() {
-                        return Err(Z_EINVAL);
-                    }
-                    // A fallback falls back from the one node a write is addressed to: another
-                    // value, or one with no node, states nothing this build sends.
-                    #[cfg(feature = "publication-fallback")]
-                    let fallback = match members.fallback {
-                        ZEXT_WRITE_FALLBACK_NONE => NodeFallback::Nothing,
-                        ZEXT_WRITE_FALLBACK_GROUP if destination.is_some() => NodeFallback::Groups,
-                        _ => return Err(ZEXT_ERR_UNSUPPORTED),
-                    };
-                    Ok(Stated {
-                        qos,
-                        destination,
-                        #[cfg(feature = "publication-targets")]
-                        targets,
-                        #[cfg(feature = "publication-fallback")]
-                        fallback,
-                    })
-                }),
-            };
-            Self {
-                stated,
+            let mut statements = Self {
                 attachment,
-                report,
-                outcome: Cell::new(None),
-                #[cfg(feature = "publication-fallback")]
-                link_report,
-            }
+                ..Self::none()
+            };
+            // Read whatever the rest of the struct states, as a report read is one the door writes
+            // on every path.
+            // SAFETY: the caller's.
+            let reports = unsafe { statements.take_reports(&members) };
+            statements.stated = if whole {
+                // SAFETY: the caller's.
+                reports.and_then(|()| unsafe { Stated::of(&members) })
+            } else {
+                Err(ZEXT_ERR_UNSUPPORTED)
+            };
+            statements
         };
         #[cfg(not(feature = "publication-options"))]
         let statements = {
@@ -1499,6 +1479,38 @@ impl WriteStatements {
         };
         let handed = statements.read_whole().then_some(members);
         (handed, statements)
+    }
+
+    /// Take the reports `members` name, where the program laid them: the write's own, then the one of
+    /// its sends link by link, or the code of the first this library cannot write, a later one then
+    /// not read.
+    ///
+    /// # Safety
+    /// Each is null or a report of its `struct_size` writable bytes, the entries of the second
+    /// `capacity` writable ones.
+    #[cfg(feature = "publication-options")]
+    unsafe fn take_reports(&mut self, members: &WriteMembers) -> Result<(), ZResult> {
+        if !members.report.is_null() {
+            // SAFETY: the caller's.
+            self.report = Some(unsafe { Out::of(members.report) }?);
+        }
+        #[cfg(feature = "publication-fallback")]
+        if !members.link_report.is_null() {
+            // SAFETY: the caller's.
+            self.link_report = Some(unsafe {
+                crate::link_report::ReportOut::of(
+                    members.link_report,
+                    crate::link_report::ReportOf::Write,
+                )
+            }?);
+        }
+        // A list is answered by what each of its links made of the write, which its report counts
+        // whether or not the program handed one.
+        #[cfg(feature = "publication-reached-targets")]
+        if self.link_report.is_none() && members.targets_mode == ZEXT_TARGETS_REACHED {
+            self.link_report = Some(crate::link_report::ReportOut::unread());
+        }
+        Ok(())
     }
 
     /// Whether the write is made as its options state it, or the code it answers, read once what
@@ -1642,12 +1654,21 @@ impl WriteStatements {
             .map(SessionZid::as_slice)
     }
 
-    /// Whether a write to one node no established link reaches goes to the group that holds it.
-    #[cfg(feature = "publication-fallback")]
+    /// Whether a write to one node no established link reaches goes to the group that holds it:
+    /// never in a build that sends none so.
+    #[cfg(feature = "publication-options")]
     pub(crate) fn falls_back(&self) -> bool {
-        self.stated
-            .as_ref()
-            .is_ok_and(|stated| stated.fallback == NodeFallback::Groups)
+        #[cfg(feature = "publication-fallback")]
+        {
+            self.stated
+                .as_ref()
+                .is_ok_and(|stated| stated.fallback == NodeFallback::Groups)
+        }
+        #[cfg(not(feature = "publication-fallback"))]
+        {
+            let _ = self;
+            false
+        }
     }
 
     /// The write was addressed to a node no established link reached, and nothing was sent.
@@ -1715,19 +1736,13 @@ impl WriteStatements {
 
     /// Write the report, where the program gave one, and hand back `code`, what the door answers:
     /// what the body found of the write, or for a write it answered before the engine took it,
-    /// sent where `code` is `Z_OK` and refused where it is not. What the write moved in is let go
-    /// with it.
+    /// sent where `code` is `Z_OK` and refused where it is not.
     #[cfg(any(
         feature = "publication-options",
         feature = "publish-retry",
         feature = "switch-doors"
     ))]
-    #[inline(never)]
-    pub(crate) fn finish(self, code: ZResult) -> ZResult {
-        #[cfg(feature = "publication-fallback")]
-        if let Some(link_report) = &self.link_report {
-            link_report.finish();
-        }
+    fn finish(&self, code: ZResult) -> ZResult {
         #[cfg(feature = "publication-options")]
         if let Some(report) = &self.report {
             let outcome = self.outcome.get().unwrap_or(if code == Z_OK {
@@ -1801,7 +1816,11 @@ unsafe fn retry_on(
 
 /// The retry `retry` states, shaped and not yet admitted: a publisher's write admits it by the
 /// policy its publisher kept from its session.
-#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
 fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
     #[cfg(feature = "publish-retry")]
     {
@@ -1812,6 +1831,44 @@ fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
         let _ = retry;
         DoorRetry::NONE
     }
+}
+
+/// The write of every door of this module, `read` what the door read of its options: its upstream
+/// twin's body (`crate::pubsub::write_family`) on the set of links and with the retry the options
+/// state, each admitted on the session a session's write is made on and a publisher's retry by the
+/// policy the publisher kept, then the report. A refusal is answered once the payload and the
+/// upstream options' moved values are spent, as that body spends them on every path.
+///
+/// # Safety
+/// As `crate::pubsub::write_family`'s; what `read` points at stands as `WriteStatements::of` requires.
+// Out of line, and handed what was read where it lies: a door is its arguments and two calls.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
+#[inline(never)]
+unsafe fn write_stated(
+    mut source: WriteSource,
+    payload: *mut z_moved_bytes_t,
+    write: WriteOf,
+    read: (Option<WriteMembers>, WriteStatements),
+) -> ZResult {
+    let (members, stated) = &read;
+    let retry = match (members, &mut source) {
+        (None, _) => DoorRetry::NONE,
+        (Some(members), WriteSource::Session { zs, links, .. }) => {
+            // SAFETY: the caller's.
+            unsafe {
+                *links = links_on(*zs, members.links);
+                retry_on(*zs, members.retry)
+            }
+        }
+        (Some(members), WriteSource::Publisher(_)) => retry_shaped(members.retry),
+    };
+    // SAFETY: the caller's.
+    let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, stated) };
+    stated.finish(code)
 }
 
 /// The defaults [`zext_put_options_default`] writes.
@@ -1917,16 +1974,14 @@ pub unsafe extern "C" fn zext_put(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let (read, stated) = unsafe { WriteStatements::of(ext) };
-        let (links, retry) = match read {
-            // SAFETY: the caller's.
-            Some(read) => unsafe { (links_on(zs, read.links), retry_on(zs, read.retry)) },
-            None => (DoorLinks::NONE, DoorRetry::NONE),
-        };
-        // SAFETY: the caller's.
-        let code =
-            unsafe { crate::pubsub::put_ext(zs, keyexpr, payload, options, links, retry, &stated) };
-        stated.finish(code)
+        unsafe {
+            write_stated(
+                WriteSource::session(zs, keyexpr),
+                payload,
+                WriteOf::put(options),
+                WriteStatements::of(ext),
+            )
+        }
     })
 }
 
@@ -1945,15 +2000,14 @@ pub unsafe extern "C" fn zext_delete(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let (read, stated) = unsafe { WriteStatements::of(ext) };
-        let retry = match read {
-            // SAFETY: the caller's.
-            Some(read) => unsafe { retry_on(zs, read.retry) },
-            None => DoorRetry::NONE,
-        };
-        // SAFETY: the caller's.
-        let code = unsafe { crate::pubsub::delete_ext(zs, keyexpr, options, retry, &stated) };
-        stated.finish(code)
+        unsafe {
+            write_stated(
+                WriteSource::session(zs, keyexpr),
+                core::ptr::null_mut(),
+                WriteOf::delete(options),
+                WriteStatements::of(ext),
+            )
+        }
     })
 }
 
@@ -1975,13 +2029,14 @@ pub unsafe extern "C" fn zext_publisher_put(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let (read, stated) = unsafe { WriteStatements::of(ext) };
-        let retry = read.map_or(DoorRetry::NONE, |read| retry_shaped(read.retry));
-        // SAFETY: the caller's.
-        let code = unsafe {
-            crate::pubsub::publisher_put_ext(publisher, payload, options, retry, &stated)
-        };
-        stated.finish(code)
+        unsafe {
+            write_stated(
+                WriteSource::Publisher(publisher),
+                payload,
+                WriteOf::publisher_put(options),
+                WriteStatements::of(ext),
+            )
+        }
     })
 }
 
@@ -1999,12 +2054,14 @@ pub unsafe extern "C" fn zext_publisher_delete(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let (read, stated) = unsafe { WriteStatements::of(ext) };
-        let retry = read.map_or(DoorRetry::NONE, |read| retry_shaped(read.retry));
-        // SAFETY: the caller's.
-        let code =
-            unsafe { crate::pubsub::publisher_delete_ext(publisher, options, retry, &stated) };
-        stated.finish(code)
+        unsafe {
+            write_stated(
+                WriteSource::Publisher(publisher),
+                core::ptr::null_mut(),
+                WriteOf::publisher_delete(options),
+                WriteStatements::of(ext),
+            )
+        }
     })
 }
 
@@ -3075,9 +3132,10 @@ mod tests {
     /// with a destination is read and laid on the write, and so is no fallback; the groups'
     /// fallback with no destination, a value this library has no meaning for, or a reserved byte
     /// past the set is `ZEXT_ERR_UNSUPPORTED`. A report of the sends is read, lent to the write
-    /// and its counts written back at `finish`; one the door cannot fill is the code its read
+    /// and counts nothing; one the door cannot fill is the code its read
     /// answered, the CONTROL its counts untouched. Turned red by a fallback taken with no node, an
-    /// unknown value read as none, a report not laid on the write, or counts not written back.
+    /// unknown value read as none, a report not laid on the write, or counts the program left
+    /// taken for the write's.
     #[cfg(feature = "publication-fallback")]
     #[test]
     fn a_writes_fallback_is_read_only_with_its_node_and_its_report_is_lent_for_the_call() {
@@ -3140,6 +3198,8 @@ mod tests {
             capacity: 1,
             count: 7,
             past_capacity: 7,
+            group_entries: 0,
+            reserved_group_entries: [0; 7],
         };
         let unfilled = zext_put_options_t {
             link_report: &mut report,
@@ -3339,12 +3399,13 @@ mod tests {
             report.outcome
         };
         let listed = |links: &[LinkOutcome], sent| outcome(ZEXT_TARGETS_REACHED, links, sent);
-        use LinkOutcome::{Dropped, NoRoute, Refused, Sent as Took};
+        use LinkOutcome::{Dropped, NoRoute, Sent as Took};
+        let refused = LinkOutcome::Refused(wz_session_core::link_report::LinkRefusal::TooLarge);
         assert_eq!(listed(&[Took, Took], Ok(0)), ZEXT_SEND_SENT);
         assert_eq!(listed(&[Took, Dropped], Ok(0)), ZEXT_SEND_PARTIAL);
         assert_eq!(listed(&[NoRoute, Took], Ok(0)), ZEXT_SEND_PARTIAL);
         assert_eq!(
-            listed(&[Took, Refused], Err(FanoutError::ExceedsCapacity)),
+            listed(&[Took, refused], Err(FanoutError::ExceedsCapacity)),
             ZEXT_SEND_PARTIAL
         );
         assert_eq!(listed(&[Dropped, Dropped], Ok(0)), ZEXT_SEND_DROPPED);
@@ -3355,7 +3416,7 @@ mod tests {
         );
         assert_eq!(listed(&[], Ok(1)), ZEXT_SEND_SENT, "its own alone");
         assert_eq!(
-            listed(&[Refused], Err(FanoutError::ExceedsCapacity)),
+            listed(&[refused], Err(FanoutError::ExceedsCapacity)),
             ZEXT_SEND_REFUSED
         );
         let unreached = wz_capi_port::StatementNotHonoured::NodesUnreached;
@@ -4747,6 +4808,8 @@ mod sessions {
                     capacity: entries.len(),
                     count: 7,
                     past_capacity: 7,
+                    group_entries: 0,
+                    reserved_group_entries: [0; 7],
                 };
                 let mut report = fresh_report();
                 let stated = zext_put_options_t {

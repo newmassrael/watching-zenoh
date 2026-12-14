@@ -777,10 +777,18 @@ impl<W: MemberRow> PeerSlot<W> {
         self.src.is_some()
     }
 
+    /// The zid of the member that holds the row, where [`Self::as_member`] names one: read alone,
+    /// with nothing else of the row copied.
+    fn member_zid(&self) -> Option<&SessionZid> {
+        self.rx
+            .zid()
+            .filter(|_| self.rx.whatami().is_some() && self.src.is_some())
+    }
+
     /// The member that holds the row, as the table reports it; `None` for a row no member holds.
     fn as_member(&self) -> Option<MulticastMember> {
         Some(MulticastMember {
-            peer: MulticastPeerId::from_wire(self.rx.zid()?),
+            peer: MulticastPeerId::from_wire(self.member_zid()?),
             whatami: self.rx.whatami()?,
             locator: self.src?,
         })
@@ -1483,14 +1491,6 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
     fn holds_datagram(&self) -> bool {
         self.sink.holds_datagram()
     }
-
-    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
-        self.sink.lend_rejoined(message)
-    }
-
-    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
-        self.sink.end_rejoined(message)
-    }
 }
 
 // A table that does not grow holds no grown row and no index: both are empty types, so nothing a
@@ -1809,6 +1809,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// keeps.
     pub fn members(&self) -> impl Iterator<Item = MulticastMember> + '_ {
         self.peers.iter().filter_map(PeerSlot::as_member)
+    }
+
+    /// The zid of the member at row `row`, read with nothing else of its row, for each member
+    /// [`Self::members`] lists: `None` past the table's last row, `Some(None)` for a row no member
+    /// holds. Rows run from 0 with no gap, so a
+    /// reader walks them by index until the first `None`, with no iterator of the table's own
+    /// shape compiled into it.
+    pub fn member_zid_at(&self, row: usize) -> Option<Option<&SessionZid>> {
+        self.peers.get(row).map(PeerSlot::member_zid)
     }
 
     /// The least lease a member that stood at the last whole walk of the leases stated, `None`
@@ -3663,6 +3672,53 @@ mod tests {
             .members()
             .map(|m| m.peer)
             .eq([MulticastPeerId::from_wire(&[0xC4])]));
+    }
+
+    /// A walk of the rows by index (`member_zid_at`) reads the zids of the members the table lists,
+    /// in their order: none of an empty table, each JOIN's once admitted, the new zid of a known
+    /// address once it took the slot, and past a row a member left; it ends past the last row.
+    /// Turned red by a zid read for a row `members` passes over, one other than its member's
+    /// (`PeerSlot::member_zid`), or a walk that ends at a free row or reads another row.
+    #[test]
+    fn member_zids_name_the_members_in_their_order() {
+        let mut d = running_dispatcher::<4>(5_000);
+        let by_row = |d: &MulticastDispatcher<4>| {
+            let mut ids = std::vec::Vec::new();
+            let mut row = 0;
+            while let Some(id) = d.member_zid_at(row) {
+                ids.extend(id.copied());
+                row += 1;
+            }
+            (ids, row)
+        };
+        let same = |d: &MulticastDispatcher<4>| {
+            by_row(d)
+                .0
+                .iter()
+                .map(|zid| MulticastPeerId::from_wire(zid.as_slice()))
+                .eq(d.members().map(|member| member.peer))
+        };
+        assert!(by_row(&d).0.is_empty(), "an empty table lists none");
+        let (a, b, c): (SessionZid, SessionZid, SessionZid) =
+            ([0xA1].into(), [0xB2, 0xB3].into(), [0xC4].into());
+        let _ = d.ingest_join(a, SRC_A, sn0_whatami(WhatAmI::Client), 0);
+        let _ = d.ingest_join(b, SRC_B, sn0_whatami(WhatAmI::Router), 0);
+        assert_eq!(by_row(&d).0, [a, b], "each JOIN's");
+        assert!(same(&d));
+        let _ = d.sweep(0);
+        let _ = d.ingest_join(c, SRC_A, sn0_whatami(WhatAmI::Peer), 1_000);
+        assert_eq!(
+            by_row(&d).0,
+            [c, b],
+            "the new zid at A, not the one it replaced"
+        );
+        assert!(same(&d), "CONTROL: the members' own");
+        // B was last heard at 0, A at 1_000: B's row is freed and the walk reads past it.
+        assert_eq!(d.sweep(5_500), 1);
+        let (ids, rows) = by_row(&d);
+        assert_eq!(ids, [c], "the member left, past B's free row");
+        assert!(rows >= 2, "the walk reached past the freed row: {rows}");
+        assert!(same(&d));
     }
 
     /// The session lifecycle walks Idle -> LinkOpening -> Running ->

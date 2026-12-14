@@ -23,7 +23,7 @@
 use core::marker::PhantomData;
 
 use wz_runtime_coop::group_transport::{
-    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedPorts,
+    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedPorts, RxBytes,
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
@@ -75,9 +75,10 @@ impl<S> HostGroups<S> {
     }
 }
 
-impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
-    // The host's transport, held by the group's session as its own type.
-    type Transport = HostGroupTransport<S>;
+impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> {
+    // The host's transport, held by the group's session as its own type, its lent buffer the one
+    // the session's links' kind lends.
+    type Transport = HostGroupTransport<S, L>;
 
     /// A group on the port of another the session joined, where the sockets tell no groups apart,
     /// is refused, and a buffer of the group's own the heap refuses is exhausted, before any
@@ -88,17 +89,18 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
         &self,
         group: &GroupLocator,
         options: GroupOptions,
-        rx: GroupBuffer,
+        rx: GroupBuffer<L>,
     ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
         // Only a session that holds more than one group can join two on one port.
-        let apart = self.tells_groups_apart() || cfg!(not(feature = "multicast-beside-unicast"));
+        let apart = GroupJoiner::<L>::tells_groups_apart(self)
+            || cfg!(not(feature = "multicast-beside-unicast"));
         let given = self.ports.port_of(group, apart)?;
         let slots = slots_of(&rx);
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::NoMemory)?;
         let port = given.unwrap_or(group.group().port());
         let loopback = self.loopback_for(options);
-        join::<S>(group, port, self, loopback, (rx, slots), given.is_none())
+        join::<S, L>(group, port, self, loopback, (rx, slots), given.is_none())
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
@@ -119,21 +121,14 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
 /// port of its bound socket
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 /// `We may have bind to port 0, so we need to retrieve the actual port`).
-fn join<S: MulticastSocket + 'static>(
+fn join<S: MulticastSocket + 'static, L: RxBytes>(
     group: &UdpGroup,
     port: u16,
     groups: &HostGroups<S>,
     loopback: Loopback,
-    (rx, slots): (GroupRx<Vec<u8>>, usize),
+    (rx, slots): (GroupRx<Vec<u8>, L>, usize),
     first: bool,
-) -> Result<GroupHalves<HostGroupTransport<S>>, LinkOpenError> {
-    let refused = |e: MulticastError<S::Error>| {
-        wz_session_core::diag_warn!(
-            "group {}: the host did not join it: {e}",
-            AddrText(group.group())
-        );
-        LinkOpenError::Refused
-    };
+) -> Result<GroupHalves<HostGroupTransport<S, L>>, LinkOpenError> {
     let config = SocketConfig {
         iface: group.iface(),
         ttl: group.ttl(),
@@ -142,12 +137,14 @@ fn join<S: MulticastSocket + 'static>(
         loopback,
         link_requires_iface: groups.link_requires_iface,
     };
-    let link = bind_link::<S>(group.group().ip(), port, &config).map_err(refused)?;
+    let link =
+        bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
     // `#dscp=` marks what this member sends, on the send half, which is the half upstream marks.
     // A build without the key refuses it when the locator is read, so it has none to mark.
     #[cfg(feature = "multicast-locator-keys")]
     if let Some(dscp) = group.dscp() {
-        mark_traffic_class(&link.write, dscp).map_err(|e| refused(MulticastError::Socket(e)))?;
+        mark_traffic_class(&link.write, dscp)
+            .map_err(|e| refused::<S>(group, MulticastError::Socket(e)))?;
     }
     if first {
         groups.ports.keep(group, link.group.port());
@@ -162,10 +159,22 @@ fn join<S: MulticastSocket + 'static>(
     ))
 }
 
+/// The refusal of a join of `group` the host answered with `e`, told.
+// Out of line: each call that makes a group's sockets is refused by it.
+#[cold]
+#[inline(never)]
+fn refused<S: MulticastSocket>(group: &UdpGroup, e: MulticastError<S::Error>) -> LinkOpenError {
+    wz_session_core::diag_warn!(
+        "group {}: the host did not join it: {e}",
+        AddrText(group.group())
+    );
+    LinkOpenError::Refused
+}
+
 /// The slots of a group's batch the buffer `rx` holds: a burst (`arena::GROUP_RX_SLOTS`) in one
 /// the session lent or sized, which lays out that many batches for each group, and one in a buffer
 /// of the largest UDP payload, which no session sized.
-fn slots_of(rx: &GroupBuffer) -> usize {
+fn slots_of<L>(rx: &GroupBuffer<L>) -> usize {
     match rx {
         GroupBuffer::Unsized => 1,
         GroupBuffer::Lent(_) | GroupBuffer::Sized(_) => crate::arena::GROUP_RX_SLOTS,
@@ -188,6 +197,9 @@ mod tests {
     use wz_runtime_posix::host;
 
     use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
+
+    /// What a group of a session that lent no buffer is handed.
+    const UNSIZED: GroupBuffer = GroupBuffer::Unsized;
     /// The joiner of a session under the build's policies, over the host's sockets.
     fn groups() -> HostGroups<host::UdpSocket> {
         HostGroups::of_policy(&SessionPolicy::defaults())
@@ -204,9 +216,9 @@ mod tests {
     /// read whole) or reads a sized one a datagram a slot of the whole buffer.
     #[test]
     fn a_sized_buffer_holds_a_burst_and_an_unsized_one_a_datagram() {
-        assert_eq!(slots_of(&GroupBuffer::Unsized), 1);
+        assert_eq!(slots_of(&UNSIZED), 1);
         assert_eq!(
-            slots_of(&GroupBuffer::Sized(2_048)),
+            slots_of(&GroupBuffer::<wz_runtime_coop::group_transport::NoneLent>::Sized(2_048)),
             crate::arena::GROUP_RX_SLOTS
         );
         assert_eq!(
@@ -233,12 +245,12 @@ mod tests {
             joiner.join(
                 &read("udp/239.255.77.14:7447#iface=::1"),
                 GroupOptions::default(),
-                GroupBuffer::Unsized
+                UNSIZED
             ),
             Err(LinkOpenError::GroupPortShared)
         ));
         assert!(matches!(
-            joiner.join(&joined, GroupOptions::default(), GroupBuffer::Unsized),
+            joiner.join(&joined, GroupOptions::default(), UNSIZED),
             Err(LinkOpenError::Refused)
         ));
     }
@@ -251,7 +263,7 @@ mod tests {
             groups().join(
                 &read("udp/239.255.77.12:0#iface=::1"),
                 GroupOptions::default(),
-                GroupBuffer::Unsized
+                UNSIZED
             ),
             Err(LinkOpenError::Refused)
         ));
@@ -267,7 +279,7 @@ mod tests {
             .join(
                 &read("udp/224.0.0.1:0#iface=lo"),
                 GroupOptions::default(),
-                GroupBuffer::Unsized,
+                UNSIZED,
             )
             .expect("the group is joined on the loopback")
             .transport;
@@ -297,7 +309,7 @@ mod tests {
             joiner.join(
                 &read("reth/02:00:00:00:00:01#iface=wzabsentif0"),
                 GroupOptions::default(),
-                GroupBuffer::Unsized
+                UNSIZED
             ),
             Err(LinkOpenError::Refused)
         ));
@@ -305,7 +317,7 @@ mod tests {
             joiner.join(
                 &read("udp/239.255.77.12:0#iface=::1"),
                 GroupOptions::default(),
-                GroupBuffer::Unsized
+                UNSIZED
             ),
             Err(LinkOpenError::Refused)
         ));
@@ -385,13 +397,13 @@ mod tests {
             transport: mut a,
             receive: _a_reads,
         } = joiner
-            .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
+            .join(&group, GroupOptions::default(), UNSIZED)
             .expect("member a joins");
         let GroupHalves {
             transport: mut b,
             receive: mut b_reads,
         } = joiner
-            .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
+            .join(&group, GroupOptions::default(), UNSIZED)
             .expect("member b joins");
         assert!(a.open() && b.open());
         a.send_to_group(b"hello group");
@@ -425,7 +437,7 @@ mod tests {
     #[test]
     fn a_build_that_reads_destinations_tells_groups_apart_where_the_host_tells_them() {
         assert_eq!(
-            groups().tells_groups_apart(),
+            <HostGroups<host::UdpSocket> as GroupJoiner>::tells_groups_apart(&groups()),
             cfg!(any(
                 target_os = "linux",
                 target_os = "android",
@@ -440,7 +452,7 @@ mod tests {
     #[cfg(not(feature = "group-shared-port"))]
     #[test]
     fn a_build_that_reads_no_destination_tells_no_groups_apart() {
-        assert!(!groups().tells_groups_apart());
+        assert!(!<HostGroups<host::UdpSocket> as GroupJoiner>::tells_groups_apart(&groups()));
     }
 
     /// Each group takes its own loopback over the session's, at the socket: two groups, each of a
@@ -501,13 +513,13 @@ mod tests {
                 transport: mut sender,
                 receive: mut sender_reads,
             } = joiner
-                .join(&group, own, GroupBuffer::Unsized)
+                .join(&group, own, UNSIZED)
                 .expect("the stating member joins");
             let GroupHalves {
                 transport: mut other,
                 receive: mut other_reads,
             } = joiner
-                .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
+                .join(&group, GroupOptions::default(), UNSIZED)
                 .expect("the other member joins");
             assert!(sender.open() && other.open());
             sender.send_to_group(b"looped?");

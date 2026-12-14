@@ -18,6 +18,11 @@
 //! linker and no library of Visual Studio leaves these names unresolved and no other. This crate
 //! defines them, so that library links without Visual Studio and imports no C runtime DLL.
 //!
+//! The image's load configuration directory, which Visual Studio's runtime defines too and the
+//! loader reads the security cookie and Control Flow Guard's table from, is here as well
+//! (`load_config`), with the guard's check and dispatch pointers it names: a DLL linked with
+//! `/guard:cf` without it carries the table and nothing that points the loader at it.
+//!
 //! It is linked by a library without `std` alone (`wz-capi-pico-lib` in a build that does not
 //! unwind): a program with `std` links the C runtime, whose entry also starts that runtime, and two
 //! definitions of a name would meet. The labels are in `symbols`; the functions they reach are Rust
@@ -54,6 +59,8 @@ pub mod gs;
 
 #[cfg(target_arch = "x86")]
 pub mod int64;
+
+pub mod load_config;
 
 #[cfg(all(
     windows,

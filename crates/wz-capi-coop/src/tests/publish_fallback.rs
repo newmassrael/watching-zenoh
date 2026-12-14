@@ -470,20 +470,26 @@ fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_orde
 }
 
 /// A report of a publish's sends, each entry's slot, node and outcome, in the order the engine
-/// noted them.
-#[cfg(feature = "link-report")]
+/// noted them, whether it notes a group once for each member, and each reason told, by entry.
+/// Built where a write's report is filled (`wz_write_reports`): a build whose one leg holds the
+/// session refuses a publish that states one (`refused_of_fallback_or_report`).
+#[cfg(wz_write_reports)]
 #[derive(Debug, Default)]
-struct Noted(Mutex<Vec<NotedSend>>);
+struct Noted(
+    Mutex<Vec<NotedSend>>,
+    bool,
+    Mutex<Vec<(usize, wz_session_core::link_report::LinkReason)>>,
+);
 
 /// One entry of a [`Noted`] report: the link's slot, the node at its far end and the outcome.
-#[cfg(feature = "link-report")]
+#[cfg(wz_write_reports)]
 type NotedSend = (
     Option<LinkSlot>,
     Option<SessionZid>,
     wz_session_core::link_report::LinkOutcome,
 );
 
-#[cfg(feature = "link-report")]
+#[cfg(wz_write_reports)]
 impl wz_session_core::link_report::LinkReport for Noted {
     fn note(
         &self,
@@ -501,6 +507,14 @@ impl wz_session_core::link_report::LinkReport for Noted {
             noted.2 = outcome;
         }
     }
+
+    fn by_member(&self) -> bool {
+        self.1
+    }
+
+    fn tell_reason(&self, entry: usize, reason: wz_session_core::link_report::LinkReason) {
+        self.2.lock().unwrap().push((entry, reason));
+    }
 }
 
 /// A publish addressed to a node, falling back to its groups, reports the one send it made: while
@@ -508,7 +522,7 @@ impl wz_session_core::link_report::LinkReport for Noted {
 /// no face reaches the node, the one group it was sent on, by no node, sent. Turned red by a write
 /// whose take notes no face (`note_reached`), by a face's leg that never settles the entry it was
 /// noted under (left dropped), or by a group's leg that notes nothing (`note_group`).
-#[cfg(feature = "link-report")]
+#[cfg(wz_write_reports)]
 #[test]
 fn a_publish_to_a_node_reports_its_face_else_its_one_group() {
     use wz_session_core::link_report::LinkOutcome;
@@ -546,4 +560,136 @@ fn a_publish_to_a_node_reports_its_face_else_its_one_group() {
     world.turns.until("the node to hear it on the group", || {
         world.at_node.lock().unwrap().iter().any(|p| p == b"group")
     });
+}
+
+/// A publish that falls back to its group, with a report that notes a group by its members, has
+/// one entry for each member of the one group it was sent on, each by the member's id with the
+/// group's slot and outcome: the node and the other member of the first group, not the second
+/// group's member. The CONTROL is the node hearing it on the group. Turned red by a take that keeps
+/// no entry for the members (`note_group_members`), a leg that notes the group again over them
+/// (`note_group`), or members read off a group the publish was not sent on.
+#[cfg(wz_write_reports)]
+#[test]
+fn a_publish_that_falls_back_reports_each_member_of_its_group_where_asked() {
+    use wz_session_core::link_report::LinkOutcome;
+    let world = world();
+    world.cut();
+    let by_member = Noted(Mutex::default(), true, Mutex::default());
+    world
+        .sender
+        .publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"members",
+            &to_node(NodeFallback::Groups).with_link_report(&by_member),
+        )
+        .expect("a publish the group carries");
+    let noted = by_member.0.lock().unwrap().clone();
+    assert_eq!(noted.len(), 2, "one entry for each member: {noted:?}");
+    assert!(
+        noted
+            .iter()
+            .all(|entry| entry.0 == noted[0].0 && entry.2 == LinkOutcome::Sent),
+        "one group's slot and its outcome: {noted:?}"
+    );
+    let mut nodes: Vec<_> = noted.iter().map(|entry| entry.1).collect();
+    nodes.sort_by_key(|node| node.map(|node| node.as_slice().to_vec()));
+    assert_eq!(
+        nodes,
+        vec![
+            Some(SessionZid::from([NODE; 4])),
+            Some(SessionZid::from([OF_FIRST; 4]))
+        ]
+    );
+    world
+        .turns
+        .until("CONTROL: the node to hear it on the group", || {
+            world
+                .at_node
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p == b"members")
+        });
+}
+
+/// A put on the groups, one of which holds no member, reports that group's send told that no
+/// member was there, whether the report notes a group once or by its members; the group that holds
+/// a member is told no reason. The sender joins the first group, which a member of its own joins
+/// too, and the second, which no other session joins; once that member left the first group, its
+/// send is told so as well. The CONTROL is the member hearing the put.
+/// Turned red by a take that marks no group empty (`note_group_members`, `keep_members`) or
+/// a group's leg that tells no reason (`note_group`).
+#[cfg(wz_write_reports)]
+#[test]
+fn a_put_on_a_group_with_no_member_is_reported_no_peer() {
+    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    let turns = Turns::new(SEED);
+    let net = Arc::new(Net::default());
+    let of_first = open(&turns, &net, OF_FIRST, config(OF_FIRST, &[], &[], &[FIRST]));
+    let sender = open(
+        &turns,
+        &net,
+        SENDER,
+        config(SENDER, &[], &[], &[FIRST, SECOND]),
+    );
+    let at_first = subscribe(&of_first);
+    turns.until("the sender to list the first group's member", || {
+        groups_listing(&sender, OF_FIRST) == 1
+    });
+    for (by_member, tag) in [(false, "once"), (true, "by-member")] {
+        let report = Noted(Mutex::default(), by_member, Mutex::default());
+        sender
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                tag.as_bytes(),
+                &PublishOptions::put().with_link_report(&report),
+            )
+            .expect("a put the groups carry");
+        let noted = report.0.lock().unwrap().clone();
+        assert_eq!(noted.len(), 2, "{tag}: an entry for each group: {noted:?}");
+        assert!(
+            noted.iter().all(|entry| entry.2 == LinkOutcome::Sent),
+            "{tag}: both groups sent: {noted:?}"
+        );
+        // The first group's entry, by its member where the report asks, and then the second's,
+        // which its leg notes by the group's slot alone.
+        assert_eq!(
+            (noted[0].1, noted[1].1),
+            (by_member.then(|| SessionZid::from([OF_FIRST; 4])), None),
+            "{tag}: {noted:?}"
+        );
+        assert_eq!(
+            *report.2.lock().unwrap(),
+            vec![(1, LinkReason::NoPeer)],
+            "{tag}: the group with no member alone is told so: {noted:?}"
+        );
+        turns.until("CONTROL: the member to hear the put", || {
+            take(&at_first)
+                .iter()
+                .any(|payload| payload == tag.as_bytes())
+        });
+    }
+    // The first group's one member leaves it: the take reads each table as it stands at the put,
+    // so that group's leg is told no member was there too.
+    wz_capi_port::SessionDrive::close(&*of_first);
+    turns.until("the sender to list no member of the first group", || {
+        groups_listing(&sender, OF_FIRST) == 0
+    });
+    let report = Noted(Mutex::default(), false, Mutex::default());
+    sender
+        .publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"left",
+            &PublishOptions::put().with_link_report(&report),
+        )
+        .expect("a put the groups carry");
+    assert_eq!(
+        *report.2.lock().unwrap(),
+        vec![(0, LinkReason::NoPeer), (1, LinkReason::NoPeer)],
+        "each group, its member gone: {:?}",
+        report.0.lock().unwrap()
+    );
 }

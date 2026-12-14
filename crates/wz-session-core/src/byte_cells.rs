@@ -47,73 +47,13 @@ use core::sync::atomic::Ordering;
 #[cfg(target_has_atomic = "8")]
 use core::sync::atomic::{AtomicBool, AtomicUsize};
 
-use crate::bounded::ZeroEmpty;
-use crate::runtime_cell::{FlagCell, WordCell};
-
-/// The flag that says a cell of a [`LentByteCells`] table is lent, and the form of the counts of
-/// a [`CountedByteCells`] one, as the table's holders need: `Cell<bool>` where one task claims
-/// and releases, `AtomicBool` where a release may come from any thread while a claim is made, so
-/// a cell is taken in one step and given back after every write to it. Its all-zero byte is
-/// `false` ([`ZeroEmpty`]), so a table laid over zeroed memory has every cell free.
-pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
-    /// The count of the holders of a buffer of a [`CountedByteCells`] table of this form: a cell
-    /// where one task holds and lets go, an atomic where the last holder may let go on any thread.
-    type Count: CountCell;
-
-    /// A word of this form, written through a shared reference: a cell where one task reaches
-    /// it, an atomic where any thread may.
-    type Word: WordCell;
-
-    /// Take the flag when it is free: `true` when this call took it, `false` when it was taken.
-    fn take(&self) -> bool;
-}
-
-impl CellFlag for Cell<bool> {
-    type Count = Cell<usize>;
-    type Word = Cell<u64>;
-
-    #[inline]
-    fn take(&self) -> bool {
-        if self.get() {
-            return false;
-        }
-        self.set(true);
-        true
-    }
-}
-
-/// A flag the last holder of what lies behind it may give back on any thread: [`CellFlag::take`]
-/// and [`CellFlag::Count`] take and count in one atomic step each, ordered as the core's are.
-///
-/// # Safety
-/// The flag's and its count's steps are atomic read-modify-writes of the orders [`CellFlag`] and
-/// [`CountCell`] state, so threads that take and give back through them never hold one cell
-/// together.
-pub unsafe trait AtomicFlag: CellFlag {}
-
-// SAFETY: the core's atomics, taken by a compare-and-swap and counted by fetch-adds.
-#[cfg(target_has_atomic = "8")]
-unsafe impl AtomicFlag for AtomicBool {}
+pub use crate::runtime_cell::{AtomicFlag, CellFlag};
 
 // The model checker's atomics, which a runtime's tests bind where its build binds the core's.
 #[cfg(all(feature = "model", any(unix, windows)))]
 mod modelled {
-    use super::{AtomicFlag, CellFlag, CountCell, Ordering};
-    use wz_host_sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
-
-    impl CellFlag for AtomicBool {
-        type Count = AtomicUsize;
-        type Word = AtomicU64;
-
-        fn take(&self) -> bool {
-            self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-        }
-    }
-
-    // SAFETY: the core's atomics in a wrapper of their layout, whose steps are the core's or, on a
-    // thread of a model's run, made one thread at a time under the orders they name.
-    unsafe impl AtomicFlag for AtomicBool {}
+    use super::{CountCell, Ordering};
+    use wz_host_sync::atomic::AtomicUsize;
 
     impl CountCell for AtomicUsize {
         const ATOMIC: bool = true;
@@ -134,18 +74,6 @@ mod modelled {
         fn sub(&self) -> usize {
             self.fetch_sub(1, Ordering::Release)
         }
-    }
-}
-
-#[cfg(target_has_atomic = "8")]
-impl CellFlag for AtomicBool {
-    type Count = AtomicUsize;
-    type Word = crate::runtime_cell::AtomicWord;
-
-    #[inline]
-    fn take(&self) -> bool {
-        self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
     }
 }
 
@@ -1142,6 +1070,29 @@ pub struct OwnBuf {
     table: HeapByteCells,
 }
 
+/// What a [`KeptBytes`] of a flag's form holds of the allocator's ([`CellFlag::Own`]): an
+/// [`OwnBuf`] in the form of one task, whose heap tables count their buffers in a cell, and a
+/// value none can make in a form whose buffers may be given back on another thread.
+#[cfg(feature = "alloc")]
+pub trait KeptOwn {
+    /// The bytes held.
+    fn kept(&self) -> &[u8];
+}
+
+#[cfg(feature = "alloc")]
+impl KeptOwn for OwnBuf {
+    fn kept(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl KeptOwn for core::convert::Infallible {
+    fn kept(&self) -> &[u8] {
+        match *self {}
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl OwnBuf {
     /// What was written in the buffer.
@@ -1264,6 +1215,12 @@ impl<F: CellFlag> ByteBuf<F> {
     }
 }
 
+impl<F: CellFlag> AsRef<[u8]> for ByteBuf<F> {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 impl<F: CellFlag> AsMut<[u8]> for ByteBuf<F> {
     fn as_mut(&mut self) -> &mut [u8] {
         self.as_mut_slice()
@@ -1286,24 +1243,26 @@ impl<F: CellFlag> Drop for ByteBuf<F> {
 /// allocator's buffers lent, out of its table's count until this drops and given back to the
 /// allocator then. What reads
 /// those bytes where they lie may do so for as long as it holds this. A completed reassembly chain
-/// is handed up as one when its staging can give its buffer away (`ChainStaging::keep`). Not
-/// `Send`, as the claim it may hold is not.
-pub struct KeptBytes {
-    held: Held,
+/// is handed up as one when its staging can give its buffer away (`ChainStaging::keep`), `F` the
+/// flag of the table the buffer is a cell of. Not `Send` where the claim it may hold is not: a
+/// buffer of the allocator's is kept only in the form of one task ([`CellFlag::Own`]), so one of
+/// an atomic form holds a lent cell's claim alone and moves to another thread as the claim does.
+pub struct KeptBytes<F: CellFlag = Cell<bool>> {
+    held: Held<F>,
 }
 
 /// What keeps the bytes of a [`KeptBytes`] where they lie.
-enum Held {
+enum Held<F: CellFlag> {
     /// The first `len` bytes of a table's cell.
-    Cell { buf: ByteBuf, len: usize },
+    Cell { buf: ByteBuf<F>, len: usize },
     /// A buffer of the allocator a table lent, as long as what it keeps.
     #[cfg(feature = "alloc")]
-    Own(OwnBuf),
+    Own(F::Own),
 }
 
-impl KeptBytes {
+impl<F: CellFlag> KeptBytes<F> {
     /// The first `len` bytes of `buf`, at most the whole buffer.
-    pub fn of(buf: ByteBuf, len: usize) -> Self {
+    pub fn of(buf: ByteBuf<F>, len: usize) -> Self {
         let len = len.min(buf.len);
         Self {
             held: Held::Cell { buf, len },
@@ -1313,7 +1272,7 @@ impl KeptBytes {
     /// The bytes of `bytes`, kept where they lie: the buffer moves in, not its bytes, and stays
     /// out of its table until this drops.
     #[cfg(feature = "alloc")]
-    pub fn own(bytes: OwnBuf) -> Self {
+    pub fn own(bytes: F::Own) -> Self {
         Self {
             held: Held::Own(bytes),
         }
@@ -1324,7 +1283,7 @@ impl KeptBytes {
         match &self.held {
             Held::Cell { buf, len } => buf.as_slice().get(..*len).unwrap_or_default(),
             #[cfg(feature = "alloc")]
-            Held::Own(bytes) => bytes.as_slice(),
+            Held::Own(bytes) => bytes.kept(),
         }
     }
 }
@@ -1592,7 +1551,7 @@ mod tests {
         let mut buf = table.claim().expect("the table's one buffer");
         assert!(buf.append(&[5, 6, 7]), "within the buffer's room");
         let base = buf.as_slice().as_ptr();
-        let kept = KeptBytes::own(buf);
+        let kept: KeptBytes = KeptBytes::own(buf);
         assert_eq!(kept.as_slice(), &[5, 6, 7]);
         assert_eq!(kept.as_slice().as_ptr(), base, "read where the buffer lies");
         assert_eq!(table.in_use(), 1, "kept, the buffer is out of its table");

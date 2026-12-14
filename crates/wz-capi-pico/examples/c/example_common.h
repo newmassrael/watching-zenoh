@@ -16,6 +16,9 @@
  * exits 0 without printing each as a whole line of its output. An example that reads a file
  * states it, one " * program-arg: <path>" each, relative to the example's directory: the test
  * hands it the file's absolute path as an argument, so it runs from any working directory.
+ * An example states each capability whose functions it calls, one " * requires: <id>" each, as
+ * build-statement.json names it: a package whose build has not every one does not carry the
+ * example, and its release notes name it with the capabilities the build lacks.
  */
 
 #ifndef ZEXT_EXAMPLE_COMMON_H
@@ -24,6 +27,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "example_number.h"
 
 #ifndef EXAMPLE_NAME
 #error "an example defines EXAMPLE_NAME before it includes example_common.h"
@@ -42,6 +47,29 @@ static int ex_failures = 0;
             printf("\n");                                             \
         }                                                             \
     } while (0)
+
+/* The value of the environment variable `name` in `out`, of `cap` bytes with its terminator:
+ * 1 when it is set and fits, 0 otherwise, `out` then empty. MSVC holds getenv unsafe (C4996),
+ * which a build with /W4 /WX refuses, so a build of its compiler reads the variable with getenv_s. */
+static inline int ex_env(const char *name, char *out, size_t cap) {
+    if (cap == 0) return 0;
+    out[0] = '\0';
+#ifdef _MSC_VER
+    size_t len = 0;
+    if (getenv_s(&len, out, cap, name) != 0 || len == 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    return 1;
+#else
+    const char *value = getenv(name);
+    if (value == NULL) return 0;
+    size_t len = strlen(value);
+    if (len >= cap) return 0;
+    memcpy(out, value, len + 1);
+    return 1;
+#endif
+}
 
 static inline int ex_finish(void) {
     printf("%s: %d check(s), %d failure(s)\n", EXAMPLE_NAME, ex_checks, ex_failures);

@@ -78,6 +78,12 @@ fixtures = ["alloc"]
 # frames they cut. The replay cache's subscriber turns it on; off, a receiver keeps no CRC.
 replay = ["alloc"]
 
+# `Receiver::receive_expecting`: a frame judged with the parts of its message cell a caller states
+# expected of it alone, in place of the receiver's own expected values: a check of each frame told
+# the kind, the result or the peer it waits for. wz's own: zenoh-pico judges no frame. Off, a frame
+# is judged as its receiver was made and the receiver links none of it.
+e2e-cell-expect = ["alloc"]
+
 # `transfer_endpoint`: a node that sends and receives messages larger than a sample as a transfer
 # protocol's description says. It is `wz-app-schema`'s, behind its own `transfer-endpoint`, and
 # needs no allocator. Off, a node links none of it.

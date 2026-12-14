@@ -112,9 +112,9 @@ pub(super) struct Reach<'k> {
     #[cfg(feature = "publish-targets")]
     nodes: Option<TargetNodes<'k>>,
     /// Whether a get addressed to `node` is asked of the groups that hold it where no link reaches
-    /// it (`NodeFallback::Groups`).
+    /// it, and whose answers it then takes: its node's alone or every member's (`NodeFallback`).
     #[cfg(all(feature = "get-to-peer", feature = "group"))]
-    falls_back: bool,
+    fallback: wz_session_core::peer_target::NodeFallback,
     /// What the put read of its publisher's gates as it was decided (`link-history-gate`): a
     /// face whose link's gate was closed then is passed over. `None` for a put no gate holds and
     /// for a get; no group is gated.
@@ -137,7 +137,7 @@ impl<'k> Reach<'k> {
             #[cfg(feature = "publish-targets")]
             nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
-            falls_back: false,
+            fallback: wz_session_core::peer_target::NodeFallback::Nothing,
             #[cfg(feature = "link-history-gate")]
             gate: None,
             #[cfg(feature = "publish-fallback")]
@@ -156,7 +156,7 @@ impl<'k> Reach<'k> {
             #[cfg(feature = "publish-targets")]
             nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
-            falls_back: false,
+            fallback: wz_session_core::peer_target::NodeFallback::Nothing,
             #[cfg(feature = "link-history-gate")]
             gate: None,
             #[cfg(feature = "publish-fallback")]
@@ -170,16 +170,6 @@ impl<'k> Reach<'k> {
     #[cfg(feature = "link-history-gate")]
     pub(super) fn gated(self, gate: Option<GatedBy>) -> Self {
         Self { gate, ..self }
-    }
-
-    /// This reach with its publisher's gates left out: which faces it takes whatever they read.
-    #[cfg(feature = "publish-fallback")]
-    pub(super) fn whatever_its_gates(self) -> Self {
-        Self {
-            #[cfg(feature = "link-history-gate")]
-            gate: None,
-            ..self
-        }
     }
 
     /// What the put read of its publisher's gates as it was decided, `None` for none.
@@ -202,8 +192,7 @@ impl<'k> Reach<'k> {
                 #[cfg(feature = "publish-targets")]
                 nodes: opts.target_nodes(),
                 #[cfg(feature = "publish-fallback")]
-                writes_fall_back: opts.node_fallback()
-                    == wz_session_core::peer_target::NodeFallback::Groups,
+                writes_fall_back: opts.node_fallback().falls_back(),
                 ..self
             }
         }
@@ -247,8 +236,7 @@ impl<'k> Reach<'k> {
             Self {
                 node: query.target_peer.or(self.node),
                 #[cfg(feature = "group")]
-                falls_back: query.node_fallback
-                    == wz_session_core::peer_target::NodeFallback::Groups,
+                fallback: query.node_fallback,
                 ..self
             }
         }
@@ -285,7 +273,24 @@ impl<'k> Reach<'k> {
     pub(super) fn fallback_node(self) -> Option<SessionZid> {
         #[cfg(feature = "get-to-peer")]
         {
-            self.node.filter(|_| self.falls_back)
+            self.node.filter(|_| self.fallback.falls_back())
+        }
+        #[cfg(not(feature = "get-to-peer"))]
+        {
+            let _ = self;
+            None
+        }
+    }
+
+    /// The node whose answers alone a get that falls back to the groups holding it takes
+    /// (`NodeFallback::Groups`): its fallback node (`Self::fallback_node`), `None` where it takes
+    /// every member's answers (`NodeFallback::GroupsEveryMember`) or falls back to no group.
+    #[cfg(all(feature = "group", feature = "query"))]
+    pub(super) fn answers_only_of(self) -> Option<SessionZid> {
+        #[cfg(feature = "get-to-peer")]
+        {
+            self.fallback_node()
+                .filter(|_| !self.fallback.takes_every_member())
         }
         #[cfg(not(feature = "get-to-peer"))]
         {
@@ -300,20 +305,6 @@ impl<'k> Reach<'k> {
     #[cfg(feature = "publish-fallback")]
     pub(super) fn write_fallback_node(self) -> Option<SessionZid> {
         self.node.filter(|_| self.writes_fall_back)
-    }
-
-    /// This reach addressed to no node: the groups its set of links and its filter admit, as they
-    /// admit an unaddressed write's, of which a write that falls back is sent on the one that
-    /// holds its node (`Groups::groups_reached`).
-    #[cfg(feature = "publish-fallback")]
-    pub(super) fn unaddressed(self) -> Self {
-        Self {
-            node: None,
-            #[cfg(feature = "publish-targets")]
-            nodes: None,
-            writes_fall_back: false,
-            ..self
-        }
     }
 
     /// This reach narrowed to the faces of `nodes`, and to no group.
@@ -430,13 +421,17 @@ impl<'k> Reach<'k> {
         self,
         groups: impl Iterator<Item = (usize, GroupDeclarations, Option<&'r FaceRow>)>,
     ) -> Option<GroupPlaces> {
-        // A write or a get addressed to one node goes to no group, unless the get falls back to
-        // the groups that hold the node, which the walk of its legs asks alone. A write that falls
-        // back walks the groups as one addressed to no node (`Self::unaddressed`).
-        if self.addresses_a_node() && self.fallback_node().is_none() {
+        // A write or a get addressed to one node goes to no group, unless it falls back to those
+        // that hold the node: a get's walk of its legs asks each of them alone, and a write goes to
+        // the one of these its fallback picks (`Groups::groups_reached`), which are always named.
+        #[cfg(feature = "publish-fallback")]
+        let names_each = self.write_fallback_node().is_some();
+        #[cfg(not(feature = "publish-fallback"))]
+        let names_each = false;
+        if self.addresses_a_node() && !names_each && self.fallback_node().is_none() {
             return Some(GroupPlaces::none(0));
         }
-        if self.matching.is_none() && link_sets::states_no_set(self.links) {
+        if !names_each && self.matching.is_none() && link_sets::states_no_set(self.links) {
             return None;
         }
         let mut reached = GroupPlaces::none(0);
@@ -603,10 +598,11 @@ mod fallback_tests {
     use wz_session_core::peer_target::NodeFallback;
 
     /// A write addressed to one node that falls back to its groups names that node as its
-    /// fallback's, reaches that node's face alone and, addressed to no node, walks every group for
-    /// the one that holds it; the same write with no fallback names none, and a write whose node is
-    /// its row's states no fallback of its own. Turned red by a reach that drops the fallback
-    /// (`of_publish`), or by `unaddressed` keeping the node, which reaches no group.
+    /// fallback's, reaches that node's face alone and names each group it walks, those that hold
+    /// the node, of which its fallback picks one; the same write with no fallback names none and
+    /// reaches no group, and a write whose node is its row's states no fallback of its own. Turned
+    /// red by a reach that drops the fallback (`of_publish`), or by `groups` answering it as a write with
+    /// none or as one to every group.
     #[test]
     fn a_write_that_falls_back_names_its_node_and_walks_the_groups() {
         let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
@@ -619,17 +615,9 @@ mod fallback_tests {
         assert_eq!(falls.fallback_node(), None, "no get's fallback");
         assert!(falls.reaches_peer(|| Some(&node)));
         assert!(!falls.reaches_peer(|| Some(&other)));
-        assert!(
-            falls.groups(core::iter::empty()).is_some(),
-            "addressed, it reaches no group of itself"
-        );
-        let walk = falls.unaddressed();
-        assert_eq!(walk.write_fallback_node(), None);
-        assert!(walk.reaches_peer(|| Some(&other)));
-        assert!(
-            walk.groups(core::iter::empty()).is_none(),
-            "every group is walked for the one that holds the node"
-        );
+        let holders = [3, 5].map(|at| (at, GroupDeclarations::Entities, None));
+        let named = falls.groups(holders.into_iter()).expect("each is named");
+        assert_eq!((named.next_from(0), named.len()), (Some(3), 2));
         let held = PublishOptions::put().with_target_peer(node);
         let addressed = Reach::every().of_publish(&held);
         assert_eq!(addressed.write_fallback_node(), None, "CONTROL");
@@ -637,5 +625,52 @@ mod fallback_tests {
         let plain = PublishOptions::put().with_node_fallback(NodeFallback::Groups);
         let by_row = Reach::every().of_row(Some(node)).of_publish(&plain);
         assert_eq!(by_row.write_fallback_node(), None, "the row's node");
+        let every = PublishOptions::put()
+            .with_target_peer(node)
+            .with_node_fallback(NodeFallback::GroupsEveryMember);
+        assert_eq!(
+            Reach::every().of_publish(&every).write_fallback_node(),
+            Some(node),
+            "a write that takes every member falls back as the groups' does"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "get-to-peer", feature = "group"))]
+mod query_fallback_tests {
+    use super::*;
+    use wz_session_core::peer_target::NodeFallback;
+    use wz_session_core::query_parts::QueryAsk;
+
+    /// A get to a node that falls back names that node as its fallback's under either fallback,
+    /// and takes that node's answers alone under the groups' one only; with no fallback it names
+    /// none. Turned red by a reach that drops the every-member fallback (`of_query`), or reads
+    /// the groups' as it (`Reach::answers_only_of`).
+    #[test]
+    fn a_get_that_falls_back_says_whose_answers_it_takes() {
+        let node = SessionZid::new(&[0xc7, 0xe1]).expect("a zid");
+        let of = |node_fallback| {
+            Reach::every().of_query(&QueryAsk {
+                target_peer: Some(node),
+                node_fallback,
+                ..QueryAsk::PLAIN
+            })
+        };
+        let none = of(NodeFallback::Nothing);
+        assert_eq!(
+            (none.fallback_node(), none.answers_only_of()),
+            (None, None),
+            "CONTROL: no fallback"
+        );
+        let groups = of(NodeFallback::Groups);
+        assert_eq!(
+            (groups.fallback_node(), groups.answers_only_of()),
+            (Some(node), Some(node))
+        );
+        let every = of(NodeFallback::GroupsEveryMember);
+        assert_eq!(
+            (every.fallback_node(), every.answers_only_of()),
+            (Some(node), None)
+        );
     }
 }

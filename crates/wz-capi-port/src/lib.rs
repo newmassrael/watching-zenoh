@@ -134,7 +134,7 @@ pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
     RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
-pub use link_facts::{LinkFacts, LinkRole, SessionLinkCounts};
+pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };

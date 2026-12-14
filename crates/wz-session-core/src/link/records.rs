@@ -461,6 +461,19 @@ impl<F: CellFlag> TxRegion<F> {
         self.ring.take_record_part(write)
     }
 
+    /// [`Self::write_first`] for a writer that may leave the rest of the record with its stream, a
+    /// write posted from where the bytes lie that completes later (`None`): the record stays the
+    /// first, its bytes where they lie, so the next call hands `write` the same rest. The bytes
+    /// taken.
+    pub fn write_first_posted(&self, write: impl FnOnce(&[u8]) -> Option<usize>) -> usize {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.write_first_posted(write);
+        }
+        // The ring's first record is its oldest published, which stays first until taken whole.
+        self.ring.take_record_part(|rest| write(rest).unwrap_or(0))
+    }
+
     /// Drop every published record unwritten: the link has ended.
     #[cold]
     #[inline(never)]
@@ -1120,6 +1133,50 @@ mod tests {
         assert_eq!(region.first_mark(), Some(7));
         assert_eq!(written(&region).as_deref(), Some(&b">open"[..]));
         assert_eq!(written(&region).as_deref(), Some(&b">kk"[..]));
+        assert!(!region.owes());
+    }
+
+    /// A record whose rest a write posted from where it lies holds stays the ring's first: nothing
+    /// of it is taken while the write stands, the next call is handed the same rest though a frame
+    /// was published behind it, and that frame is written once the record is taken whole. Turned
+    /// red by a posted write counted as bytes taken (`TxRegion::write_first_posted`).
+    #[cfg(not(wz_one_record))]
+    #[test]
+    fn a_record_whose_write_stands_stays_first_where_it_lies() {
+        let buffers = table(32, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
+        let first = region.lend(4, 0).expect("a frame");
+        let next = region.lend(2, 0).expect("a frame behind it");
+        // SAFETY: each frame's memory was lent to this test alone, `len` bytes from `base`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"rest".as_ptr(), first.base, 4);
+            core::ptr::copy_nonoverlapping(b"nx".as_ptr(), next.base, 2);
+        }
+        let whole = |_: &mut [u8], at: usize, end: usize| Some((at, end));
+        assert!(region
+            .publish(first.grant.slot, 0, 4, 0, whole, |_| 0)
+            .is_some());
+        let mut posted = None;
+        let taken = region.write_first_posted(|rest| {
+            posted = Some((rest.as_ptr(), rest.to_vec()));
+            None
+        });
+        assert_eq!(taken, 0, "nothing is taken while the write stands");
+        assert!(region
+            .publish(next.grant.slot, 0, 2, 0, whole, |_| 0)
+            .is_some());
+        let mut again = None;
+        region.write_first_posted(|rest| {
+            again = Some((rest.as_ptr(), rest.to_vec()));
+            None
+        });
+        assert_eq!(again, posted, "the same rest, where it lies");
+        assert_eq!(
+            posted.map(|(_, bytes)| bytes).as_deref(),
+            Some(&b"rest"[..])
+        );
+        assert_eq!(region.write_first_posted(|rest| Some(rest.len())), 4);
+        assert_eq!(written(&region).as_deref(), Some(&b"nx"[..]));
         assert!(!region.owes());
     }
 

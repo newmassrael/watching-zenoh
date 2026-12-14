@@ -56,13 +56,20 @@ rustflags = ["-C", "llvm-args=-x86-experimental-pref-innermost-loop-alignment=0"
 # compiler reads from that name. The split form's additional library is linked the same way
 # (`wz-capi-pico-ext/build.rs`): without `std` under this profile, it defines that C runtime for
 # itself and needs no library of Visual Studio either.
+#
+# A Windows build takes part in Control Flow Guard as a DLL Visual Studio builds with `/guard:cf`
+# does: every crate's call through a pointer goes through the guard's check, and the compiler hands
+# the linker `/guard:cf`, which writes the table of the functions such a call may reach. The load
+# configuration directory that points the loader at it is that C runtime's (`wz-msvc-runtime`), and
+# the C the library links follows this flag (`wz_cdylib_build::target_c_control_flow_guard`).
+# `scripts/lib/pico_windows_package.py` refuses a DLL without it (`guard_findings`).
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
-rustflags = ["-C", "linker-flavor=lld-link"]
+rustflags = ["-C", "linker-flavor=lld-link", "-C", "control-flow-guard=checks"]
 
 [target.i686-pc-windows-msvc]
 linker = "rust-lld"
-rustflags = ["-C", "linker-flavor=lld-link"]
+rustflags = ["-C", "linker-flavor=lld-link", "-C", "control-flow-guard=checks"]
 
 # THE PROFILE, the library's speed level (the size level is the profile after it). Defined here and
 # not in Cargo.toml, so a repository that pins wz and builds

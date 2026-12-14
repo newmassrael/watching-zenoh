@@ -254,7 +254,7 @@ pub(super) fn refused_of_query(
     // without them would ask nobody, which is not what the call stated.
     if cfg!(not(feature = "group"))
         && query.target_peer.is_some()
-        && query.node_fallback == wz_session_core::peer_target::NodeFallback::Groups
+        && query.node_fallback.falls_back()
     {
         return Err(StatementNotHonoured::TargetPeer);
     }
@@ -511,16 +511,26 @@ mod query_target_refusals {
     #[test]
     fn a_fallback_to_the_groups_is_refused_where_the_build_joins_none() {
         use wz_session_core::peer_target::NodeFallback;
-        let falls_back = QueryAsk {
-            target_peer: Some([0xc3, 0x01].into()),
-            node_fallback: NodeFallback::Groups,
-            ..QueryAsk::PLAIN
-        };
-        let honoured = refused_of_query(&falls_back, || false);
-        if cfg!(all(feature = "get-to-peer", feature = "group")) {
-            assert_eq!(honoured, Ok(()), "asked where the build can");
-        } else {
-            assert_eq!(honoured, Err(StatementNotHonoured::TargetPeer));
+        for node_fallback in [NodeFallback::Groups, NodeFallback::GroupsEveryMember] {
+            let falls_back = QueryAsk {
+                target_peer: Some([0xc3, 0x01].into()),
+                node_fallback,
+                ..QueryAsk::PLAIN
+            };
+            let honoured = refused_of_query(&falls_back, || false);
+            if cfg!(all(feature = "get-to-peer", feature = "group")) {
+                assert_eq!(
+                    honoured,
+                    Ok(()),
+                    "asked where the build can: {node_fallback:?}"
+                );
+            } else {
+                assert_eq!(
+                    honoured,
+                    Err(StatementNotHonoured::TargetPeer),
+                    "{node_fallback:?}"
+                );
+            }
         }
         let unnamed = QueryAsk {
             node_fallback: NodeFallback::Groups,

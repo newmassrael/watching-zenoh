@@ -248,6 +248,11 @@ reference, to be answered by a run that holds one, not a figure of this matrix.
 | `cpu_ns_per_msg` | thr | the two above, summed: the CPU a delivered message cost both sides | lower |
 | `cpu_user_s_*`, `cpu_sys_s_*` | both | each process's whole user and system CPU (`getrusage` of the reaped child), client and server | lower |
 | `rss_kib_client`, `rss_kib_server`, `rss_kib` | both | each process's peak resident set, as the program prints it as its last line (VmHWM of `/proc/self/status`), and their sum; the maxrss of the reaped child is not read, since Linux keeps the resident set a process had before its exec as a floor of it, and a child of the runner is a copy of the runner until that exec | lower |
+| `vsz_peak_kib_*`, `commit_peak_kib_*` | both | each process's peak of its address space, as it prints it on the same last line: VmPeak on Linux, the peak of its private commit (`PeakPagefileUsage`) on Windows; client, server and their sum, kept only where both sides printed it. Read, not held by any row of a table | lower |
+| `vsz_kib_open`, `commit_kib_open` | reserve | what the listener holds of the host once its session is open: its address space (VmSize; on Windows the regions `VirtualQuery` finds reserved or committed) and what the host charges against its commit limit (VmData; on Windows `PrivateUsage`) | lower |
+| `vsz_kib`, `commit_kib` | reserve | the same, once the listener lists the cell's links | lower |
+| `resident_kib_open`, `resident_kib` | reserve | the listener's resident set at both moments (VmRSS; the working set on Windows): what of a reservation the links touched | lower |
+| `library_threads_open`, `library_threads` | reserve | the listener's threads less its main thread and the probe's own (Threads of `/proc/self/status`), on Linux | lower |
 | `smaps_<part>_kib`, `smaps_rollup_*` | both, with `PERF_SMAPS=1` | the resident KiB of each part of the two processes (`SMAPS_CLASSES`: the arm's library, libc, the loader, `libgcc_s`, other libraries, the program, the brk heap, the main stack, the anonymous mappings, the kernel's, the rest) and of their `/proc/self/smaps_rollup`, read by each program once its role has run and before its close, so below the peak; each side's mappings are kept in `perf.json` (`smaps_client`, `smaps_server`). Absent from a run that did not ask (docs/size/win-budget/rss.md, cell R0) | lower |
 | `reserve_map_client`, `reserve_map_server` | both, with `PERF_RESERVE_MAP=1` | no figure, a reading: what each side's reservation is made of, resident or not (section 3) | |
 
@@ -301,7 +306,8 @@ left undecided. The board `pico-linux` (section 7) runs its pair so.
 |---|---|---|
 | `PICO_CMP_PERF_TRANSPORTS` | `tcp,udp,multicast,program` | the transports |
 | `PICO_CMP_PERF_BATCHING` | `off,on` | batching off, on, or both |
-| `PICO_CMP_PERF_WORKLOADS` | `rtt,thr` | the workloads |
+| `PICO_CMP_PERF_WORKLOADS` | `rtt,thr` | the workloads; `reserve` adds the reserve cells (section 3.2) |
+| `PICO_CMP_PERF_LINKS` | `1,10,limit` | the links a reserve cell holds: counts, and `limit` for the most each arm but P listens for (`run --links`) |
 | `PICO_CMP_PERF_CELLS` | unset | only these cells, `<transport>/<off\|on>/<workload>/<size>` comma separated (`run --cells`) |
 | `PICO_CMP_PERF_ONLY_DEBTS` | unset | only the cells an earlier run's `perf.json` (a path on the host that runs) did not win (`run --only-debts`) |
 | `PICO_CMP_CLIENT_CPUS` | from the topology | the CPUs ping and pub are pinned to |
@@ -429,6 +435,39 @@ on one machine. The selftest builds nothing:
 ```sh
 python3 scripts/host-bench/opcount_agree.py --selftest
 ```
+
+### 3.2 What a listener reserves
+
+The reserve cells are asked by name (`PICO_CMP_PERF_WORKLOADS=reserve`) and run on tcp and the program
+transport with batching off. A cell's size is the links its listener holds: the probe's `listen` role opens a
+peer that listens, prints what the process holds of the host at its open, and prints it again once it lists that
+many peers; the runner starts as many `dial` processes on the client side, each one session that dials the
+listener and holds its link. The points are those of `PICO_CMP_PERF_LINKS`, `limit` read from each arm's
+build (`perf_probe limit`: `ZEXT_LIMIT_MAX_FACES` of a wz build's `config.h`, `Z_LISTEN_MAX_CONNECTION_NB` of
+zenoh-pico's) and recorded under `reserve` in `perf.json`; a wz arm's `config.h` is rendered under the limits its
+library was built under, its ABI's own preset, so it states the limit the session holds. A point past an arm's
+limit is not applicable to that arm (its cell says the limit), so W over P and X over P are read only at the points
+both arms hold.
+
+The figures are the library's. Over the program transport the probe runs a thread of its own to accept and one
+to read each link; the listen line names those threads and their stacks (`harness_*`), and the address-space and
+commit figures are taken less them, so what grows with a link is what the library gave it. A listener's link
+buffers that its arena lays at the open show in the open's figures and in `resident_kib` as the links touch them.
+No clock gives these figures, so a reserve cell is not run again on a busy host: its first run stands and its
+share of the pinned CPUs is recorded.
+
+They are not gated: no row of a table holds a reserve figure, and the summary and `report.txt` carry each arm's
+medians, W over P, and, in a run with arm X, W over X and X over P. Arm X built from a package
+(`PICO_CMP_PACKAGE_PROFILE`) whose profile turns `app-transport` on gets a probe over the program transport as
+well (`perf_probe_Xapp`), so its program cells run:
+
+```sh
+PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin PICO_CMP_PERF_WORKLOADS=reserve PICO_CMP_PERF_BATCHING=off \
+    PICO_CMP_PERF_TRANSPORTS=tcp,program bash scripts/pico-compare.sh perf 3
+```
+
+The Windows runner reads `commit_peak_kib` on its usage line and runs no reserve cell: its probe has no program
+transport, and its plan lists the message workloads alone.
 
 ## 4. Reading a run
 

@@ -2222,6 +2222,61 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
     SessionDrive::close(&*first);
 }
 
+/// What a member's group counted is in the session's counts, and stays there when the group's
+/// join is replaced by a join again: the new join counts on from what the ended one had counted.
+/// Turned red by counts of the joins up alone, or by a join whose end was read with its counts
+/// not retired (`EngineHalf::retired_group_totals`), or read again from the join that ended
+/// (the join's totals read for a join whose end was read).
+#[cfg(feature = "session-counts")]
+#[test]
+fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
+    let network = Arc::new(Network::default());
+    let redialling = |member: u8| CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(100),
+        ..member_config(member, GROUP)
+    };
+    let counts = |member: &Session<AppLinks, host::Clock>| {
+        wz_capi_port::SessionApi::session_counts(member).expect("an open member reads its counts")
+    };
+    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    let heard = subscribe(&second, "demo/group/**");
+    eventually("three puts to cross the group", || {
+        put(&first, "demo/group/counted", b"counted");
+        heard.lock().unwrap().len() >= 3
+    });
+    let before = counts(&second);
+    assert!(
+        before.rx_n_msgs >= 3 && before.rx_bytes > 0,
+        "the first's puts were received on the group and counted: {before:?}"
+    );
+
+    network.cut(2);
+    eventually(
+        "the second member's stack to be asked to join again",
+        || network.joins_of(2) == 2,
+    );
+    until_members_know_each_other(&first, &second);
+    let again = counts(&second);
+    assert!(
+        again.rx_bytes > before.rx_bytes && again.rx_n_msgs >= before.rx_n_msgs,
+        "the join replaced kept its counts, and the new join counted on: {again:?} after \
+         {before:?}"
+    );
+    assert_eq!(again.links_lost, 0, "a group's join is no unicast link");
+
+    SessionDrive::close(&*second);
+    assert_eq!(
+        wz_capi_port::SessionApi::session_counts(&*second),
+        None,
+        "CONTROL: a closed member reads none"
+    );
+    SessionDrive::close(&*first);
+}
+
 /// A subscriber a member declares is announced on the group, as zenoh-pico declares its entities
 /// over a multicast transport (`GroupDeclarations::Entities`), and retracted from it when it is
 /// undeclared: the other member's write filter, which counts what its peers declare, opens on the
@@ -2497,7 +2552,7 @@ mod asked {
     fn ask_with(
         engine: &Engine,
         keyexpr: &str,
-        opts: &QueryOptions,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
     ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
         let seen = Arc::new(Mutex::new(Seen::default()));
@@ -2510,7 +2565,7 @@ mod asked {
     fn ask_into(
         engine: &Engine,
         keyexpr: &str,
-        opts: &QueryOptions,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         seen: &Arc<Mutex<Seen>>,
     ) -> Result<usize, Refusal> {
@@ -2587,6 +2642,125 @@ mod asked {
                 b"answer-over-the-group".to_vec()
             )]
         );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// One entry of a get's report: its link's slot, its node and what became of the send.
+    #[cfg(feature = "link-report")]
+    type MemberNoted = (
+        Option<wz_session_core::link_restriction::LinkSlot>,
+        Option<wz_session_core::session_zid::SessionZid>,
+        wz_session_core::link_report::LinkOutcome,
+    );
+
+    /// A report of a get's sends that notes a group once for each of its members.
+    #[cfg(feature = "link-report")]
+    #[derive(Debug, Default)]
+    struct ByMember(Mutex<Vec<MemberNoted>>);
+
+    #[cfg(feature = "link-report")]
+    impl wz_session_core::link_report::LinkReport for ByMember {
+        fn note(
+            &self,
+            slot: Option<wz_session_core::link_restriction::LinkSlot>,
+            node: Option<&wz_session_core::session_zid::SessionZid>,
+            outcome: wz_session_core::link_report::LinkOutcome,
+        ) -> Option<usize> {
+            let mut noted = self.0.lock().unwrap();
+            noted.push((slot, node.copied(), outcome));
+            Some(noted.len() - 1)
+        }
+
+        fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+            if let Some(noted) = self.0.lock().unwrap().get_mut(entry) {
+                noted.2 = outcome;
+            }
+        }
+
+        fn by_member(&self) -> bool {
+            true
+        }
+    }
+
+    /// A get to every node asked of the group, with a report that notes a group by its members,
+    /// has one entry for each member the group's table holds, by the member's id with the group's
+    /// slot, sent. The CONTROL is both members' replies. Turned red by a group noted once whatever
+    /// the report asks (`ReportedLegs::note_group_of`), or by members read off no table
+    /// (`MemberIds for GroupFace`, `MulticastDispatcher::member_zid_at`).
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_gets_report_names_each_member_of_its_group_where_asked() {
+        use wz_capi_port::PeerLists as _;
+        use wz_session_core::link_report::LinkOutcome;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        // Each member answers on a key of its own, so the get's consolidation keeps both.
+        let answers_on = |engine: &crate::EngineHold<Engine>, key: &'static str| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(engine, move |_query, out| {
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                key,
+                                key.as_bytes(),
+                            ))
+                            .expect("a reply on a key under the query's");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+        };
+        answers_on(&second, "demo/group/two");
+        answers_on(&third, "demo/group/three");
+        let knows = |engine: &Engine, others: [u8; 2]| {
+            let zids = engine.group_member_zids();
+            others.iter().all(|member| zids.contains(&vec![*member; 4]))
+        };
+        eventually("every member to list the others", || {
+            knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+        });
+
+        let report = ByMember::default();
+        let mut opts: wz_session_core::query_options::QueryOptionsOf<'_> = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 3_000;
+        let opts = opts.with_link_report(&report);
+        let (issued, seen) = ask_with(&first, "demo/group/*", &opts, None);
+        assert_eq!(issued, Ok(1), "one leg, the group");
+        eventually("the get to end", || seen.lock().unwrap().ended);
+        assert_eq!(
+            seen.lock().unwrap().replies.len(),
+            2,
+            "CONTROL: both members answer"
+        );
+        let noted = report.0.lock().unwrap().clone();
+        assert_eq!(noted.len(), 2, "one entry for each member: {noted:?}");
+        assert!(
+            noted
+                .iter()
+                .all(|entry| entry.0 == noted[0].0 && entry.2 == LinkOutcome::Sent),
+            "the group's slot and its outcome: {noted:?}"
+        );
+        let mut nodes: Vec<_> = noted
+            .iter()
+            .filter_map(|entry| entry.1.map(|node| node.as_slice().to_vec()))
+            .collect();
+        nodes.sort();
+        assert_eq!(nodes, vec![vec![2u8; 4], vec![3u8; 4]]);
+        SessionDrive::close(&*third);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
@@ -2694,6 +2868,120 @@ mod asked {
                 b"demo/group/two".to_vec()
             )],
             "the addressed member's reply alone"
+        );
+        SessionDrive::close(&*third);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A get addressed to a member of the group that no link reaches, falling back to the groups
+    /// for every member's answers, is asked of the group and handed the reply of each member,
+    /// ending at both members' Finals, the late addressed member's among them. The CONTROL is the
+    /// same get falling back to the addressed member alone, which takes its reply alone. Turned
+    /// red by a leg narrowed to its node (`admit_answers_only_of` of `Reach::answers_only_of`),
+    /// or owed the node's Final alone (`GroupFace::finals_of`),
+    /// which ends the get before the late member answers.
+    #[cfg(feature = "get-to-peer")]
+    #[test]
+    fn a_get_to_a_node_that_falls_back_for_every_member_takes_each_members_answer() {
+        use std::time::Duration;
+        use wz_capi_port::PeerLists as _;
+        use wz_session_core::peer_target::NodeFallback;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        // The member that is not addressed answers late, so a get owed the addressed member's
+        // Final alone ends before its reply.
+        let answers_on = |engine: &crate::EngineHold<Engine>, key: &'static str, late: bool| {
+            engine
+                .declare_entity_on_wire(
+                    "demo/group/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(engine, move |_query, out| {
+                            if late {
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                key,
+                                key.as_bytes(),
+                            ))
+                            .expect("a reply on a key under the query's");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+        };
+        answers_on(&second, "demo/group/two", false);
+        answers_on(&third, "demo/group/three", true);
+        let knows = |engine: &Engine, others: [u8; 2]| {
+            let zids = engine.group_member_zids();
+            others.iter().all(|member| zids.contains(&vec![*member; 4]))
+        };
+        eventually("every member to list the others", || {
+            knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+        });
+        let addressed = |fallback| {
+            let mut opts = QueryOptions::get()
+                .with_target_peer([2u8; 4])
+                .with_node_fallback(fallback);
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 3_000;
+            opts
+        };
+        let keys = |seen: &Arc<Mutex<Seen>>| {
+            let mut keys: Vec<_> = seen
+                .lock()
+                .unwrap()
+                .replies
+                .iter()
+                .map(|(_, key, _)| key.clone())
+                .collect();
+            keys.sort();
+            keys
+        };
+
+        let (issued, seen) = ask_with(
+            &first,
+            "demo/group/*",
+            &addressed(NodeFallback::Groups),
+            None,
+        );
+        assert_eq!(
+            issued,
+            Ok(1),
+            "CONTROL: one leg, the group that holds the node"
+        );
+        eventually("the node's fallback to end", || seen.lock().unwrap().ended);
+        assert_eq!(
+            keys(&seen),
+            vec!["demo/group/two".to_owned()],
+            "CONTROL: the addressed member's reply alone"
+        );
+
+        let (issued, seen) = ask_with(
+            &first,
+            "demo/group/*",
+            &addressed(NodeFallback::GroupsEveryMember),
+            None,
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group that holds the node");
+        eventually("every member's fallback to end", || {
+            seen.lock().unwrap().ended
+        });
+        assert_eq!(
+            keys(&seen),
+            vec!["demo/group/three".to_owned(), "demo/group/two".to_owned()],
+            "every member's reply"
         );
         SessionDrive::close(&*third);
         SessionDrive::close(&*second);

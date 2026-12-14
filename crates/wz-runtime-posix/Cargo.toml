@@ -57,9 +57,11 @@ wz-host-sync = { path = "../wz-host-sync" }
 libc = { version = "0.2", default-features = false }
 
 # A Windows socket a session's waits hold reads through a receive standing on the session's
-# completion port, into the buffer its link owns (`windows::posted`): the links' posted reads.
+# completion port, into the buffer its link owns, and leaves what Winsock has no room for standing
+# as a send from the record of its link's ring (`windows::posted`): the links' posted reads and
+# writes.
 [target.'cfg(windows)'.dependencies]
-wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["posted-reads"] }
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["posted-reads", "posted-writes"] }
 
 # The Windows host's (`src/windows/`): the system's random number generator, the precise system
 # time and Winsock, each feature one namespace the module calls into
@@ -67,7 +69,8 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, featu
 # `System_IO` because `WSASend` and `WSAIoctl` name its overlapped structure and it holds the
 # completion port's calls, `Storage_FileSystem` for the call that skips a completion in place and
 # `System_WindowsProgramming` for its modes, `System_Threading` for the process id a duplicated
-# socket is made for, `Wdk_Storage_FileSystem` for the call that moves a socket to another port,
+# socket is made for and the timer of high resolution a completion port's dequeue ends at,
+# `Wdk_Storage_FileSystem` for the call that moves a socket to another port,
 # compiled only with `owner-ports`, `System_Console` for the process's standard streams
 # `console` writes). Already in this workspace's graph at this
 # version (the pico C ABI's Windows host layer takes it), so this adds no new third-party crate.

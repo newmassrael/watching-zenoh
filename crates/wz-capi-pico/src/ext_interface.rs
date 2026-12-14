@@ -123,10 +123,10 @@ pub struct zext_session_facts_t {
 
 /// Whether the session facts are read by a transfer endpoint's binding, the door that asks
 /// `targeted_publication` and `link_peer_carried`: a build without it writes both off, and keeps
-/// no read of either.
+/// no read of either. The core alone writes them as the one library does, since the binding of
+/// the two is the doors' library's, which reads them here.
 #[cfg(wz_session_facts)]
 const BINDING_READS: bool = cfg!(all(
-    not(wz_additional_apart),
     feature = "transfer-endpoint",
     feature = "publication-options",
     feature = "link-peer",
@@ -834,6 +834,53 @@ mod tests {
                 ..blank
             }
         );
+    }
+
+    /// The facts a transfer endpoint's binding reads of a session are written in the one library and
+    /// in the core alone alike: the core alone links no binding, and the doors' library binds over
+    /// these facts, so a core that wrote them off would refuse every binding made there. Turned red
+    /// by a core that writes `link_peer_carried` or `targeted_publication` only where it links the
+    /// binding itself, run in the core alone's form (`--cfg wz_additional_apart`). The session is the simulated
+    /// world's listening one: what is read is the session's, not a host link's.
+    #[cfg(all(
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity",
+        feature = "peer",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "time-base"
+    ))]
+    #[test]
+    fn the_facts_a_transfer_binding_reads_are_written_whichever_library_binds() {
+        use crate::session::z_session_loan;
+        use crate::sim_world::World;
+
+        // The engine names each link's node, so a fact written off is the core's omission.
+        const { assert!(crate::link_peer::CARRIED) };
+        let world = World::new();
+        let mut listening = world.listening();
+        // SAFETY: a session of the world's, open until the world closes it below, and a local
+        // struct the door writes.
+        unsafe {
+            let mut facts: zext_session_facts_t = core::mem::zeroed();
+            facts.struct_size = size_of::<zext_session_facts_t>();
+            assert_eq!(
+                zext_interface_session_facts(z_session_loan(listening.place()), &mut facts),
+                Z_OK
+            );
+            let handle =
+                session_handle(z_session_loan(listening.place())).expect("an open session");
+            assert!(facts.link_peer_carried, "the link peer is carried");
+            assert_eq!(
+                facts.targeted_publication,
+                handle.ext.policy.targeted_publication(),
+                "targeted publication is the session's policy"
+            );
+        }
+        assert_eq!(world.close(&mut listening), Z_OK);
     }
 
     /// A caller's struct of this version is written whole, and one of minor version 5, which ends

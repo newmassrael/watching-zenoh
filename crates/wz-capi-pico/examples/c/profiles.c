@@ -30,6 +30,10 @@
  * config with the document it held, which the round's answer then shows.
  *
  * Built against the library with the config-document capability.
+ *
+ * requires: config-document
+ * requires: query
+ * requires: queryable
  */
 
 #define EXAMPLE_NAME "example-profiles"
@@ -245,8 +249,8 @@ static void run_round(const char *what, const char *document, int opt_in) {
 }
 
 int main(void) {
-    const char *stated = getenv("ZEXT_EXAMPLE_TIMESTAMP_OPT_IN");
-    int build_opt_in = stated != NULL && strcmp(stated, "on") == 0;
+    char stated[8];
+    int build_opt_in = ex_env("ZEXT_EXAMPLE_TIMESTAMP_OPT_IN", stated, sizeof stated) && strcmp(stated, "on") == 0;
 
     run_round("the build's defaults, no document", NULL, build_opt_in);
     run_round("a document naming the standard profile", DOC_STANDARD, 0);

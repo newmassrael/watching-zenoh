@@ -92,13 +92,14 @@ fn peek_array<const N: usize>(cursor: &SceCursor<'_>) -> Result<[u8; N], CodecEr
 /// idiom: `encode` appends to a sink, `decode` reads through a cursor with
 /// `peek_slice` / `advance`, and both surface `CodecError`.
 ///
-/// Implementors encode a FIXED, self-delimiting number of bytes. There is no
-/// length prefix and no tag: the cookie's own codec knows which states it
+/// Implementors encode a self-delimiting number of bytes, at most
+/// [`AcceptState::WIDTH`]: most states a fixed width, the region name its length and then the
+/// name. There is no tag: the cookie's own codec knows which states it
 /// wrote and in what order, exactly as zenoh's `Cookie` codec delegates to
 /// each extension in a fixed order rather than discovering them on the wire.
 pub trait AcceptState: Sized {
-    /// The exact number of bytes [`AcceptState::encode`] appends, whatever
-    /// this state carries.
+    /// The most bytes [`AcceptState::encode`] appends, whatever this state
+    /// carries: what a cookie reserves for a state of this kind.
     ///
     /// R2765 — the sentence above said "a FIXED number of bytes" and nothing
     /// could read it. A carrier that delegates to several of these has to
@@ -108,6 +109,12 @@ pub trait AcceptState: Sized {
     /// binding. `the_declared_width_is_what_each_state_writes` holds every
     /// implementor to it.
     const WIDTH: usize;
+
+    /// The bytes [`AcceptState::encode`] appends for this state: [`AcceptState::WIDTH`] where the
+    /// state's width does not depend on what it carries.
+    fn width(&self) -> usize {
+        Self::WIDTH
+    }
 
     /// Append this state to `sink`.
     ///
@@ -545,32 +552,39 @@ impl RegionAcceptState {
 }
 
 impl AcceptState for RegionAcceptState {
-    /// A length byte, then the name padded to the longest one upstream
-    /// admits, so the width does not depend on the name.
+    /// A length byte, then the longest name upstream admits.
     const WIDTH: usize = 1 + MAX_REGION_NAME_LEN;
+
+    /// A length byte, then the name and no padding: the name is the one variable member of the
+    /// group, so a cookie of the widest zid with a multilink key stays within what a session of
+    /// fixed storage keeps of a cookie (`HANDSHAKE_COOKIE_BYTES`) for every name short enough.
+    fn width(&self) -> usize {
+        1 + usize::from(self.len)
+    }
 
     fn encode<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
     where
         CodecError: From<S::Error>,
     {
         sink.write_u8(self.len)?;
-        for b in self.bytes {
+        for &b in self.bytes.get(..usize::from(self.len)).unwrap_or_default() {
             sink.write_u8(b)?;
         }
         Ok(())
     }
 
     fn decode(cursor: &mut SceCursor<'_>) -> Result<Self, CodecError> {
-        let raw = cursor.peek_slice(Self::WIDTH)?;
-        let (&len, padded) = raw.split_first().ok_or(CodecError::NeedMoreBytes)?;
+        let [len] = peek_array::<1>(cursor)?;
         // Checked here rather than trusted, although the MAC has already
         // refused any payload this node did not write: `name` promises that
         // a present state is a name, and that promise is kept at the one
-        // place a state is built from bytes. The padding is the longest name,
-        // so a length past it names no prefix of it.
-        let name = padded
-            .get(..usize::from(len))
-            .ok_or(CodecError::TooManyElements)?;
+        // place a state is built from bytes. A length past the longest name
+        // names no name, and is refused before the bytes it claims are read.
+        if usize::from(len) > MAX_REGION_NAME_LEN {
+            return Err(CodecError::TooManyElements);
+        }
+        let raw = cursor.peek_slice(1 + usize::from(len))?;
+        let name = raw.get(1..).ok_or(CodecError::NeedMoreBytes)?;
         if !name.is_empty() {
             let text = core::str::from_utf8(name).map_err(|_| CodecError::InvalidUtf8)?;
             RegionName::new(text).map_err(|_| CodecError::InvalidUtf8)?;
@@ -579,7 +593,7 @@ impl AcceptState for RegionAcceptState {
         for (slot, byte) in bytes.iter_mut().zip(name) {
             *slot = *byte;
         }
-        cursor.advance(Self::WIDTH)?;
+        cursor.advance(1 + usize::from(len))?;
         Ok(Self { len, bytes })
     }
 }
@@ -633,6 +647,9 @@ pub struct NegotiatedExtensions {
     pub key_table: KeyTableAcceptState,
 }
 
+/// The group's bytes beside the region name, every one of them a state of one width.
+const BESIDE_THE_REGION: usize = NegotiatedExtensions::WIDTH - RegionAcceptState::WIDTH;
+
 impl AcceptState for NegotiatedExtensions {
     const WIDTH: usize = QosAcceptState::WIDTH
         + ShmAcceptState::WIDTH
@@ -642,6 +659,10 @@ impl AcceptState for NegotiatedExtensions {
         + PatchAcceptState::WIDTH
         + RegionAcceptState::WIDTH
         + KEY_TABLE_WIDTH;
+
+    fn width(&self) -> usize {
+        BESIDE_THE_REGION.saturating_add(self.region.width())
+    }
 
     fn encode<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
     where
@@ -796,6 +817,8 @@ mod tests {
             0,
             "decode must consume exactly what encode wrote"
         );
+        assert_eq!(written, state.width(), "the state's width is what it wrote");
+        assert!(written <= T::WIDTH, "a state wrote past its kind's width");
         written
     }
 
@@ -807,7 +830,8 @@ mod tests {
     ///
     /// Every implementor appears here, and the two-valued ones appear twice:
     /// a width that depended on content is exactly what the fixed-order,
-    /// no-length-prefix layout cannot survive.
+    /// no-length-prefix layout cannot survive, the region name alone excepted,
+    /// whose length byte delimits it.
     #[test]
     fn the_declared_width_is_what_each_state_writes() {
         assert_eq!(width_check(PatchAcceptState(None)), PatchAcceptState::WIDTH);
@@ -824,7 +848,7 @@ mod tests {
             assert_eq!(width_check(arm), AuthAcceptState::WIDTH);
         }
         for arm in region_arms() {
-            assert_eq!(width_check(arm), RegionAcceptState::WIDTH);
+            assert_eq!(width_check(arm), arm.width());
         }
         assert_eq!(
             width_check(LowlatencyAcceptState(true)),
@@ -851,8 +875,13 @@ mod tests {
         }
         assert_eq!(
             width_check(NegotiatedExtensions::default()),
-            NegotiatedExtensions::WIDTH
+            NegotiatedExtensions::WIDTH - MAX_REGION_NAME_LEN
         );
+        let longest = NegotiatedExtensions {
+            region: region_arms()[3],
+            ..NegotiatedExtensions::default()
+        };
+        assert_eq!(width_check(longest), NegotiatedExtensions::WIDTH);
     }
 
     /// Each member of the group survives ALONE.
@@ -907,7 +936,7 @@ mod tests {
         ];
         for case in cases {
             assert_ne!(case, base, "ANTI-VACUITY: each case moves one member");
-            assert_eq!(width_check(case), NegotiatedExtensions::WIDTH);
+            assert_eq!(width_check(case), case.width());
         }
     }
 
@@ -1070,11 +1099,13 @@ mod tests {
     fn every_region_arm_survives_as_the_same_name() {
         let names = [None, Some("a"), Some("eu-west")];
         for (arm, name) in region_arms().into_iter().zip(names) {
-            assert_eq!(width_check(arm), RegionAcceptState::WIDTH);
+            // The length byte, then the name with no padding.
+            assert_eq!(width_check(arm), 1 + name.map_or(0, str::len));
             assert_eq!(arm.name().as_ref().map(RegionName::as_str), name);
         }
         let longest = region_arms()[3].name().expect("the longest name is a name");
         assert_eq!(longest.as_str().len(), MAX_REGION_NAME_LEN);
+        assert_eq!(width_check(region_arms()[3]), RegionAcceptState::WIDTH);
 
         let mut seen = [[0u8; RegionAcceptState::WIDTH]; 4];
         for (i, arm) in region_arms().into_iter().enumerate() {

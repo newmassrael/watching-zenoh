@@ -20,6 +20,10 @@
  * Each transport's drop runs once at the end of each join.
  *
  * Exit status 0 means every check held; the last line printed is the count either way.
+ *
+ * requires: app-transport
+ * requires: query
+ * requires: queryable
  */
 
 #include <stdio.h>
@@ -28,6 +32,8 @@
 #include <zenoh-pico.h>
 
 #include "zext.h"
+
+#include "example_number.h"
 
 #define SEQUENCE 30
 #define MAX_PAIRS 8
@@ -235,7 +241,7 @@ static void on_sample(z_loaned_sample_t *sample, void *arg) {
     z_mutex_lock(z_mutex_loan_mut(&heard.lock));
     heard.count++;
     int seq = -1;
-    if (sscanf(text, "seq-%d", &seq) == 1) {
+    if (ex_number_after(text, "seq-", '\0', &seq)) {
         if (seq != heard.next_seq) heard.in_order = 0;
         heard.next_seq = seq + 1;
     }

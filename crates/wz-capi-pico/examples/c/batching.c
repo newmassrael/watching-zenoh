@@ -45,7 +45,7 @@ static void on_sample(z_loaned_sample_t *sample, void *arg) {
         return;
     }
     int seq = -1;
-    if (sscanf(text, "seq-%d", &seq) == 1) {
+    if (ex_number_after(text, "seq-", '\0', &seq)) {
         if (seq != heard.next) heard.in_order = 0;
         heard.next = seq + 1;
         ex_counter_add(&heard.count, 1);

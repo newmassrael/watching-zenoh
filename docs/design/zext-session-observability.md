@@ -334,7 +334,8 @@ cooperative one.
 - `fallback`: `ZEXT_GET_FALLBACK_NONE` (0) or `ZEXT_GET_FALLBACK_GROUP` (1): a node no link reaches
   that is a member of a group the session joined is asked through that group, a multicast datagram
   every member reads and the others' queryables do not answer (the request names the node). A
-  member's answer comes back over the group.
+  member's answer comes back over the group. `ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER` (2) asks the
+  same groups and takes the answer of every member of them.
 - `report`: written before the door returns, the outcome of the ask as `zext_send_report_t` states it
   (`docs/design/zext-publication-options.md` section 1), with the way it went: on a link, through a
   group, or not at all.

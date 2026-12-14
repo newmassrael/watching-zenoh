@@ -401,6 +401,8 @@ impl<const SLOTS: usize, const CAP: usize> BuildsOwnStorage<SLOTS, CAP>
 
 impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for PooledStaging<SLOTS, CAP> {
     type Chain = PooledChain;
+    // Its slots go home by their ranges' count, so no chain of it is kept by a table's flag.
+    type Flag = core::cell::Cell<bool>;
 
     fn acquire(&mut self) -> Option<Self::Chain> {
         // A slot whose last range dropped since the previous acquire is the
