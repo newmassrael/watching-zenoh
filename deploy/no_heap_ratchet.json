@@ -388,6 +388,11 @@
       "locked": true,
       "debt": null
     },
+    "publication-reached-targets": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "publication-targets": {
       "allocs_per_round": 0,
       "locked": true,
@@ -959,6 +964,11 @@
     "publication-options": {
       "families": [
         "publication-options"
+      ]
+    },
+    "publication-reached-targets": {
+      "families": [
+        "publication-reached-targets"
       ]
     },
     "publication-targets": {

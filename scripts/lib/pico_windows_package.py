@@ -676,7 +676,7 @@ RELEASE_DOORS = (
     "message-catalog", "message-payload", "multicast-beside-unicast", "multicast-locator-keys",
     "object-pool", "object-pool-region",
     "open-declared", "peer-slots", "placed-channels",
-    "proto-text", "publication-fallback", "publication-options", "publication-targets", "publish-retry", "publisher-metadata", "publisher-settings",
+    "proto-text", "publication-fallback", "publication-options", "publication-reached-targets", "publication-targets", "publish-retry", "publisher-metadata", "publisher-settings",
     "query-request-id", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
     "serialize-quota", "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",

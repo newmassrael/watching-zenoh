@@ -403,6 +403,7 @@ enum Round {
     PublishRetry,
     PublicationOptions,
     PublicationTargets,
+    PublicationReachedTargets,
     GetToPeer,
     KeyexprOnLinks,
     EntityLinkTable,
@@ -443,7 +444,7 @@ enum Round {
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 101] = [
+    const ALL: [Round; 102] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -509,6 +510,7 @@ impl Round {
         Round::PublishRetry,
         Round::PublicationOptions,
         Round::PublicationTargets,
+        Round::PublicationReachedTargets,
         Round::GetToPeer,
         Round::KeyexprOnLinks,
         Round::EntityLinkTable,
@@ -587,6 +589,7 @@ impl Round {
             | Round::PublishRetry
             | Round::PublicationOptions
             | Round::PublicationTargets
+            | Round::PublicationReachedTargets
             | Round::GetToPeer
             | Round::KeyexprOnLinks
             | Round::EntityLinkTable => Stage::Stated,
@@ -718,6 +721,10 @@ impl Round {
                 feature = "config-policy",
                 feature = "publication-targets"
             )),
+            Round::PublicationReachedTargets => cfg!(all(
+                feature = "config-policy",
+                feature = "publication-reached-targets"
+            )),
             Round::GetToPeer => cfg!(all(
                 feature = "config-policy",
                 feature = "get-to-peer",
@@ -805,7 +812,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 109] = [
+const FAMILIES: [(&str, Round, Part); 110] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -913,6 +920,11 @@ const FAMILIES: [(&str, Round, Part); 109] = [
     ("publish-retry", Round::PublishRetry, Part::All),
     ("publication-options", Round::PublicationOptions, Part::All),
     ("publication-targets", Round::PublicationTargets, Part::All),
+    (
+        "publication-reached-targets",
+        Round::PublicationReachedTargets,
+        Part::All,
+    ),
     ("get-to-peer", Round::GetToPeer, Part::All),
     ("keyexpr-on-links", Round::KeyexprOnLinks, Part::All),
     ("entity-link-table", Round::EntityLinkTable, Part::All),
@@ -7271,6 +7283,10 @@ impl Stated {
                 #[cfg(feature = "publication-targets")]
                 self.put_to_nodes();
             }
+            Round::PublicationReachedTargets => {
+                #[cfg(feature = "publication-reached-targets")]
+                self.put_to_list();
+            }
             Round::GetToPeer => {
                 #[cfg(all(feature = "get-to-peer", feature = "query"))]
                 self.get_addressed();
@@ -7349,6 +7365,37 @@ impl Stated {
             target_count: 1,
             ..Default::default()
         });
+    }
+
+    /// Put to a list of nodes, the listening session and one no link reaches, its sends reported
+    /// link by link, and wait for the listener to hear the put.
+    #[cfg(feature = "publication-reached-targets")]
+    unsafe fn put_to_list(&self) {
+        use wz_capi_pico::link_report::{zext_link_outcome_t, zext_link_report_t};
+        use wz_capi_pico::publication::{zext_put_options_t, ZEXT_SEND_SENT, ZEXT_TARGETS_REACHED};
+        let nobody = wz_capi_pico::zid::z_id_t { id: [0xee; 16] };
+        let list = [self.listener_id, nobody];
+        let mut entries: [zext_link_outcome_t; 1] = std::mem::zeroed();
+        let mut links = zext_link_report_t {
+            struct_size: std::mem::size_of::<zext_link_report_t>(),
+            reserved_size: [0; 8 - std::mem::size_of::<usize>()],
+            entries: entries.as_mut_ptr(),
+            capacity: entries.len(),
+            count: 0,
+            past_capacity: 0,
+        };
+        self.put_stated(zext_put_options_t {
+            targets: list.as_ptr(),
+            target_count: list.len(),
+            targets_mode: ZEXT_TARGETS_REACHED,
+            link_report: &mut links,
+            ..Default::default()
+        });
+        assert_eq!(
+            (links.count, links.past_capacity, entries[0].outcome),
+            (1, 0, ZEXT_SEND_SENT),
+            "the one node reached is reported sent"
+        );
     }
 
     /// Ask the listener's queryable through a get addressed to the listening session, and wait
