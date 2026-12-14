@@ -2080,6 +2080,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// address go where the caller's rule says so (`JoinTerms::Refused`). Whichever member is let
     /// go, at most one a JOIN, `on_evict` is handed its row and what the row keeps of its messages
     /// before the row can be issued again, and its departure is answered in [`JoinMet::left`].
+    // Out of line: inlined into the receive's walk, it cost that walk more than the bodies it
+    // replaced cost apart.
+    #[inline(never)]
     pub fn meet_join(
         &mut self,
         join: HeardJoin,
