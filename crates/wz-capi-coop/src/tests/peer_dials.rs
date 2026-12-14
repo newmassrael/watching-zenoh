@@ -154,3 +154,90 @@ fn three_peers_that_dial_until_answered_link_each_endpoint_once() {
         }
     });
 }
+
+/// How long after the later two nodes opened the first node's dials of them are answered.
+const ANSWERED_AFTER_MS: [u64; 5] = [0, 100, 300, 1_000, 2_500];
+
+/// How the later nodes answer the first node's dials once they answer them.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    /// The node runs the dial's handshake as it runs any.
+    Whole,
+    /// The node sends its InitAck and closes the link without a Close
+    /// (`Sim::end_dials_after_answer`): the way a node that holds one session with each node
+    /// refuses a second link to the first.
+    Cut,
+}
+
+/// The dials the first node made to the second and the third, which it opened before them with
+/// its dials of them ended unanswered (`Sim::end_dials_unanswered`) until `answered_after_ms`
+/// past the open of the two others, `gap_ms` after its own, and answered as `answer` says
+/// after: the two dial it, and are held by it, before a dial of its is answered.
+fn first_dials_unanswered(
+    sim: &Sim,
+    policy: SessionPolicy,
+    gap_ms: u64,
+    answered_after_ms: u64,
+    answer: Answer,
+) -> [DialCount; 2] {
+    let [first, rest @ ..] = HOSTS;
+    let ids = [0x11, 0x55, 0x99];
+    for to in rest {
+        sim.end_dials_unanswered(host(first), port_of(to));
+        if let Answer::Cut = answer {
+            sim.end_dials_after_answer(host(first), port_of(to));
+        }
+    }
+    let connect = OpenRetry::For { ms: 10_000 };
+    let mut nodes = vec![node(sim, first, ids[0], policy, connect)];
+    sim.advance_ms(gap_ms);
+    for (last, id) in rest.into_iter().zip(&ids[1..]) {
+        nodes.push(node(sim, last, *id, policy, connect));
+    }
+    let since = sim.clock().now_us();
+    sim.turns_with_time(10, "the dials to be answered", || {
+        sim.clock().now_us() - since >= answered_after_ms * 1_000
+    });
+    for to in rest {
+        sim.answer_dials(host(first), port_of(to));
+    }
+    let since = sim.clock().now_us();
+    sim.turns_with_time(10, "the nodes to be watched", || {
+        sim.clock().now_us() - since >= WATCHED_US
+    });
+    let dialled = rest.map(|to| sim.dialled(host(first), port_of(to)));
+    drop(nodes);
+    dialled
+}
+
+/// A node whose first dials of two peers were made and ended unanswered, the peers dialling it
+/// and held by it meanwhile, dials each again until a dial of it is answered, and not past that
+/// answer, whether the node behind it runs the handshake or answers its InitSyn and closes the
+/// link: the dial answered reaches a node the session holds, and is joined to that session or
+/// cut there, and either way the endpoint has had its answer, as the session with the node
+/// stands. Turned red by a dial of an endpoint begun after one of it was answered, or by two of
+/// it answered.
+#[test]
+fn a_peer_whose_first_dials_ended_unanswered_dials_no_endpoint_past_its_answer() {
+    each_seed(|seed| {
+        for (named, policy) in policies() {
+            for answer in [Answer::Whole, Answer::Cut] {
+                for gap_ms in GAPS_MS {
+                    for answered_after_ms in ANSWERED_AFTER_MS {
+                        let sim = Sim::new(seed);
+                        let dialled =
+                            first_dials_unanswered(&sim, policy, gap_ms, answered_after_ms, answer);
+                        assert!(
+                            dialled
+                                .iter()
+                                .all(|dials| dials.made <= 1 && dials.after_made == 0),
+                            "seed {seed:#x}, {named}, {answer:?}, gap {gap_ms} ms, answered \
+                             after {answered_after_ms} ms: the first node's dials of the second \
+                             and the third: {dialled:?}"
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
