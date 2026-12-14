@@ -555,6 +555,13 @@
 # doors of `session`; off by default, as zenoh-pico's own default build has them off.
 "off_axis wz-capi-pico advanced" = ""
 
+# `advanced-lent-storage` gates wz's own doors that lend an advanced publisher's cache or an
+# advanced subscriber's held samples bytes of the program's own, in `pub mod history_storage`
+# (`zext_declare_advanced_publisher`, `zext_declare_advanced_subscriber`, their sizes, their
+# options' defaults and the lent storage's types), declared in `zext/memory.h`; off by default,
+# as upstream has no such door.
+"off_axis wz-capi-pico advanced-lent-storage" = ""
+
 # `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
 # `zext_transport_new`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
 # `zext_config_set_transport` and the two `zext_internal_transport_*` doors, and the types

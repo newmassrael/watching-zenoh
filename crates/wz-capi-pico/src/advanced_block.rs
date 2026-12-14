@@ -48,8 +48,10 @@ use crate::pubsub::{
     z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
 };
 use crate::query::PlainQueryable;
+#[cfg(feature = "advanced-lent-storage")]
+use crate::result::Z_EINVAL;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    ZResult, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_OK,
 };
 use crate::session::EngineHold;

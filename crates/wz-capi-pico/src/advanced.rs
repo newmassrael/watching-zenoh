@@ -58,7 +58,9 @@ use wz_ext_pubsub::advanced_subscriber::{
     HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
     SubscriberCore, SubscriberDetection,
 };
-use wz_session_core::bounded::{left_empty, ZeroOption};
+use wz_session_core::bounded::left_empty;
+#[cfg(feature = "advanced-lent-storage")]
+use wz_session_core::bounded::ZeroOption;
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::WhatAmI;
 
