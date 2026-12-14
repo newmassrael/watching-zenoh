@@ -230,6 +230,21 @@ own sends, written through the face's send place after phase one, as zenoh-pico'
 `_z_handle_request` sends its Final. What an Interest is answered with is D4's; where it is written
 is D1.9's (8.5).
 
+**Phase one at most once a batch.** A Push that repeats one its link's read kept
+(`one-message-paths.md` R1, R2) takes no phase one of its own: the first Push of a run is read
+whole under the lock and kept, and each Push after it that repeats it pins the kept row with no
+lock (`Session::begin_repeat`). The read counts itself in as a reader of the count of the rows'
+moves, reads the count unmoved, and raises the row's call count, whose rise refuses a retired row
+in the same atomic change; each step sequentially consistent (`engine/push/rows_moved.rs`). A row
+told gone moves the count and then waits until no reader is counted in, before the tables retire
+it and let its slot go: a pin the count let through was counted in before the move, so the
+retirement finds its call running and leaves the row to it, and a read that came in after the move
+reads the count moved and pins nothing. The wait spins, then pauses between looks, so a reader
+taken off its core under a writer of higher priority gets its core back. A read team's build pins
+in the list of rows it holds (`published`) instead. A batch whose first Push is read whole takes
+the lock once; a batch whose first Push repeats one kept takes it none
+(`tests::push_runs::a_frame_of_pushes_takes_the_sessions_lock_for_its_first_alone`).
+
 ### 4.4 Calls not made by a record
 
 A face's change (up, down), a get's end at its deadline, a matching verdict and a token's news on a
@@ -332,6 +347,28 @@ pub enum LeaseTick { Alive { next_ms: u32 }, Lost }
 | C5 | a callback's read reads nothing; a record is handed before the next is read; a callback finds the session free and sees what the records before its own did | same | same | kept | none |
 | C6 | a face's records are handed in arrival order; a face change is told before the records of the face that follow it | same | same | kept | none |
 | C7 | a send never waits for a read (a callback that sends on its own face) | the transmit lock is not the read's | the send place is not the read slot | kept: the reader holds no send place | none |
+
+**C1 and C2 as built** (read 2026-12-14 on `a2f0e97d60`). The readers of a read team are shards:
+one pool of owners for the process, as wide as its CPUs or as configured, each owner waiting on a
+readiness set of its own and stepping the faces it was given, a face going to the owner that holds
+fewest (`engine/owners.rs:4-28`, `coop-fanin-cost.md` 4.4). One reader a link holds in every form:
+a face's read slot is only ever tried (`engine/direct.rs:5798`, `DirectFace::try_slot`). The read path
+still waits on a lock at four places:
+
+- (a) the seat is a field under the session's lock: a sit takes it (`engine/seat.rs:269`), and a
+  follower waits on its condition (`engine/seat.rs:295-299`); four takes a pass, 286 Ir in 8.11's
+  read, which K1 removed for a session with one reader and not for one whose policy is on;
+- (b) a run of a publisher's Pushes began its call under the session's lock in a build with no read
+  team; it begins with none (4.3);
+- (c) a peer's Interest answered, and an answer resumed, inside the read hold the face's send place
+  first, waiting behind another send (`engine/direct.rs:1690`, `:1729`);
+- (d) what no owner owns (the ports, a link not up yet or given back, the groups, the session's own
+  entry and timers) is read in the session's seat (`engine/owners.rs:13-15`).
+
+The order the steps are taken in: (b), then (c) with the answer left to the face's writer as what
+the face owes, then the session's own rows apart from its lock past the subscribers' (`published`
+for Responses, Declares and Interests), then (a). Each step holds every image at its size or under
+it, and is read in the one-message cell and the batched one.
 
 The one switch is a capability row of `deploy/wz-config.toml` (`CONFIG_WZ_CAP_CONCURRENT_READS`),
 `n` in `configs/zenoh-pico_defconfig` as
