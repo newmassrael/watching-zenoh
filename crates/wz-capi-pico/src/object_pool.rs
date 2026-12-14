@@ -223,6 +223,11 @@ pub struct zext_object_pool_counts_t {
     /// its empty to its finish into a payload or its drop; the bytes it writes lie in the payload
     /// blocks.
     pub writers: usize,
+    /// Cancellation tokens (`z_cancellation_token_new`), for all sessions together, each from its
+    /// new to the drop of its last handle and of the last get it was handed to; zero for none. A
+    /// program whose `struct_size` ends before it holds one for each get its sessions hold
+    /// pending, `gets` and `liveliness_gets` as they are read.
+    pub cancellation_tokens: usize,
 }
 
 /// The bytes of the counts every program states, `struct_size` to `encodings`: the struct as it was
@@ -263,6 +268,7 @@ impl Default for zext_object_pool_counts_t {
             medium_payload_blocks: 0,
             large_payload_blocks: 0,
             writers: 0,
+            cancellation_tokens: 0,
         }
     }
 }
@@ -290,6 +296,9 @@ impl zext_object_pool_counts_t {
             // `MAX_ADVANCED_SUBSCRIBERS`, which the program states no count of.
             advanced_publishers: 0,
             advanced_subscribers: 0,
+            cancellation_tokens: (self.struct_size
+                >= offset_of!(Self, cancellation_tokens).saturating_add(WORD_BYTES))
+            .then_some(self.cancellation_tokens),
         }
     }
 }
@@ -662,6 +671,7 @@ mod tests {
             medium_payload_blocks: 24,
             large_payload_blocks: 25,
             writers: 26,
+            cancellation_tokens: 27,
         };
         assert_eq!(
             stated.counts(),
@@ -679,6 +689,7 @@ mod tests {
                 liveliness_gets: 18,
                 advanced_publishers: 0,
                 advanced_subscribers: 0,
+                cancellation_tokens: Some(27),
             }
         );
     }
@@ -763,6 +774,7 @@ mod tests {
             medium_payload_blocks: 24,
             large_payload_blocks: 25,
             writers: 26,
+            cancellation_tokens: 27,
         }
     }
 
@@ -772,7 +784,7 @@ mod tests {
         assert_eq!(COUNTS_BASE_BYTES, 17 * size_of::<usize>());
         assert_eq!(
             size_of::<zext_object_pool_counts_t>(),
-            COUNTS_BASE_BYTES + 10 * size_of::<usize>()
+            COUNTS_BASE_BYTES + 11 * size_of::<usize>()
         );
         assert_eq!(
             zext_object_pool_counts_t::default().struct_size,
@@ -782,7 +794,8 @@ mod tests {
 
     /// A program compiled before `gets` was added hands a struct that ends at `encodings`: its
     /// counts are read, and the bytes past its size, which are not its struct's, are not, so the
-    /// ten later counts read as zero (their limits' bounds, and no payload blocks and no writers).
+    /// eleven later counts read as zero (their limits' bounds, and no payload blocks, no writers and
+    /// no stated tokens).
     #[test]
     fn an_older_struct_has_only_its_own_counts_read() {
         let older = every_count(COUNTS_BASE_BYTES);
@@ -801,8 +814,30 @@ mod tests {
                 medium_payload_blocks: 0,
                 large_payload_blocks: 0,
                 writers: 0,
+                cancellation_tokens: 0,
                 ..every_count(COUNTS_BASE_BYTES)
             }
+        );
+        assert_eq!(
+            read.counts().cancellation_tokens,
+            None,
+            "a token for each pending get, not none"
+        );
+        let with_writers = offset_of!(zext_object_pool_counts_t, cancellation_tokens);
+        // SAFETY: as above.
+        let read = unsafe { stated(&every_count(with_writers)) }.expect("read");
+        assert_eq!(
+            read.counts().cancellation_tokens,
+            None,
+            "ends at the writers"
+        );
+        // SAFETY: as above.
+        let read =
+            unsafe { stated(&every_count(with_writers + size_of::<usize>())) }.expect("read");
+        assert_eq!(
+            read.counts().cancellation_tokens,
+            Some(27),
+            "holds the tokens"
         );
         // One count past the base: `gets` is the program's, the counts after it are not.
         let one_more = COUNTS_BASE_BYTES + size_of::<usize>();

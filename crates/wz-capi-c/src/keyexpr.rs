@@ -850,18 +850,21 @@ pub unsafe extern "C" fn z_keyexpr_loan(
 /// `this_` must be null or a valid, writable moved keyexpr.
 #[no_mangle]
 pub unsafe extern "C" fn z_keyexpr_drop(this_: *mut z_moved_keyexpr_t) {
-    if this_.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*this_)._this.handle };
-    unsafe { (*this_)._this = z_owned_keyexpr_t::null_value() };
-    // A view's mark is not a heap block: a program that hands one to a drop (a view has
-    // none) must not free the static.
-    if !handle.is_null() && !is_view_alias_handle(handle) {
-        // SAFETY: every owned keyexpr's handle is a `Box::into_raw`.
-        drop(unsafe { Box::from_raw(handle as *mut KeyexprState) });
-    }
+    crate::abi::owned_row!(
+        drop z_owned_keyexpr_t,
+        z_moved_keyexpr_t,
+        z_internal_keyexpr_null,
+        z_keyexpr_drop,
+    );
+    // SAFETY: the caller's contract; a live handle that is no view's alias is a leaked
+    // `Box<KeyexprState>`.
+    unsafe {
+        crate::abi::retire(this_, |v| {
+            if !is_view_alias_handle(v.handle) {
+                drop(Box::from_raw(v.handle as *mut KeyexprState));
+            }
+        })
+    };
 }
 
 /// `true` iff the owned keyexpr holds a value (zenoh-c

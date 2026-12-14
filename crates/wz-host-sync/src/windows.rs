@@ -26,9 +26,10 @@ use windows_sys::Win32::System::Threading::{
     CreateThread, CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId,
     GetProcessAffinityMask, SetWaitableTimer, SwitchToThread, TlsAlloc, TlsGetValue, TlsSetValue,
     WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS, TLS_OUT_OF_INDEXES,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, STACK_SIZE_PARAM_IS_A_RESERVATION,
+    TIMER_ALL_ACCESS, TLS_OUT_OF_INDEXES,
 };
-#[cfg(feature = "thread-names")]
+#[cfg(any(feature = "thread-names", feature = "thread-attributes"))]
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
@@ -469,25 +470,37 @@ unsafe extern "system" fn entry(param: *mut c_void) -> u32 {
 /// `arg` is what `crate::enter` is to be called with, valid until it has run.
 pub(crate) unsafe fn spawn(arg: *mut c_void) -> Option<(Thread, usize)> {
     // SAFETY: the caller's contract.
-    unsafe { spawn_with(arg, Lent::bound) }
+    unsafe { spawn_with(arg, Lent::bound, 0) }
 }
 
-/// [`spawn`], the thread's waiter bound by `bind`, before anything of the thread is made.
+/// [`spawn`], the thread's waiter bound by `bind`, before anything of the thread is made, on a
+/// stack of `stack_bytes` reserved, the host's default for 0. Every start goes through here:
+/// [`entry`] reads its parameter as the waiter, so a thread handed anything else would read it as
+/// one.
 ///
 /// # Safety
 /// As [`spawn`].
-unsafe fn spawn_with(arg: *mut c_void, bind: fn() -> Result<Lent, u32>) -> Option<(Thread, usize)> {
+unsafe fn spawn_with(
+    arg: *mut c_void,
+    bind: fn() -> Result<Lent, u32>,
+    stack_bytes: usize,
+) -> Option<(Thread, usize)> {
     let lent = bind().ok()?;
     lent.waiter.start.store(arg, Ordering::Release);
+    let flags = if stack_bytes == 0 {
+        0
+    } else {
+        STACK_SIZE_PARAM_IS_A_RESERVATION
+    };
     let mut id = 0u32;
     // SAFETY: the entry takes the waiter, kept for the process's life, as its parameter.
     let handle = unsafe {
         CreateThread(
             ptr::null(),
-            0,
+            stack_bytes,
             Some(entry),
             ptr::from_ref(lent.waiter).cast(),
-            0,
+            flags,
             &mut id,
         )
     };
@@ -501,6 +514,16 @@ unsafe fn spawn_with(arg: *mut c_void, bind: fn() -> Result<Lent, u32>) -> Optio
     Some((handle, id as usize))
 }
 
+/// [`spawn`] on a stack of `stack_bytes` reserved, the host's default for 0.
+///
+/// # Safety
+/// As [`spawn`].
+#[cfg(feature = "thread-attributes")]
+pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option<(Thread, usize)> {
+    // SAFETY: the caller's contract.
+    unsafe { spawn_with(arg, Lent::bound, stack_bytes) }
+}
+
 pub(crate) fn current_thread() -> usize {
     // SAFETY: no argument; any thread.
     unsafe { GetCurrentThreadId() as usize }
@@ -508,7 +531,7 @@ pub(crate) fn current_thread() -> usize {
 
 /// Give the calling thread `name`, NUL-ended, as its description, a wide text: each byte one
 /// unit, as a name of the library's is ASCII.
-#[cfg(feature = "thread-names")]
+#[cfg(any(feature = "thread-names", feature = "thread-attributes"))]
 pub(crate) fn name_this_thread(name: &[u8; 16]) {
     let mut wide = [0u16; 16];
     for (unit, &byte) in wide.iter_mut().zip(name) {
@@ -815,7 +838,7 @@ mod tests {
     #[test]
     fn a_thread_whose_waiter_is_refused_is_not_started() {
         // SAFETY: no thread is started, so `crate::enter` is never called with the null.
-        let started = unsafe { spawn_with(core::ptr::null_mut(), bind_refused) };
+        let started = unsafe { spawn_with(core::ptr::null_mut(), bind_refused, 0) };
         assert!(started.is_none(), "the thread was started");
     }
 

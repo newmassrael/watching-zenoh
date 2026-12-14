@@ -480,6 +480,15 @@ const _: () = assert!(
         ),
     "a session of the pico ABI opens at zenoh-pico's own aggregate-filter-match, `equals`"
 );
+const _: () = assert!(
+    wz_session_core::policy::RetractionNaming::STATED
+        || wz_session_core::policy::RetractionNaming::own_allowance_stated(STANDS_IN_FOR)
+        || matches!(
+            opening_policy().retraction_naming(),
+            wz_session_core::policy::RetractionNaming::Declared
+        ),
+    "a session of the pico ABI opens at zenoh-pico's own retraction-naming, `declared`"
+);
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the
@@ -3401,19 +3410,16 @@ fn stated_dials<'v, 'a>(
     stated: impl Iterator<Item = &'a str>,
     views: &'v mut DialViews<'a>,
 ) -> (&'v [&'a str], wz_capi_coop::open_source::Counted) {
-    let mut written: usize = 0;
     let counted = wz_capi_coop::open_source::Counted::of(stated.inspect(|&text| {
-        if let Some(view) = views.get_mut(written) {
-            *view = text;
-            written = written.saturating_add(1);
-        }
+        // A dial past the region's rows has no view; the count still holds it.
+        let _ = views.push(text);
     }));
-    (views.get(..written).unwrap_or_default(), counted)
+    (views, counted)
 }
 
 #[cfg(test)]
 mod unicast_endpoint_tests {
-    use super::{stated_dials, unicast_endpoints, REGION_DIALS};
+    use super::{stated_dials, unicast_endpoints, DialViews, REGION_DIALS};
     use wz_capi_coop::open_source::EndpointTextList;
     use wz_session_core::locator_directory::LocatorText;
 
@@ -3443,7 +3449,7 @@ mod unicast_endpoint_tests {
     /// them. Turned red by a dial list of the first stated endpoint alone.
     #[test]
     fn every_stated_dial_is_dialled_in_the_order_read() {
-        let mut views = [""; REGION_DIALS];
+        let mut views = DialViews::new_static();
         let stated = ["tcp/10.0.0.3:7447", "tcp/10.0.0.2:7447"];
         let (dial, counted) = stated_dials(stated.iter().copied(), &mut views);
         assert_eq!(dial, &stated[..stated.len().min(REGION_DIALS)]);
@@ -3459,10 +3465,10 @@ mod unicast_endpoint_tests {
     /// the views do (the walk of `stated_dials` cut at the region's rows).
     #[test]
     fn the_stated_dials_past_the_regions_rows_are_left_out_of_the_views() {
-        let mut views = [""; REGION_DIALS];
         let stated: Vec<String> = (0..=REGION_DIALS)
             .map(|at| format!("udp/10.0.0.{at}:7447"))
             .collect();
+        let mut views = DialViews::new_static();
         let (dial, counted) = stated_dials(stated.iter().map(String::as_str), &mut views);
         assert_eq!(dial.len(), REGION_DIALS);
         assert_eq!(dial.first().copied(), Some("udp/10.0.0.0:7447"));
@@ -3491,16 +3497,13 @@ mod unicast_endpoint_tests {
 /// region the build lays out when it is compiled holds a text row for, so a session of the
 /// region's shape that dials fewer leaves rows unwritten and one that dials more is refused at its
 /// open by that limit.
-const REGION_DIALS: usize = dial_rows(core::marker::PhantomData::<DialViews<'static>>);
+const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
 
-/// The views of the endpoints a session dials, as the open reads them: one for each endpoint the
-/// build dials at most.
-type DialViews<'a> = [&'a str; wz_session_core::caps::MAX_STATIC_CONNECT];
-
-/// The rows an array holds, read off its type.
-const fn dial_rows<T, const N: usize>(_: core::marker::PhantomData<[T; N]>) -> usize {
-    N
-}
+/// The views of the endpoints a session dials, as the open reads them: room for each endpoint the
+/// build dials at most, and only the rows read written, as a table of views made whole is a store
+/// a row in the open.
+type DialViews<'a> =
+    wz_session_core::bounded::BoundedVec<&'a str, REGION_DIALS, wz_session_core::bounded::Static>;
 
 /// The shape of the dial role's session: one that dials at most the endpoints its region holds
 /// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
@@ -4870,9 +4873,16 @@ mod region_kind_tests {
             RegionKind::Listener
         );
         assert_eq!(
-            kind(false, 1, 0, 1, DialSet::Every, false),
+            kind(false, 1, 0, 1, DialSet::FirstAnswering, false),
             RegionKind::DiallingListener,
             "a listener that dials is a listener"
+        );
+        // A set of endpoints each a peer of its own is a build's that holds peers.
+        #[cfg(feature = "peer")]
+        assert_eq!(
+            kind(false, 1, 0, 3, DialSet::Every, false),
+            RegionKind::DiallingListener,
+            "a listener that dials every endpoint as a peer of its own is a listener"
         );
         assert_eq!(
             kind(false, 1, 1, 0, DialSet::FirstAnswering, false),
@@ -4882,6 +4892,7 @@ mod region_kind_tests {
             kind(false, 1, 1, 1, DialSet::FirstAnswering, false),
             RegionKind::DiallingUdpListener
         );
+        #[cfg(feature = "peer")]
         assert_eq!(
             kind(false, 0, 0, 1, DialSet::Every, false),
             RegionKind::DialRole,
@@ -5144,7 +5155,7 @@ unsafe fn place_session(
     // `// First, try to open the optional listen locator.`).
     // The endpoints the config states to dial, read once: the views the engine writes into its
     // rows, as many as the region holds, and the count of every one.
-    let mut dial_views: DialViews<'_> = [""; REGION_DIALS];
+    let mut dial_views: DialViews<'_> = DialViews::new_static();
     let (stated_views, stated_count) = stated_dials(dialled_endpoints(stated), &mut dial_views);
     let dials_stated = stated_count.count != 0;
     #[cfg(feature = "admin-space")]
@@ -6434,6 +6445,58 @@ pub(crate) unsafe fn is_settled(zs: *const z_loaned_session_t) -> bool {
     session_handle(zs).is_none_or(|handle| handle.drive.is_settled())
 }
 
+/// Begin, or go on with, the close of the session `zs` that waits for its threads under one
+/// deadline ([`wz_capi_coop::Session::hold_close`]): `ZEXT_ERR_BUSY` while another call of it is
+/// under way, and from a callback of the session's own, nothing done; `ZEXT_ERR_CLOSE_PENDING`
+/// where the session owes its program what `refusing` names, the session left closing. The
+/// refusals of a handle a close is asked of are [`z_close`]'s.
+///
+/// # Safety
+/// As [`z_close`]'s, the session standing while what this answers does.
+#[cfg(feature = "close-keep-closing")]
+pub(crate) unsafe fn hold_close<'a>(
+    zs: *const z_loaned_session_t,
+    refusing: wz_capi_coop::CloseRefusing,
+    within: wz_capi_coop::CloseWithin,
+) -> Result<wz_capi_coop::HeldClose<'a, PicoLinks, SessionClockOf, Callbacks>, ZResult> {
+    use wz_capi_coop::HoldCloseRefused;
+
+    engine_ref(closing_handle::<'a>(zs)?)
+        .hold_close(refusing, within)
+        .map_err(|refused| match refused {
+            HoldCloseRefused::UnderWay | HoldCloseRefused::Inside => crate::result::ZEXT_ERR_BUSY,
+            HoldCloseRefused::Unsettled => crate::result::ZEXT_ERR_CLOSE_PENDING,
+        })
+}
+
+/// The handle of the session `zs` a close is asked of: `Z_ERR_NULL` for a null or gravestone
+/// loan, `Z_ERR_SESSION_CLOSED` for a copy of a session kept past its drop, which finds its place
+/// vacant, and the refusal of a thread that is not the drive thread of a session the application
+/// drives, which is closed there alone, where its links are called.
+///
+/// # Safety
+/// As [`session_handle`].
+// Out of line where the close that waits for its session's threads asks it too.
+#[cfg_attr(feature = "close-keep-closing", inline(never))]
+#[cfg_attr(not(feature = "close-keep-closing"), inline(always))]
+unsafe fn closing_handle<'a>(
+    zs: *const z_loaned_session_t,
+) -> Result<&'a PicoSessionHandle, ZResult> {
+    if zs.is_null() || (*zs)._val.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    let handle = session_handle::<'a>(zs).ok_or(Z_ERR_SESSION_CLOSED)?;
+    #[cfg(feature = "multi-thread")]
+    if let Some(code) = handle
+        .drive_thread
+        .as_ref()
+        .and_then(crate::drive_mode::DriveThread::refuses_call)
+    {
+        return Err(code);
+    }
+    Ok(handle)
+}
+
 /// The one body of the doors that close a session: `close` closes its engine and answers whether
 /// it did, `ZEXT_ERR_CLOSE_PENDING` where it did not.
 ///
@@ -6442,23 +6505,10 @@ pub(crate) unsafe fn is_settled(zs: *const z_loaned_session_t) -> bool {
 #[inline(always)]
 unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -> bool) -> ZResult {
     guarded(|| {
-        if zs.is_null() || (*zs)._val.is_null() {
-            return Z_ERR_NULL;
-        }
-        // A copy of a session kept past its drop finds its place vacant.
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_SESSION_CLOSED;
+        let handle = match closing_handle(zs) {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
-        // A session the application drives is closed on its drive thread alone, where its links
-        // are called.
-        #[cfg(feature = "multi-thread")]
-        if let Some(code) = handle
-            .drive_thread
-            .as_ref()
-            .and_then(crate::drive_mode::DriveThread::refuses_call)
-        {
-            return code;
-        }
         if !close(&handle.drive) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
@@ -6510,6 +6560,7 @@ pub unsafe extern "C" fn z_session_move(obj: *mut z_owned_session_t) -> *mut z_m
 /// Take a session out of `src` into `dst` (pico `z_session_take`).
 #[no_mangle]
 pub unsafe extern "C" fn z_session_take(dst: *mut z_owned_session_t, src: *mut z_moved_session_t) {
+    crate::abi::owned_row!(take z_owned_session_t, z_session_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_session_t>::facts());
 }
 
@@ -6517,6 +6568,7 @@ pub unsafe extern "C" fn z_session_take(dst: *mut z_owned_session_t, src: *mut z
 /// frees the `SessionState`.
 #[no_mangle]
 pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
+    crate::abi::owned_row!(drop z_owned_session_t, z_session_drop);
     crate::abi::obj_drop(obj.cast(), <z_owned_session_t>::facts());
 }
 
@@ -6608,6 +6660,37 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
+        // What the program stated of the task's threads and the host did not take
+        // (`task-attributes`): an attribute it has no form of, a value it does not take, or one
+        // refused to the process, the task's thread then not started.
+        Err(ReadTaskStartRefused::AttributesRefused(refused)) => match refused {
+            wz_capi_port::AttributeRefusal::Unsupported => crate::result::ZEXT_ERR_UNSUPPORTED,
+            wz_capi_port::AttributeRefusal::OutOfRange => crate::result::Z_EINVAL,
+            wz_capi_port::AttributeRefusal::NotPermitted => {
+                crate::result::Z_ERR_FAILED_TO_SPAWN_TASK
+            }
+        },
+        // A thread of the task that did not begin by the start's deadline the program stated
+        // (`task-deadlines`): the task is not running.
+        #[cfg(feature = "task-deadlines")]
+        Err(ReadTaskStartRefused::TimedOut) => crate::result::Z_ETIMEDOUT,
+        // A stop that gave up at its deadline has not seen every thread of the task end: the
+        // task's threads still run, as for an arm while the task runs.
+        #[cfg(feature = "task-deadlines")]
+        Err(ReadTaskStartRefused::Stopping) => crate::result::ZEXT_ERR_READ_TASK_RUNS,
+    }
+}
+
+/// The code a stop of the read task answers with: zenoh-pico's `_Z_ERR_INVALID` from inside one
+/// of the session's own callbacks, and `Z_ETIMEDOUT` for one that gave up at the deadline the
+/// program stated (`task-deadlines`), the rest of the task's threads left to a later stop.
+#[cfg(feature = "multi-thread")]
+fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -> ZResult {
+    match stopped {
+        Ok(()) => Z_OK,
+        Err(wz_capi_port::ReadTaskStopRefused::CalledFromReadTask) => Z_EINVAL,
+        #[cfg(feature = "task-deadlines")]
+        Err(wz_capi_port::ReadTaskStopRefused::TimedOut) => crate::result::Z_ETIMEDOUT,
     }
 }
 
@@ -6616,15 +6699,15 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
 /// started again; a put still writes, on the caller's thread as pico's does.
 /// It returns once no callback is running, as pico's does after joining its
 /// executor's thread, and from inside one of the session's own callbacks it
-/// answers `_Z_ERR_INVALID` and stops nothing.
+/// answers `_Z_ERR_INVALID` and stops nothing. In a build with
+/// `task-deadlines`, with a stop deadline stated
+/// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
+/// deadline, and a later stop, or the close, waits for the rest.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResult {
     match session_handle(zs) {
-        Some(handle) => match handle.drive.stop_read_task() {
-            Ok(()) => Z_OK,
-            Err(_) => Z_EINVAL,
-        },
+        Some(handle) => read_task_stop_code(handle.drive.stop_read_task()),
         None => Z_ERR_NULL,
     }
 }
@@ -8124,6 +8207,34 @@ mod read_task_start_codes {
         assert_eq!(
             read_task_start_code(Err(ReadTaskStartRefused::NoThread)),
             -80
+        );
+        #[cfg(feature = "task-deadlines")]
+        assert_eq!(
+            read_task_start_code(Err(ReadTaskStartRefused::TimedOut)),
+            crate::result::Z_ETIMEDOUT
+        );
+        #[cfg(feature = "task-deadlines")]
+        assert_eq!(
+            read_task_start_code(Err(ReadTaskStartRefused::Stopping)),
+            crate::result::ZEXT_ERR_READ_TASK_RUNS
+        );
+    }
+
+    /// Each answer of a stop of the read task: from a callback `_Z_ERR_INVALID`, as zenoh-pico's,
+    /// and with `task-deadlines` past the deadline the program stated `Z_ETIMEDOUT`. Turned red by
+    /// a stop given up answered as one from a callback.
+    #[test]
+    fn each_answer_of_a_stop_is_its_code() {
+        use wz_capi_port::ReadTaskStopRefused;
+        assert_eq!(read_task_stop_code(Ok(())), Z_OK);
+        assert_eq!(
+            read_task_stop_code(Err(ReadTaskStopRefused::CalledFromReadTask)),
+            Z_EINVAL
+        );
+        #[cfg(feature = "task-deadlines")]
+        assert_eq!(
+            read_task_stop_code(Err(ReadTaskStopRefused::TimedOut)),
+            crate::result::Z_ETIMEDOUT
         );
     }
 }

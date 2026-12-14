@@ -148,10 +148,19 @@ use model::hooked as sys;
 #[cfg(all(any(unix, windows), feature = "std-thread"))]
 pub mod std_thread;
 
+#[cfg(feature = "thread-attributes")]
+pub mod attributes;
+#[cfg(all(any(unix, windows), feature = "thread-attributes"))]
+pub use attributes::spawn_attributed;
+#[cfg(all(any(unix, windows), feature = "thread-deadlines"))]
+pub use attributes::spawn_attributed_by;
+
 #[cfg(any(unix, windows))]
 mod word;
+#[cfg(all(any(unix, windows), any(test, not(feature = "thread-deadlines"))))]
+use word::AtomicBool;
 #[cfg(any(unix, windows))]
-use word::{AtomicBool, AtomicU32};
+use word::AtomicU32;
 
 /// A point where the model checker may run another thread of a model's run, before a step another
 /// thread can see: each take and release of a lock, a park, an unpark and a notification. Nothing in a build without it.
@@ -777,7 +786,12 @@ pub struct ThreadRecord {
     /// hands its record back when it ends and a joined one when it is joined.
     holders: atomic::AtomicU8,
     /// Set once the body has returned.
+    #[cfg(not(feature = "thread-deadlines"))]
     finished: AtomicBool,
+    /// 1 once the body has returned, woken then for a join that gives up at a deadline
+    /// (`Thread::join_by`).
+    #[cfg(feature = "thread-deadlines")]
+    finished: AtomicU32,
     /// Run by the last end; written by the spawn, before either end has the record.
     give_back: UnsafeCell<Option<GiveBack>>,
     /// Moves the body out of [`Self::room`] and runs it; written with it, before the thread
@@ -798,7 +812,10 @@ impl ThreadRecord {
     pub const fn new() -> Self {
         Self {
             holders: atomic::AtomicU8::new(0),
+            #[cfg(not(feature = "thread-deadlines"))]
             finished: AtomicBool::new(false),
+            #[cfg(feature = "thread-deadlines")]
+            finished: AtomicU32::new(0),
             give_back: UnsafeCell::new(None),
             run: UnsafeCell::new(None),
             room: UnsafeCell::new(MaybeUninit::uninit()),
@@ -858,7 +875,13 @@ unsafe fn enter(arg: *mut c_void) {
         // SAFETY: the room holds the body `run` moves out, once.
         unsafe { run(laid.room.get().cast::<u8>()) };
     }
+    #[cfg(not(feature = "thread-deadlines"))]
     laid.finished.store(true, Ordering::Release);
+    #[cfg(feature = "thread-deadlines")]
+    {
+        laid.finished.swap(1, Ordering::Release);
+        sys::wake_all(&laid.finished);
+    }
     // SAFETY: the thread's end, once.
     unsafe { let_go(record, HELD_BY_THREAD) };
 }
@@ -881,6 +904,19 @@ unsafe fn run_body<F: FnOnce()>(room: *mut u8) {
 #[cfg(any(unix, windows))]
 unsafe fn start(record: NonNull<ThreadRecord>) -> Option<Thread> {
     sys::spawn(record.as_ptr().cast::<c_void>()).map(|(handle, id)| Thread { handle, id, record })
+}
+
+/// [`start`] on a stack of `stack_bytes`, the host's default for 0.
+///
+/// # Safety
+/// As [`start`].
+#[cfg(all(any(unix, windows), feature = "thread-attributes"))]
+unsafe fn start_sized(record: NonNull<ThreadRecord>, stack_bytes: usize) -> Option<Thread> {
+    sys::spawn_sized(record.as_ptr().cast::<c_void>(), stack_bytes).map(|(handle, id)| Thread {
+        handle,
+        id,
+        record,
+    })
 }
 
 /// A thread [`spawn_on`] started, until it is joined. Dropped unjoined it is detached: it runs on,
@@ -910,9 +946,35 @@ impl Thread {
     /// Whether the thread's body has returned, without waiting for it.
     pub fn is_finished(&self) -> bool {
         // SAFETY: the handle holds the record until it is joined or dropped.
-        unsafe { self.record.as_ref() }
+        let finished = unsafe { self.record.as_ref() }
             .finished
-            .load(Ordering::Acquire)
+            .load(Ordering::Acquire);
+        #[cfg(not(feature = "thread-deadlines"))]
+        {
+            finished
+        }
+        #[cfg(feature = "thread-deadlines")]
+        {
+            finished != 0
+        }
+    }
+
+    /// [`Self::join`] where the thread ends before the monotonic clock reads `deadline_ns`
+    /// ([`monotonic_ns`]); past it the handle back, the thread still running.
+    #[cfg(feature = "thread-deadlines")]
+    pub fn join_by(self, deadline_ns: u64) -> Result<(), Self> {
+        loop {
+            if self.is_finished() {
+                self.join();
+                return Ok(());
+            }
+            if monotonic_ns() >= deadline_ns {
+                return Err(self);
+            }
+            // SAFETY: the handle holds the record until it is joined or dropped.
+            let finished = unsafe { &self.record.as_ref().finished };
+            sys::wait(finished, 0, Some(deadline_ns));
+        }
     }
 
     /// Wait until the thread has ended.
@@ -959,6 +1021,29 @@ pub unsafe fn spawn_on<F: FnOnce() + Send + 'static>(
     give_back: Option<GiveBack>,
     body: F,
 ) -> Option<Thread> {
+    let starts = |record| {
+        // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
+        unsafe { start(record) }
+    };
+    // SAFETY: the caller's.
+    unsafe { spawn_started_by(record, give_back, body, starts) }
+}
+
+/// [`spawn_on`] through `start`, which starts the thread of a record that holds its body.
+///
+/// # Safety
+/// As [`spawn_on`].
+#[cfg(any(unix, windows))]
+unsafe fn spawn_started_by<F, S>(
+    record: NonNull<ThreadRecord>,
+    give_back: Option<GiveBack>,
+    body: F,
+    start: S,
+) -> Option<Thread>
+where
+    F: FnOnce() + Send + 'static,
+    S: FnOnce(NonNull<ThreadRecord>) -> Option<Thread>,
+{
     if cfg!(feature = "one-thread") {
         drop(body);
         return None;
@@ -1118,12 +1203,16 @@ impl ThreadRole {
 /// # Safety
 /// As [`spawn_on`].
 #[cfg(any(unix, windows))]
-unsafe fn spawn_in<F: FnOnce() + Send + 'static>(
+unsafe fn spawn_in<F, S>(
     record: NonNull<ThreadRecord>,
     give_back: Option<GiveBack>,
     body: F,
-    start: unsafe fn(NonNull<ThreadRecord>) -> Option<Thread>,
-) -> Option<Thread> {
+    start: S,
+) -> Option<Thread>
+where
+    F: FnOnce() + Send + 'static,
+    S: FnOnce(NonNull<ThreadRecord>) -> Option<Thread>,
+{
     const {
         assert!(
             core::mem::size_of::<F>() <= BODY_BYTES
@@ -1141,11 +1230,13 @@ unsafe fn spawn_in<F: FnOnce() + Send + 'static>(
         laid.run.get().write(Some(run_body::<F>));
         laid.give_back.get().write(give_back);
     }
+    #[cfg(not(feature = "thread-deadlines"))]
     laid.finished.store(false, Ordering::Relaxed);
+    #[cfg(feature = "thread-deadlines")]
+    laid.finished.swap(0, Ordering::Relaxed);
     laid.holders
         .store(HELD_BY_HANDLE | HELD_BY_THREAD, Ordering::Relaxed);
-    // SAFETY: the record is held by both ends and written whole.
-    let thread = unsafe { start(record) };
+    let thread = start(record);
     if thread.is_none() {
         // No thread runs the body and no handle names it: the body comes back out, and the record
         // is free again, its give-back not run.
@@ -1168,13 +1259,58 @@ unsafe fn spawn_in<F: FnOnce() + Send + 'static>(
     any(feature = "alloc", feature = "std-thread", test)
 ))]
 pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
+    spawn_in_heap(body, |record| {
+        // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
+        unsafe { start(record) }
+    })
+}
+
+/// [`spawn_fn`] on a stack of `stack_bytes`, the host's default for 0, named by `role` where one
+/// is given and `thread-names` is on: what a thread with attributes is made by
+/// ([`attributes::spawn_attributed`]).
+#[cfg(all(any(unix, windows), feature = "thread-attributes"))]
+fn spawn_sized<F: FnOnce() + Send + 'static>(
+    role: Option<&'static ThreadRole>,
+    stack_bytes: usize,
+    body: F,
+) -> Option<Thread> {
+    let start = move |record| {
+        // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
+        unsafe { start_sized(record, stack_bytes) }
+    };
+    #[cfg(feature = "thread-names")]
+    if let Some(role) = role {
+        let number = role.next_number();
+        return spawn_in_heap(
+            move || {
+                role.name_this_thread(number);
+                body();
+            },
+            start,
+        );
+    }
+    #[cfg(not(feature = "thread-names"))]
+    let _ = role;
+    spawn_in_heap(body, start)
+}
+
+/// [`spawn_fn`] through `start`, the record laid in a block of the heap.
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "alloc", feature = "std-thread", test)
+))]
+fn spawn_in_heap<F, S>(body: F, start: S) -> Option<Thread>
+where
+    F: FnOnce() + Send + 'static,
+    S: FnOnce(NonNull<ThreadRecord>) -> Option<Thread>,
+{
     // SAFETY: a record's layout has a size.
     let block = unsafe { alloc::alloc::alloc(core::alloc::Layout::new::<ThreadRecord>()) };
     let record = NonNull::new(block.cast::<ThreadRecord>())?;
     // SAFETY: the block is the record's, aligned and sized for it, and no one else's.
     unsafe { record.as_ptr().write(ThreadRecord::new()) };
     // SAFETY: the record is free and lies in its own block, which only its give-back lets go.
-    let thread = unsafe { spawn_on(record, Some(given_back_to_the_heap), body) };
+    let thread = unsafe { spawn_started_by(record, Some(given_back_to_the_heap), body, start) };
     if thread.is_none() {
         // SAFETY: no end held the record, so the block is this spawn's to give back.
         unsafe { given_back_to_the_heap(record) };
@@ -2357,7 +2493,7 @@ mod tests {
     /// the body, leaves the record held, or runs the give-back.
     #[test]
     fn a_spawn_the_system_refuses_leaves_its_record_free_and_gives_nothing_back() {
-        unsafe fn refused(_record: NonNull<ThreadRecord>) -> Option<Thread> {
+        fn refused(_record: NonNull<ThreadRecord>) -> Option<Thread> {
             None
         }
         let owned = Owned::new();

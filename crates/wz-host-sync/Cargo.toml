@@ -59,6 +59,20 @@ one-thread = []
 # thread of a role is one `spawn_fn` starts, so it carries what that needs.
 thread-names = ["alloc"]
 
+# `thread-attributes`: a thread started with the attributes a program states of it (`attributes`):
+# the bytes of its stack, the CPUs it may run on, its priority and its name, each the host's
+# default where it is not stated, and a refusal of one the host has no form of or does not take,
+# never one left unset; a name is given by the host's own call that names a thread, where it has
+# one, which `thread-names` brings too. The C ABIs' capability `task-attributes` (deploy/wz-config.toml) turns it on through
+# `wz-platform`'s. A thread with attributes is one `spawn_fn` starts, so it carries what that needs.
+thread-attributes = ["alloc"]
+
+# `thread-deadlines`: a deadline of a thread's start and of its join (`spawn_attributed_by`,
+# `Thread::join_by`): a start that gives up past it withdraws the thread, which runs nothing, and a
+# join that gives up hands the thread back still running. The C ABIs' capability `task-deadlines`
+# turns it on through `wz-platform`'s. Off, a start and a join wait as long as the thread takes.
+thread-deadlines = ["thread-attributes"]
+
 # `commit-rows`: addresses reserved with no page of them committed, and their pages committed a part
 # at a time (`pages::reserve_addresses`, `pages::commit`), for a block whose owner commits the rows
 # past its tables' guaranteed counts as they are first used (`wz-session-core`'s `commit-rows`).

@@ -88,6 +88,8 @@ pub struct wz_capi_c_moved_segment_sender_t {
     pub(crate) _this: wz_capi_c_owned_segment_sender_t,
 }
 
+crate::abi::owned_type!(handle wz_capi_c_owned_segment_sender_t, wz_capi_c_moved_segment_sender_t);
+
 /// What one put or split did, as far as it went.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -533,18 +535,19 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_loan(
 pub unsafe extern "C" fn wz_capi_c_segment_sender_drop(
     this_: *mut wz_capi_c_moved_segment_sender_t,
 ) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_segment_sender_t,
+        wz_capi_c_moved_segment_sender_t,
+        wz_capi_c_internal_segment_sender_null,
+        wz_capi_c_segment_sender_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        // SAFETY: the caller's contract.
-        unsafe { (*this_)._this = wz_capi_c_owned_segment_sender_t::null_value() };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<Mutex<SegmentSender>>` this crate leaked in `adopt`.
-            drop(unsafe { Box::from_raw(handle as *mut Mutex<SegmentSender>) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<Mutex<SegmentSender>>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut Mutex<SegmentSender>))
+            })
+        };
         Z_OK
     });
 }

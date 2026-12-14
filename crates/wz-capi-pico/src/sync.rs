@@ -29,10 +29,9 @@
 //! guards around it.
 //!
 //! A handle-in-slot-0 design would *compile* and then corrupt: the C side is
-//! entitled to copy the struct by value (`z_mutex_take` is literally
-//! `*obj = src->_this`), which is well-defined for a pthread object being moved
-//! before first use and meaningless for a boxed Rust handle whose address the
-//! map keyed on.
+//! entitled to copy the struct by value (`z_mutex_take` copies `src->_this`),
+//! which is well-defined for a pthread object being moved before first use and
+//! meaningless for a boxed Rust handle whose address the map keyed on.
 //!
 //! ## The condvar clock is load-bearing
 //!
@@ -47,6 +46,7 @@
 
 use core::ffi::c_void;
 
+use crate::abi::TypeFacts;
 use crate::ffi::guard_val;
 use crate::os;
 use crate::platform::z_clock_t;
@@ -71,6 +71,21 @@ pub type z_loaned_mutex_t = os::RawMutex;
 /// Moved mutex — see [`z_owned_mutex_t`]; identical layout at offset 0.
 pub type z_moved_mutex_t = os::RawMutex;
 
+/// The facts of an owned mutex the rule's bodies read: the host's own value, live while any byte
+/// of it is set, let go of by the host's destroy. A mutex a host leaves all zero when it is
+/// initialised (glibc's default one) reads as the gravestone, and holds nothing a destroy would
+/// give back.
+const MUTEX: TypeFacts =
+    TypeFacts::of_bytes(core::mem::size_of::<z_owned_mutex_t>(), Some(destroy_mutex));
+
+/// The release of a live mutex.
+///
+/// # Safety
+/// `block` is an initialised, unlocked mutex.
+unsafe fn destroy_mutex(block: *mut u8) -> ZResult {
+    os::mutex_destroy(block.cast())
+}
+
 /// Initialise a mutex in the caller's storage (pico `z_mutex_init`).
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
@@ -82,15 +97,15 @@ pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
     })
 }
 
-/// Destroy a mutex (pico `z_mutex_drop`).
+/// Destroy a mutex (pico `z_mutex_drop`) and leave it null; a null mutex, the one a move leaves,
+/// is no mutex and is not destroyed again.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_drop(m: *mut z_moved_mutex_t) -> ZResult {
-    guard_val(|| {
-        if m.is_null() {
-            return Z_ERR_NULL;
-        }
-        os::mutex_destroy(m)
-    })
+    crate::abi::owned_row!(drop z_owned_mutex_t, z_mutex_drop, facts || MUTEX);
+    if m.is_null() {
+        return Z_ERR_NULL;
+    }
+    crate::abi::obj_retire(m.cast(), Z_OK, MUTEX)
 }
 
 /// Loan a mutex immutably (pico `z_mutex_loan`) — `&obj->_val`, offset 0.
@@ -111,12 +126,10 @@ pub unsafe extern "C" fn z_mutex_move(m: *mut z_owned_mutex_t) -> *mut z_moved_m
     m
 }
 
-/// Take ownership out of a moved mutex (pico `z_mutex_take`).
-///
-/// pico's expansion is `*obj = src->_this;` followed by the null-ing hook,
-/// which for a SYSTEM type is `{ (void)obj; }` — a deliberate no-op, because a
-/// pthread object has no null value to write. So this is the struct copy and
-/// nothing else, which is what makes the source safe to leave untouched.
+/// Take ownership out of a moved mutex (pico `z_mutex_take`): the struct copy, and the source
+/// left null, all zero, as every owned type's move leaves it, so a drop of the source passes over
+/// it and the mutex is destroyed once, by the drop of `obj`. zenoh-pico's own null-ing hook for a
+/// system type is `{ (void)obj; }` and leaves the source as it was.
 ///
 /// It returns nothing, as pico declares it (`api/olv_macros.h` @
 /// `attribute void prefix##_##name##_take(`): a status here would be a value
@@ -124,10 +137,8 @@ pub unsafe extern "C" fn z_mutex_move(m: *mut z_owned_mutex_t) -> *mut z_moved_m
 /// nothing.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_take(obj: *mut z_owned_mutex_t, src: *mut z_moved_mutex_t) {
-    if obj.is_null() || src.is_null() {
-        return;
-    }
-    core::ptr::copy_nonoverlapping(src, obj, 1);
+    crate::abi::owned_row!(take z_owned_mutex_t, z_mutex_take, facts || MUTEX);
+    crate::abi::obj_move(obj.cast(), src.cast(), MUTEX);
 }
 
 /// Lock, blocking (pico `z_mutex_lock`).
@@ -181,6 +192,20 @@ pub type z_loaned_condvar_t = os::RawCondvar;
 /// Moved condvar — see [`z_owned_condvar_t`].
 pub type z_moved_condvar_t = os::RawCondvar;
 
+/// The facts of an owned condvar the rule's bodies read, as [`MUTEX`]'s.
+const CONDVAR: TypeFacts = TypeFacts::of_bytes(
+    core::mem::size_of::<z_owned_condvar_t>(),
+    Some(destroy_condvar),
+);
+
+/// The release of a live condvar.
+///
+/// # Safety
+/// `block` is an initialised condvar nobody waits on.
+unsafe fn destroy_condvar(block: *mut u8) -> ZResult {
+    os::condvar_destroy(block.cast())
+}
+
 /// Initialise a condvar (pico `z_condvar_init`).
 ///
 /// On a Unix the clock is set through a `pthread_condattr_t` exactly as pico does
@@ -196,15 +221,14 @@ pub unsafe extern "C" fn z_condvar_init(cv: *mut z_owned_condvar_t) -> ZResult {
     })
 }
 
-/// Destroy a condvar (pico `z_condvar_drop`).
+/// Destroy a condvar (pico `z_condvar_drop`) and leave it null, as [`z_mutex_drop`] does.
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_drop(cv: *mut z_moved_condvar_t) -> ZResult {
-    guard_val(|| {
-        if cv.is_null() {
-            return Z_ERR_NULL;
-        }
-        os::condvar_destroy(cv)
-    })
+    crate::abi::owned_row!(drop z_owned_condvar_t, z_condvar_drop, facts || CONDVAR);
+    if cv.is_null() {
+        return Z_ERR_NULL;
+    }
+    crate::abi::obj_retire(cv.cast(), Z_OK, CONDVAR)
 }
 
 /// Loan a condvar immutably (pico `z_condvar_loan`).
@@ -225,14 +249,12 @@ pub unsafe extern "C" fn z_condvar_move(cv: *mut z_owned_condvar_t) -> *mut z_mo
     cv
 }
 
-/// Take ownership out of a moved condvar (pico `z_condvar_take`); the struct
-/// copy, and no status, for the reasons given on [`z_mutex_take`].
+/// Take ownership out of a moved condvar (pico `z_condvar_take`): the struct copy, the source
+/// left null, and no status, as [`z_mutex_take`].
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_take(obj: *mut z_owned_condvar_t, src: *mut z_moved_condvar_t) {
-    if obj.is_null() || src.is_null() {
-        return;
-    }
-    core::ptr::copy_nonoverlapping(src, obj, 1);
+    crate::abi::owned_row!(take z_owned_condvar_t, z_condvar_take, facts || CONDVAR);
+    crate::abi::obj_move(obj.cast(), src.cast(), CONDVAR);
 }
 
 /// Wake one waiter (pico `z_condvar_signal`).
@@ -362,23 +384,31 @@ pub unsafe extern "C" fn z_task_join(task: *mut z_moved_task_t) -> ZResult {
     })
 }
 
-/// Release a task WITHOUT waiting (pico `z_task_detach`).
+/// The facts of an owned task the rule's bodies read: the host's thread handle, live while any
+/// byte of it is set (`os::TASK_NULL` is all zero on every host), let go of by its detach.
+const TASK: TypeFacts =
+    TypeFacts::of_bytes(core::mem::size_of::<z_owned_task_t>(), Some(detach_task));
+
+/// The release of a live task: its detach.
+///
+/// # Safety
+/// `block` is a started task's handle, not joined or detached yet.
+unsafe fn detach_task(block: *mut u8) -> ZResult {
+    os::task_detach(block.cast::<os::RawTask>().read())
+}
+
+/// Release a task WITHOUT waiting (pico `z_task_detach`) and leave it null; a null task, the one
+/// a move or a join leaves, is passed over.
 ///
 /// # Safety
 /// As [`z_task_join`].
 #[no_mangle]
 pub unsafe extern "C" fn z_task_detach(task: *mut z_moved_task_t) -> ZResult {
-    guard_val(|| {
-        if task.is_null() {
-            return Z_ERR_NULL;
-        }
-        if *task == os::TASK_NULL {
-            return Z_OK;
-        }
-        let handle = *task;
-        *task = os::TASK_NULL;
-        os::task_detach(handle)
-    })
+    crate::abi::owned_row!(drop z_owned_task_t, z_task_detach, facts || TASK);
+    if task.is_null() {
+        return Z_ERR_NULL;
+    }
+    crate::abi::obj_retire(task.cast(), Z_OK, TASK)
 }
 
 /// Drop a task (pico `z_task_drop`) — upstream documents this as EXACTLY
@@ -388,6 +418,7 @@ pub unsafe extern "C" fn z_task_detach(task: *mut z_moved_task_t) -> ZResult {
 /// As [`z_task_join`].
 #[no_mangle]
 pub unsafe extern "C" fn z_task_drop(task: *mut z_moved_task_t) -> ZResult {
+    crate::abi::owned_row!(drop z_owned_task_t, z_task_drop, facts || TASK);
     z_task_detach(task)
 }
 
@@ -424,11 +455,8 @@ pub unsafe extern "C" fn z_task_move(task: *mut z_owned_task_t) -> *mut z_moved_
 /// Both pointers must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_task_take(dst: *mut z_owned_task_t, src: *mut z_moved_task_t) {
-    if dst.is_null() || src.is_null() {
-        return;
-    }
-    *dst = *src;
-    *src = os::TASK_NULL;
+    crate::abi::owned_row!(take z_owned_task_t, z_task_take, facts || TASK);
+    crate::abi::obj_move(dst.cast(), src.cast(), TASK);
 }
 
 /// Zero an owned task (pico `z_internal_task_null`).
@@ -519,6 +547,55 @@ mod tests {
             RAN.load(Ordering::SeqCst),
             "join returned before the thread ran"
         );
+    }
+
+    /// The null task is all zero bits on every host, the gravestone the rule's bodies read, so a
+    /// task a move, a join or a detach leaves reads as no task to a drop. Turned red by a host
+    /// whose `TASK_NULL` sets a byte.
+    #[test]
+    fn the_null_task_is_the_gravestone() {
+        let null = os::TASK_NULL;
+        // SAFETY: the bytes of a live local of the type.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (&null as *const z_owned_task_t).cast::<u8>(),
+                core::mem::size_of::<z_owned_task_t>(),
+            )
+        };
+        assert!(bytes.iter().all(|&byte| byte == 0));
+    }
+
+    /// The bytes of an owned mutex.
+    fn mutex_bytes(m: &z_owned_mutex_t) -> &[u8] {
+        // SAFETY: the bytes of a live value of the type.
+        unsafe {
+            core::slice::from_raw_parts(
+                (m as *const z_owned_mutex_t).cast::<u8>(),
+                core::mem::size_of::<z_owned_mutex_t>(),
+            )
+        }
+    }
+
+    /// A moved mutex is destroyed once: the take leaves the source all zero, whose drop passes
+    /// over it, and the drop of the target destroys the mutex and leaves it null too; a null
+    /// pointer is refused. Turned red by a take that leaves its source as it was (the copy alone),
+    /// or a drop that destroys what its block does not hold.
+    #[test]
+    fn a_moved_mutex_is_destroyed_once() {
+        // SAFETY: live locals of the type, each handed to the exports once per step.
+        unsafe {
+            let mut m: z_owned_mutex_t = core::mem::zeroed();
+            assert_eq!(z_mutex_init(&mut m), Z_OK);
+            let mut moved: z_owned_mutex_t = core::mem::zeroed();
+            z_mutex_take(&mut moved, z_mutex_move(&mut m));
+            assert!(mutex_bytes(&m).iter().all(|&byte| byte == 0));
+            assert_eq!(z_mutex_drop(z_mutex_move(&mut m)), Z_OK);
+            assert_eq!(z_mutex_lock(z_mutex_loan_mut(&mut moved)), Z_OK);
+            assert_eq!(z_mutex_unlock(z_mutex_loan_mut(&mut moved)), Z_OK);
+            assert_eq!(z_mutex_drop(z_mutex_move(&mut moved)), Z_OK);
+            assert!(mutex_bytes(&moved).iter().all(|&byte| byte == 0));
+            assert_eq!(z_mutex_drop(core::ptr::null_mut()), Z_ERR_NULL);
+        }
     }
 
     /// A detached task is released without waiting and keeps running to its end.
@@ -731,10 +808,12 @@ mod tests {
         }
     }
 
-    /// `take` is the struct copy pico's macro expands to, with no status: the destination holds
-    /// the source's bytes after it, and a NULL on either side copies nothing.
+    /// `take` moves the host object, with no status: the destination holds the source's bytes
+    /// after it and the source is left all zero, whose drop passes over it; a NULL on either side
+    /// copies nothing and leaves the source live. Turned red by a take that leaves its source as it
+    /// was, pico's own copy.
     #[test]
-    fn take_copies_the_host_object_and_a_null_copies_nothing() {
+    fn take_moves_the_host_object_and_a_null_copies_nothing() {
         unsafe {
             let mut src: z_owned_mutex_t = std::mem::zeroed();
             assert_eq!(z_mutex_init(&mut src), Z_OK);
@@ -748,9 +827,12 @@ mod tests {
                 before,
                 "a NULL source copied into the mutex"
             );
+            let live = bytes_of(&src);
             z_mutex_take(&mut dst, z_mutex_move(&mut src));
-            assert_eq!(bytes_of(&dst), bytes_of(&src));
+            assert_eq!(bytes_of(&dst), live);
+            assert!(bytes_of(&src).iter().all(|&byte| byte == 0));
             assert_eq!(z_mutex_drop(z_mutex_move(&mut src)), Z_OK);
+            assert_eq!(z_mutex_drop(z_mutex_move(&mut dst)), Z_OK);
 
             let mut csrc: z_owned_condvar_t = std::mem::zeroed();
             assert_eq!(z_condvar_init(&mut csrc), Z_OK);
@@ -764,9 +846,12 @@ mod tests {
                 cbefore,
                 "a NULL source copied into the condvar"
             );
+            let clive = bytes_of(&csrc);
             z_condvar_take(&mut cdst, z_condvar_move(&mut csrc));
-            assert_eq!(bytes_of(&cdst), bytes_of(&csrc));
+            assert_eq!(bytes_of(&cdst), clive);
+            assert!(bytes_of(&csrc).iter().all(|&byte| byte == 0));
             assert_eq!(z_condvar_drop(z_condvar_move(&mut csrc)), Z_OK);
+            assert_eq!(z_condvar_drop(z_condvar_move(&mut cdst)), Z_OK);
         }
     }
 }

@@ -502,12 +502,17 @@ pub use engine::PathTaskRefused;
 /// Why a door of the read task run on the program's thread refused.
 #[cfg(feature = "threads")]
 pub use engine::ProgramTaskRefused;
+/// The deadlines a program states of a session's read task's start and stop.
+#[cfg(feature = "task-deadlines")]
+pub use engine::ReadTaskTiming;
 /// Why the process's runtime variable refused an open ([`OpenError::RuntimeVariable`]).
 #[cfg(wz_owners)]
 pub use engine::RuntimeVariableRefused;
 /// Where a session is in its life, as a program reads it.
 #[cfg(feature = "session-state")]
 pub use engine::SessionPhase;
+#[cfg(feature = "task-attributes")]
+pub use engine::TaskAttributesRefused;
 pub use engine::{
     AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
     CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
@@ -518,6 +523,9 @@ pub use engine::{
     SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
     SessionUsrPwd, StartRefused, StepReport,
 };
+/// A close that keeps its session closing until it is done, under one deadline.
+#[cfg(feature = "held-close")]
+pub use engine::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane
 /// turn on).
@@ -526,6 +534,12 @@ pub use engine::{EngineHandle, RowClaim, RowsRefused};
 /// A turn of the keep-alives of a session that sends them beside the read, and why one was not made.
 #[cfg(feature = "lease-beside-read")]
 pub use engine::{LeaseTurn, LeaseTurnRefused};
+/// What a program states of a thread the engine makes for a session's task.
+#[cfg(feature = "task-attributes")]
+pub use wz_platform::os::{
+    AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadName, ThreadPriority,
+    THREAD_NAME_BYTES,
+};
 /// Why the session's runtime had no task for a link or a group ([`OpenError::NoTask`]).
 pub use wz_runtime_core::error::SpawnRefusal;
 

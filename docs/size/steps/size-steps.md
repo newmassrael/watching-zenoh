@@ -314,6 +314,45 @@ its id taken out of `owed` and of the rows' `owes`; until then the rows' grade p
 reads once every item is taken back. The x64 and x86 bytes are the same bodies compiled for each
 width.
 
+Read again on main at `8ec2845f7a` against `bdb818ed19`, each the DLL `scripts/size-verdict.sh`
+links on Linux for x64 (`ship`) by rustc 1.100 with the capabilities both have, a body owing
+what it carries over `e940ec1b2a`, at most what it grew by (the 1.97 reading of `04501dcc43`
+less the compiler's move that `bdb818ed19` built by both compilers reads):
+
+| step | paid | still owed (x64) |
+|---|---|---|
+| WR-1 | `DocumentRows::read` and its readers, now `config_members`' walk, 20,051 to 17,413; the group's open (`IpLinks::open_group`, `AppLinks::open_group`, `JoinedPorts`) 11,767 to 9,737 | `apply_document`, `write_document` and `judge_document` 2,706 (9,538); `place_session`, its closures, `session_links` and `open_placed` 2,233 (14,482) |
+| WR-3 | `group_leg` 1,436 to none; `state_parts` 569 to none; `open_links` 9,682 to 1,793; `end_links` 4,926 to 2,248 with `lend_links` | `OpenHold::face_slots` and `group_table` 812; `link_wait` 372 (4,505); `Session::next_group_member` 199 (839) |
+| WR-4 | `message_catalog` 23,217 to 11,099; the engine's `declare_row` 8,905 to 3,894; drop glue 26,970 to 19,294; `resolve_rows`' module 889 to 867 | none: it left `owed` |
+
+WR-1's and WR-3's bytes in `owed` stay as read on Windows, as no x86 reading was made, and the
+release rows keep their ratio until a Windows reading of the same statement locks them lower.
+
+Read again at `b5c4cdd4ab` against `e940ec1b2a` built by the same compiler (rustc 1.100,
+`e940ec1b2a` with its denied lints as warnings, as `scripts/size-verdict.sh` builds a base under
+the head's toolchain): each side the x64 DLL of `host-peer-ext-admin` linked by
+`scripts/lib/ship_image.py`'s `link()` as `scripts/size-verdict.sh` hands it to a tree (`build
+--profile host-peer-ext-admin`), a body's bytes its `.text` pieces in the link's map. The tip is
+read whole and with the three doors `e940ec1b2a` did not carry turned off (`--only` the profile's
+capabilities less `config-e2e`, `log-sink` and `session-groups`): what a body loses with them off
+is the doors' by their pair, the same target and compiler with those switches apart. A body whose
+name is gone and whose code went into a successor is read with that successor, each byte once.
+
+| body at `b5c4cdd4ab` | `e940ec1b2a` | `b5c4cdd4ab` | doors off | read as |
+|---|---:|---:|---:|---|
+| `apply_document`, `write_document`, `judge_document` | 6,807 | 7,303 | 4,536 | -2,271; the doors' 2,767 by their pair |
+| `place_session`, its closures, `session_links`, `open_placed` | 13,927 | 14,831 | 13,362 | -565; at `e940ec1b2a` `open_on_coop` 12,044, its closure 146, `app_links_on` 465, and `with_drive_thread` 298, `with_entity_links` 156, the links' `both` 605 and `clock_moves` 213, which have no body now |
+| `Session::next_group_member` | 660 | 383 | 383 | -277 |
+| `OpenHold::face_slots`, `group_table` | 1,705 | 812 | 812 | -893; at `e940ec1b2a` `direct::lend_face_rows` 782 and `GroupTable::lent_in` 923, so their -1,838 in the table above leaves WR-3's rest, counted here |
+| `link_wait` | 4,998 | 4,537 | 4,537 | -461; at `e940ec1b2a` `link_wait` 3,965 and `dues` 1,033, inlined into it |
+| the group's `open_group` bodies | 11,602 | 9,371 | 8,229 | -3,373 |
+
+The unnamed rests of WR-1 (930) and WR-3 (2,225) have no body to read and are judged whole: by the
+same reading, the release's code with the three doors off is 1,460,942 B at `b5c4cdd4ab` against
+1,554,473 at `e940ec1b2a` (-93,531; 1,505,491 with the doors on). WR-1 and WR-3 are paid. Their ids
+leave `owed` and the rows' `owes` in the commit that locks the release rows lower from a Windows
+reading of this tree.
+
 ## 8. Order, and what needs no other lane
 
 1. **SS-0**, built (`fed551d2ff`): the gate places a generated source by its `include!` site (no

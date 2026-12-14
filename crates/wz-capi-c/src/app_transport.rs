@@ -221,6 +221,8 @@ pub struct wz_capi_c_moved_transport_t {
     pub(crate) _this: wz_capi_c_owned_transport_t,
 }
 
+crate::abi::owned_type!(handle wz_capi_c_owned_transport_t, wz_capi_c_moved_transport_t);
+
 impl wz_capi_c_owned_transport_t {
     fn null_value() -> Self {
         Self {
@@ -647,18 +649,19 @@ pub unsafe extern "C" fn wz_capi_c_transport_move(
 /// `this_` is null or a moved transport.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_transport_drop(this_: *mut wz_capi_c_moved_transport_t) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_transport_t,
+        wz_capi_c_moved_transport_t,
+        wz_capi_c_internal_transport_null,
+        wz_capi_c_transport_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        // SAFETY: as above.
-        unsafe { (*this_)._this = wz_capi_c_owned_transport_t::null_value() };
-        if !handle.is_null() {
-            // SAFETY: a live `Arc<AppTransport>` this crate made in `wz_capi_c_transport_new`.
-            drop(unsafe { Arc::from_raw(handle as *const AppTransport) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Arc<AppTransport>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Arc::from_raw(v.handle as *const AppTransport))
+            })
+        };
         Z_OK
     });
 }

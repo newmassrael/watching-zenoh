@@ -381,17 +381,19 @@ pub unsafe extern "C" fn z_string_array_clone(
 /// `this_` must be null or a valid moved string array.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_array_drop(this_: *mut z_moved_string_array_t) {
+    crate::abi::owned_row!(
+        drop z_owned_string_array_t,
+        z_moved_string_array_t,
+        z_internal_string_array_null,
+        z_string_array_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<StringArrayState>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut StringArrayState) });
-            unsafe { (*this_)._this = z_owned_string_array_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<StringArrayState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut StringArrayState))
+            })
+        };
         Z_OK
     });
 }

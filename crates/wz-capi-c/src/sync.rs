@@ -380,17 +380,15 @@ pub unsafe extern "C" fn z_internal_mutex_null(this_: *mut z_owned_mutex_t) {
 /// `this_` must be null or a valid moved mutex.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_drop(this_: *mut z_moved_mutex_t) {
+    crate::abi::owned_row!(
+        drop z_owned_mutex_t,
+        z_moved_mutex_t,
+        z_internal_mutex_null,
+        z_mutex_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<MutexState>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut MutexState) });
-            unsafe { (*this_)._this = z_owned_mutex_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<MutexState>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut MutexState))) };
         Z_OK
     });
 }
@@ -580,16 +578,19 @@ pub unsafe extern "C" fn z_internal_condvar_null(this_: *mut z_owned_condvar_t) 
 /// `this_` must be null or a valid moved condvar.
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_drop(this_: *mut z_moved_condvar_t) {
+    crate::abi::owned_row!(
+        drop z_owned_condvar_t,
+        z_moved_condvar_t,
+        z_internal_condvar_null,
+        z_condvar_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let key = unsafe { (*this_)._this.key };
-        if key != 0 {
-            REGISTRY.remove(key);
-            unsafe { (*this_)._this = z_owned_condvar_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live key is one the registry issued.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                REGISTRY.remove(v.key);
+            })
+        };
         Z_OK
     });
 }

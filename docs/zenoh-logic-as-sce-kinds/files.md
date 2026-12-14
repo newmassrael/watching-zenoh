@@ -177,6 +177,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/matching.rs` | S8 | |
 | `crates/wz-capi-c/src/nul_names.rs` | S8 | |
 | `crates/wz-capi-c/src/offload.rs` | S8 | |
+| `crates/wz-capi-c/src/owned_rows.rs` | excluded: test | The registry of the owned types and of their null and drop doors that the gravestone test walks; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-c/src/platform.rs` | S8 | |
 | `crates/wz-capi-c/src/publisher.rs` | S8 | |
 | `crates/wz-capi-c/src/put.rs` | S8 | |
@@ -244,6 +245,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/gossip/grown.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/held_close.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/history_gates.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
@@ -330,6 +332,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/peer_dials.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/promised_put_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
@@ -390,6 +393,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_stack.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/held_close.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/history_gate.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_group.rs` | excluded: test | Test-only file by its name. |
@@ -598,6 +602,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/os/windows.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr_arith.rs` | S12 | |
+| `crates/wz-capi-pico/src/owned_rows.rs` | excluded: test | The registry of the owned types and of their take and drop doors that the gravestone test walks; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/peer_slots.rs` | S7 | |
 | `crates/wz-capi-pico/src/placed_channel.rs` | S7 | |
 | `crates/wz-capi-pico/src/platform.rs` | S7 | |
@@ -650,7 +655,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/string_array.rs` | S7 | |
 | `crates/wz-capi-pico/src/supervision.rs` | S7 | |
 | `crates/wz-capi-pico/src/sync.rs` | S7 | |
+| `crates/wz-capi-pico/src/task_attributes.rs` | S7 | |
 | `crates/wz-capi-pico/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which counts and refuses allocations a test asks it to; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/three_peers_dial_once_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/time_base.rs` | S12 | |
 | `crates/wz-capi-pico/src/tls_config.rs` | S7 | |
 | `crates/wz-capi-pico/src/tls_memory.rs` | S7 | |
@@ -761,6 +768,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-net/src/multicast.rs` | S9 | |
 | `crates/wz-host-net/src/multicast/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-host-sync/src/atomic.rs` | excluded: test | `core`'s atomic types re-exported in every build but the `model` feature's, whose wrappers hand each access to the model checker (`model.rs`), a test build's alone; no logic of its own in a library a program links. |
+| `crates/wz-host-sync/src/attributes.rs` | S9 | |
 | `crates/wz-host-sync/src/counter.rs` | S9 | |
 | `crates/wz-host-sync/src/file.rs` | S9 | |
 | `crates/wz-host-sync/src/file/unix.rs` | S9 | |

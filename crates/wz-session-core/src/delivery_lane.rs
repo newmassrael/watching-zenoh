@@ -280,23 +280,34 @@ impl<const EVENTS: usize> DeliveryLane<EVENTS> {
     /// `DELIVERY_LANE_BYTES` bytes, with a callback budget of `DELIVERY_LANE_CALLBACKS`. A quota
     /// of `0` admits nothing, and a callback budget of no bound admits every callback.
     pub const fn with_limits(limits: &SessionLimits) -> Self {
-        Self::with_limits_over(limits, limits.delivery_lane_bytes())
+        Self::with_bounds(limits, limits.delivery_lane_bytes(), None, None)
     }
 
     /// The lane [`Self::with_limits`] makes, over a byte area of `byte_capacity` bytes rather than
-    /// `DELIVERY_LANE_BYTES`: the lane of what its maker states the bound of itself.
-    pub const fn with_limits_over(limits: &SessionLimits, byte_capacity: usize) -> Self {
+    /// `DELIVERY_LANE_BYTES`, and admitting `events` samples and `callbacks` callbacks where its
+    /// maker states them, in place of `DELIVERY_LANE_EVENTS` and `DELIVERY_LANE_CALLBACKS`: the
+    /// lane of what its maker states the bounds of itself. `events` is never more than the
+    /// `EVENTS` slots.
+    pub const fn with_bounds(
+        limits: &SessionLimits,
+        byte_capacity: usize,
+        events: Option<usize>,
+        callbacks: Option<usize>,
+    ) -> Self {
         assert!(EVENTS > 0, "a lane with no event slot admits nothing");
         assert!(byte_capacity > 0, "a lane with no byte area admits nothing");
-        let callback_budget = match limits.delivery_lane_callbacks().most() {
-            Some(most) => most,
-            None => usize::MAX,
+        let callback_budget = match callbacks {
+            Some(stated) => stated,
+            None => match limits.delivery_lane_callbacks().most() {
+                Some(most) => most,
+                None => usize::MAX,
+            },
         };
-        Self::bounded(
-            limits.delivery_lane_events(),
-            byte_capacity,
-            callback_budget,
-        )
+        let event_quota = match events {
+            Some(stated) => Quota::at_most(stated),
+            None => limits.delivery_lane_events(),
+        };
+        Self::bounded(event_quota, byte_capacity, callback_budget)
     }
 
     const fn bounded(event_quota: Quota, byte_capacity: usize, callback_budget: usize) -> Self {

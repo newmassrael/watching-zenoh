@@ -172,13 +172,19 @@ pub unsafe extern "C" fn z_closure_reply_take(
     dst: *mut z_owned_closure_reply_t,
     src: *mut z_moved_closure_reply_t,
 ) {
-    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
+    crate::abi::owned_row!(
+        take z_owned_closure_reply_t, z_closure_reply_take, facts || crate::abi::CLOSURE
+    );
+    crate::abi::obj_move(dst.cast(), src.cast(), crate::abi::CLOSURE);
 }
 
 /// Drop an owned reply closure that was never handed to a get (pico
 /// `z_closure_reply_drop`): run the C `drop(context)` and null the struct.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_reply_drop(closure: *mut z_moved_closure_reply_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_reply_t, z_closure_reply_drop, facts || crate::abi::CLOSURE
+    );
     crate::abi::closure_drop(closure.cast());
 }
 
@@ -324,6 +330,7 @@ pub unsafe extern "C" fn z_reply_err_take(
     dst: *mut z_owned_reply_err_t,
     src: *mut z_moved_reply_err_t,
 ) {
+    crate::abi::owned_row!(take z_owned_reply_err_t, z_reply_err_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_reply_err_t>::facts());
 }
 
@@ -335,6 +342,7 @@ crate::abi::impl_type_facts!(z_owned_reply_err_t, LET_GO);
 /// `err` must be null or a valid moved reply error this crate produced.
 #[no_mangle]
 pub unsafe extern "C" fn z_reply_err_drop(err: *mut z_moved_reply_err_t) {
+    crate::abi::owned_row!(drop z_owned_reply_err_t, z_reply_err_drop);
     crate::abi::obj_drop(err.cast(), <z_owned_reply_err_t>::facts());
 }
 

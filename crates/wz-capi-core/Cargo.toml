@@ -819,6 +819,10 @@ session-counts = ["link-facts"]
 # (`ZEXT_CLOSE_STAY_CLOSING`): the name alone, as the cooperative engine of the pico ABI keeps
 # the phase (its `session-state`).
 session-state = ["unstable-api"]
+# Beside those facts, the detail of a loss (`zext_session_links_t`'s `framed_data_lost_this_life`
+# and `declared_links_lost`), which the cooperative engine of the pico ABI keeps and the model
+# answers unread.
+link-loss-detail = ["link-facts"]
 # The link accessors answering each link's facts (`z_link_interfaces`, `z_link_auth_identifier`,
 # `z_link_priorities`, `z_link_group`, `z_link_reliability`): the name alone, as each engine keeps
 # what its links said in a place of its own (the cooperative engine's `link-accessors`, which
@@ -827,6 +831,12 @@ link-accessors = []
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
 # is (`deploy/wz-config.toml`); the model has what each door reaches either way.
 session-step = ["multi-thread"]
+# The attributes of the threads a session's tasks are started on (`deploy/wz-config.toml`, off by
+# default: wz's own door beside the session task doors, which it keys its tasks by).
+task-attributes = ["session-step"]
+# The deadlines of a session's read task's start and stop (`deploy/wz-config.toml`, off by
+# default: members of the struct the task attributes door reads).
+task-deadlines = ["task-attributes"]
 config-drive = ["multi-thread"]
 redeclare = ["unstable-api"]
 get-to-peer = []
@@ -873,6 +883,10 @@ tls-empty-roots-refused = []
 testing-doors = []
 transmit-hold = ["multi-thread", "testing-doors"]
 open-declared = []
+# A close that waits for its session's threads under one deadline and leaves the session closing
+# where they have not ended, on `session-state`'s close, which the cooperative engine of the pico
+# ABI keeps and the model answers unsupported.
+close-keep-closing = ["open-declared", "session-state"]
 # The node at the far end of each message's link, which the cooperative engine of the pico ABI
 # names and the model answers unsupported.
 link-peer = []

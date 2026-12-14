@@ -117,6 +117,8 @@ pub struct wz_capi_c_moved_config_verdict_t {
     pub(crate) _this: wz_capi_c_owned_config_verdict_t,
 }
 
+crate::abi::owned_type!(handle wz_capi_c_owned_config_verdict_t, wz_capi_c_moved_config_verdict_t);
+
 impl wz_capi_c_owned_config_verdict_t {
     pub(crate) fn null_value() -> Self {
         Self {
@@ -589,18 +591,19 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_loan(
 pub unsafe extern "C" fn wz_capi_c_config_verdict_drop(
     this_: *mut wz_capi_c_moved_config_verdict_t,
 ) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_config_verdict_t,
+        wz_capi_c_moved_config_verdict_t,
+        wz_capi_c_internal_config_verdict_null,
+        wz_capi_c_config_verdict_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        // SAFETY: the caller's contract.
-        unsafe { (*this_)._this = wz_capi_c_owned_config_verdict_t::null_value() };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<VerdictState>` this crate leaked in `adopt`.
-            drop(unsafe { Box::from_raw(handle as *mut VerdictState) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<VerdictState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut VerdictState))
+            })
+        };
         Z_OK
     });
 }

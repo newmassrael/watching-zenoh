@@ -1615,6 +1615,22 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "Where a session is in its life and a close that leaves it closing (zext_session_get_state, ZEXT_CLOSE_STAY_CLOSING, wz-own door)."
 
+# Two counts of a loss's detail beside a session's link facts: the data messages its links lost after
+# a frame had taken them, and, of the links lost, those whose peer it had begun to tell its
+# declarations. Off by default: zenoh-pico counts neither, and keeping them has the send place read
+# whether each message is a control message and each link keep a word more. Off,
+# zext_session_get_links answers both 0 and loss_detail_result ZEXT_ERR_UNSUPPORTED. The cooperative
+# engine keeps them (wz-capi-coop's link-loss-detail).
+[[capability]]
+id = "link-loss-detail"
+kconfig = "WZ_CAP_LINK_LOSS_DETAIL"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-facts"]
+help = "Two counts of a loss's detail beside a session's link facts: the data messages lost after a frame took them, and the links lost once their peer was being told the declarations (zext_session_get_links, a wz-own door)."
+
 # The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_group`,
 # `z_link_reliability`, `z_link_auth_identifier`, `z_link_priorities`) answer what the link said:
 # its NICs, the common name of the certificate a `tls/` or `quic/` peer presented and the band its
@@ -1814,6 +1830,24 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A session opened and closed with its declarations (zext_open, zext_close, wz-own doors)."
+
+# A close that waits for its session's threads under one deadline (zext_close with
+# ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0), on session-state's close that leaves the
+# session closing: the first call that finds nothing to refuse the close sets the deadline, which
+# every later call shares, ends the session's threads and waits that long for them and its
+# callbacks, and leaves the session closing where they have not ended, so a later call goes on from
+# there. Off by default: zenoh-pico's close waits for the session's threads however long they take
+# and has no form that answers before. Off, zext_close answers that form ZEXT_ERR_UNSUPPORTED. The
+# cooperative engine waits so (wz-capi-coop's held-close).
+[[capability]]
+id = "close-keep-closing"
+kconfig = "WZ_CAP_CLOSE_KEEP_CLOSING"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["open-declared", "session-state"]
+help = "A close that waits for its session's threads under one deadline over every call of it and leaves the session closing where they have not ended (ZEXT_CLOSE_STAY_CLOSING with a timeout_ms of zext_close, a wz-own door)."
 
 # The node at the far end of the link each sample, query and reply came over, as the link's
 # handshake named it. Off by default: without it the views of a message keep no room for it, so the
@@ -2783,6 +2817,40 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tasks"]
 help = "A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks."
+
+[[capability]]
+id = "task-attributes"
+kconfig = "WZ_CAP_TASK_ATTRIBUTES"
+# Off by default: zenoh-pico's task options carry its platform's thread attributes
+# (`zp_task_read_options_t`'s `task_attributes`), which its start of the read task reads not, and
+# zenoh starts its runtimes' threads with the host's defaults, so a build made as either starts
+# every thread of the library so. A program whose threads must run at a stated priority, on stated
+# CPUs or on a stack of a stated size (a control loop beside the session, a core kept for it)
+# turns it on and states each task's, keyed as the session task doors key a task. The cooperative
+# engine starts each thread of the task with them and refuses a start the host does not take; the
+# tokio engine runs no such task. The zenoh-c ABI adds no door and no type.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["session-step"]
+help = "The attributes of the threads the library starts for a session's tasks (its read task, each path's receive, lease and dispatch tasks), stated task by task as the session task doors key them (zext_session_task_set_attributes, zext_task_attributes_t): the bytes of a thread's stack, the CPUs it may run on, its priority under the host's time-sharing scheduler or POSIX's first-in-first-out or round-robin policy, and its name, each the host's default where it is not stated. An attribute the host has no form of or does not take is refused, by the door where it can be judged before a thread is made and by the task's start otherwise, never left unset; a name, which only labels a thread, is shown where the host names one and left out elsewhere."
+
+[[capability]]
+id = "task-deadlines"
+kconfig = "WZ_CAP_TASK_DEADLINES"
+# Off by default: zenoh-pico's start and stop of the read task wait as long as its threads take,
+# and zenoh's runtimes start and join their threads with no deadline, so a build made as either
+# keeps none. A program that must bound how long a start or a stop of a session's task holds its
+# caller (a supervisor that restarts a session on its own cycle) turns it on and states each in
+# the task attributes it already states. The cooperative engine gives each wait of the start and
+# the stop up at its deadline; the tokio engine runs no such task. The zenoh-c ABI adds no door.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["task-attributes"]
+help = "The deadlines of a session's read task's start and stop (zext_task_attributes_t's start_ms and stop_ms, read by zext_session_task_set_attributes): a start whose threads, a path's task's too, do not all begin by its deadline answers Z_ETIMEDOUT with the threads it made stopped, and a stop whose threads do not all end by its own answers Z_ETIMEDOUT, the rest of the task waited for by the next stop or the close and a start answering ZEXT_ERR_READ_TASK_RUNS until then; 0 is no deadline. A build without it, or a platform that keeps no deadline, refuses one stated; a path's task starts and stops with the read task and takes none of its own."
 
 [[capability]]
 id = "rx-callback-offload"
@@ -11164,6 +11232,43 @@ room. A key that never went on the wire sends nothing under either value.
 # (`vendor/zenoh-pico/src/net/primitives.c` @
 # `z_result_t _z_undeclare_resource(_z_session_t *zn, uint16_t rid) {`).
 zenoh-pico = "at-undeclare"
+
+[[policy]]
+id = "retraction-naming"
+kind = "choice"
+kconfig = "WZ_POLICY_RETRACTION_NAMING"
+choices = ["none", "declared", "whole"]
+default = "none"
+upstream = "Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`)."
+scope = "session"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: a retraction carries the entity's key beside its id, or does not.
+wire = "visible"
+since = 2
+help = '''
+What a session's retraction of a subscriber, a queryable or a liveliness token
+names beside the entity's id. `none` is upstream's: no key, beside an empty key
+for a subscriber and a queryable and the id alone for a token. `declared`, as
+zenoh-pico, names the key as the declaring library names the entity's own key:
+the id of the key expression declared for it and the rest of the key, or the
+whole key where none was declared; an entity that library retracts by its id
+alone, as zenoh-pico does a client's subscribers and queryables, is retracted so.
+`whole` names the whole key as one text wherever `declared` names a key, so a
+peer reads it without the declaration. Every peer finds the entity by its id
+under each value, and a key that cannot be composed within the bound of a key
+goes by the id alone. The retraction of a key expression and the end of an
+Interest carry no key under any value. The library is built with one value,
+which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico names the entity's own key, by the id it declared it under, beside the id of a
+# token's retraction (`vendor/zenoh-pico/src/net/liveliness.c` @
+# `_z_declaration_t declaration = _z_make_undecl_token(id, &wireexpr);`) and of a subscriber's in
+# every mode but a client's (`vendor/zenoh-pico/src/net/primitives.c` @
+# `declaration = _z_make_undecl_subscriber(sub->_entity_id, &expr);`).
+zenoh-pico = "declared"
 
 [[policy]]
 id = "link-refusal"

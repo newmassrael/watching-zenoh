@@ -101,6 +101,8 @@ pub struct wz_capi_c_moved_e2e_sender_t {
     pub(crate) _this: wz_capi_c_owned_e2e_sender_t,
 }
 
+crate::abi::owned_type!(handle wz_capi_c_owned_e2e_sender_t, wz_capi_c_moved_e2e_sender_t);
+
 impl wz_capi_c_owned_e2e_sender_t {
     fn null_value() -> Self {
         Self {
@@ -335,18 +337,19 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_loan(
 /// `this_` null or a valid moved sender.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_e2e_sender_drop(this_: *mut wz_capi_c_moved_e2e_sender_t) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_e2e_sender_t,
+        wz_capi_c_moved_e2e_sender_t,
+        wz_capi_c_internal_e2e_sender_null,
+        wz_capi_c_e2e_sender_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        // SAFETY: the caller's contract.
-        unsafe { (*this_)._this = wz_capi_c_owned_e2e_sender_t::null_value() };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<Mutex<Sender>>` this crate leaked in `adopt`.
-            drop(unsafe { Box::from_raw(handle as *mut Mutex<Sender>) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<Mutex<Sender>>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut Mutex<Sender>))
+            })
+        };
         Z_OK
     });
 }

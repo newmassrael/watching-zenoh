@@ -27,8 +27,13 @@
 //! (`HANDSHAKE_CHAIN_MAX`) and writes where it does not.
 //!
 //! Compiles empty without the lend-only profile and the three message codecs,
-//! so no other leg of this crate's suite counts it.
+//! so no other leg of this crate's suite counts it, and without `alloc`, whose
+//! heap encoders (`encode_init`, `encode_open`, `encode_close`) are what the
+//! lend-only ones are held to. The slot profile's encoders are the same code with
+//! or without `alloc` (`session-fixed-storage` picks their storage), so a slot
+//! leg with `alloc` holds them.
 #![cfg(all(
+    feature = "alloc",
     feature = "tx-lend-only",
     feature = "codec-init-body",
     feature = "codec-open-body",
@@ -453,8 +458,10 @@ fn a_cookie_minted_into_an_array_is_the_cookie_the_owned_form_mints() {
     }
 }
 
-/// The array is the width of the widest cookie without a multilink key, and the
-/// generated `cookie` field caps at 128: the array must fit the field.
+/// The array is the width of the widest cookie without a multilink key (a 16-byte
+/// zid and the longest region name a peer announces, which the cookie writes at its
+/// length), and the generated `cookie` field caps at 128: the array must fit the
+/// field.
 #[cfg(feature = "accept-cookie")]
 #[test]
 fn the_cookie_array_fits_the_generated_field() {
@@ -464,7 +471,11 @@ fn the_cookie_array_fits_the_generated_field() {
             "the widest array cookie exceeds the 128 bytes the generated field caps at"
         )
     };
-    let widest = cookie_state(16, None);
+    let mut widest = cookie_state(16, None);
+    let longest = "z".repeat(wz_session_core::extregion::MAX_REGION_NAME_LEN);
+    widest.negotiated.region = wz_session_core::accept_state::RegionAcceptState::new(Some(
+        &wz_session_core::extregion::RegionName::new(&longest).expect("a region name"),
+    ));
     let owned = encode_accept_cookie(&key(), &widest).expect("owned");
     assert_eq!(
         owned.len(),

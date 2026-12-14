@@ -73,7 +73,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(ProgramTaskRefused::Closed);
         }
         let mut reader = lock(&self.reader);
+        // Read under the reader's lock, which a close that waits for the session's threads ends
+        // the run under.
+        #[cfg(feature = "held-close")]
+        if self.close_held() {
+            return Err(ProgramTaskRefused::Closed);
+        }
         if reader.is_some() {
+            return Err(ProgramTaskRefused::TaskRuns);
+        }
+        // A stop that gave up at its deadline left threads of the run it ended running.
+        #[cfg(feature = "task-deadlines")]
+        if self.stop_under_way() {
             return Err(ProgramTaskRefused::TaskRuns);
         }
         // Read under the reader's lock, which every stop moves the run under too.

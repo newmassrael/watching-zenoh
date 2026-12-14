@@ -1763,6 +1763,26 @@ pub(crate) mod hooked {
         }
     }
 
+    /// [`spawn`] on a stack of `stack_bytes`: a thread of a run is the model's, which has no
+    /// stack of its own to size.
+    ///
+    /// # Safety
+    /// As [`spawn`].
+    #[cfg(feature = "thread-attributes")]
+    pub(crate) unsafe fn spawn_sized(
+        arg: *mut core::ffi::c_void,
+        stack_bytes: usize,
+    ) -> Option<(Thread, usize)> {
+        match member() {
+            // SAFETY: the caller's contract.
+            Some(me) => unsafe { super::spawn_in_run(me, arg) }
+                .map(|(place, id)| (Thread::Model(place), id)),
+            // SAFETY: the caller's contract.
+            None => unsafe { host::spawn_sized(arg, stack_bytes) }
+                .map(|(thread, id)| (Thread::Host(thread), id)),
+        }
+    }
+
     pub(crate) fn current_thread() -> usize {
         member().map_or_else(host::current_thread, |me| me.place + 1)
     }

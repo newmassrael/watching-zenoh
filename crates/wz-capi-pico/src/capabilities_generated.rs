@@ -166,6 +166,10 @@ capabilities! {
     161 "e2e-cell-expect"
     162 "session-counts"
     163 "session-state"
+    164 "close-keep-closing"
+    165 "link-loss-detail"
+    166 "task-attributes"
+    167 "task-deadlines"
 }
 
 retired_capabilities! {

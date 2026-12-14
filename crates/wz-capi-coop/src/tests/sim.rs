@@ -386,6 +386,17 @@ struct Listening {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StreamReset;
 
+/// The stream dials one host made to one address ([`Sim::dialled`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct DialCount {
+    /// The dials begun, refused and ended unanswered ones among them.
+    pub(super) begun: usize,
+    /// The dials a listener took: the links made.
+    pub(super) made: usize,
+    /// The dials begun once one was made: what an endpoint answered is dialled again for.
+    pub(super) after_made: usize,
+}
+
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
 /// on by, what was sent to each address, bound or not, and the peers the datagram ends' writes to
 /// which are lost (`Sim::lose_writes_to`); its streams: the ends of each connection, the
@@ -406,6 +417,17 @@ struct NetState {
     /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
     stream_claims: BTreeMap<usize, SocketAddr>,
     addressed: BTreeMap<SocketAddr, usize>,
+    /// The dials each host made to each stream address, by the pair: how many it began, and how
+    /// many of them a listener there took.
+    dialled: BTreeMap<(IpAddr, SocketAddr), DialCount>,
+    /// The hosts and the stream addresses a dial of the one to the other is taken and ended at
+    /// once with nothing sent (`Sim::end_dials_unanswered`).
+    unanswered: BTreeSet<(IpAddr, SocketAddr)>,
+    /// The hosts and the stream addresses a dial of the one to the other is answered at, and
+    /// ended by the listener's end once its first write left (`Sim::end_dials_after_answer`).
+    ended_after_answer: BTreeSet<(IpAddr, SocketAddr)>,
+    /// The accepted stream ends that end their stream once their first write left.
+    end_after_write: BTreeSet<usize>,
     writes_lost: BTreeSet<SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
@@ -720,6 +742,14 @@ impl NetState {
         to: SocketAddr,
     ) -> Result<(usize, SocketAddr), LinkOpenError> {
         *self.addressed.entry(to).or_default() += 1;
+        let count = self.dialled.entry((host, to)).or_default();
+        count.begun += 1;
+        if count.made > 0 {
+            count.after_made += 1;
+        }
+        if self.unanswered.contains(&(host, to)) {
+            return self.end_unanswered(host, to);
+        }
         let Some(listener) = self
             .listeners
             .iter()
@@ -727,6 +757,7 @@ impl NetState {
         else {
             return Err(LinkOpenError::Refused);
         };
+        self.dialled.entry((host, to)).or_default().made += 1;
         let local = self
             .address(Space::Stream, Claim::Ephemeral(host))
             .ok_or(LinkOpenError::Exhausted)?;
@@ -739,6 +770,31 @@ impl NetState {
         if let Some(listening) = self.listeners.get_mut(&listener) {
             listening.backlog.push_back(accepted);
         }
+        if self.ended_after_answer.contains(&(host, to)) {
+            self.end_after_write.insert(accepted);
+        }
+        self.moves += 1;
+        Ok((dialled, local))
+    }
+
+    /// A dial of `to` from `host` taken by what stands in front of `to` and ended at once with
+    /// nothing sent: the dialler's end and its address, which reads the end of the stream and whose
+    /// writes are refused, as a connection reset.
+    fn end_unanswered(
+        &mut self,
+        host: IpAddr,
+        to: SocketAddr,
+    ) -> Result<(usize, SocketAddr), LinkOpenError> {
+        let local = self
+            .address(Space::Stream, Claim::Ephemeral(host))
+            .ok_or(LinkOpenError::Exhausted)?;
+        let (dialled, taken) = (self.handle(), self.handle());
+        self.stream_claims.insert(dialled, local);
+        self.streams
+            .insert(dialled, StreamEnd::new(local, to, taken));
+        self.streams
+            .insert(taken, StreamEnd::new(to, local, dialled));
+        self.release_stream(taken);
         self.moves += 1;
         Ok((dialled, local))
     }
@@ -809,6 +865,9 @@ impl NetState {
             }
         }
         self.moves += 1;
+        if went > 0 && self.end_after_write.remove(&id) {
+            self.end_stream(id);
+        }
         Ok(take)
     }
 
@@ -3943,6 +4002,62 @@ impl Sim {
     /// first datagram to the address it dials.
     pub(super) fn addressed_to(&self, at: SocketAddr) -> usize {
         self.net.addressed_to(at)
+    }
+
+    /// From now on take each dial `host` makes of `to` and end it at once with nothing sent,
+    /// whether or not a listener is there, until [`Self::answer_dials`]: as a recording relay in
+    /// front of a node that does not listen yet, which takes the dial and closes it once its own
+    /// connect to the node is refused, so the dialler reads its connect made and the stream ended.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn end_dials_unanswered(&self, host: IpAddr, to: SocketAddr) {
+        self.net.state().unanswered.insert((host, to));
+    }
+
+    /// From now on have each dial `host` makes of `to` that its listener takes ended by the
+    /// listener's end once its first write left, with nothing more sent: as a node that answers
+    /// the dial's InitSyn and closes the link without a Close, its way of refusing a second link
+    /// to a node it holds a session with.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn end_dials_after_answer(&self, host: IpAddr, to: SocketAddr) {
+        self.net.state().ended_after_answer.insert((host, to));
+    }
+
+    /// Have the dials `host` makes of `to` reach its listener again, ended unanswered no more
+    /// ([`Self::end_dials_unanswered`]).
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn answer_dials(&self, host: IpAddr, to: SocketAddr) {
+        self.net.state().unanswered.remove(&(host, to));
+    }
+
+    /// The stream dials `host` made to `to` since the simulation began.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn dialled(&self, host: IpAddr, to: SocketAddr) -> DialCount {
+        self.net
+            .state()
+            .dialled
+            .get(&(host, to))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// From now on hold in flight what each end of every stream made so far is sent: neither end

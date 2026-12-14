@@ -4600,6 +4600,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
         wz_runtime_coop::faces::LinkLoss {
             frames: tx.lost_frames(),
             messages_this_life: tx.messages_lost_this_life(),
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_this_life: tx.framed_data_lost_this_life(),
         }
     }
 
@@ -6919,6 +6921,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn dial(&mut self, state: &mut EngineState<L, C, Abi>, _at: usize, row: usize) -> LinkInput {
+        // A closing session dials nothing: the life is refused at once, and no why is kept, as no
+        // open of the session is left to report one.
+        if !self.engine.begins_dials() {
+            return LinkInput::DialRefused;
+        }
         // A group's dial is the join the row's pump column holds unbuilt, which the open made
         // before the life was opened, answered as the stack stands (`GroupFace::join_answer`), or,
         // where it holds none, a join of the group made again once the life's wait is over
@@ -8788,7 +8795,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Where the engine lies: what the session names itself by to the pool.
     #[cfg(wz_owners)]
-    fn pooled_at(&self) -> usize {
+    pub(super) fn pooled_at(&self) -> usize {
         core::ptr::from_ref(self) as usize
     }
 
@@ -8840,10 +8847,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
     /// before a stop of the read task or the close goes on: returns once none is owned, those the
     /// calling thread owned let go of by it here, and each given back to the seat.
-    #[cfg(wz_owners)]
+    #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
     pub(super) fn reclaim_owned(&self, run: Option<usize>) {
         let back = self.pool().reclaim(self.pooled_at(), run, &self.owners);
         self.back_owned(back);
+    }
+
+    /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
+    /// before a stop of the read task or the close goes on: returns once none is owned, or `by`
+    /// passed, those the calling thread owned let go of by it here, and each taken given back to
+    /// the seat. Whether none is owned; a later reclaim of the run takes the rest.
+    #[cfg(all(wz_owners, feature = "task-deadlines"))]
+    pub(super) fn reclaim_owned(&self, run: Option<usize>, by: Option<os::Deadline>) -> bool {
+        let (back, ended) = self.pool().reclaim(self.pooled_at(), run, &self.owners, by);
+        self.back_owned(back);
+        ended
     }
 
     /// How many owners hold a face of the session now.

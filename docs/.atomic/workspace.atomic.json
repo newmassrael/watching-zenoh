@@ -11794,6 +11794,231 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5912": {
+      "decision_summary": "The subscriber's final_arrived is built only where its callers are (codec-declare with alloc): a slot build reaches a peer record's final_arrived through dispatch_record_of_kind, so in that form the method had no caller and the no-default slot check failed with dead code.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/declare/subscriber.rs: cfg of final_arrived to all(feature = \"codec-declare\", feature = \"alloc\")."
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-session-core --no-default-features with the slot features failed at subscriber.rs:347 (method final_arrived is never used) on main abaee162c0 and passes on the branch; default clippy --all-targets -D warnings passes. A cfg narrowing of an uncalled method moves no image."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5913": {
+      "decision_summary": "The Windows group tests join on the host's loopback interface, found by the host's address table (IF_TYPE_SOFTWARE_LOOPBACK), and so run on every host: a join without an interface picks one with no route on a host with no multicast route (WSAEHOSTUNREACH). The routing interface keeps its own test, which either hears the group or finds exactly no route, and says which. The ignore on the group test is gone.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix/src/windows/mod.rs: cfg(test) loopback_v4; windows/net.rs: loopback join test and the routing interface test; windows/group.rs: loopback join, ignore removed."
+      ],
+      "verification_bullets": [
+        "pc3-win on f15c5c0796: wz-runtime-posix windows::net 25 pass and windows::group 6 pass, none ignored; at abaee162c the routing join failed there with Membership(10065). Tests only; no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5914": {
+      "decision_summary": "The lend-only encode tests compare against the heap encoders and SigningKey::new, which exist with alloc alone, so the file is built where alloc is; the slot legs with alloc still cover the lend encoder, which compiles the same with or without alloc. zeroize is optional and alloc turns it on, as only the alloc signing key uses it. The widest cookie of the cookie-array test carries the longest region name, as the cookie now writes the name at its own length.",
+      "changes_bullets": [
+        "wz-session-core: tests/it tx_lend_only_encode cfg adds alloc; zeroize optional behind alloc, signing_key import cfg; cookie-array test's widest cookie; deploy/mcu-noheap-probe/Cargo.lock drops zeroize."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets of wz-session-core in the slot form and the default form exit 0; tx_lend_only_encode ran 8 pass with and without tx-lend-only (7 pass, 1 fail before); cargo metadata --locked of the noheap probe rc 0. No image moves: zeroize had no user in the forms that drop it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5915": {
+      "decision_summary": "Tests that name what a form lacks are built where it has it: the pico DialSet::Every asserts need coop's listen, which pico's peer turns on, and the listener assert uses FirstAnswering, present in every build; the coop arena test walks the rows the plan has not filled (plan.rows().count()..ARENA_ROWS), which was an empty constant range where ARENA_ROWS is 2, and states the plan is full.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs tests; crates/wz-capi-coop/src/arena.rs test."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets of wz-capi-pico with os-host,link-udp,link-tcp,single-thread exit 0 (E0599 at session.rs:4873 and :4886 before); wz-capi-coop default --all-targets exit 0. Tests only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5916": {
+      "decision_summary": "The rest of the session lifecycle reds, on main's Life and begin_closing: ZEXT_CLOSE_STAY_CLOSING takes timeout_ms (0 is main's close; above 0 the close waits for the session's threads up to the deadline and a later call carries it on), KEEP_CLOSING is gone and close-keep-closing builds on session-state; a stop ends on equality unless held-close is built; the links struct carries the loss counts with the detail fields behind a default-off link-loss-detail. The release keeps neither session-state nor the timed close, as the package does not ask for them. Residue ship +44: zext_close (the larger options and their checks) and zext_session_get_links (the larger struct).",
+      "changes_bullets": [
+        "wz-capi-coop: held-close on Life/begin_closing, close_call, close_until_ms, stop_ends; wz-capi-pico: STAY_CLOSING with timeout_ms, KEEP_CLOSING removed, close-keep-closing implies session-state; wz-capi-port: link-loss-detail; release profiles drop LINK_LOSS_DETAIL and CLOSE_KEEP_CLOSING; link-loss lane commits cherry-picked with their Change-Ids; Supersedes on the rewritten commits."
+      ],
+      "verification_bullets": [
+        "Lane runs on d5bde242a2: coop held-close stop_ends, two_closes, a_close_with_a_deadline (red first with the deadline reset on every call); pico a_close_way in four forms, closing 4 and stay_closing 3, link_facts_doors; session-core send_place and lost 32, port link 15, runtime-coop faces 88, session-mcu stage 17; clippy -D warnings in 27 forms. Gate 1g at 0b07288599: held_close runs on model-checker threads (every_schedule; red first with the close_call swap ignored), link_facts lost-links test in the simulated world (red first with declared_to on bring-up), local_delivery closing keeps one system row (clock, socket, thread) as the close waiting on the host threads is its subject; held-close,model 1 pass, link-loss-detail,listen link_facts 4 pass. Size d5bde242a2 against 04c9adea9f: nostd 0, pdef 0, api 0, ship +44."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5917": {
+      "decision_summary": "An UNDECLARE names what it retracts by a general build-time policy, retraction-naming: none (an empty key ext, as zenoh and zenoh-c write), declared (the declared alias, as zenoh-pico; the Kconfig default) or whole (the whole key). It is chosen at build (binding = build): which ABI a build serves decides it, and the receiving side finds all three by id, so no session changes it at run time; a document that states it is refused by name. Every retraction reads it in one place, retraction_names, the tokio liveliness token's retraction among them, which wrote its key whatever the policy. Residue, feature content: ship +184 (the policy's name and table rows, rodata +72; text +112), nostd, pdef and api 0.",
+      "changes_bullets": [
+        "wz-session-core: retraction-naming policy and retraction_names; tokio send_token_retraction asks it; deploy/wz-config.toml binding build and regenerated profiles; legs with WZ_POLICY_RETRACTION_NAMING_ALLOWS_{DECLARED,WHOLE}; receive-side tests of the three forms."
+      ],
+      "verification_bullets": [
+        "session-core owned form 7 pass in the default and ALLOWS builds, lend form 5 pass, tokio 3 pass in both, coop shared-key-ids 5 pass in both; the token retraction test was red in the default (none) build before 52b06c16ff; clippy -D warnings in six forms; cargo check of wz-capi-pico with its const assert that the pico ABI opens declared. Size 77a5208b7b against 895f298bdd: nostd 0, pdef 0, api 0, ship +184."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5918": {
+      "decision_summary": "A peer starts no dial once its session's close has begun, and reads a cut from a node its session already holds as held elsewhere. Session::begins_dials, in one place, reads the closing mark z_close sets in every build (no session-state), and both dial paths ask it: the face's redial refuses with SessionClosed and records why, and dial_face adds no face. LinkSupervisor::cut_reads_node reads a cut on a face beside the dial role, from a node the session holds, as HeldElsewhere, so the face leaves with its link and is not dialled again. Upstream does the same in its close: zenoh's runtime close ends the connector tasks before it closes the transports, and zenoh-pico's _z_session_close stops the runtime first and marks a peer it added done; the lane's commits cite them. Residue, a defect fix: ship +1,008 (dial_besides +811, look +129), nostd +96, pdef +16, api +32.",
+      "changes_bullets": [
+        "wz-capi-coop: Session::begins_dials, engine/direct.rs redial refusal, engine/faces_added.rs dial_face; wz-runtime-coop: faces.rs cut_reads_node; tests/peer_dials.rs three tests and two deterministic-world rules in tests/sim.rs; wz-capi-pico: three_peers_dial_once_tests moved into the library with a system row; logic census rows."
+      ],
+      "verification_bullets": [
+        "Red first in the deterministic world, features listen,query,queryable,threads,push,link-admission (no session-state, no close-keep-closing): a peer whose close began dialled 2 -> 10 (control without close redials), and in keep-each a->c began 9 dials, 8 answered; both green after. The regression test that a node not held is dialled again is green. Release-derived coop features peer_dials 6/6. coop modules ran 90 with link-admission and 85 without, runtime-coop faces::tests 116 and 120, pico three_peers 3/3; clippy -D warnings in five forms. Merged with main d01b3b5c3d at 49ca7ee67f: begins_dials reads the one closing mark (Session::closing, set by close, close_if_settled, hold_close and begin_closing); peer_dials 6/6 and held_close two_closes_at_once 1/1 on the merge tip. Size 5ad64e7f33 against abaee162c0: nostd +96, pdef +16, api +32, ship +1,008."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "dial_besides grew 811 B in the release DLL with the closing check; the lane takes it back."
+      ]
+    },
+    "Round 5919": {
+      "decision_summary": "WR-4, the growth of the rest of the 43 landings between e940ec1b2a and 04501dcc43, is gone from the release DLL: measured at main against bdb818ed19, both built by rust 1.100 with the capabilities both carry, message_catalog 23,217 -> 11,099, the engine's declare_row 8,905 -> 3,894, drop glue 26,970 -> 19,294, resolve_rows 889 -> 867. It leaves owed and the owes of the four rows. WR-1 (about 4,939 and its unnamed rest) and WR-3 (about 1,383 and its unnamed rest) remain owed; size-steps.md section 7.5 states the verdict per body. The ratios stay until a Windows reading locks them lower.",
+      "changes_bullets": [
+        "deploy/pico_host_ceiling.json: WR-4 out of owed and of every owes; docs/size/steps/size-steps.md: the per-WR verdict table."
+      ],
+      "verification_bullets": [
+        "Ship receipts of main (text .text 1,532,497) and of bdb818ed19 by rust 1.100, compared body by body under the section 7.5 rule (what a body holds over e940ec1b2a, at most what it grew by at 04501dcc43); owed ids match every owes. Static gates pass. No code moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WR-1 and WR-3 remain owed; a lane takes their bodies back."
+      ]
+    },
+    "Round 5920": {
+      "decision_summary": "Every owned type of the pico and zenoh-c ABIs keeps one rule: a moved source is a gravestone (null), and dropping a gravestone does nothing. In pico the rule is one body behind abi::obj_move and obj_retire, handed the type's facts as constants, which every take and drop reaches; z_mutex_take and z_condvar_take copied the value and left the source live, and their drops destroyed again without looking, a double destroy on a second drop. In zenoh-c the rule is abi::retire on the Owned and Moved traits, which writes the null before the release, so a release that unwinds leaves no handle a second drop frees again. A registry each type's declaring macro and each drop body fills makes the property test take a new type without changing the test. Residue, a defect fix: ship +800 (text +896: the Box<Mutex> drop the zext exports inlined now sits once in each free_* body the shared rule calls; the exports fell), nostd -216, pdef -288, api -616.",
+      "changes_bullets": [
+        "wz-capi-pico: abi.rs rule body and constant facts, sync take/drop, bytes, connectivity, owned_rows registry (cfg test); wz-capi-c: abi::retire, every drop through it; tests in both; logic census rows; pico_platform_surface.c."
+      ],
+      "verification_bullets": [
+        "Property test every_owned_type_leaves_a_gravestone_after_a_move red first in each ABI (pico: mutex/condvar left their source live, bytes off the rule's body; zenoh-c: 36 types off the rule's body), green after: pico default and WIDE, zenoh-c default and shm. Touched modules: pico default 63 and WIDE 109 pass at 04730360a4, zenoh-c 260 pass; pc3-win wz-capi-pico owned tests 9/9. clippy -D warnings in pico default, WIDE, nostd lib, zenoh-c default, shm, no-unstable. Size 04730360a4 against 895f298bdd: nostd -216, pdef -288, api -616, ship +800."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5921": {
+      "decision_summary": "Takes back the release growth of the closing check (dial_besides +811, where Session::dial_face is inlined): the check leaves the endpoint loop, asked once before dial_besides takes its lock and at attach's entry; DirectIo::dial answers a closing session with DialRefused alone, as the open that would take a reason has ended; read_node reads a cut on any face from a node the session holds as HeldElsewhere (cut_up or over), regardless of role or keep-each, so cut_reads_node goes and a taken face leaves the same way; begins_dials reads closing only in builds with threads or session-state, as without both close sets closing and closed in one call and look never enters a closed session.",
+      "changes_bullets": [
+        "wz-capi-coop engine (begins_dials, dial_besides, attach, direct dial), wz-runtime-coop faces.rs read_node; unit test expectations HeldElsewhere with the face gone and not dialled again."
+      ],
+      "verification_bullets": [
+        "coop module set ran 143 and runtime-coop faces::tests ran 117 and 121 at d822893fa3; peer_dials and close ran 56 at 0a62e0298d (the closing and answered-cut tests among them); clippy -D warnings in coop's forms (with --no-default-features --features std) and runtime-coop's. Size against d01b3b5c3d, the main before the defect 9 landing: nostd 0, pdef -48, api -16, ship -16 (dial_besides -2): the defect 9 fix now costs no image."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5922": {
+      "decision_summary": "The three-peers dial test module is built where the key it reads is: Z_CONFIG_CONNECT_TIMEOUT_KEY exists with unstable-api alone, so the module's cfg names it; a pico lib test without unstable-api compiled the import and failed.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/lib.rs: the module cfg and its comment."
+      ],
+      "verification_bullets": [
+        "clippy -p wz-capi-pico --all-targets -D warnings in the default form (no unstable-api) exit 0; three_peers_dial_once_tests 3/3 with unstable-api. Tests only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5923": {
+      "decision_summary": "Two package requests in one lane. A task's attributes carry its name: up to 15 printable ASCII bytes copied without the heap into the attributes the task-attrs door already has, a name with no NUL or a byte outside that set refused with Z_EINVAL, a struct made before the field read as no name; applied by PR_SET_NAME, pthread_setname_np and SetThreadDescription, ignored on a kernel image. A get's cancellation token comes from the object pool, behind the payload pool: a full pool is Z_ERR_SYSTEM_OUT_OF_MEMORY with the handle left null, and zext_object_pool_counts_t ends with cancellation_tokens (0 is none; a struct made before it holds one token per pending get). Every Windows thread start binds its waiter through spawn_with, which a merge had left the sized start without. Residue, feature content: ship +152, pdef +64, api +96, nostd 0.",
+      "changes_bullets": [
+        "wz-host-sync attributes, unix and windows (spawn_with for every start), wz-platform os.rs, wz-capi-coop lib.rs, wz-capi-pico task attributes and object pool tokens, zext/session.h and zext/memory.h, docs/abi/pending task-names and pooled-cancellation-tokens, deploy/wz-config.toml, Kconfig.capabilities, feature surface rows."
+      ],
+      "verification_bullets": [
+        "Red first on a probe branch: wz-host-sync name tests 2/2, pico task-attributes name test, pico object-pool token tests 3/3 failed with the old behaviour. Green: wz-host-sync thread-attributes,thread-names 4, pico task-attributes 4, object-pool 14 (a 2000-step take/return mix), default 3, unstable-api 1. pc3-win wz-host-sync attributes 4/4 at 640a16cdde (an access violation in a sized thread start at d66d1cdeb1, the test that names a thread and reads it back with GetThreadDescription included). clippy -D warnings in nine forms. Merged with main at 2a612f3d91 (remerge-diff: only the 29 conflicted files, every hunk inside a conflict); the attribute legs joined the deadline legs of the same crate, so C1cn keeps its units; 267ee4295c makes a deadline stop wait out its runs with stop_ends as every stop does; clippy -D warnings of coop task-deadlines (and with held-close, link-loss-detail, link-facts) and pico task-deadlines, unstable-api, link-loss-detail, object-pool exit 0; coop task-deadlines 3, pico task_attributes 8, host-sync attributes 10 pass. Size against 0d3d9cead2: nostd 0, pdef +64, api +96, ship +152 at both tips."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5924": {
+      "decision_summary": "The four release rows of the pico ceiling are locked to their reading on the Windows host at 3b40409975, each against zenoh-pico built as the same build: every ratio is lower than the row it replaces (x64 4.8666 -> 4.5730, x86 5.7537 -> 5.4247, single-threaded x64 5.2234 -> 4.6665, single-threaded x86 6.1804 -> 5.4684), so the rows only move down. The build changed since each row's reading (the rust 1.100 toolchain and the landings since), which the gate refuses to grade against the old row. Each row keeps owing WR-1 and WR-3.",
+      "changes_bullets": [
+        "deploy/pico_host_ceiling.json: the four pico-release rows, their readings and landing."
+      ],
+      "verification_bullets": [
+        "bx --command pico-size-windows (x64, x86) and pico-size-windows-st (x64, x86) on pc3-win at 3b40409975: each printed the row committed here; pico_host_ceiling.py --view --json rc 0 on the table."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5925": {
+      "decision_summary": "The config-document reading test digests what a document states, by id, not the build's whole tables: a reading is the statements the rows hold (policy and value) and the stated session limits (id and value). The derive Debug of PolicySet and LimitSet it digested before moved all 44 accepted readings when retraction-naming added a policy (POLICY_COUNT 52 -> 53), though no reading changed: with one slot taken out of each PolicySet the 44 recomputed digests equal the recorded ones. A build-bound policy keeps its slot in PolicySet, as the resolution refuses a document that states it by that slot's name. A leg now runs the test in the form it needs (config-document, config-e2e, entity-link-table, gossip, key-wire-forms, session-groups), which no leg carried, so it was red on main unseen.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/config_policy.rs test readings and READINGS; deploy nondefault test leg for the test."
+      ],
+      "verification_bullets": [
+        "Green at d01b3b5c3d, red at main f1b7d14c6f (44 readings differ), green at 7fdf0e786b in that form; the same-and-different relation among the 81 readings is as before; clippy -D warnings of wz-capi-pico in that form; the commit hook's C1cn shard check passes. Tests only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5926": {
+      "decision_summary": "WR-1 and WR-3, the growth the release DLL owed back since e940ec1b2a, are taken back: a document's rows and the open's dial views keep only what they filled (BoundedVec in place of arrays initialised whole), the next group member is found in one walk; read against e940ec1b2a by one compiler (rust 1.100), every named body is at or below its size there, a predecessor inlined into its successor counted with it once, and the unnamed rests are judged by the whole: release code with the three doors off is 1,460,942 B against 1,554,473 B at e940ec1b2a (size-steps.md section 7.5). The table then owes nothing: owed and every owes leave, and the four release rows lock lower from their Windows reading of this code (x64 4.5730 -> 4.5661, x86 5.4247 -> 5.414, single-threaded x64 4.6665 -> 4.6592, x86 5.4684 -> 5.4572).",
+      "changes_bullets": [
+        "wz-capi-pico config_members.rs, config_policy.rs, session.rs; wz-capi-coop engine.rs next_group_member; docs/size/steps/size-steps.md section 7.5; deploy/pico_host_ceiling.json rows and owed. The lane's commits are cherry-picked onto main with their Change-Ids."
+      ],
+      "verification_bullets": [
+        "Size at b5c4cdd4ab against 3b40409975: nostd -160, pdef -160, api -128, ship -2,976. pc3-win pico-size-windows and -st at 07d70d2cd9 (the same code as this tip): x64 4.5661, x86 5.414, st x64 4.6592, st x86 5.4572. New test each_value_is_handed_in_order_until_the_first_refusal red first; wz-capi-pico lib default 2/2, document form; coop group reader 1/1; clippy -D warnings in four forms; pico_host_ceiling.py --view --json rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

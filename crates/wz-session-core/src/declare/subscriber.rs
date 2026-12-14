@@ -342,8 +342,10 @@ impl<P: Storage> RemoteSubscribers<P> {
 
     /// The final of the initial interest arrived, in either form a frame's records take, as the
     /// shared dispatch answers it: the peer's first declarations are ended. The counter moves,
-    /// because an answer kept against it (a write filter's) changes with this.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    /// because an answer kept against it (a write filter's) changes with this. Only the dispatch of
+    /// a whole frame's messages reaches the peer through this; a dispatch of one lent record moves
+    /// the peer's own record (`dispatch_record_of_kind`).
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     fn final_arrived(&mut self, ended: bool) {
         self.0.final_arrived(ended);
     }

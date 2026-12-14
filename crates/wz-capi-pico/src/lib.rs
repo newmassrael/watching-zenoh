@@ -385,6 +385,9 @@ compile_error!(
 );
 
 pub mod abi;
+// The registry of the doors of every owned type, which the test of the one rule after a move walks.
+#[cfg(test)]
+mod owned_rows;
 // The doors of the additional features (end-to-end protection, instance keys, the replay cache, the
 // message catalog) are a layer over this core that names it only through its C
 // ABI and the extension interface (`ext_interface`). The default build links them into this library.
@@ -800,6 +803,16 @@ pub mod query;
 #[cfg(test)]
 mod heap_refusal_tests;
 mod refusal;
+// Host TCP dials of three peers that dial one another, counted where they cross the network; each
+// node's open dials until answered, which it states with the unstable surface's connect timeout.
+#[cfg(all(
+    test,
+    feature = "link-tcp",
+    feature = "peer",
+    feature = "multi-thread",
+    feature = "unstable-api"
+))]
+mod three_peers_dial_once_tests;
 // The slot a wz door writes the reason of its refusal in. The segment sender's in the core alone,
 // and the doors' too where they are linked in.
 #[cfg(any(
@@ -880,6 +893,10 @@ pub mod session_step;
 // multi-threaded arm, beside the step.
 #[cfg(feature = "session-step")]
 pub mod session_task;
+// The attributes of the threads the library starts for a session's tasks, stated by the program
+// task by task: a wz door (`zext.h`) beside the session task doors.
+#[cfg(feature = "task-attributes")]
+pub mod task_attributes;
 // A hold of every link's transmit admission kept across the program's calls: a test door of wz
 // (`zext_testing.h`), exported only by a build with the test doors, which no release has.
 #[cfg(feature = "testing-doors")]

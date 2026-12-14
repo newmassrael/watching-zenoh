@@ -4778,6 +4778,8 @@ mod kept_query_tests {
     #[cfg(feature = "unstable-api")]
     #[test]
     fn a_queriers_undeclaration_ends_its_pending_gets_a_token_of_their_own_among_them() {
+        #[cfg(feature = "object-pool")]
+        let _held = crate::cancellation::pool_of_tokens_held();
         use crate::cancellation::{
             z_cancellation_token_move, z_cancellation_token_new, z_owned_cancellation_token_t,
         };

@@ -156,6 +156,9 @@ transport-batching = ["wz-session-core/transport-batching"]
 # beside the messages dropped before a frame took them, every message of a datagram the send place
 # gave up or the stack failed, counted as the session core's send place tells them.
 link-loss-count = ["wz-session-core/link-loss-count"]
+# Of those, the data messages a frame had taken (`GroupTxCounts::framed_data_lost_this_life`), as
+# the session core's `link-loss-detail` tells them apart.
+link-loss-detail = ["link-loss-count", "wz-session-core/link-loss-detail"]
 # The group session counts what it sends and receives into the counters of its transmit state
 # (`GroupTxCore::stats`, `MulticastPump::stats`): the bytes and transport
 # messages of each datagram either way, and each network message a member sent, the session core's

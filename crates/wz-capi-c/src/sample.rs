@@ -1579,17 +1579,19 @@ pub unsafe extern "C" fn z_internal_sample_null(this_: *mut crate::abi::z_owned_
 /// `this_` must be null or a valid moved sample.
 #[no_mangle]
 pub unsafe extern "C" fn z_sample_drop(this_: *mut crate::abi::z_moved_sample_t) {
+    crate::abi::owned_row!(
+        drop crate::abi::z_owned_sample_t,
+        crate::abi::z_moved_sample_t,
+        z_internal_sample_null,
+        z_sample_drop,
+    );
     let _ = crate::ffi::guarded(|| {
-        if this_.is_null() {
-            return crate::result::Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<SampleMarshal>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut SampleMarshal) });
-            unsafe { (*this_)._this = crate::abi::z_owned_sample_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<SampleMarshal>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut SampleMarshal))
+            })
+        };
         crate::result::Z_OK
     });
 }

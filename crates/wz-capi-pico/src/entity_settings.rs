@@ -78,7 +78,7 @@ struct Kind {
     /// Whether it has a completeness: a queryable's.
     completes: bool,
     /// Whether this build hands the session's own traffic to an entity of the kind, without which
-    /// an origin admitting it is none the entity can be given.
+    /// the peers' is all an origin can admit.
     hears_local: bool,
 }
 
@@ -115,9 +115,10 @@ fn settings_of(read: EntitySettings, kind: Kind) -> zext_entity_settings_t {
 
 /// The change `settings` asks of an entity of `kind`: the members they state, each other kept,
 /// or the code they answer. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` this library has no
-/// member for, a reserved byte that is not zero, or an origin that admits the session's own
-/// traffic in a build that hands an entity of the kind none; `Z_EINVAL` for a completeness stated
-/// of a kind that has none and for an origin zenoh-pico's enum does not name.
+/// member for, a reserved byte that is not zero, or an origin of the session's own traffic alone in
+/// a build that hands an entity of the kind none, where one that admits it beside the peers' is the
+/// peers' alone; `Z_EINVAL` for a completeness stated of a kind that has none and for an origin
+/// zenoh-pico's enum does not name.
 fn change_of(settings: &zext_entity_settings_t, kind: Kind) -> Result<SettingsChange, ZResult> {
     if settings.stated & !SETTINGS_KNOWN != 0 || settings.reserved != [0; 2] {
         return Err(ZEXT_ERR_UNSUPPORTED);
@@ -137,12 +138,16 @@ fn change_of(settings: &zext_entity_settings_t, kind: Kind) -> Result<SettingsCh
             crate::locality::Z_LOCALITY_REMOTE => Locality::Remote,
             _ => return Err(Z_EINVAL),
         };
-        // Upstream's options carry no origin field in such a build, so nothing but remote
-        // traffic reaches the entity, whatever the field would say.
-        if !kind.hears_local && origin.allows_local() {
-            return Err(ZEXT_ERR_UNSUPPORTED);
-        }
-        Some(origin)
+        Some(match origin {
+            origin if kind.hears_local => origin,
+            // Nothing would reach the entity.
+            Locality::SessionLocal => return Err(ZEXT_ERR_UNSUPPORTED),
+            // zenoh-pico gives every entity of such a build the origin of everyone
+            // (`vendor/zenoh-pico/src/api/api.c` @
+            // `z_locality_t allowed_origin = z_locality_default();`), which the peers' traffic
+            // alone reaches: the settings read back say what it hears, as its declaration does.
+            Locality::Any | Locality::Remote => Locality::Remote,
+        })
     } else {
         None
     };
@@ -247,7 +252,8 @@ pub unsafe extern "C" fn zext_subscriber_get_settings(
 /// short of the struct, a completeness stated, an origin `z_locality_t` does not name, and a
 /// liveliness subscriber; `ZEXT_ERR_UNSUPPORTED` for a member this library does not have (a bit of
 /// `stated`, a reserved byte or a byte past its struct that is not zero), for an origin admitting
-/// the session's own samples in a build that delivers none (`local-subscriber`) and from an engine
+/// the session's own samples alone in a build that delivers none (`local-subscriber`), which takes
+/// `Z_LOCALITY_ANY` as the peers' alone and reads it back as `Z_LOCALITY_REMOTE`, and from an engine
 /// that changes no standing entity; `Z_ERR_ENTITY_UNKNOWN` for a subscriber whose declaration no
 /// longer stands; `Z_ERR_SESSION_CLOSED` for one of a closed session;
 /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` where the session has no room for what the change declares on the
@@ -283,8 +289,8 @@ pub unsafe extern "C" fn zext_queryable_get_settings(
 
 /// [`zext_subscriber_set_settings`] for a queryable, which takes a completeness too: a changed
 /// completeness is declared again to every peer the queryable was declared to, under its id. An
-/// origin admitting the session's own queries is `ZEXT_ERR_UNSUPPORTED` in a build that answers
-/// none (`local-queryable`).
+/// origin of the session's own queries alone is `ZEXT_ERR_UNSUPPORTED` in a build that answers
+/// none (`local-queryable`), and `Z_LOCALITY_ANY` is the peers' alone there.
 ///
 /// # Safety
 /// `queryable` is null or a live loaned queryable of this library; `settings` is null or a struct
@@ -424,9 +430,10 @@ mod tests {
     }
 
     /// Refused changes: a bit or a reserved byte this library does not have, a completeness of a
-    /// kind without one, an origin no value of `z_locality_t` names, and one admitting the
-    /// session's own traffic where the build hands the kind none; the same origin is taken where
-    /// it does. Turned red by a change that takes any of them.
+    /// kind without one, an origin no value of `z_locality_t` names, and one of the session's own
+    /// traffic alone where the build hands the kind none, where the origin of everyone is taken as
+    /// the peers' alone; each is taken as it is where the build does. Turned red by a change that
+    /// takes any of them, or an origin of everyone refused or kept where the peers are all it is.
     #[test]
     fn a_change_refuses_what_the_kind_or_the_build_cannot_take() {
         assert_eq!(
@@ -448,15 +455,29 @@ mod tests {
         let mut unnamed = stating(ZEXT_ENTITY_SETTINGS_ORIGIN);
         unnamed.allowed_origin = 3;
         assert_eq!(change_of(&unnamed, kind(true, true)), Err(Z_EINVAL));
-        for local in [0, 1] {
-            let mut settings = stating(ZEXT_ENTITY_SETTINGS_ORIGIN);
-            settings.allowed_origin = local;
-            assert_eq!(
-                change_of(&settings, kind(false, false)),
-                Err(ZEXT_ERR_UNSUPPORTED),
-                "{local} without the delivery"
-            );
-            assert!(change_of(&settings, kind(false, true)).is_ok(), "{local}");
+        for completes in [false, true] {
+            for (origin, without) in [
+                (Locality::Any, Ok(Locality::Remote)),
+                (Locality::SessionLocal, Err(ZEXT_ERR_UNSUPPORTED)),
+                (Locality::Remote, Ok(Locality::Remote)),
+            ] {
+                let mut settings = stating(ZEXT_ENTITY_SETTINGS_ORIGIN);
+                settings.allowed_origin = origin as u8;
+                let asks = |origin| SettingsChange {
+                    origin: Some(origin),
+                    complete: None,
+                };
+                assert_eq!(
+                    change_of(&settings, kind(completes, false)),
+                    without.map(asks),
+                    "{origin:?} without the delivery"
+                );
+                assert_eq!(
+                    change_of(&settings, kind(completes, true)),
+                    Ok(asks(origin)),
+                    "{origin:?} with it"
+                );
+            }
         }
     }
 
@@ -589,6 +610,27 @@ mod tests {
             assert_eq!(
                 z_locality_t::from(read.allowed_origin),
                 crate::locality::Z_LOCALITY_REMOTE
+            );
+            let mut any = stating(ZEXT_ENTITY_SETTINGS_ORIGIN);
+            any.allowed_origin = 0;
+            assert_eq!(zext_subscriber_set_settings(sub, &any), Z_OK);
+            let mut read = stating(0);
+            assert_eq!(zext_subscriber_get_settings(sub, &mut read), Z_OK);
+            assert_eq!(
+                z_locality_t::from(read.allowed_origin),
+                declared_origin,
+                "the origin of everyone is the one a declaration gives"
+            );
+            assert_eq!(zext_queryable_set_settings(qbl, &any), Z_OK);
+            let mut read = stating(0);
+            assert_eq!(zext_queryable_get_settings(qbl, &mut read), Z_OK);
+            assert_eq!(
+                z_locality_t::from(read.allowed_origin),
+                if cfg!(feature = "local-queryable") {
+                    crate::locality::Z_LOCALITY_ANY
+                } else {
+                    crate::locality::Z_LOCALITY_REMOTE
+                }
             );
             let mut local = stating(ZEXT_ENTITY_SETTINGS_ORIGIN);
             local.allowed_origin = 1;

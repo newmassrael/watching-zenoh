@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//
+//! Three peers that each listen and each dial the other two, opened at one moment, declare a key
+//! expression and put on it. Every dial a node makes to another passes a relay of its own, which
+//! counts the connections it carries and the bytes each carried, so the dials are read where they
+//! cross the network and not where the session says it made them.
+//!
+//! A peer dials each endpoint its config states until a dial of it is answered, and again only
+//! once the link that dial made is lost: zenoh's peer connector dials a configured endpoint until
+//! a transport opens over it (`zenoh/src/net/runtime/orchestrator.rs` @
+//! `async fn peers_connector_retry(`), a link to a node it already holds joining that transport
+//! (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`), and
+//! zenoh-pico's peer marks a connect locator done once it was added
+//! (`vendor/zenoh-pico/src/transport/manager.c` @ `peer->_state = _Z_PENDING_PEER_STATE_DONE;`).
+//! So each node makes one connection to each other node, however the dials cross.
+
+use std::ffi::{CStr, CString};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::{
+    z_bytes_copy_from_str, z_bytes_move, z_close, z_config_default, z_config_loan_mut,
+    z_config_move, z_open, z_owned_config_t, z_owned_session_t, z_put, z_session_drop,
+    z_session_loan, z_session_loan_mut, z_session_move, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_CONNECT_TIMEOUT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_SESSION_ZID_KEY, Z_OK,
+};
+use wz_host_test_support::free_port;
+
+/// The nodes' zids, in the order of their ports.
+const ZIDS: [&str; 3] = [
+    "11000000-0000-0000-0000-000000000000",
+    "55000000-0000-0000-0000-000000000000",
+    "99000000-0000-0000-0000-000000000000",
+];
+
+/// How long the nodes run once open: past several of the second a session waits before it dials
+/// a lost endpoint again.
+const RUN: Duration = Duration::from_millis(4_000);
+
+/// The bytes one connection a relay carried took each way: from the dialler, and back to it.
+type Carried = (usize, usize);
+
+/// A relay of one node's dials to another node's port: every connection it takes is joined to a
+/// connection of its own to the port, and what each carried is recorded once both ends are done.
+struct Relay {
+    port: u16,
+    carried: Arc<Mutex<Vec<Arc<Mutex<Carried>>>>>,
+    stop: Arc<AtomicBool>,
+    accepting: Option<JoinHandle<Vec<JoinHandle<()>>>>,
+}
+
+impl Relay {
+    /// A relay to `127.0.0.1:{to}`, which may not listen yet: a connection taken before it does
+    /// is joined to it once it listens, as a connect that is answered late.
+    fn to(to: u16) -> Self {
+        Self::on(0, to, Upstream::Waits)
+    }
+
+    /// [`Self::to`], taking connections on `127.0.0.1:{port}`, any free port where `port` is 0,
+    /// joining each to the node as `upstream` says.
+    fn on(port: u16, to: u16, upstream: Upstream) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the relay's port");
+        let port = listener.local_addr().expect("its address").port();
+        listener
+            .set_nonblocking(true)
+            .expect("a port that waits for nothing");
+        let carried: Arc<Mutex<Vec<Arc<Mutex<Carried>>>>> = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let accepting = {
+            let (carried, stop) = (carried.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut pumps = Vec::new();
+                while !stop.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((dialler, _)) => {
+                            let count = Arc::new(Mutex::new((0, 0)));
+                            carried.lock().unwrap().push(count.clone());
+                            pumps.extend(join(dialler, to, upstream.clone(), count));
+                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(e) => panic!("the relay's port: {e}"),
+                    }
+                }
+                pumps
+            })
+        };
+        Self {
+            port,
+            carried,
+            stop,
+            accepting: Some(accepting),
+        }
+    }
+
+    /// What each connection carried, in the order the relay took them, once it stopped.
+    fn stop(mut self) -> Vec<Carried> {
+        self.stop.store(true, Ordering::Release);
+        let pumps = self
+            .accepting
+            .take()
+            .expect("stopped once")
+            .join()
+            .expect("the relay's thread");
+        for pump in pumps {
+            pump.join().expect("a pump");
+        }
+        let carried = self.carried.lock().unwrap();
+        carried.iter().map(|count| *count.lock().unwrap()).collect()
+    }
+}
+
+/// How a relay joins a connection it took to the node's port.
+#[derive(Clone)]
+enum Upstream {
+    /// Dial the port until it listens, for a while: the dialler's connect is answered late.
+    Waits,
+    /// Dial the port once, and let the dialler go with nothing sent where it refuses: the dialler
+    /// reads its connect made and the stream ended at once, as through a recording relay in front
+    /// of a node that does not listen yet. Until `listens` is set the node is taken not to.
+    Once { listens: Arc<AtomicBool> },
+}
+
+/// Join `dialler` to a connection to `127.0.0.1:{to}`, made as `upstream` says, and pump each way
+/// until either end is done, counting into `count`. A port that refuses the relay's dial refuses
+/// the dialler, which is let go of.
+fn join(
+    dialler: TcpStream,
+    to: u16,
+    upstream: Upstream,
+    count: Arc<Mutex<Carried>>,
+) -> Vec<JoinHandle<()>> {
+    dialler.set_nonblocking(false).expect("a blocking stream");
+    let wait = match upstream {
+        Upstream::Waits => Duration::from_secs(5),
+        Upstream::Once { listens } if listens.load(Ordering::Acquire) => Duration::ZERO,
+        Upstream::Once { .. } => return Vec::new(),
+    };
+    let until = Instant::now() + wait;
+    let node = loop {
+        match TcpStream::connect(("127.0.0.1", to)) {
+            Ok(node) => break node,
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(2)),
+            Err(_) => return Vec::new(),
+        }
+    };
+    let pump = |mut from: TcpStream, mut into: TcpStream, out: bool, count: Arc<Mutex<Carried>>| {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match from.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        {
+                            let mut count = count.lock().unwrap();
+                            if out {
+                                count.0 += n;
+                            } else {
+                                count.1 += n;
+                            }
+                        }
+                        if into.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = into.shutdown(Shutdown::Both);
+            let _ = from.shutdown(Shutdown::Both);
+        })
+    };
+    vec![
+        pump(
+            dialler.try_clone().expect("the dialler's end"),
+            node.try_clone().expect("the node's end"),
+            true,
+            count.clone(),
+        ),
+        pump(node, dialler, false, count),
+    ]
+}
+
+/// A session that listens on `listen`, dials each of `connect` and opens on `zid`, dialling
+/// an endpoint that refuses again for `retry_ms` where one is named.
+unsafe fn open(
+    listen: u16,
+    connect: &[u16],
+    zid: &str,
+    retry_ms: Option<&CStr>,
+) -> z_owned_session_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    if let Some(retry_ms) = retry_ms {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_TIMEOUT_KEY,
+                retry_ms.as_ptr()
+            ),
+            Z_OK
+        );
+    }
+    let zid = CString::new(zid).unwrap();
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_SESSION_ZID_KEY,
+            zid.as_ptr()
+        ),
+        Z_OK
+    );
+    let listen = CString::new(format!("tcp/127.0.0.1:{listen}")).unwrap();
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_LISTEN_KEY,
+            listen.as_ptr()
+        ),
+        Z_OK
+    );
+    for port in connect {
+        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_KEY,
+                endpoint.as_ptr()
+            ),
+            Z_OK
+        );
+    }
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+    assert_eq!(rc, Z_OK, "the peer opens");
+    session
+}
+
+/// A put on `demo/three` of `session`.
+unsafe fn put(session: &z_owned_session_t) {
+    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+    assert_eq!(
+        z_view_keyexpr_from_str(&mut ke, c"demo/three".as_ptr()),
+        Z_OK
+    );
+    let mut buf = std::mem::zeroed();
+    assert_eq!(z_bytes_copy_from_str(&mut buf, c"payload".as_ptr()), Z_OK);
+    assert_eq!(
+        z_put(
+            z_session_loan(session),
+            z_view_keyexpr_loan(&ke),
+            z_bytes_move(&mut buf),
+            std::ptr::null(),
+        ),
+        Z_OK
+    );
+}
+
+/// The three nodes opened at one moment, run for [`RUN`] putting each 100 ms, and closed: what
+/// each connection from node `i` to node `j` carried, at `[i][j]` (none on the diagonal). The
+/// relays take no connection once the run is over, so a node that dials one closed before it is
+/// not counted.
+fn three_peers() -> Vec<Vec<Vec<Carried>>> {
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let relays: Vec<Vec<Option<Relay>>> = (0..3)
+        .map(|from| {
+            (0..3)
+                .map(|to| (from != to).then(|| Relay::to(ports[to])))
+                .collect()
+        })
+        .collect();
+    let start = Arc::new(Barrier::new(3));
+    let (ran, close) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(4)));
+    let nodes: Vec<JoinHandle<()>> = (0..3)
+        .map(|at| {
+            let listen = ports[at];
+            let connect: Vec<u16> = relays[at]
+                .iter()
+                .flatten()
+                .map(|relay| relay.port)
+                .collect();
+            let (start, ran, close) = (start.clone(), ran.clone(), close.clone());
+            std::thread::spawn(move || unsafe {
+                start.wait();
+                let mut session = open(listen, &connect, ZIDS[at], None);
+                let until = Instant::now() + RUN;
+                while Instant::now() < until {
+                    put(&session);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                ran.wait();
+                close.wait();
+                z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                z_session_drop(z_session_move(&mut session));
+            })
+        })
+        .collect();
+    ran.wait();
+    for relay in relays.iter().flatten().flatten() {
+        relay.stop.store(true, Ordering::Release);
+    }
+    close.wait();
+    for node in nodes {
+        node.join().expect("a node's thread");
+    }
+    relays
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|relay| relay.map(Relay::stop).unwrap_or_default())
+                .collect()
+        })
+        .collect()
+}
+
+/// Each node makes one connection to each other node, whichever of the crossing dials completes
+/// first. Turned red by a dial of a stated endpoint made again while the link its first dial made
+/// stands, or after a link to its node came up another way.
+#[test]
+fn three_peers_that_dial_each_other_at_once_dial_each_node_once() {
+    let carried = three_peers();
+    assert!(
+        carried
+            .iter()
+            .enumerate()
+            .all(|(from, row)| row.iter().enumerate().all(|(to, links)| {
+                if from == to {
+                    links.is_empty()
+                } else {
+                    links.len() == 1
+                }
+            })),
+        "connections from by to, the bytes each carried out and back: {carried:?}"
+    );
+}
+
+/// How long a node dials an endpoint that refuses again, as the program this stands for states it.
+const RETRY_MS: &CStr = c"10000";
+
+/// The first node opens while the other two do not listen yet, and dials their endpoints again
+/// while its retry lasts; the other two open, dial it and are held by it, and only then do they
+/// listen where it dials. Its dials pass relays that `upstream` says how they answer: a relay that
+/// only starts taking connections then (`Upstream::Waits`), so the first dials are refused, or
+/// one that takes each from the start and ends it unanswered until then (`Upstream::Once`). What
+/// each connection the first node made to the second and to the third carried, in that order.
+fn first_dials_unanswered(upstream: Upstream) -> [Vec<Carried>; 2] {
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let relayed = [free_port(), free_port()];
+    let relay = |at: usize| Relay::on(relayed[at], ports[at + 1], upstream.clone());
+    let (ran, close) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(4)));
+    let node = |at: usize, connect: Vec<u16>, ran: Arc<Barrier>, close: Arc<Barrier>| {
+        let listen = ports[at];
+        std::thread::spawn(move || unsafe {
+            let mut session = open(listen, &connect, ZIDS[at], Some(RETRY_MS));
+            let until = Instant::now() + RUN;
+            while Instant::now() < until {
+                put(&session);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            ran.wait();
+            close.wait();
+            z_close(z_session_loan_mut(&mut session), std::ptr::null());
+            z_session_drop(z_session_move(&mut session));
+        })
+    };
+    let early = match &upstream {
+        Upstream::Once { .. } => Some([relay(0), relay(1)]),
+        Upstream::Waits => None,
+    };
+    let first = node(0, relayed.to_vec(), ran.clone(), close.clone());
+    std::thread::sleep(Duration::from_millis(200));
+    // Their dials pass relays too, as every connection of the program this stands for does.
+    let back = [Relay::to(ports[0]), Relay::to(ports[0])];
+    let second = node(1, vec![back[0].port, ports[2]], ran.clone(), close.clone());
+    let third = node(2, vec![back[1].port, ports[1]], ran.clone(), close.clone());
+    std::thread::sleep(Duration::from_millis(500));
+    let relays = early.unwrap_or_else(|| [relay(0), relay(1)]);
+    if let Upstream::Once { listens } = &upstream {
+        listens.store(true, Ordering::Release);
+    }
+    ran.wait();
+    for relay in relays.iter().chain(&back) {
+        relay.stop.store(true, Ordering::Release);
+    }
+    close.wait();
+    for node in [first, second, third] {
+        node.join().expect("a node's thread");
+    }
+    for relay in back {
+        relay.stop();
+    }
+    relays.map(Relay::stop)
+}
+
+/// A node whose first dials were refused dials each endpoint again until a dial of it is
+/// answered, and that once: the nodes behind them are held by the links they dialled to it by
+/// then, and the dial answered joins them or is cut, but the endpoint is not dialled again.
+/// Turned red by a dial of an endpoint made again after a dial of it was answered, the node
+/// behind it held.
+#[test]
+fn a_peer_whose_first_dials_were_refused_dials_each_endpoint_once_answered() {
+    let carried = first_dials_unanswered(Upstream::Waits);
+    assert!(
+        carried.iter().all(|links| links.len() == 1),
+        "the first node's connections to the second and the third, the bytes each carried out \
+         and back: {carried:?}"
+    );
+}
+
+/// A node whose first dials were made and ended unanswered dials each endpoint again until a
+/// dial of it is answered, and not after: the dial answered reaches a node held by the link it
+/// dialled to the first, and is joined to that session or cut, so the endpoint has its answer.
+/// Turned red by a dial of an endpoint made after a dial of it was answered (the node's `InitAck`
+/// carried back), or by two dials of it answered.
+#[test]
+fn a_peer_whose_first_dials_ended_unanswered_dials_no_endpoint_past_its_answer() {
+    let carried = first_dials_unanswered(Upstream::Once {
+        listens: Arc::default(),
+    });
+    assert!(
+        carried.iter().all(|links| {
+            let answered = links.iter().filter(|(_, back)| *back > 0).count();
+            answered == 1 && links.last().is_some_and(|(_, back)| *back > 0)
+        }),
+        "the first node's connections to the second and the third, the bytes each carried out \
+         and back: {carried:?}"
+    );
+}

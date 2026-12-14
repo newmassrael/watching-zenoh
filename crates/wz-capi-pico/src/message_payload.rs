@@ -60,7 +60,7 @@ use wz_app_frame::proto_write::Narrowing;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
+    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::message_catalog::{
@@ -493,18 +493,22 @@ pub unsafe extern "C" fn zext_payload_schema_move(
 /// `this_` is null or a moved schema, which no other thread reads through this handle.
 #[no_mangle]
 pub unsafe extern "C" fn zext_payload_schema_drop(this_: *mut zext_moved_payload_schema_t) {
-    let _ = guarded(|| {
-        if !this_.is_null() {
-            let slot = core::ptr::addr_of_mut!((*this_)._this.handle);
-            let handle = *slot;
-            *slot = core::ptr::null_mut();
-            if !handle.is_null() {
-                drop(Box::from_raw(handle.cast::<Arc<SchemaSet>>()));
-            }
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_payload_schema_t, zext_payload_schema_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_payload_schema_t>::facts());
 }
+
+/// Let go of the schema set a live handle holds, its share of it.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_schema(handle: *mut c_void) {
+    drop(Box::from_raw(handle.cast::<Arc<SchemaSet>>()));
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_payload_schema_t,
+    Some(free_schema as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///
@@ -1242,13 +1246,22 @@ pub unsafe extern "C" fn zext_message_payload_move(
 /// `this_` is null or a moved payload.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_drop(this_: *mut zext_moved_message_payload_t) {
-    let _ = guarded(|| {
-        if !this_.is_null() {
-            release::<Held>(core::ptr::addr_of_mut!((*this_)._this.handle));
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_message_payload_t, zext_message_payload_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_message_payload_t>::facts());
 }
+
+/// Let go of the payload a live handle holds.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_payload(handle: *mut c_void) {
+    free_held::<Held>(handle);
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_message_payload_t,
+    Some(free_payload as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

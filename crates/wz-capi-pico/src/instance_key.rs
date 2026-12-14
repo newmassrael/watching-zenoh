@@ -30,7 +30,7 @@ use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
+    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{write_defaults, Defaults};
@@ -953,13 +953,22 @@ pub unsafe extern "C" fn zext_instance_keyer_move(
 /// `this_` is null or a moved keyer.
 #[no_mangle]
 pub unsafe extern "C" fn zext_instance_keyer_drop(this_: *mut zext_moved_instance_keyer_t) {
-    let _ = guarded(|| {
-        if !this_.is_null() {
-            release::<Held>(core::ptr::addr_of_mut!((*this_)._this.handle));
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_instance_keyer_t, zext_instance_keyer_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_instance_keyer_t>::facts());
 }
+
+/// Let go of the keyer a live handle holds.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_keyer(handle: *mut c_void) {
+    free_held::<Held>(handle);
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_instance_keyer_t,
+    Some(free_keyer as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

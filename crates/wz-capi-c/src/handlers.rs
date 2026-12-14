@@ -421,18 +421,19 @@ pub unsafe extern "C" fn z_ring_handler_sample_try_recv(
 /// `this_` must be null or a valid moved ring handler.
 #[no_mangle]
 pub unsafe extern "C" fn z_ring_handler_sample_drop(this_: *mut z_moved_ring_handler_sample_t) {
+    crate::abi::owned_row!(
+        drop z_owned_ring_handler_sample_t,
+        z_moved_ring_handler_sample_t,
+        z_internal_ring_handler_sample_null,
+        z_ring_handler_sample_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<Arc<Channel>>` this crate leaked.
-            let chan = unsafe { Box::from_raw(handle as *mut Arc<Channel>) };
-            chan.drain(free_sample);
-            unsafe { (*this_)._this = z_owned_ring_handler_sample_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<Arc<Channel>>`, whose drain frees what is still queued.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                Box::from_raw(v.handle as *mut Arc<Channel>).drain(free_sample)
+            })
+        };
         Z_OK
     });
 }
@@ -582,18 +583,19 @@ pub unsafe extern "C" fn z_fifo_handler_reply_try_recv(
 #[no_mangle]
 #[cfg(feature = "query")]
 pub unsafe extern "C" fn z_fifo_handler_reply_drop(this_: *mut z_moved_fifo_handler_reply_t) {
+    crate::abi::owned_row!(
+        drop z_owned_fifo_handler_reply_t,
+        z_moved_fifo_handler_reply_t,
+        z_internal_fifo_handler_reply_null,
+        z_fifo_handler_reply_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<Arc<Channel>>` this crate leaked.
-            let chan = unsafe { Box::from_raw(handle as *mut Arc<Channel>) };
-            chan.drain(free_reply);
-            unsafe { (*this_)._this = z_owned_fifo_handler_reply_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<Arc<Channel>>`, whose drain frees what is still queued.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                Box::from_raw(v.handle as *mut Arc<Channel>).drain(free_reply)
+            })
+        };
         Z_OK
     });
 }
@@ -743,22 +745,19 @@ pub unsafe extern "C" fn z_fifo_handler_query_try_recv(
 #[no_mangle]
 #[cfg(feature = "queryable")]
 pub unsafe extern "C" fn z_fifo_handler_query_drop(this_: *mut z_moved_fifo_handler_query_t) {
+    crate::abi::owned_row!(
+        drop z_owned_fifo_handler_query_t,
+        z_moved_fifo_handler_query_t,
+        z_internal_fifo_handler_query_null,
+        z_fifo_handler_query_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<Arc<Channel>>` this crate leaked. Draining
-            // frees every queued query marshal, each of which emits its
-            // `ResponseFinal` on drop — so undeclaring a channel queryable with
-            // unanswered queries terminates them rather than leaving the
-            // queriers waiting.
-            let chan = unsafe { Box::from_raw(handle as *mut Arc<Channel>) };
-            chan.drain(free_query);
-            unsafe { (*this_)._this = z_owned_fifo_handler_query_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<Arc<Channel>>`, whose drain frees what is still queued.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                Box::from_raw(v.handle as *mut Arc<Channel>).drain(free_query)
+            })
+        };
         Z_OK
     });
 }
@@ -1189,20 +1188,16 @@ macro_rules! channel_family {
         /// `this_` must be null or a valid, writable moved handler.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(this_: *mut $Moved) {
+            $crate::abi::owned_row!(drop $Owned, $Moved, $null, $drop);
             guard_val((), || {
-                if this_.is_null() {
-                    return;
-                }
-                // SAFETY: the caller's contract.
-                let handle = unsafe { (*this_)._this.handle };
-                unsafe { (*this_)._this = <$Owned>::null_value() };
-                if !handle.is_null() {
-                    // SAFETY: a live `Box<Arc<Channel>>` this crate leaked. The
-                    // drain is what frees values still queued when the C side
-                    // releases the handler without reading them.
-                    let chan = unsafe { Box::from_raw(handle as *mut Arc<Channel>) };
-                    chan.drain($free);
-                }
+                // SAFETY: the caller's contract; a live handle is a leaked `Box<Arc<Channel>>`.
+                // The drain is what frees values still queued when the C side releases the
+                // handler without reading them.
+                unsafe {
+                    $crate::abi::retire(this_, |v| {
+                        Box::from_raw(v.handle as *mut Arc<Channel>).drain($free)
+                    })
+                };
             });
         }
 

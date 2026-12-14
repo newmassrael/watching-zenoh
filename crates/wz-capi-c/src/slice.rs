@@ -142,20 +142,15 @@ pub unsafe extern "C" fn z_internal_slice_null(this_: *mut z_owned_slice_t) {
 /// `this_` must be null or a valid moved slice.
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_drop(this_: *mut z_moved_slice_t) {
+    crate::abi::owned_row!(
+        drop z_owned_slice_t,
+        z_moved_slice_t,
+        z_internal_slice_null,
+        z_slice_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let owned = unsafe { (*this_)._this.owned };
-        if !owned.is_null() {
-            // SAFETY: a live `Box<Vec<u8>>` this crate leaked in
-            // `owned_slice_from`; reclaimed once because the slot is nulled
-            // immediately after.
-            drop(unsafe { Box::from_raw(owned as *mut Vec<u8>) });
-        }
-        // Nulled on EVERY path, so a defensive second drop is a no-op.
-        unsafe { (*this_)._this = z_owned_slice_t::null_value() };
+        // SAFETY: the caller's contract; a live `owned` is a leaked `Box<Vec<u8>>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.owned as *mut Vec<u8>))) };
         Z_OK
     });
 }

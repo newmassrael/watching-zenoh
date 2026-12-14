@@ -33,7 +33,9 @@ use alloc::vec::Vec;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-#[cfg(any(feature = "alloc", not(feature = "session-fixed-storage")))]
+// `zeroize` is linked by `alloc` alone: a build that holds this module without it holds the slot
+// profile's key (`storage-profile` needs one of the two).
+#[cfg(feature = "alloc")]
 use zeroize::Zeroizing;
 
 /// Cryptographic key for the anti-amplification cookie MAC.

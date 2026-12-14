@@ -27,9 +27,9 @@ use core::sync::atomic::{fence, AtomicUsize, Ordering};
 use crate::prelude::*;
 
 use crate::abi::{
-    handle_ref, impl_handle_ownership6, z_loaned_bytes_t, z_loaned_slice_t, z_loaned_string_t,
-    z_moved_bytes_t, z_moved_slice_t, z_moved_string_t, z_owned_bytes_t, z_owned_slice_t,
-    z_owned_string_t, z_view_slice_t, z_view_string_t,
+    handle_ref, z_loaned_bytes_t, z_loaned_slice_t, z_loaned_string_t, z_moved_bytes_t,
+    z_moved_slice_t, z_moved_string_t, z_owned_bytes_t, z_owned_slice_t, z_owned_string_t,
+    z_view_slice_t, z_view_string_t,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -1226,10 +1226,33 @@ unsafe fn free_run(h: *mut c_void) {
 crate::abi::impl_type_facts!(z_owned_slice_t, Some(free_run as unsafe fn(*mut c_void)));
 crate::abi::impl_type_facts!(z_owned_string_t, Some(free_run as unsafe fn(*mut c_void)));
 
-impl_handle_ownership6!(
+/// Let go of the payload whose block is `block`, its family's release: its share of its block,
+/// unless the value is a borrow of a delivered sample's payload, whose sample lets it go. The block
+/// is read and not nulled: the rule's body nulls it after.
+///
+/// # Safety
+/// `block` is a live owned payload's block, let go of once.
+#[inline(always)]
+unsafe fn release_bytes(block: *mut u8) -> ZResult {
+    let payload = block.cast::<z_owned_bytes_t>();
+    let buf = core::mem::ManuallyDrop::new(payload.cast::<ByteBuf>().read());
+    drop(
+        if crate::abi::HandleOwnership::handle_is_borrowed(&*payload) {
+            crate::pubsub::MovedBytes::Lent(buf)
+        } else {
+            crate::pubsub::MovedBytes::Owned(buf)
+        },
+    );
+    Z_OK
+}
+
+// A payload is no handle a free function takes: its words are the payload, which a borrow's tag
+// says whose it is, so its release is handed the whole block.
+crate::abi::impl_owned_family!(
     z_owned_bytes_t,
     z_loaned_bytes_t,
     z_moved_bytes_t,
+    block release_bytes,
     z_internal_bytes_null,
     z_internal_bytes_check,
     z_bytes_loan,
@@ -1240,13 +1263,12 @@ impl_handle_ownership6!(
 
 /// Drop an owned payload (pico `z_bytes_drop`): its share of its block is let go, unless the value
 /// is a borrow of a delivered sample's payload, whose sample lets it go, and the value is left
-/// null. Idempotent on a null pointer or a null value.
+/// null. Idempotent on a null pointer or a null value. The rule's body is in line here: this is the
+/// one door that lets a payload go, so its release is compiled into it.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_drop(obj: *mut z_moved_bytes_t) {
-    let _ = guarded(|| {
-        drop(crate::pubsub::read_moved_bytes(obj));
-        Z_OK
-    });
+    crate::abi::owned_row!(drop z_owned_bytes_t, z_bytes_drop);
+    crate::abi::obj_drop_in_line(obj.cast(), <z_owned_bytes_t>::facts());
 }
 
 /// Adopt a loaned payload into an owned one, leaving the loaned value null (pico
@@ -1311,12 +1333,14 @@ pub unsafe extern "C" fn z_slice_move(obj: *mut z_owned_slice_t) -> *mut z_moved
 /// Take an owned slice out of `src` into `dst` (pico `z_slice_take`).
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_take(dst: *mut z_owned_slice_t, src: *mut z_moved_slice_t) {
+    crate::abi::owned_row!(take z_owned_slice_t, z_slice_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_slice_t>::facts());
 }
 
 /// Drop an owned slice (pico `z_slice_drop`).
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_drop(obj: *mut z_moved_slice_t) {
+    crate::abi::owned_row!(drop z_owned_slice_t, z_slice_drop);
     crate::abi::obj_drop(obj.cast(), <z_owned_slice_t>::facts());
 }
 
@@ -1925,12 +1949,14 @@ pub unsafe extern "C" fn z_string_move(obj: *mut z_owned_string_t) -> *mut z_mov
 /// Take an owned string out of `src` into `dst` (pico `z_string_take`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_take(dst: *mut z_owned_string_t, src: *mut z_moved_string_t) {
+    crate::abi::owned_row!(take z_owned_string_t, z_string_take);
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_string_t>::facts());
 }
 
 /// Drop an owned string (pico `z_string_drop`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_drop(obj: *mut z_moved_string_t) {
+    crate::abi::owned_row!(drop z_owned_string_t, z_string_drop);
     crate::abi::obj_drop(obj.cast(), <z_owned_string_t>::facts());
 }
 

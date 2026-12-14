@@ -215,18 +215,22 @@ pub unsafe extern "C" fn zext_time_base_move(
 /// `this_` is null or a moved time base.
 #[no_mangle]
 pub unsafe extern "C" fn zext_time_base_drop(this_: *mut zext_moved_time_base_t) {
-    let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        let handle = (*this_)._this.handle;
-        (*this_)._this = zext_owned_time_base_t::null_value();
-        if !handle.is_null() {
-            drop(Box::from_raw(handle as *mut TimeBaseHold));
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_time_base_t, zext_time_base_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_time_base_t>::facts());
 }
+
+/// Let go of the time base a live handle holds.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_time_base(handle: *mut c_void) {
+    drop(Box::from_raw(handle as *mut TimeBaseHold));
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_time_base_t,
+    Some(free_time_base as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

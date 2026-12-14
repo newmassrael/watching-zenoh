@@ -79,6 +79,7 @@ macro_rules! zext_closure_family {
         /// End a closure: its drop runs once with its context, and the closure is left null.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(closure: *mut $Moved) {
+            crate::abi::owned_row!(drop $Owned, $drop, facts || crate::abi::CLOSURE);
             let _ = crate::abi::closure_drop(closure.cast());
         }
 

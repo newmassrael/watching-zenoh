@@ -137,10 +137,9 @@ use wz_capi_port::EntityRow;
 use wz_capi_port::FanoutError;
 use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
-    BatchStep, CalledFromReadTask, DeclareRefusal, Declared, EngineDeliveries, FilterId,
-    FilterPlane, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity,
-    ReadTaskStartRefused, SessionApi, SessionClosed, SessionDrive, StepRefused,
-    TransmitHoldRefused, WireKey,
+    BatchStep, DeclareRefusal, Declared, EngineDeliveries, FilterId, FilterPlane, HoldRefused,
+    KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused,
+    SessionApi, SessionClosed, SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
@@ -341,10 +340,16 @@ pub(crate) mod owners;
 // The process's runtime variable, read once for the width of that pool.
 #[cfg(wz_owners)]
 mod runtime_variable;
+// A close that waits for its session's threads under one deadline and leaves the session closing
+// where they have not ended by then.
+#[cfg(feature = "held-close")]
+mod held_close;
 // The tasks of a session's paths: each path's receive task, the owner of its path's faces apart
 // from the pool, and its lease task.
 #[cfg(feature = "link-tasks")]
 mod path_tasks;
+#[cfg(feature = "held-close")]
+pub use held_close::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 #[cfg(wz_owners)]
 pub use runtime_variable::RuntimeVariableRefused;
 // An operation's sends decided under the session's lock and written after it.
@@ -1471,6 +1476,18 @@ mod held {
     mod tests {
         use super::*;
 
+        /// A stop ends its own run, and an earlier one where a close that keeps the session closing
+        /// ends a run ahead of a stop; never a later one. The CONTROL is the stop's own run. Turned
+        /// red by a stop that waits for an earlier run in a build with no such close, or for none.
+        #[cfg(feature = "threads")]
+        #[test]
+        fn a_stop_ends_its_own_run_and_an_earlier_one_only_where_a_close_holds() {
+            use super::super::stop_ends;
+            assert!(stop_ends(4, 4), "CONTROL: its own run");
+            assert_eq!(stop_ends(3, 4), cfg!(feature = "held-close"));
+            assert!(!stop_ends(5, 4));
+        }
+
         /// Each start's hold is read back as the start it was made for, and waits for it; a start
         /// under way waits too, and the links opened or held to the first run alone do not. Turned
         /// red by two starts sharing a byte, or a start under way that lets a reader in.
@@ -2154,15 +2171,13 @@ mod path_task_admission {
     /// The tasks of a path read apart by a task of its own.
     const RECEIVE: PathTasks = PathTasks {
         receive: true,
-        lease_apart: false,
-        dispatch_bytes: None,
+        ..PathTasks::NONE
     };
 
     /// The tasks of a path whose keep-alives a task of its own sends.
     const LEASE: PathTasks = PathTasks {
-        receive: false,
         lease_apart: true,
-        dispatch_bytes: None,
+        ..PathTasks::NONE
     };
 
     /// The tasks of a path whose callbacks a task of its own runs, beside its receive task.
@@ -3186,6 +3201,18 @@ pub struct Session<
     /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
     #[cfg(feature = "threads")]
     reader_ended: os::Condvar,
+    /// What the program stated of the read task's threads (`Session::set_read_task_attributes`),
+    /// read at each start of the task: every thread of it is started with them.
+    #[cfg(feature = "task-attributes")]
+    read_attributes: os::Mutex<os::ThreadAttributes>,
+    /// The deadlines the program stated of the read task's start and stop
+    /// (`Session::set_read_task_timing`), read at each.
+    #[cfg(feature = "task-deadlines")]
+    read_timing: os::Mutex<ReadTaskTiming>,
+    /// A stop of the read task under way, or one that gave up at its deadline before it saw every
+    /// thread of its run end: written under the reader's lock.
+    #[cfg(feature = "task-deadlines")]
+    stop_state: os::Mutex<StopState>,
     /// Whether the session's config names a group, each joined at the open or the open refused
     /// (`Groups::join_groups`): a session that joined none writes a put on no group's row and
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
@@ -3284,6 +3311,16 @@ pub struct Session<
     /// ([`Self::hold_links_to_start`]). Set by the ABI on an engine it made with its links held
     /// back before the session is handed out, and taken by what opens them.
     links_held: AtomicU8,
+    /// Whether a call of a close that waits for the session's threads stands
+    /// (`held_close::HeldClose`), which another call is refused while it does.
+    #[cfg(feature = "held-close")]
+    close_call: AtomicBool,
+    /// When that close stops waiting for the session's threads, in milliseconds of the session's
+    /// clock: zero until its first call sets it, `u64::MAX` for one that waits for as long as they
+    /// take. Once set, the session's runs are over: no read task is armed or started on it, and no
+    /// query is kept (`Self::close_held`).
+    #[cfg(feature = "held-close")]
+    close_until_ms: AtomicU64,
 }
 
 /// What the session's one reader owns while it reads ([`seat::ReaderSeat`]): the buffer its waits
@@ -7176,6 +7213,16 @@ impl ReadTask {
         }
     }
 
+    /// Whether the calling thread is one the task steps the session on.
+    #[cfg(feature = "held-close")]
+    fn runs_here(&self) -> bool {
+        #[cfg(feature = "read-team")]
+        if self.team_runs_here() {
+            return true;
+        }
+        self.thread_id() == Some(os::current())
+    }
+
     /// Whether the calling thread is one of the library's team past its first (`read-team`).
     #[cfg(feature = "read-team")]
     fn team_runs_here(&self) -> bool {
@@ -7211,6 +7258,19 @@ impl ReadTask {
             Self::Driven { run, .. } => Some(*run),
             Self::Own { .. } => None,
         }
+    }
+}
+
+/// Whether a stop of the run `stopped` ends the run `run`: that run, and, where a close that keeps
+/// the session closing ends a run ahead of a stop (`held-close`), an earlier one too.
+// Without that close no run ends ahead of a stop, so the stop compares for its own run alone.
+#[cfg(feature = "threads")]
+#[inline(always)]
+const fn stop_ends(run: usize, stopped: usize) -> bool {
+    if cfg!(feature = "held-close") {
+        run <= stopped
+    } else {
+        run == stopped
     }
 }
 
@@ -7250,6 +7310,99 @@ pub enum ProgramTaskRefused {
     NotStarted,
 }
 
+/// Why attributes stated of a session's task were not kept (`Session::set_read_task_attributes`,
+/// `Session::set_path_task_attributes`): nothing of the task's changed.
+#[cfg(feature = "task-attributes")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskAttributesRefused {
+    /// The session runs no task of that place.
+    NoTask,
+    /// The host does not take an attribute stated, as far as it tells before a thread is made.
+    Refused(os::AttributeRefused),
+}
+
+/// The deadlines of the read task's start and stop a program states
+/// (`Session::set_read_task_timing`), each in milliseconds, 0 for none: a start waits for each of
+/// its threads to begin until `start_ms` past it, and a stop for them to end until `stop_ms`.
+#[cfg(feature = "task-deadlines")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadTaskTiming {
+    /// The start's deadline.
+    pub start_ms: u32,
+    /// The stop's deadline.
+    pub stop_ms: u32,
+}
+
+#[cfg(feature = "task-deadlines")]
+impl ReadTaskTiming {
+    /// Whether the platform takes the timing: one that keeps no deadline (`os::Deadline::KEPT`)
+    /// has no form of one.
+    pub fn check(&self) -> Result<(), os::AttributeRefused> {
+        if !os::Deadline::KEPT && (self.start_ms != 0 || self.stop_ms != 0) {
+            return Err(os::AttributeRefused::Unsupported);
+        }
+        Ok(())
+    }
+}
+
+/// Where the stops of a session's read task stand (`Session::stop_state`).
+#[cfg(feature = "task-deadlines")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopState {
+    /// No stop is under way, and none left threads of the task running.
+    Ended,
+    /// A thread makes a stop now.
+    Making,
+    /// A stop of the run gave up at its deadline before it saw every thread of the run end.
+    Left(usize),
+}
+
+/// What a stop's wait for the paths' tasks answers (`Session::stop_path_tasks`): with
+/// `task-deadlines` whether every task waited for ended, false where a wait gave up at the stop's
+/// deadline; nothing without it.
+#[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
+pub(crate) type StopEnded = ();
+/// What a stop's wait for the paths' tasks answers (`Session::stop_path_tasks`): with
+/// `task-deadlines` whether every task waited for ended, false where a wait gave up at the stop's
+/// deadline; nothing without it.
+#[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
+pub(crate) type StopEnded = bool;
+
+/// Wait on `ended` under `guard` until notified, or until `by` passes: the caller reads its own
+/// condition and its own deadline again.
+#[cfg(feature = "task-deadlines")]
+pub(crate) fn wait_by<'a, T>(
+    ended: &os::Condvar,
+    guard: MutexGuard<'a, T>,
+    by: Option<os::Deadline>,
+) -> MutexGuard<'a, T> {
+    match by {
+        None => ended.wait(guard),
+        Some(by) => ended.wait_timeout_ms(guard, by.left_ms()).0,
+    }
+}
+
+/// What a start of a session's task answers for a thread the host did not start with the
+/// attributes stated of it, or, with `task-deadlines`, that did not begin by the start's deadline.
+#[cfg(feature = "task-attributes")]
+fn start_refusal(refused: os::AttributeRefused) -> ReadTaskStartRefused {
+    use wz_capi_port::AttributeRefusal;
+    match refused {
+        os::AttributeRefused::NoThread => ReadTaskStartRefused::NoThread,
+        #[cfg(feature = "task-deadlines")]
+        os::AttributeRefused::TimedOut => ReadTaskStartRefused::TimedOut,
+        os::AttributeRefused::Unsupported => {
+            ReadTaskStartRefused::AttributesRefused(AttributeRefusal::Unsupported)
+        }
+        os::AttributeRefused::OutOfRange => {
+            ReadTaskStartRefused::AttributesRefused(AttributeRefusal::OutOfRange)
+        }
+        os::AttributeRefused::NotPermitted => {
+            ReadTaskStartRefused::AttributesRefused(AttributeRefusal::NotPermitted)
+        }
+    }
+}
+
 /// What the read task's thread runs, handed to whatever makes the thread: a hold of the engine,
 /// stepped until the engine's run of read tasks is no longer this one's (`reader_run`). A value
 /// of a type that can be named, so the start boxes nothing and makes no word for the stop.
@@ -7261,6 +7414,10 @@ pub(crate) struct ReaderBody<
 > {
     engine: EngineHold<Session<L, C, Abi>>,
     run: usize,
+    /// The deadline by which the thread made to run it begins, what the start that made it
+    /// stated (`Session::set_read_task_timing`); none for a thread of the program's.
+    #[cfg(feature = "task-deadlines")]
+    start_by: Option<os::Deadline>,
 }
 
 #[cfg(feature = "threads")]
@@ -7821,6 +7978,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// at the close (`session-counts`), so the session's totals never fall when one ends.
     #[cfg(all(feature = "session-counts", feature = "group"))]
     retired_group_totals: wz_runtime_coop::faces::LinkTotals,
+    /// Of those, the links whose peer the session had begun to tell its declarations
+    /// ([`UpFacts::declared_to`]), saturating (`SessionLinkCounts::declared_links_lost`).
+    #[cfg(feature = "link-loss-detail")]
+    declared_links_lost: u32,
     /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
     /// once at the open and lying here for the session's life: each join holds a handle on it
     /// (`group::PaceRef`), which counts nothing. Declared after `groups`, so every join, and the
@@ -8176,6 +8337,12 @@ struct UpFacts {
     /// (`SessionLinkActions::link_accepted`): a session that takes no link off a port dials all.
     #[cfg(all(feature = "link-facts", feature = "listen"))]
     accepted: bool,
+    /// Whether the session began to tell the link's peer its declarations: a first send of them was
+    /// made ready, or there was none to send and the telling ended. Between the link's coming up and
+    /// its replay's first turn it did not (`Replays::tell_owed`); a session whose router speaks on
+    /// its faces hands it the face as the link comes up, which is then.
+    #[cfg(feature = "link-loss-detail")]
+    declared_to: bool,
     /// The link's generation, which the queries it carries are answered under: how an answer
     /// finds its link without a lend of it.
     #[cfg(feature = "queryable")]
@@ -8304,6 +8471,8 @@ impl UpFacts {
             peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
+            #[cfg(feature = "link-loss-detail")]
+            declared_to: false,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "negotiated-axes")]
@@ -8581,6 +8750,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         Some(wz_runtime_coop::faces::LinkLoss {
             frames: self.actions.link_lost_frames_at(0)?,
             messages_this_life: self.actions.link_messages_lost_at(0)?,
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_this_life: self.actions.link_framed_data_lost_at(0)?,
         })
     }
 
@@ -13701,6 +13872,13 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// the link's session, else what the row says. Before the loss, which takes the face's facts.
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause);
 
+    /// Count a link of the face at `at` lost, and, where the build tells the detail of a loss
+    /// (`link-loss-detail`), among those whose peer the session had begun to tell its declarations
+    /// where it had (`UpFacts::declared_to`): a link that joined the face is told none of its own,
+    /// so the face's telling answers for it.
+    #[cfg(feature = "link-facts")]
+    fn count_link_lost(&mut self, at: usize);
+
     /// The face at `at`, whose handshake completed, holds its link up, its peer as `facts` says:
     /// what the session holds is
     /// declared over it from here on, and the watchers of the faces are told it came up. The link
@@ -13821,9 +13999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 watchers.went(&mut place.told.links, (row, texts));
             }
             #[cfg(feature = "link-facts")]
-            {
-                self.engine.links_lost = self.engine.links_lost.saturating_add(1);
-            }
+            self.count_link_lost(face_at);
             return;
         }
         let names = core::mem::take(&mut place.up.names);
@@ -13842,9 +14018,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     fn own_link_left(&mut self, at: usize, cause: wz_session_core::link::LinkCause) {
         #[cfg(feature = "link-facts")]
-        {
-            self.engine.links_lost = self.engine.links_lost.saturating_add(1);
-        }
+        self.count_link_lost(at);
         if !self.faces_watched() {
             return;
         }
@@ -13871,6 +14045,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         watchers.went(&mut place.told.links, told);
     }
 
+    #[cfg(feature = "link-facts")]
+    fn count_link_lost(&mut self, at: usize) {
+        #[cfg(feature = "link-loss-detail")]
+        {
+            let declared_to = self
+                .faces
+                .face(at)
+                .and_then(|face| face.up.facts.get())
+                .is_some_and(|facts| facts.declared_to);
+            self.engine.declared_links_lost = self
+                .engine
+                .declared_links_lost
+                .saturating_add(u32::from(declared_to));
+        }
+        #[cfg(not(feature = "link-loss-detail"))]
+        let _ = at;
+        self.engine.links_lost = self.engine.links_lost.saturating_add(1);
+    }
+
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {
         // A link that came up and went; one that never came up was no link of the session's.
         #[cfg(feature = "link-facts")]
@@ -13879,7 +14072,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .face(at)
             .is_some_and(|face| face.up.facts.get().is_some())
         {
-            self.engine.links_lost = self.engine.links_lost.saturating_add(1);
+            self.count_link_lost(at);
         }
         // The library's log tells the end of each link that came up, with why it ended, the link
         // named by its peer's locator where the build keeps the link's row. Every lost link's face
@@ -15330,6 +15523,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
                 .write(wz_runtime_coop::faces::LinkTotals::default());
+            #[cfg(feature = "link-loss-detail")]
+            addr_of_mut!((*at).engine.declared_links_lost).write(0);
             addr_of_mut!((*at).engine.config).write(config);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
@@ -15473,6 +15668,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             links_lost: _,
                         #[cfg(all(feature = "session-counts", feature = "group"))]
                             retired_group_totals: _,
+                        #[cfg(feature = "link-loss-detail")]
+                            declared_links_lost: _,
                         #[cfg(feature = "group")]
                             group_pace: _,
                         ledger: _,
@@ -15879,6 +16076,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             addr_of_mut!((*at).links_held).write(AtomicU8::new(held::NONE));
+            #[cfg(feature = "held-close")]
+            addr_of_mut!((*at).close_call).write(AtomicBool::new(false));
+            #[cfg(feature = "held-close")]
+            addr_of_mut!((*at).close_until_ms).write(AtomicU64::new(0));
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
             #[cfg(feature = "threads")]
@@ -15890,6 +16091,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_run).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
+            #[cfg(feature = "task-attributes")]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).read_attributes)),
+                |attributes| attributes.write(os::ThreadAttributes::HOST),
+            );
+            #[cfg(feature = "task-deadlines")]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).read_timing)),
+                |timing| timing.write(ReadTaskTiming::default()),
+            );
+            #[cfg(feature = "task-deadlines")]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).stop_state)),
+                |state| state.write(StopState::Ended),
+            );
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(wz_pushes_apart)]
             push::published::PublishedRows::init_at(NonNull::new_unchecked(addr_of_mut!(
@@ -16035,6 +16251,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 closing: _,
                 dial_opened: _,
                 links_held: _,
+                #[cfg(feature = "held-close")]
+                    close_call: _,
+                #[cfg(feature = "held-close")]
+                    close_until_ms: _,
                 #[cfg(feature = "ticker")]
                     next_local: _,
                 #[cfg(feature = "threads")]
@@ -16043,6 +16263,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_run: _,
                 #[cfg(feature = "threads")]
                     reader_ended: _,
+                #[cfg(feature = "task-attributes")]
+                    read_attributes: _,
+                #[cfg(feature = "task-deadlines")]
+                    read_timing: _,
+                #[cfg(feature = "task-deadlines")]
+                    stop_state: _,
                 deliveries: _,
                 #[cfg(wz_pushes_apart)]
                     published: _,
@@ -16480,6 +16706,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closing.load(Ordering::Acquire)
     }
 
+    /// Whether the session begins a dial now: the one question every dial of its faces asks, the
+    /// dial role's walk, a face's dial again and a face dialled beside it. None once the close has
+    /// begun, whatever a face's life asks as the close or a peer ends its links: zenoh's runtime
+    /// ends its connectors before it closes a transport (`zenoh/src/net/runtime/mod.rs` @
+    /// `self.task_controller.terminate_all_async().await;`), and zenoh-pico's close stops its
+    /// runtime, whose tasks add its peers, first (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `_Z_RETURN_IF_ERR(_z_runtime_stop(&zn->_runtime));`).
+    ///
+    /// Only a build in which a look can run on a session closing and not yet closed reads the
+    /// mark: one whose read runs on another thread while a close stops it (`threads`), or whose
+    /// close can leave the session closing past the call that marked it (`session-state`).
+    /// Elsewhere a close marks the session and closes it in one call, and no look takes a closed
+    /// session (`Self::live`), so the mark could answer nothing else there.
+    pub(crate) fn begins_dials(&self) -> bool {
+        #[cfg(any(feature = "threads", feature = "session-state"))]
+        {
+            !self.is_closing()
+        }
+        #[cfg(not(any(feature = "threads", feature = "session-state")))]
+        {
+            true
+        }
+    }
+
+    /// Whether a close that waits for the session's threads began ([`Self::hold_close`]): its
+    /// runs are over, and none is armed or started, nor any query kept, from then on.
+    #[cfg(feature = "held-close")]
+    pub(crate) fn close_held(&self) -> bool {
+        self.close_until_ms.load(Ordering::Acquire) != 0
+    }
+
     /// End the session where a move of its links ended it: a handle reads it closed from its row
     /// from here on, as after a close. The dial role's walk, and a port the session required that
     /// never listened, end it so.
@@ -16522,6 +16779,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
                 .collect()
         })
+    }
+
+    /// Whether the session began to tell the peer of its first face whose link is up its
+    /// declarations (`UpFacts::declared_to`), `None` while no link is.
+    #[cfg(all(test, feature = "link-loss-detail", feature = "listen"))]
+    pub(crate) fn declared_to_peer(&self) -> Option<bool> {
+        let core = self.live()?;
+        let declared_to = core
+            .0
+            .faces
+            .placed()
+            .find_map(|(_, place)| place.face.up.facts.get())
+            .map(|facts| facts.declared_to);
+        declared_to
+    }
+
+    /// Put each face whose link is up back where its link came up and no turn of its declarations
+    /// was made.
+    #[cfg(all(test, feature = "link-loss-detail", feature = "listen"))]
+    pub(crate) fn forget_declared_to(&self) {
+        if let Some(mut core) = self.live() {
+            let core = &mut core.0;
+            for at in 0..core.faces.places() {
+                let face = core.engine.transport.links.face_mut(&mut core.faces, at);
+                if let Some(facts) = face.and_then(|face| face.up.facts.get_mut()) {
+                    facts.declared_to = false;
+                }
+            }
+        }
     }
 
     /// Whether a face the session dialled to its own endpoint in `row` has a link that is up, whose
@@ -21583,18 +21869,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sets, its first alone, the faces going to the process's owners (`owners`): a team the
     /// system gives fewer threads is stopped whole and answered `NoThread` as well. A start from a
     /// callback the pool's owner runs in a turn of this session is refused as one from the task's
-    /// thread is.
+    /// thread is. With `task-deadlines` each thread of the start, a path's task's too, begins by
+    /// the start's deadline the program stated (`ReaderBody::start_by`, which `spawn` hands the
+    /// system), a start past it refused with the threads made stopped; and while a stop is under
+    /// way, or one gave up at its deadline and no stop has seen the rest of the task end, a start
+    /// is refused (`Stopping`).
     #[cfg(feature = "threads")]
     pub(crate) fn start_reader(
         &self,
         #[cfg(not(feature = "read-team"))] spawn: impl FnOnce(
             ReaderBody<L, C, Abi>,
-        ) -> Option<(JoinHandle, ThreadId)>,
+        ) -> Result<
+            (JoinHandle, ThreadId),
+            ReadTaskStartRefused,
+        >,
         #[cfg(feature = "read-team")] mut spawn: impl FnMut(
             ReaderBody<L, C, Abi>,
-        ) -> Option<(JoinHandle, ThreadId)>,
+        ) -> Result<
+            (JoinHandle, ThreadId),
+            ReadTaskStartRefused,
+        >,
     ) -> Result<(), ReadTaskStartRefused> {
+        #[cfg(feature = "task-deadlines")]
+        let start_by = os::Deadline::after_ms(lock(&self.read_timing).start_ms);
         let mut reader = lock(&self.reader);
+        // A stop that gave up at its deadline left threads of the run it ended running, which a
+        // run of a new start would read beside.
+        #[cfg(feature = "task-deadlines")]
+        if self.stop_under_way() {
+            return Err(ReadTaskStartRefused::Stopping);
+        }
         if let Some(task) = reader.as_ref() {
             if task.thread_id() == Some(os::current()) {
                 return Err(ReadTaskStartRefused::CalledFromReadTask);
@@ -21609,13 +21913,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Ok(());
         }
+        // A session whose runs a close that waits for its threads ended starts none more, as a
+        // closed one.
+        #[cfg(feature = "held-close")]
+        if self.close_held() {
+            return Ok(());
+        }
         let Some(engine) = self.hold() else {
             return Ok(());
         };
         // Read under the reader's lock, which every stop moves the run under too.
         let run = self.reader_run.load(Ordering::Acquire);
-        let (thread, id) =
-            spawn(ReaderBody { engine, run }).ok_or(ReadTaskStartRefused::NoThread)?;
+        let (thread, id) = spawn(ReaderBody {
+            engine,
+            run,
+            #[cfg(feature = "task-deadlines")]
+            start_by,
+        })?;
         // Where the stack makes readiness sets the faces go to the process's owners as each link
         // is up, and the task is the seat alone, which serves the ports and the session's own entry
         // (`owners`); elsewhere the rest of a team of reads that lead and follow each other.
@@ -21640,14 +21954,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "read-team")]
         let (team, short) = {
             let mut team: Team = [const { None }; TEAM_PLACES];
-            let mut short = false;
+            let mut short = None;
             for member in team.iter_mut().take(members) {
-                *member = self
-                    .hold()
-                    .and_then(|engine| spawn(ReaderBody { engine, run }));
-                if member.is_none() {
-                    short = true;
-                    break;
+                match self.hold().map(|engine| {
+                    spawn(ReaderBody {
+                        engine,
+                        run,
+                        #[cfg(feature = "task-deadlines")]
+                        start_by,
+                    })
+                }) {
+                    Some(Ok(started)) => *member = Some(started),
+                    Some(Err(refused)) => {
+                        short = Some(refused);
+                        break;
+                    }
+                    None => {
+                        short = Some(ReadTaskStartRefused::NoThread);
+                        break;
+                    }
                 }
             }
             (team, short)
@@ -21660,46 +21985,112 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         // The threads made already are stopped by the run they were made in, as any stop ends it.
         #[cfg(feature = "read-team")]
-        if short {
+        if let Some(refused) = short {
             drop(reader);
-            let _ = self.stop_reader();
-            return Err(ReadTaskStartRefused::NoThread);
+            let _ = self.stop_reader_as_stated();
+            return Err(refused);
         }
         // Each path's tasks start with the read task, each on a thread of its own, in the same
         // run, so the stop that ends the one ends the others.
+        #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
+        let paths = self.start_path_tasks(run);
+        #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
+        let paths = self.start_path_tasks(run, start_by);
         #[cfg(feature = "link-tasks")]
-        if !self.start_path_tasks(run) {
+        if let Err(refused) = paths {
             drop(reader);
-            let _ = self.stop_reader();
-            return Err(ReadTaskStartRefused::NoThread);
+            let _ = self.stop_reader_as_stated();
+            return Err(refused);
         }
         Ok(())
     }
 
-    /// Stop the read task, from a thread that is not it: the library's thread is joined, and a
-    /// task of the program's is waited for until its run returns or it is withdrawn.
+    /// Stop the read task as the program stated a stop of it: with `task-deadlines` given up at
+    /// the deadline it stated (`Session::set_read_task_timing`).
     #[cfg(feature = "threads")]
-    fn stop_reader(&self) -> Result<(), CalledFromReadTask> {
+    fn stop_reader_as_stated(&self) -> Result<(), ReadTaskStopRefused> {
+        #[cfg(not(feature = "task-deadlines"))]
+        {
+            self.stop_reader()
+        }
+        #[cfg(feature = "task-deadlines")]
+        {
+            self.stop_reader(os::Deadline::after_ms(lock(&self.read_timing).stop_ms))
+        }
+    }
+
+    /// Have the session's read task read that its run is over, which its caller counted.
+    #[cfg(feature = "threads")]
+    // Out of line where a close that keeps its session closing tells it too.
+    #[cfg_attr(feature = "held-close", inline(never))]
+    #[cfg_attr(not(feature = "held-close"), inline(always))]
+    fn tell_run_over(&self) {
+        // A task still waiting for the reader's seat gives the wait up.
+        seat::tell_waiting(self);
+        // The step it is in ends now, not at its wait's bound, and the task stands up from the
+        // reader's seat: its wait is ended by the session's wake, which every read waits on
+        // beside its links.
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
+    }
+
+    /// Stop the read task, from a thread that is not it: the library's thread is joined, and a
+    /// task of the program's is waited for until its run returns or it is withdrawn. With
+    /// `task-deadlines` each wait is given up at `by`: a stop that gives up leaves the threads it
+    /// did not see end to the next stop, or the close, which goes on with that stop rather than
+    /// ending a run of its own, and no start or arm begins in between (`Self::stop_under_way`); a
+    /// stop made while another is under way stops nothing, as one that finds no task does.
+    #[cfg(feature = "threads")]
+    fn stop_reader(
+        &self,
+        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+    ) -> Result<(), ReadTaskStopRefused> {
         #[cfg(feature = "read-team")]
         let mut team: Team = [const { None }; TEAM_PLACES];
         let (own, stopped) = {
             let mut reader = lock(&self.reader);
+            // The run a stop that gave up ended, whose threads this one waits for.
+            #[cfg(feature = "task-deadlines")]
+            let left = match *lock(&self.stop_state) {
+                StopState::Ended => None,
+                StopState::Making => return Ok(()),
+                StopState::Left(run) => Some(run),
+            };
             match reader.as_ref() {
+                #[cfg(not(feature = "task-deadlines"))]
                 None => return Ok(()),
+                #[cfg(feature = "task-deadlines")]
+                None if left.is_none() => return Ok(()),
                 Some(task) if task.thread_id() == Some(os::current()) => {
-                    return Err(CalledFromReadTask)
+                    return Err(ReadTaskStopRefused::CalledFromReadTask)
                 }
                 #[cfg(feature = "read-team")]
-                Some(task) if task.team_runs_here() => return Err(CalledFromReadTask),
+                Some(task) if task.team_runs_here() => {
+                    return Err(ReadTaskStopRefused::CalledFromReadTask)
+                }
                 #[cfg(wz_owners)]
-                Some(_) if self.owner_turns_here() => return Err(CalledFromReadTask),
-                Some(_) => {
+                Some(_) if self.owner_turns_here() => {
+                    return Err(ReadTaskStopRefused::CalledFromReadTask)
+                }
+                _ => {
                     // The task's run is over: it ends after the step it is in, and a run of the
                     // program's that has not begun begins over.
+                    #[cfg(not(feature = "task-deadlines"))]
                     let stopped = self.reader_run.fetch_add(1, Ordering::AcqRel);
+                    // A stop left by one that gave up ended its run already.
+                    #[cfg(feature = "task-deadlines")]
+                    let stopped =
+                        left.unwrap_or_else(|| self.reader_run.fetch_add(1, Ordering::AcqRel));
+                    #[cfg(feature = "task-deadlines")]
+                    {
+                        *lock(&self.stop_state) = StopState::Making;
+                    }
                     match reader.take() {
                         Some(ReadTask::Own {
                             thread,
+                            #[cfg(feature = "task-deadlines")]
+                            id,
                             #[cfg(feature = "read-team")]
                                 team: members,
                             ..
@@ -21714,7 +22105,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 any(feature = "listen", feature = "group")
                             ))]
                             self.followers.store(false, Ordering::Release);
-                            (Some(thread), stopped)
+                            #[cfg(not(feature = "task-deadlines"))]
+                            let own = thread;
+                            #[cfg(feature = "task-deadlines")]
+                            let own = (thread, id);
+                            (Some(own), stopped)
                         }
                         program => {
                             *reader = program;
@@ -21724,42 +22119,125 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         };
-        // A task still waiting for the reader's seat gives the wait up.
-        seat::tell_waiting(self);
-        // The step it is in ends now, not at its wait's bound, and the task stands up from the
-        // reader's seat: its wait is ended by the session's wake, which every read waits on
-        // beside its links.
-        if let Some(waker) = &self.reader_wake {
-            waker.wake_by_ref();
-        }
+        self.tell_run_over();
+        // Each wait below is given up at `by`, and the ones after it still take what ended.
+        #[cfg(feature = "task-deadlines")]
+        let mut ended = true;
         // The faces the run gave to the pool's owners come back first: each owner lets go of them
         // after the turn it is in, so none is turned past the stop (`owners`).
-        #[cfg(wz_owners)]
+        #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
         self.reclaim_owned(Some(stopped));
+        #[cfg(all(wz_owners, feature = "task-deadlines"))]
+        {
+            ended &= self.reclaim_owned(Some(stopped), by);
+        }
         // The paths' tasks of the run end at their next turn, which reads the run over, and give
         // their faces back to the seat as they end.
-        #[cfg(feature = "link-tasks")]
+        #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
         self.stop_path_tasks(Some(stopped));
+        #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
+        {
+            ended &= self.stop_path_tasks(Some(stopped), by);
+        }
         // Each thread of a team past the first ends at its next sit, which reads the run over
         // (`Session::lead_read`): the seat's sitter is ended by the wake, and the threads that
         // wait for the seat sit in turn as each stands up.
-        #[cfg(feature = "read-team")]
+        #[cfg(all(feature = "read-team", not(feature = "task-deadlines")))]
         for (thread, _) in team.into_iter().flatten() {
             thread.join();
         }
+        #[cfg(all(feature = "read-team", feature = "task-deadlines"))]
+        for place in team.iter_mut() {
+            if let Some((thread, id)) = place.take() {
+                if let Err(thread) = thread.join_by(by) {
+                    *place = Some((thread, id));
+                }
+            }
+        }
+        #[cfg(not(feature = "task-deadlines"))]
         match own {
             Some(thread) => thread.join(),
             None => {
                 let mut reader = lock(&self.reader);
-                while reader.as_ref().and_then(ReadTask::program_run) == Some(stopped) {
+                while reader
+                    .as_ref()
+                    .and_then(ReadTask::program_run)
+                    .is_some_and(|run| stop_ends(run, stopped))
+                {
                     reader = self.reader_ended.wait(reader);
                 }
             }
         }
+        #[cfg(feature = "task-deadlines")]
+        {
+            // The first thread is joined once the rest of its team is, so what a stop leaves is
+            // always held by it.
+            #[cfg(feature = "read-team")]
+            let team_left = team.iter().any(Option::is_some);
+            #[cfg(not(feature = "read-team"))]
+            let team_left = false;
+            let own = match own {
+                Some((thread, id)) if !team_left => {
+                    thread.join_by(by).err().map(|thread| (thread, id))
+                }
+                Some(own) => Some(own),
+                None => {
+                    let mut reader = lock(&self.reader);
+                    while reader
+                        .as_ref()
+                        .and_then(ReadTask::program_run)
+                        .is_some_and(|run| stop_ends(run, stopped))
+                    {
+                        if by.is_some_and(|by| by.passed()) {
+                            ended = false;
+                            break;
+                        }
+                        reader = wait_by(&self.reader_ended, reader, by);
+                    }
+                    None
+                }
+            };
+            if own.is_some() || !ended {
+                // What is left waits for the next stop, or the close, under the run this one
+                // ended.
+                let mut reader = lock(&self.reader);
+                if let Some((thread, id)) = own {
+                    *reader = Some(ReadTask::Own {
+                        thread,
+                        id,
+                        #[cfg(feature = "read-team")]
+                        team,
+                    });
+                }
+                *lock(&self.stop_state) = StopState::Left(stopped);
+                return Err(ReadTaskStopRefused::TimedOut);
+            }
+        }
         // A row the run still marks owned went to no owner that took it: the seat's again.
         #[cfg(wz_owners)]
-        self.back_unowned(stopped);
+        {
+            // And one of the run a close that waits for the session's threads ended ahead of this
+            // stop.
+            #[cfg(feature = "held-close")]
+            if self.close_held() {
+                self.back_unowned(stopped.wrapping_sub(1));
+            }
+            self.back_unowned(stopped);
+        }
+        #[cfg(feature = "task-deadlines")]
+        {
+            let _reader = lock(&self.reader);
+            *lock(&self.stop_state) = StopState::Ended;
+        }
         Ok(())
+    }
+
+    /// Whether a stop of the read task is under way, or one gave up at its deadline and no stop
+    /// has seen the rest of its threads end: no start or arm of a read task begins while one is.
+    /// Read under the reader's lock, which a stop marks and clears it under.
+    #[cfg(feature = "task-deadlines")]
+    fn stop_under_way(&self) -> bool {
+        *lock(&self.stop_state) != StopState::Ended
     }
 
     /// The queryables of the session's history caches: the rows its open kept for them, the
@@ -21909,7 +22387,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(ProgramTaskRefused::Closed);
         }
         let mut reader = lock(&self.reader);
+        // Read under the reader's lock, which a close that waits for the session's threads ends
+        // the run under.
+        #[cfg(feature = "held-close")]
+        if self.close_held() {
+            return Err(ProgramTaskRefused::Closed);
+        }
         if reader.is_some() {
+            return Err(ProgramTaskRefused::TaskRuns);
+        }
+        // A stop that gave up at its deadline left threads of the run it ended running.
+        #[cfg(feature = "task-deadlines")]
+        if self.stop_under_way() {
             return Err(ProgramTaskRefused::TaskRuns);
         }
         // Read under the reader's lock, which every stop moves the run under too.
@@ -21948,7 +22437,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // the program's. A refusal has closed the session, and the run reads nothing.
                 match self.open_held_links() {
                     Ok(()) => {
-                        ReaderBody { engine, run }.run();
+                        ReaderBody {
+                            engine,
+                            run,
+                            #[cfg(feature = "task-deadlines")]
+                            start_by: None,
+                        }
+                        .run();
                         Ok(())
                     }
                     Err(_) => Err(ProgramTaskRefused::Stopped),
@@ -23526,13 +24021,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The read task stops first, so the close is the last thing the session does. A close
         // from the read task itself stops nothing and leaves the thread to see the session
         // closed.
-        #[cfg(feature = "threads")]
+        #[cfg(all(feature = "threads", not(feature = "task-deadlines")))]
         let _ = self.stop_reader();
+        // The close waits as long as the task takes, what a stop that gave up left too.
+        #[cfg(feature = "task-deadlines")]
+        let _ = self.stop_reader(None);
         self.closed.store(true, Ordering::Release);
         // The paths' tasks end before anything of the session goes, as the read task did: one the
         // program runs with no read task beside it among them, waited for as the stop waits.
-        #[cfg(feature = "link-tasks")]
+        #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
         self.stop_path_tasks(None);
+        #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
+        let _ = self.stop_path_tasks(None, None);
         // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
         // zenoh-pico's closes take their listeners of transports and links out before anything of
         // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held.
@@ -23542,8 +24042,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // descriptor the close frees for another socket: a close the stop refused (from a callback
         // in a turn of this session) waits for the other owners' turns, and lets go of its own
         // owner's faces itself.
-        #[cfg(wz_owners)]
+        #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
         self.reclaim_owned(None);
+        #[cfg(all(wz_owners, feature = "task-deadlines"))]
+        let _ = self.reclaim_owned(None, None);
         // Each group's session leaves from its row before the groups' faces go with the links,
         // its row's send place held before the session's lock, as every send on the row takes
         // them.
@@ -23684,10 +24186,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every session's read threads are one role: the process numbers them in the order the
         // sessions start them.
         static READ_TASK: os::ThreadRole = os::ThreadRole::new("zext-read");
+        #[cfg(feature = "task-attributes")]
+        let attributes = *lock(&self.read_attributes);
         self.start_reader(|body| {
+            #[cfg(feature = "task-deadlines")]
+            let start_by = body.start_by;
             let caller = wz_platform::caller_span::CallerSpan::current();
-            os::spawn_as(&READ_TASK, move || caller.in_scope(|| body.run()))
+            let run = move || caller.in_scope(|| body.run());
+            #[cfg(all(feature = "task-attributes", not(feature = "task-deadlines")))]
+            {
+                os::spawn_attributed(Some(&READ_TASK), &attributes, run).map_err(start_refusal)
+            }
+            #[cfg(feature = "task-deadlines")]
+            {
+                os::spawn_attributed_by(Some(&READ_TASK), &attributes, start_by, run)
+                    .map_err(start_refusal)
+            }
+            #[cfg(not(feature = "task-attributes"))]
+            {
+                os::spawn_as(&READ_TASK, run).ok_or(ReadTaskStartRefused::NoThread)
+            }
         })
+    }
+
+    /// State the attributes of every thread the read task is started on from its next start: its
+    /// stack, its CPUs and its priority (`os::ThreadAttributes`), each the host's default where it
+    /// is not stated. What the host does not take, as far as it tells before a thread is made, is
+    /// refused here with nothing changed; what it refuses as a thread sets it on itself, its start.
+    /// A task of the program's thread is the program's to place, so this reaches none.
+    #[cfg(feature = "task-attributes")]
+    pub fn set_read_task_attributes(
+        &self,
+        attributes: os::ThreadAttributes,
+    ) -> Result<(), TaskAttributesRefused> {
+        attributes.check().map_err(TaskAttributesRefused::Refused)?;
+        *lock(&self.read_attributes) = attributes;
+        Ok(())
+    }
+
+    /// State the deadlines of the read task's start and stop from the next of each
+    /// ([`ReadTaskTiming`]); both 0, none, is what a session starts with. A platform that keeps
+    /// no deadline (`os::Deadline::KEPT`) refuses one as an attribute it has no form of, with
+    /// nothing changed.
+    #[cfg(feature = "task-deadlines")]
+    pub fn set_read_task_timing(
+        &self,
+        timing: ReadTaskTiming,
+    ) -> Result<(), TaskAttributesRefused> {
+        timing.check().map_err(TaskAttributesRefused::Refused)?;
+        *lock(&self.read_timing) = timing;
+        Ok(())
     }
 
     /// The session's [`SessionDrive::start_read_task`].
@@ -23698,15 +24246,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Err(ReadTaskStartRefused::NoThread)
     }
 
-    /// The session's [`SessionDrive::stop_read_task`].
+    /// The session's [`SessionDrive::stop_read_task`], with `task-deadlines` given up at the
+    /// deadline the program stated (`Self::set_read_task_timing`).
     #[cfg(feature = "threads")]
-    pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
-        self.stop_reader()
+    pub fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
+        self.stop_reader_as_stated()
     }
 
     /// The session's [`SessionDrive::stop_read_task`].
     #[cfg(not(feature = "threads"))]
-    pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
+    pub fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
         Ok(())
     }
 
@@ -23764,6 +24313,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn seat_holds(&self) -> usize {
         self.seat_holds.load(Ordering::SeqCst)
+    }
+
+    /// The system's number of the first thread of the session's read task, where the library's
+    /// runs: what a test reads the thread's attributes by.
+    #[cfg(all(test, feature = "task-attributes"))]
+    pub(crate) fn read_task_thread(&self) -> Option<usize> {
+        match lock(&self.reader).as_ref() {
+            Some(ReadTask::Own { id, .. }) => Some(id.word()),
+            _ => None,
+        }
     }
 
     /// How many threads the session's read task holds of its own: its first and the rest of its
@@ -24154,15 +24713,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
         let core = self.live()?;
         let faces = &core.0.faces;
-        // A local of its own, dropped before the guard whose rows it walks.
-        let members = core
-            .0
-            .engine
-            .groups
-            .placed()
-            .filter_map(|(at, _)| faces.peer_from(at, from))
-            .map(|(id, facts)| (id.arrival(), facts.zid));
-        members.min_by_key(|(key, _)| *key)
+        // One walk that keeps the least key it met: a minimum taken of an iterator reads its first
+        // item apart from the rest, and so laid the search of a group's peers out twice.
+        let mut least: Option<(u64, SessionZid)> = None;
+        for (at, _) in core.0.engine.groups.placed() {
+            let Some((id, facts)) = faces.peer_from(at, from) else {
+                continue;
+            };
+            let key = id.arrival();
+            if least.is_none_or(|(held, _)| key < held) {
+                least = Some((key, facts.zid));
+            }
+        }
+        least
     }
 
     /// Send each group the session joined its JOIN now, as the tokio engine's group sends one when
@@ -24312,6 +24875,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "router"))]
         let () = side;
+        // A link of a path that runs a dispatch task reports the lane's losses, read past the
+        // engine's lock as every task of the path is.
+        #[cfg(feature = "link-dispatch")]
+        let facts = wz_capi_port::LinkFacts {
+            dispatch_lost: self.dispatch_lost_at(at),
+            ..facts
+        };
         Some((row, texts, facts))
     }
 
@@ -24319,9 +24889,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whole while it is open, and nothing counted once it closed.
     #[cfg(feature = "link-facts")]
     pub(crate) fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
-        self.live()
-            .map(|core| core.0.session_link_counts())
-            .unwrap_or_default()
+        let Some(counts) = self.live().map(|core| core.0.session_link_counts()) else {
+            return wz_capi_port::SessionLinkCounts::default();
+        };
+        // The paths' dispatch lanes, read past the engine's lock as every task of a path is.
+        #[cfg(feature = "link-dispatch")]
+        let counts = wz_capi_port::SessionLinkCounts {
+            dispatch_lost: Some(self.dispatch_lost()),
+            ..counts
+        };
+        counts
     }
 
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
@@ -25469,7 +26046,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[inline(always)]
-    fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
+    fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
         Session::stop_read_task(self)
     }
 
@@ -25746,7 +26323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`SessionDrive::stop_read_task`].
-    pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
+    pub fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
         Session::stop_read_task(self.engine_ref())
     }
 
@@ -25814,6 +26391,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-tasks")]
     pub fn cancel_path_task(&self, task: usize) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().cancel_path_task(task)
+    }
+
+    /// [`Session::set_read_task_attributes`].
+    #[cfg(feature = "task-attributes")]
+    pub fn set_read_task_attributes(
+        &self,
+        attributes: os::ThreadAttributes,
+    ) -> Result<(), TaskAttributesRefused> {
+        self.engine_ref().set_read_task_attributes(attributes)
+    }
+
+    /// [`Session::set_read_task_timing`].
+    #[cfg(feature = "task-deadlines")]
+    pub fn set_read_task_timing(
+        &self,
+        timing: ReadTaskTiming,
+    ) -> Result<(), TaskAttributesRefused> {
+        self.engine_ref().set_read_task_timing(timing)
+    }
+
+    /// State the attributes of the thread the session's path task `task` is started on, as
+    /// [`Self::set_read_task_attributes`] states the read task's.
+    #[cfg(all(feature = "task-attributes", feature = "link-tasks"))]
+    pub fn set_path_task_attributes(
+        &self,
+        task: usize,
+        attributes: os::ThreadAttributes,
+    ) -> Result<(), TaskAttributesRefused> {
+        self.engine_ref().set_path_task_attributes(task, attributes)
     }
 
     /// [`SessionDrive::read_task_is_running`].
@@ -26323,6 +26929,8 @@ mod up_facts_tests {
             peer_hat: None,
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: false,
+            #[cfg(feature = "link-loss-detail")]
+            declared_to: false,
             #[cfg(feature = "queryable")]
             generation: 0,
             #[cfg(feature = "negotiated-axes")]

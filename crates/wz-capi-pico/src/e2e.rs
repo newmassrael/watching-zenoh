@@ -219,20 +219,13 @@ pub(crate) unsafe fn adopt_in<T>(make: impl FnOnce(*mut T)) -> *mut c_void {
     at.as_ptr().cast::<c_void>()
 }
 
-/// Release what a handle word holds and leave it null.
+/// Let go of the `Mutex<T>` a live handle of these modules holds: the release their owned types'
+/// facts name, which the rule's one drop body runs.
 ///
 /// # Safety
-/// `handle` is null or points at a handle word whose value is null or a live `Mutex<T>` these
-/// modules boxed.
-pub(crate) unsafe fn release<T>(handle: *mut *mut c_void) {
-    if handle.is_null() {
-        return;
-    }
-    let value = *handle;
-    *handle = core::ptr::null_mut();
-    if !value.is_null() {
-        drop(Box::from_raw(value.cast::<Mutex<T>>()));
-    }
+/// `handle` is a live `Mutex<T>` these modules boxed, let go of once.
+pub(crate) unsafe fn free_held<T>(handle: *mut c_void) {
+    drop(Box::from_raw(handle.cast::<Mutex<T>>()));
 }
 
 /// The text of a loaned key expression, read through the pico ABI; `None` for the gravestone and

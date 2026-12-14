@@ -127,6 +127,10 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     /// How many messages the datagrams the send place gave up or the stack failed held.
     #[cfg(feature = "link-loss-count")]
     lost_messages: R::Count,
+    /// How many data messages were lost after a frame took them
+    /// ([`Self::framed_data_lost_this_life`]).
+    #[cfg(feature = "link-loss-detail")]
+    framed_data_lost: R::Count,
     /// Whether a datagram of the group left in the keep-alive tick that runs: the column a link's
     /// transmit half keeps too, marked by every datagram the socket took and by a JOIN sent by the
     /// holder's own send, and read where the tick ends ([`GroupTxCore::end_keep_alive_tick`]).
@@ -146,6 +150,8 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
             lost: R::Count::new(0),
             #[cfg(feature = "link-loss-count")]
             lost_messages: R::Count::new(0),
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_lost: R::Count::new(0),
             transmitted: Transmitted::default(),
             #[cfg(feature = "multicast-send-hold")]
             held: R::Flag::new(false),
@@ -243,6 +249,14 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     pub fn messages_lost_this_life(&self) -> u32 {
         self.drops_total()
             .saturating_add(Self::count(&self.lost_messages))
+    }
+
+    /// The data messages the group lost in this join after a frame had taken them, as a link counts
+    /// its own (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`): none of the
+    /// messages dropped before a frame took them, and no control message.
+    #[cfg(feature = "link-loss-detail")]
+    pub fn framed_data_lost_this_life(&self) -> u32 {
+        Self::count(&self.framed_data_lost)
     }
 
     /// Whether the send place kept a datagram the socket refused as the state's last send left it:
@@ -727,7 +741,18 @@ impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
     }
 
     #[cfg(feature = "link-loss-count")]
-    fn lost_messages(&self, messages: u32, _priority: Priority, _reliable: bool) {
-        self.counts.lost_messages.add(messages, Ordering::Relaxed);
+    fn lost_messages(
+        &self,
+        messages: wz_session_core::send_place::LostMessages,
+        _priority: Priority,
+        _reliable: bool,
+    ) {
+        self.counts
+            .lost_messages
+            .add(messages.all, Ordering::Relaxed);
+        #[cfg(feature = "link-loss-detail")]
+        self.counts
+            .framed_data_lost
+            .add(messages.framed_data, Ordering::Relaxed);
     }
 }

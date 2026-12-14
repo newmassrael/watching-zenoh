@@ -437,6 +437,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if super::SessionApi::is_closed(self) {
             return Err(Refusal::Closed);
         }
+        // A close that waits for the session's threads takes nothing more to keep, and gives back
+        // what the program keeps already as it closes.
+        #[cfg(feature = "held-close")]
+        if self.close_held() {
+            return Err(Refusal::Closed);
+        }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
             return self.keep_routed(row);

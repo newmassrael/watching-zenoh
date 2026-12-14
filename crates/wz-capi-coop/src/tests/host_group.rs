@@ -1122,8 +1122,7 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
             LinkSettings::default(),
             PathTasks {
                 receive: true,
-                lease_apart: false,
-                dispatch_bytes: None,
+                ..PathTasks::NONE
             },
         )
         .expect("a path of the two groups");

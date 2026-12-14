@@ -1651,6 +1651,96 @@ group whose send failed names every member it did not reach. The struct's base e
 begins, so a program built before it notes each group once.
 '''
 
+[[revision]]
+revision = 102
+major = 1
+records = ["close-waits-for-threads", "close-waits-for-threads-unsupported-without", "entity-origin-any-without-local", "link-loss-detail", "publisher-destination-any-without-local", "session-declared-links-lost", "session-links-framed-data-lost"]
+summary = '''
+zext_close's ZEXT_CLOSE_STAY_CLOSING takes a timeout_ms (the close-keep-closing capability, on
+session-state): with one other than 0 the close also waits for the session's threads under one
+deadline, which the first call that finds nothing to refuse the close sets and every later call
+shares, ends the session's runs, so no read task is armed or started and no query kept from there,
+and leaves the session closing where they have not ended by then, so the same call goes on.
+ZEXT_ERR_SESSION_CLOSING (-13) answers a deadline passed; ZEXT_CLOSE_PENDING_REFUSE_KEPT refuses
+the close while the program keeps a query; ZEXT_CLOSE_WAIT_FOREVER waits without a deadline.
+zext_close_options_t gains timeout_ms and a reserved word; a program sized before them states
+neither, and a timeout_ms of 0 is the close of before.
+
+In a build with session-state and without close-keep-closing, zext_close answers
+ZEXT_CLOSE_STAY_CLOSING with a timeout_ms other than 0 or with ZEXT_CLOSE_PENDING_REFUSE_KEPT
+ZEXT_ERR_UNSUPPORTED, nothing undeclared or closed. The pending value answered Z_EINVAL before, as a
+value no ZEXT_CLOSE_* named.
+A change of meaning, approved by the owner's delegate, 2026-12-14: a value the header names that this build does not carry out is answered as every door answers a capability it was built without
+
+zext_subscriber_set_settings and zext_queryable_set_settings take Z_LOCALITY_ANY in a build that
+hands the entity none of the session's own traffic: the entity hears the peers alone, and the
+settings read back say Z_LOCALITY_REMOTE. They answered ZEXT_ERR_UNSUPPORTED before;
+Z_LOCALITY_SESSION_LOCAL still does.
+A change of meaning, approved by the owner's delegate, 2026-12-14: zenoh-pico's default origin, stated, is what a declaration of such a build already has
+
+The link-loss-detail capability keeps the two counts of a loss's detail zext_session_links_t
+appends, framed_data_lost_this_life and declared_links_lost, and loss_detail_result, the member after
+them, answers Z_OK where they were read. A build without it, or a session whose engine keeps
+neither, answers both 0 and loss_detail_result ZEXT_ERR_UNSUPPORTED. Off by default.
+
+zext_publisher_set_settings takes Z_LOCALITY_ANY in a build that delivers to none of the session's own
+subscribers: the publisher sends to the peers alone, and the settings read back say
+Z_LOCALITY_REMOTE. It answered ZEXT_ERR_UNSUPPORTED before; Z_LOCALITY_SESSION_LOCAL still does.
+A change of meaning, approved by the owner's delegate, 2026-12-14: zenoh-pico's default destination, stated, is what a write of such a build already does
+
+zext_session_links_t appends declared_links_lost: of the unicast links that came up and went since
+the session opened, those whose peer the session had begun to tell its declarations, saturating in
+32 bits. loss_detail_result says whether the session keeps it (the link-loss-detail capability).
+
+zext_session_links_t appends framed_data_lost_this_life: the data messages the links up now, and the
+links of the groups joined, lost in their current lives after a frame had taken them, summed and
+saturating. It leaves out what messages_lost_this_life counts besides: the messages dropped for want
+of room before a frame took any of them, and the declarations. loss_detail_result says whether the
+session keeps it (the link-loss-detail capability).
+'''
+
+[[revision]]
+revision = 103
+major = 1
+records = ["dispatch-capacity", "pooled-cancellation-tokens", "task-attributes", "task-deadlines", "task-names"]
+summary = '''
+A path's dispatch lane bounded by events and callbacks besides bytes, and a stated answer to a full
+lane (zext_path_tasks_t's dispatch_events, dispatch_callbacks and dispatch_overload, appended):
+ZEXT_DISPATCH_OVERLOAD_BLOCK, the default, holds the sample and the path's read waits, as before;
+REJECT refuses it and KEEP_LATEST takes the newest queued sample out for it, each lost sample
+counted and the read never waiting. The losses are read through the link facts door
+(dispatch_lost appended to zext_link_facts_t and zext_session_links_t).
+
+The cancellation tokens a program makes (z_cancellation_token_new) lie in a pool of the process
+pools of their own in a build with object-pool, so a build without a heap makes no allocation for
+them: zext_object_pool_counts_t gains cancellation_tokens, appended, for all sessions together and
+0 for none, and a program whose struct ends before it holds one for each get its sessions hold
+pending. A token past the pool's slots is refused with Z_ERR_SYSTEM_OUT_OF_MEMORY, its handle left
+null; a token's slot goes back once its last handle and the last get it was handed to let go.
+
+The attributes of the threads the library starts for a session's tasks, stated task by task as the
+session task doors key them (zext_task_attributes_t, zext_task_policy_t and
+zext_session_task_set_attributes, in a build with task-attributes, off by default): a thread's
+stack, the CPUs it may run on and its priority under the host's time-sharing scheduler or POSIX's
+SCHED_FIFO or SCHED_RR, each the host's default where it is not stated; an attribute the host does
+not take is refused by the door or by the task's start, never left unset. The struct carries the
+read task's start and stop deadlines (start_ms, stop_ms) in every build, kept by a build with
+task-deadlines and refused when stated by one without it.
+
+The deadlines of a session's read task's start and stop (zext_task_attributes_t's start_ms and
+stop_ms, read by zext_session_task_set_attributes, in a build with task-deadlines, off by
+default): past the start's deadline a start answers Z_ETIMEDOUT with the threads it made stopped,
+and past the stop's a zp_stop_read_task answers Z_ETIMEDOUT, the rest of the task waited for by a
+later stop or the close and a start answering ZEXT_ERR_READ_TASK_RUNS until then. 0 is no
+deadline; a path's task takes none of its own.
+
+The name of each thread the library starts for a session's task (zext_task_attributes_t's name,
+appended, and ZEXT_TASK_NAME_BYTES, read by zext_session_task_set_attributes in a build with
+task-attributes): copied by the door, at most 15 bytes of printable ASCII and a NUL, empty for the
+library's own; shown where the host names a thread and left out elsewhere, never refused. A
+program built before it sizes the struct short of the name and states none.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3159,3 +3249,23 @@ since = 100
 id = 163
 name = "session-state"
 since = 100
+
+[[capability]]
+id = 164
+name = "close-keep-closing"
+since = 102
+
+[[capability]]
+id = 165
+name = "link-loss-detail"
+since = 102
+
+[[capability]]
+id = 166
+name = "task-attributes"
+since = 103
+
+[[capability]]
+id = 167
+name = "task-deadlines"
+since = 103

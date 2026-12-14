@@ -284,6 +284,82 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
 #endif
 
+/* Since revision @abi-revision(task-attributes): what a thread the library
+ * starts for a task of a session is started with, keyed as the doors above key
+ * the task. Sized by the program as zext_link_settings_t is; zero is the
+ * host's default for every member. stack_bytes: the bytes of the thread's
+ * stack. affinity: the CPUs it may run on, bit n CPU n, those of the thread
+ * that starts it with 0; on Linux and Android those that thread may run on, on
+ * Windows those of the process's mask, on another host none. priority_stated
+ * 1: it runs at priority under policy, ZEXT_TASK_POLICY_SYSTEM the host's
+ * time-sharing scheduler on its own scale (the thread's nice value on Linux
+ * and Android, -20 the highest and 19 the lowest; a SetThreadPriority level on
+ * Windows: -15, -2 to 2, 15), ZEXT_TASK_POLICY_FIFO and
+ * ZEXT_TASK_POLICY_ROUND_ROBIN POSIX's SCHED_FIFO and SCHED_RR between the
+ * host's least and most level, none on Windows; 0: at the priority of the
+ * thread that starts it, policy and priority then 0. start_ms, in a build with
+ * task-deadlines: how long a start of the read task waits for each thread it
+ * makes to begin, Z_ETIMEDOUT past it, the threads made stopped; stop_ms, in
+ * the same build: how long zp_stop_read_task waits for the task's threads to
+ * end, Z_ETIMEDOUT past it, the rest of them ending at their next turn and
+ * waited for by a later zp_stop_read_task or the close, a start answering
+ * ZEXT_ERR_READ_TASK_RUNS until one has. 0 for either: no deadline. Both are
+ * the read task's alone: a path's task starts and stops with it.
+ *
+ * Since revision @abi-revision(task-names): name, the name each thread of the
+ * task is given, copied by the door: at most ZEXT_TASK_NAME_BYTES - 1 bytes of
+ * printable ASCII and a NUL, empty for the library's own. It is shown where
+ * the host names a thread (Linux and Android, as the kernel's 16 bytes; Apple's
+ * hosts; Windows, as the thread's description) and left out elsewhere, never
+ * refused. A program built before it sizes the struct short of it and states
+ * no name. */
+typedef uint8_t zext_task_policy_t;
+#define ZEXT_TASK_POLICY_SYSTEM ((zext_task_policy_t)0)
+#define ZEXT_TASK_POLICY_FIFO ((zext_task_policy_t)1)
+#define ZEXT_TASK_POLICY_ROUND_ROBIN ((zext_task_policy_t)2)
+#define ZEXT_TASK_NAME_BYTES ((size_t)16)
+
+typedef struct zext_task_attributes_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t stack_bytes; /* 0: the host's default */
+  uint64_t affinity;    /* 0: the starting thread's CPUs */
+  int32_t priority;
+  zext_task_policy_t policy; /* ZEXT_TASK_POLICY_* */
+  uint8_t priority_stated;   /* 1: priority under policy; 0: the starter's */
+  uint8_t reserved[2];       /* zero */
+  uint32_t start_ms;         /* 0: a start waits until each thread begins */
+  uint32_t stop_ms;          /* 0: a stop waits until every thread ends */
+  char name[ZEXT_TASK_NAME_BYTES]; /* NUL-ended; empty: the library's */
+} zext_task_attributes_t;
+
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(ZEXT_FEATURE_TASK_ATTRIBUTES) && ZEXT_FEATURE_TASK_ATTRIBUTES == 1
+/* Since revision @abi-revision(task-attributes): state what task index of
+ * session is started on from its next start (zp_start_read_task, an open that
+ * starts the task): every thread of the read task, or the thread of a path's
+ * task. A task the program runs on a thread of its own (zext_session_task_arm)
+ * is the program's to place, so this reaches none. What the host does not take
+ * is refused, never left unset: here where it can be judged before a thread is
+ * made, and by the start otherwise, the task then not running
+ * (ZEXT_ERR_UNSUPPORTED for an attribute the host has no form of, Z_EINVAL for
+ * a value it does not take, Z_ERR_FAILED_TO_SPAWN_TASK for one refused to the
+ * process). Z_OK; ZEXT_ERR_NULL for a NULL session or attributes; Z_EINVAL for
+ * an index past the count, a struct_size under the struct's, a malformed
+ * member (a name with no NUL or a byte that is not printable ASCII), or a
+ * value the host does not take; ZEXT_ERR_UNSUPPORTED for an
+ * attribute the host has no form of, reserved bytes set, a deadline in a build
+ * without task-deadlines or on a platform that keeps none, or on the tokio
+ * engine; Z_EINVAL for a deadline stated of a path's task. A refused call
+ * changes nothing.
+ * Requires: task-attributes, Z_FEATURE_MULTI_THREAD. Unstable. */
+ZEXT_API z_result_t ZEXT_CALL zext_session_task_set_attributes(
+    const z_loaned_session_t *session, size_t index,
+    const zext_task_attributes_t *attributes);
+#endif
+
 /* ================================================ the rows kept for history caches
  *
  * The rows of a session's queryables kept for history caches (an advanced
@@ -397,18 +473,36 @@ typedef uint32_t zext_close_failure_t;
 typedef uint32_t zext_close_pending_t;
 #define ZEXT_CLOSE_PENDING_END ((zext_close_pending_t)0)    /* ended, as z_close */
 #define ZEXT_CLOSE_PENDING_REFUSE ((zext_close_pending_t)1) /* the close refused */
+#if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
+/* refused while the program keeps a query, a get ended; with
+   ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0 alone. Since revision
+   @abi-revision(close-waits-for-threads) */
+#define ZEXT_CLOSE_PENDING_REFUSE_KEPT ((zext_close_pending_t)2)
+
+/* The timeout_ms of a close that waits for the session's threads and
+ * callbacks for as long as they take. Since revision
+ * @abi-revision(close-waits-for-threads). */
+#define ZEXT_CLOSE_WAIT_FOREVER ((uint32_t)0xFFFFFFFFu)
+#endif
 
 /* What zext_close adds to z_close, sized by the program: the entities of
  * declarations, an array of count elements, are undeclared before the
  * session is closed; on_failure and pending say what a failed step and what
- * is still pending do. A program sized before on_failure states neither and
- * has z_close's behaviour. */
+ * is still pending do, and timeout_ms how long a close under
+ * ZEXT_CLOSE_STAY_CLOSING waits for the session's threads and the callbacks
+ * in flight, 0 for the close that waits as z_close does. timeout_ms does not
+ * bound the sends of the undeclarations and of the CLOSE message, which the
+ * session's queue settings bound as any other. A program sized before
+ * on_failure states none and has z_close's behaviour. */
 typedef struct zext_close_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
   zext_close_failure_t on_failure;
   zext_close_pending_t pending;
+  uint32_t timeout_ms;       /* milliseconds; since revision
+                                @abi-revision(close-waits-for-threads) */
+  uint32_t reserved_timeout; /* zero */
 } zext_close_options_t;
 
 #if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
@@ -486,12 +580,36 @@ zext_session_start(const z_loaned_session_t *session);
  * ZEXT_ERR_CLOSE_PENDING: read before the first step, nothing undone; and
  * again at the close, under the hold every get begins in, so a get begun
  * between is never ended by the close (the steps made, the session open).
- * ext NULL, or a count of 0 with neither member set, is z_close.
+ * With ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0
+ * (close-keep-closing) the close also waits for the session's threads under
+ * one deadline before the first step: the first call that finds nothing to
+ * refuse it sets the deadline, timeout_ms from then on the session's clock,
+ * which every later call shares whatever its timeout_ms says; it has the
+ * session's threads end, so no read task is armed or started and no query
+ * kept (z_query_clone) from there on, while a callback already begun, or one
+ * the threads begin before they end, still runs and a query kept before is
+ * still answered; and it waits until the deadline for the threads, the
+ * callbacks in flight on any thread and a start under way. Then it undeclares
+ * the entities and closes the session. ZEXT_ERR_SESSION_CLOSING where the
+ * deadline passed first: the session stays closing with what it holds, and a
+ * later call with the same array goes on, looking once where the deadline has
+ * passed. Refused with nothing done: ZEXT_ERR_BUSY from a callback of the
+ * session's own, and while another call of the close is under way on another
+ * thread (it waits for none). Refused with the session left closing and no
+ * deadline set: ZEXT_ERR_CLOSE_PENDING where pending refuses it,
+ * ZEXT_CLOSE_PENDING_REFUSE_KEPT refusing for a query the program keeps
+ * alone. The deadline bounds no send of the close's own. A timeout_ms other
+ * than 0 and ZEXT_CLOSE_PENDING_REFUSE_KEPT require close-keep-closing:
+ * ZEXT_ERR_UNSUPPORTED in a build without it, nothing undeclared or closed.
+ * ext NULL, or a count of 0 with no member set, is z_close.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct
- * before on_failure), a member no ZEXT_CLOSE_* names, or an array whose sizes
- * zext_open refuses; ZEXT_ERR_UNSUPPORTED for an ext longer than this
- * library's with a byte set past it; nothing undeclared or closed on these.
+ * before on_failure), a member no ZEXT_CLOSE_* names, a reserved byte set, a
+ * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
+ * ZEXT_CLOSE_STAY_CLOSING, a ZEXT_CLOSE_PENDING_REFUSE_KEPT with a timeout_ms
+ * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for an
+ * ext longer than this library's with a byte set past it; nothing undeclared
+ * or closed on these.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const z_close_options_t *options,

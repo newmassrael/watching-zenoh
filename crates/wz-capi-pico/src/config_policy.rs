@@ -1496,21 +1496,23 @@ fn write_document(
     }
     #[cfg(not(feature = "session-groups"))]
     let _ = candidate;
-    // The all-or-none write walks the values several times, and each walk of `written.values()`
-    // lexes the document's locator lists again, its code a copy in this body per walk: they are
-    // read once here and walked as a slice. The list lies on the stack, as the door may be called
-    // after a session opens and takes no memory then; a config holds at most `CONFIG_ENTRIES`
-    // values, one a row, so a document naming more is refused as the write refuses it.
-    let mut values = [(0u8, crate::config_members::Value::Nothing); caps::CONFIG_ENTRIES];
-    let mut listed = 0usize;
-    for value in written.values() {
-        let Some(slot) = values.get_mut(listed) else {
-            return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
-        };
-        *slot = value;
-        listed = listed.saturating_add(1);
+    // The all-or-none write walks the values several times: they are read once here, the
+    // document's locator lists lexed once, and walked as a slice. The list lies on the stack, as
+    // the door may be called after a session opens and takes no memory then, and only the rows
+    // filled are written; a config holds at most `CONFIG_ENTRIES` values, one a row, so a
+    // document naming more is refused as the write refuses it.
+    let mut values = wz_session_core::bounded::BoundedVec::<
+        (u8, crate::config_members::Value<'_>),
+        { caps::CONFIG_ENTRIES },
+        wz_session_core::bounded::Static,
+    >::new_static();
+    if written
+        .each_value(|key, value| values.push((key, value)))
+        .is_err()
+    {
+        return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
     }
-    state.insert_each(values.get(..listed).unwrap_or_default().iter().copied())
+    state.insert_each(values.iter().copied())
 }
 
 /// The most bytes a config file holds (`zext_config_apply_file`): the read stops one past it.
@@ -2128,7 +2130,10 @@ mod tests {
     const MEMBER_DEPTH_OF_A_DOCUMENT: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
 
     /// What reading `text` as a config's document leaves, and as a runtime's: the refusal, or the
-    /// rows and the keys to write, the runtime's limits for a runtime's.
+    /// rows and the keys to write, the runtime's limits for a runtime's. The policies and the
+    /// limits the rows state are written by their ids, not as the build's tables hold them, so a
+    /// policy or a limit the declaration adds, which no document of the corpus states, moves no
+    /// reading.
     #[cfg(all(
         feature = "config-document",
         feature = "gossip",
@@ -2139,11 +2144,20 @@ mod tests {
     ))]
     fn readings_of(text: &str) -> (String, String) {
         let rows_of = |rows: &DocumentRows| {
+            let statements: Vec<_> = rows.statements.iter().collect();
+            let limits: Vec<_> = wz_session_core::limits::SESSION_LIMITS
+                .iter()
+                .filter_map(|entry| {
+                    rows.limits
+                        .value_of(entry.id())
+                        .map(|value| (entry.id(), value))
+                })
+                .collect();
             format!(
                 "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} e2e {}",
                 rows.profile,
-                rows.statements,
-                rows.limits,
+                statements,
+                limits,
                 rows.transport,
                 rows.key_ids,
                 rows.owned_address,
@@ -2159,12 +2173,21 @@ mod tests {
             Err(code) => format!("refused {code}"),
             Ok(()) => match keys.written(None) {
                 Err(code) => format!("{} unwritten {code}", rows_of(&rows)),
-                Ok(written) => format!(
-                    "{} keys {:?} beside {:?}",
-                    rows_of(&rows),
-                    written.values().collect::<Vec<_>>(),
-                    written.listened_beside().collect::<Vec<_>>()
-                ),
+                Ok(written) => {
+                    let mut values = Vec::new();
+                    written
+                        .each_value(|key, value| {
+                            values.push((key, value));
+                            Ok::<(), core::convert::Infallible>(())
+                        })
+                        .unwrap_or_else(|never| match never {});
+                    format!(
+                        "{} keys {:?} beside {:?}",
+                        rows_of(&rows),
+                        values,
+                        written.listened_beside().collect::<Vec<_>>()
+                    )
+                }
             },
         };
         let mut rows = DocumentRows::default();
@@ -2178,9 +2201,10 @@ mod tests {
 
     /// The same document reads to the same rows and the same refusals as it did when the members
     /// of `zext` and `scouting/gossip` were read beside the table of keys rather than by it: each
-    /// reading of the corpus, as a config's and as a runtime's, is held to the digest it had then.
-    /// Turned red by a walk that takes what the reader refused or reads a member into other rows,
-    /// such as one that counts `zext: null` as a statement of the member.
+    /// reading of the corpus, as a config's and as a runtime's, is held to the digest it had then,
+    /// written as `readings_of` writes it. Turned red by a walk that takes what the reader
+    /// refused or reads a member into other rows, such as one that counts `zext: null` as a
+    /// statement of the member; not by a policy or a limit the declaration adds.
     #[cfg(all(
         feature = "config-document",
         feature = "gossip",
@@ -2227,81 +2251,81 @@ mod tests {
         feature = "config-e2e"
     ))]
     const READINGS: &[(u64, u64)] = &[
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0x11bb1ceeb171debe, 0xe15836b29290fa61),
-        (0xb7215ea644b215f9, 0xe15836b29290fa61),
-        (0x11bb1ceeb171debe, 0xe15836b29290fa61),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
+        (0xbabd5a4932d0d24f, 0x9b31c98ac49fdad4),
+        (0x16403de50c245514, 0x9b31c98ac49fdad4),
+        (0xbabd5a4932d0d24f, 0x9b31c98ac49fdad4),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x67c0234595087fbd, 0x82db96290e243b89),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x91d48d1a6efb036f, 0x555eec4f074250fb),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x67c0234595087fbd, 0x82db96290e243b89),
-        (0xe6cf4712dcf020cf, 0x47e9978caa0e64db),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x78d1043772f32d4f, 0xadc18d9f5923f25b),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x90bb4a5ded0d86a2, 0x704eeb82dca1251c),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x27732092e115eb19),
-        (0x90bb4a5ded0d86a2, 0x704eeb82dca1251c),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x038b129c765e00d3, 0x8a1d12e977f216e7),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0xd50eeaf4b2a2e20f, 0x79fc9a1a4f5a121b),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x64c1c2c1890bf4d3, 0xf16147212a28b7c9),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x2cee4a9824215fe7, 0xe15836b29290fa61),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0xe8c065a7589de7e5, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0xcf6853b669fc825e, 0xe15836b29290fa61),
-        (0xb748bb1aba78cc65, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x89ba74ce18c1d209, 0xe15836b29290fa61),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x44cc2b9e0da119e7, 0x9fcef09fab9808cf),
+        (0x48cd580cd496f422, 0xca18dd10b781259c),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
-        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0xf0e1b5e6908b23cc, 0xccc51efb0c1b9276),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x48cd580cd496f422, 0xca18dd10b781259c),
+        (0x7ec3b9518d9c292c, 0xe6528dc3ed8fc0d6),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0xb49d15050780f4ce, 0x0276fe7363e44e80),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x2482ea037a42778e, 0xe4688190a0f47c40),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0xa5144ea13a0e2fda),
+        (0x2482ea037a42778e, 0xe4688190a0f47c40),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x6c1ffae43f79748c, 0x7fe0baecc1d48036),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x970986696de77002, 0xdc74bba09ffe1ffc),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0xaca3465a298d2998, 0x3145f18932e95704),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0xe1643f390ace750e, 0x9b31c98ac49fdad4),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
+        (0x7ff825ec6e7677d2, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x0949a75250a5fc51, 0x9b31c98ac49fdad4),
+        (0x6ea69ffc8fcb0bbe, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x4d225f121c2f743c, 0x9b31c98ac49fdad4),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0xa212acf0f2506898, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9b31c98ac49fdad4),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
+        (0xe30a41d13c3447ca, 0x9b31c98ac49fdad4),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),

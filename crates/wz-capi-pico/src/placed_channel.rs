@@ -184,7 +184,7 @@ impl Kind {
     }
 
     /// What the owned element's shared bodies read of its type.
-    fn facts(self) -> &'static TypeFacts {
+    fn facts(self) -> TypeFacts {
         match self {
             Self::Sample => <crate::pubsub::z_owned_sample_t>::facts(),
             #[cfg(feature = "queryable")]
@@ -681,6 +681,16 @@ unsafe extern "C" fn callback_dropped(context: *mut c_void) {
     }
 }
 
+/// The release of a live channel handle, given its block, which the rule's one drop body runs.
+///
+/// # Safety
+/// `block` is a live owned handle the program drops.
+unsafe fn release_handle(block: *mut u8) -> ZResult {
+    // SAFETY: the caller's; the handle is the block's one word.
+    unsafe { handle_drop(block.cast()) };
+    Z_OK
+}
+
 /// The handle's drop: the elements held are dropped, the callback keeps nothing after, and the
 /// handle lets go of the storage.
 ///
@@ -1110,6 +1120,8 @@ macro_rules! channel_doors {
             channel.cast()
         }
 
+        crate::abi::impl_type_facts!($Owned, block release_handle);
+
         /// Drop the handle: the elements held are dropped and the callback keeps nothing after.
         /// Idempotent.
         ///
@@ -1117,8 +1129,9 @@ macro_rules! channel_doors {
         /// `channel` is null or a moved channel.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(channel: *mut $Moved) {
+            crate::abi::owned_row!(drop $Owned, $drop);
             // SAFETY: the caller's.
-            guard_val(|| unsafe { handle_drop(channel.cast()) });
+            unsafe { crate::abi::obj_drop(channel.cast(), <$Owned>::facts()) };
         }
 
         /// Write the null state.

@@ -23,7 +23,7 @@ use crate::abi::z_owned_string_t;
 use crate::e2e::read_cell;
 pub use crate::e2e::zext_e2e_cell_t;
 use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
+    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
 };
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ffi::{guard_val, guarded};
@@ -619,13 +619,22 @@ pub unsafe extern "C" fn zext_e2e_receiver_move(
 /// `this_` is null or a moved receiver.
 #[no_mangle]
 pub unsafe extern "C" fn zext_e2e_receiver_drop(this_: *mut zext_moved_e2e_receiver_t) {
-    let _ = guarded(|| {
-        if !this_.is_null() {
-            release::<Receiver>(core::ptr::addr_of_mut!((*this_)._this.handle));
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_e2e_receiver_t, zext_e2e_receiver_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_e2e_receiver_t>::facts());
 }
+
+/// Let go of the receiver a live handle holds.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_receiver(handle: *mut c_void) {
+    free_held::<Receiver>(handle);
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_e2e_receiver_t,
+    Some(free_receiver as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

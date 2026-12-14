@@ -17,7 +17,8 @@ use wz_capi_port::{FilterPlane, ReplyCallback, SessionApi, SubscriberSink, WireK
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+use wz_session_core::policy::{KeyWireForm, RetractionNaming, SessionPolicy};
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
@@ -1015,18 +1016,46 @@ fn a_write_filters_interest_on_a_shared_link_names_the_dictionary_id() {
     });
 }
 
+/// The id of the session's declaration a subscriber was made by, and how its declaration (`true`)
+/// and its retraction (`false`) named its key on the wire, in the order they arrived.
+type SubscriberWire = (ExprId, Vec<(bool, ExprId, Option<String>)>);
+
 /// How a subscriber's declaration (`true`) and its retraction (`false`) name its key on the wire,
 /// in the order they arrived, from a session opened under `form` (holding `ids`) that declares
 /// it on [`ASKED`] by its own declaration of that key, as a pico ABI does, and then retracts it,
 /// to a stand-in that announces itself a peer. Answers that declaration's id and what the stand-in
-/// recorded.
+/// recorded. [`subscriber_named_by`] with the session's retractions naming what they are handed.
 fn subscriber_named_under(
     sim: &Sim,
     ids: Option<SharedKeyIds>,
     form: KeyWireForm,
-) -> (ExprId, Vec<(bool, ExprId, Option<String>)>) {
+) -> Option<SubscriberWire> {
+    subscriber_named_by(sim, ids, form, RetractionNaming::Declared)
+}
+
+/// [`subscriber_named_under`] from a session whose retractions name what `naming` says
+/// (`retraction-naming`). A retraction that names no key is recorded as none. None where the
+/// build's domain leaves `naming` out, which the session's policy then refuses: the build decides
+/// the policy, and the leg of this module allows every value
+/// (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*`).
+fn subscriber_named_by(
+    sim: &Sim,
+    ids: Option<SharedKeyIds>,
+    form: KeyWireForm,
+    naming: RetractionNaming,
+) -> Option<SubscriberWire> {
+    let mut policy = policy_of(form);
+    let selected = policy.select_retraction_naming(naming);
+    if !<RetractionNaming as PolicyValue>::DOMAIN.contains(naming) {
+        assert!(
+            selected.is_err(),
+            "{naming:?} is outside the build's domain"
+        );
+        return None;
+    }
+    assert!(selected.is_ok(), "{naming:?} is inside the build's domain");
     let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
-    let engine = open_keyed(sim, sim.config(), ids, policy_of(form)).expect("the session opens");
+    let engine = open_keyed(sim, sim.config(), ids, policy).expect("the session opens");
     let held = engine
         .acquire_keyexpr(ASKED)
         .expect("a session with ids left declares");
@@ -1051,7 +1080,7 @@ fn subscriber_named_under(
         router.seen(|seen| seen.undeclared_subscribers.len()) == 1
     });
     held.release(&*engine);
-    (declared, router.seen(|seen| seen.subscriber_wire.clone()))
+    Some((declared, router.seen(|seen| seen.subscriber_wire.clone())))
 }
 
 /// A link of the literal form names a subscriber's retraction whole, as it named its declaration:
@@ -1062,7 +1091,9 @@ fn subscriber_named_under(
 fn a_subscribers_retraction_on_a_literal_link_names_its_key_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_, wire) = subscriber_named_under(&sim, None, KeyWireForm::Literal);
+        let Some((_, wire)) = subscriber_named_under(&sim, None, KeyWireForm::Literal) else {
+            return;
+        };
         let whole = Some(ASKED.to_owned());
         assert_eq!(wire, [(true, 0, whole.clone()), (false, 0, whole)]);
     });
@@ -1075,8 +1106,49 @@ fn a_subscribers_retraction_on_a_literal_link_names_its_key_whole() {
 fn a_subscribers_retraction_on_a_shared_link_names_the_dictionary_id() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_, wire) = subscriber_named_under(&sim, Some(dictionary()), KeyWireForm::Shared);
+        let Some((_, wire)) = subscriber_named_under(&sim, Some(dictionary()), KeyWireForm::Shared)
+        else {
+            return;
+        };
         assert_eq!(wire, [(true, 41, None), (false, 41, None)]);
+    });
+}
+
+/// A session under `retraction-naming` = `whole` names a subscriber's retraction by its whole key
+/// on a link of the shared form, which named the declaration by the dictionary's id: the peer
+/// reads the key without the dictionary. Turned red by a retraction whose link form is applied
+/// over the session's `whole` (`SessionLinkActions::retraction_on_link`).
+#[test]
+fn under_whole_a_subscribers_retraction_on_a_shared_link_names_its_key_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let Some((_, wire)) = subscriber_named_by(
+            &sim,
+            Some(dictionary()),
+            KeyWireForm::Shared,
+            RetractionNaming::Whole,
+        ) else {
+            return;
+        };
+        assert_eq!(wire, [(true, 41, None), (false, 0, Some(ASKED.to_owned()))]);
+    });
+}
+
+/// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber beside the
+/// empty key upstream's session writes, though the declaring ABI handed the key: the peer reads
+/// no key and no declaration in it. Turned red by a retraction that names the key it is handed
+/// whatever the session's value, or by one with no key extension, which upstream's session
+/// does not send for a subscriber.
+#[test]
+fn under_none_a_subscribers_retraction_names_no_key() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let Some((declared, wire)) =
+            subscriber_named_by(&sim, None, KeyWireForm::Declared, RetractionNaming::None)
+        else {
+            return;
+        };
+        assert_eq!(wire, [(true, declared, None), (false, 0, None)]);
     });
 }
 
@@ -1086,7 +1158,10 @@ fn a_subscribers_retraction_on_a_shared_link_names_the_dictionary_id() {
 fn a_subscribers_retraction_on_a_declared_link_names_the_declaration() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (declared, wire) = subscriber_named_under(&sim, None, KeyWireForm::Declared);
+        let Some((declared, wire)) = subscriber_named_under(&sim, None, KeyWireForm::Declared)
+        else {
+            return;
+        };
         assert_eq!(wire, [(true, declared, None), (false, declared, None)]);
     });
 }

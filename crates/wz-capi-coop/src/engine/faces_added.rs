@@ -588,6 +588,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Dial `endpoint` as a face beside the dial role's, for `node` where it names one.
     fn attach(&self, endpoint: &str, node: Option<NodeZid>) -> Result<u64, OpenError> {
         let refused = |why| OpenError::Unreachable(EndpointRefusal::new(EndpointAt::Named, why));
+        if !self.begins_dials() {
+            return Err(refused(Refusal::SessionClosed));
+        }
         let Some(mut guard) = self.live() else {
             return Err(refused(Refusal::SessionClosed));
         };
@@ -633,6 +636,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`LinkTurn::besides`), and by the open. One past `max_faces`, or not reached, is passed
     /// over, as pico's peer open goes on past a peer it could not add.
     pub(super) fn dial_besides(&self) {
+        // Asked once for the pass, ahead of the lock: a closing session dials none of them.
+        if !self.begins_dials() {
+            return;
+        }
         let Some(mut live) = self.live() else {
             return;
         };

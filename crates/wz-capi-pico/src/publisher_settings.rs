@@ -176,9 +176,10 @@ fn settings_of(live: LiveSettings) -> zext_publisher_settings_t {
 
 /// What `settings` make of `live`, what a publisher sends its writes with: the members they state
 /// laid over it, or the code they answer. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` this
-/// library has no member for, a reserved byte that is not zero, or a destination that admits the
-/// session's own subscribers in a build that delivers to none (`local-subscriber`); `Z_EINVAL`
-/// for a value a member's zenoh-pico enum does not name, for such a destination on a publisher
+/// library has no member for, a reserved byte that is not zero, or a destination of the session's
+/// own subscribers alone in a build that delivers to none (`local-subscriber`), where one that
+/// admits them beside the peers is the peers alone; `Z_EINVAL` for a value a member's zenoh-pico
+/// enum does not name, for a destination that admits the session's own subscribers on a publisher
 /// addressed to one node, whose writes reach no entity of the session, and for a member the struct
 /// ends before; and for a retry of any attempts, as a write's own is admitted
 /// (`crate::publish_retry`), `ZEXT_ERR_POLICY_OFF` where the publisher's session lets none be
@@ -213,17 +214,24 @@ fn changed(
             crate::locality::Z_LOCALITY_REMOTE => Locality::Remote,
             _ => return Err(Z_EINVAL),
         };
-        // A build that hands a write to none of the session's own subscribers has no such
-        // destination to state: a filter counting the peers for it would report a match for
-        // writes that reach no one.
-        if !cfg!(feature = "local-subscriber") && destination.allows_local() {
+        // A build that hands a write to none of the session's own subscribers has no destination of
+        // them alone: a filter counting the peers for it would report a match for writes that
+        // reach no one.
+        if !cfg!(feature = "local-subscriber") && destination == Locality::SessionLocal {
             return Err(ZEXT_ERR_UNSUPPORTED);
         }
         // A write to one node reaches no subscriber of the session, as its declaration said.
         if fixed.addressed && destination.allows_local() {
             return Err(Z_EINVAL);
         }
-        levels.destination = destination;
+        // There, the destination of everyone is the peers: zenoh-pico's write of one sends to the
+        // network alone in such a build (`vendor/zenoh-pico/src/net/primitives.c` @
+        // `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`), and the settings read back say what a write does.
+        levels.destination = if cfg!(feature = "local-subscriber") {
+            destination
+        } else {
+            Locality::Remote
+        };
     }
     let mut next = LiveSettings { levels, ..live };
     if settings.stated & ZEXT_QOS_TIMESTAMP != 0 {
@@ -727,39 +735,42 @@ mod tests {
         assert_eq!(settings_of(live()).stated & ZEXT_QOS_RETRY, 0);
     }
 
-    /// A destination is changed as the other members are, alone where it alone is stated; one that
-    /// admits the session's own subscribers is refused in a build that delivers to none; on a
-    /// publisher addressed to one node one that admits the session's own entities is refused with
-    /// `Z_EINVAL`, and `Remote`, the one it has, is taken. Turned red by a destination left as it
-    /// was, or one admitting the session taken for a publisher whose writes go to one node.
+    /// A destination is changed as the other members are, alone where it alone is stated. In a build
+    /// that delivers to none of the session's own subscribers `Any` is taken and kept as `Remote`,
+    /// the peers it reaches, and `SessionLocal`, which reaches no one, is refused; on a publisher
+    /// addressed to one node one that admits the session's own entities is refused with
+    /// `Z_EINVAL`, and `Remote`, the one it has, is taken. Turned red by `Any` refused or kept as
+    /// `Any` in such a build, a destination left as it was, or one admitting the session taken for
+    /// a publisher whose writes go to one node.
     #[test]
     fn a_destination_is_changed_unless_its_publisher_is_for_one_node() {
         let base = live();
         for other in [Locality::Any, Locality::SessionLocal, Locality::Remote] {
             let mut settings = stating(ZEXT_QOS_DESTINATION);
             settings.allowed_destination = other as u8;
-            let delivered = cfg!(feature = "local-subscriber") || !other.allows_local();
+            let kept = match other {
+                Locality::SessionLocal if !cfg!(feature = "local-subscriber") => None,
+                Locality::Any if !cfg!(feature = "local-subscriber") => Some(Locality::Remote),
+                other => Some(other),
+            };
             assert_eq!(
                 changed(&settings, base, unaddressed()),
-                if delivered {
-                    Ok(LiveSettings {
-                        levels: QosLevels {
-                            destination: other,
-                            ..base.levels
-                        },
-                        ..base
-                    })
-                } else {
-                    Err(ZEXT_ERR_UNSUPPORTED)
-                },
+                kept.map(|destination| LiveSettings {
+                    levels: QosLevels {
+                        destination,
+                        ..base.levels
+                    },
+                    ..base
+                })
+                .ok_or(ZEXT_ERR_UNSUPPORTED),
                 "{other:?}"
             );
             assert_eq!(
                 changed(&settings, base, fixed(true)),
-                match (delivered, other.allows_local()) {
-                    (false, _) => Err(ZEXT_ERR_UNSUPPORTED),
-                    (true, true) => Err(Z_EINVAL),
-                    (true, false) => Ok(base),
+                match (kept, other.allows_local()) {
+                    (None, _) => Err(ZEXT_ERR_UNSUPPORTED),
+                    (Some(_), true) => Err(Z_EINVAL),
+                    (Some(_), false) => Ok(base),
                 },
                 "addressed: {other:?}"
             );
@@ -1023,8 +1034,15 @@ mod sessions {
             } else {
                 assert_eq!(
                     zext_publisher_set_settings(loaned, &moved),
+                    Z_OK,
+                    "the peers of `Any`, in a build that delivers to none of the session's own"
+                );
+                assert_eq!(read(&publisher), changed, "kept as the `Remote` it was");
+                moved.allowed_destination = Locality::SessionLocal as u8;
+                assert_eq!(
+                    zext_publisher_set_settings(loaned, &moved),
                     ZEXT_ERR_UNSUPPORTED,
-                    "a build that delivers to none of the session's own"
+                    "a destination that reaches no one"
                 );
                 assert_eq!(read(&publisher), changed, "left as it was");
             }

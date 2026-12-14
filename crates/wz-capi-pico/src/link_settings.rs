@@ -22,7 +22,7 @@ use core::mem::size_of;
 use wz_session_core::link_settings::{
     LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused, PathTasks,
 };
-use wz_session_core::policy::{CrossingLinks, SnResolution};
+use wz_session_core::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
@@ -483,7 +483,27 @@ pub struct zext_path_tasks_t {
     /// What the path's links deliver may wait this many bytes for a task `<path>/dispatch` that
     /// runs the callbacks; 0 runs them where the links are read.
     pub dispatch_bytes: u64,
+    /// The most samples that wait in the dispatch lane at once, at most the build's
+    /// `DELIVERY_LANE_EVENTS`; 0 is the session's.
+    pub dispatch_events: u32,
+    /// The most callbacks the samples waiting in the lane owe at once, one a sample; 0 is the
+    /// session's.
+    pub dispatch_callbacks: u32,
+    /// What a full lane does with a sample: `ZEXT_DISPATCH_OVERLOAD_*`.
+    pub dispatch_overload: zext_dispatch_overload_t,
+    /// Zero.
+    pub reserved_dispatch: [u8; 7],
 }
+
+/// What a path's full dispatch lane does with a sample (`ZEXT_DISPATCH_OVERLOAD_*`).
+pub type zext_dispatch_overload_t = u8;
+/// The sample waits outside the lane, and the path's read with it, until it goes in: nothing lost.
+pub const ZEXT_DISPATCH_OVERLOAD_BLOCK: zext_dispatch_overload_t = 0;
+/// The sample is refused and counted; the read goes on.
+pub const ZEXT_DISPATCH_OVERLOAD_REJECT: zext_dispatch_overload_t = 1;
+/// The newest samples queued behind the lane's head are taken out for it, each counted; the read
+/// goes on.
+pub const ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST: zext_dispatch_overload_t = 2;
 
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
@@ -491,16 +511,21 @@ const _: () = {
     assert!(core::mem::offset_of!(zext_path_tasks_t, lease_apart) == 9);
     assert!(core::mem::offset_of!(zext_path_tasks_t, reserved) == 10);
     assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_bytes) == 16);
-    assert!(size_of::<zext_path_tasks_t>() == 24);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_events) == 24);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_callbacks) == 28);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_overload) == 32);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, reserved_dispatch) == 33);
+    assert!(size_of::<zext_path_tasks_t>() == 40);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
+// The base is the struct before `dispatch_events`, which a program compiled before it hands.
 unsafe impl crate::sized_in::SizedIn for zext_path_tasks_t {
-    const BASE: usize = size_of::<zext_path_tasks_t>();
+    const BASE: usize = core::mem::offset_of!(zext_path_tasks_t, dispatch_events);
 }
 
-/// The tasks the program's struct asks, every member checked: a flag of 0 or 1, the reserved
-/// bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a task the build does not run: a
+/// The tasks the program's struct asks, every member checked: a flag of 0 or 1, an overload a
+/// constant names, the reserved bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a task the build does not run: a
 /// dispatch task in a build without `link-dispatch`, and a receive or a lease task in one
 /// without `link-tasks`. A path that asks one is refused rather than read by the session's read
 /// as though it had asked none.
@@ -510,16 +535,30 @@ fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
         1 => Ok(true),
         _ => Err(Z_EINVAL),
     };
-    if raw.reserved != [0; 6] || raw.reserved_size.iter().any(|byte| *byte != 0) {
+    if raw.reserved != [0; 6]
+        || raw.reserved_dispatch != [0; 7]
+        || raw.reserved_size.iter().any(|byte| *byte != 0)
+    {
         return Err(Z_EINVAL);
     }
+    let bound = |stated: u64| -> Result<Option<core::num::NonZeroUsize>, ZResult> {
+        Ok(usize::try_from(stated)
+            .map_err(|_| Z_EINVAL)?
+            .try_into()
+            .ok())
+    };
     let tasks = PathTasks {
         receive: flag(raw.receive)?,
         lease_apart: flag(raw.lease_apart)?,
-        dispatch_bytes: usize::try_from(raw.dispatch_bytes)
-            .map_err(|_| Z_EINVAL)?
-            .try_into()
-            .ok(),
+        dispatch_bytes: bound(raw.dispatch_bytes)?,
+        dispatch_events: bound(raw.dispatch_events.into())?,
+        dispatch_callbacks: bound(raw.dispatch_callbacks.into())?,
+        dispatch_overload: match raw.dispatch_overload {
+            ZEXT_DISPATCH_OVERLOAD_BLOCK => SubscriberOverload::Block,
+            ZEXT_DISPATCH_OVERLOAD_REJECT => SubscriberOverload::Reject,
+            ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST => SubscriberOverload::KeepLatest,
+            _ => return Err(Z_EINVAL),
+        },
     };
     #[cfg(not(feature = "link-dispatch"))]
     if tasks.dispatch_bytes.is_some() {
@@ -539,7 +578,9 @@ fn path_refusal_code(refused: PathRefused) -> ZResult {
         | PathRefused::NoMembers
         | PathRefused::Member
         | PathRefused::MemberOfAnother
-        | PathRefused::UnreadDispatch => Z_EINVAL,
+        | PathRefused::UnreadDispatch
+        | PathRefused::DispatchLaneUnasked
+        | PathRefused::DispatchEventsPastSlots => Z_EINVAL,
         PathRefused::Settings(refused) => refusal_code(refused),
         PathRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
@@ -555,7 +596,8 @@ fn path_refusal_code(refused: PathRefused) -> ZResult {
 /// endpoint among them; `Z_EINVAL` for a name that is empty, longer than 32 bytes, not UTF-8,
 /// holds a `/` or is `read`, a count of 0, an endpoint that is empty, not UTF-8, named twice or
 /// bundled by another path, a `struct_size` under either struct, a flag of `tasks` other than 0
-/// or 1, a reserved byte set, and every refusal [`zext_config_set_link_settings`] answers for
+/// or 1, a reserved byte set, a dispatch lane's events, callbacks or overload stated without its
+/// bytes, an overload no constant names, more events than the build's lane slots, and every refusal [`zext_config_set_link_settings`] answers for
 /// `settings`; `ZEXT_ERR_POLICY_OFF` as it answers; `ZEXT_ERR_UNSUPPORTED` for a task asked;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the path. A refused call leaves
 /// the config as it was, the earlier path of the name included.
@@ -1257,6 +1299,10 @@ mod tests {
             lease_apart,
             reserved: [0; 6],
             dispatch_bytes,
+            dispatch_events: 0,
+            dispatch_callbacks: 0,
+            dispatch_overload: ZEXT_DISPATCH_OVERLOAD_BLOCK,
+            reserved_dispatch: [0; 7],
         };
         let none = tasks(0, 0, 0);
         let mut reserved = none;
@@ -1400,6 +1446,140 @@ mod tests {
             Z_OK
         );
         assert_eq!(admitted(&unnamed).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
+    }
+
+    /// A path's dispatch lane takes the events, callbacks and overload its tasks state, read no
+    /// further than the program's `struct_size`; an overload no constant names, a reserved byte
+    /// set, a lane member without a dispatch task and more events than the build's slots are
+    /// refused and leave the config as it was. Turned red by a member dropped or read as another,
+    /// a program sized before the members refused, or a refusal that changes the config.
+    #[test]
+    fn a_path_states_the_bounds_and_overload_of_its_dispatch_lane() {
+        let stated = |cfg: &mut ConfigState, tasks: &zext_path_tasks_t| {
+            let pointers = [DIAL.as_ptr()];
+            let mut config = loaned(cfg);
+            // SAFETY: a live config, NUL-terminated strings, and a whole struct of tasks.
+            unsafe {
+                zext_config_set_path(
+                    &mut config,
+                    c"slow".as_ptr(),
+                    pointers.as_ptr(),
+                    1,
+                    core::ptr::null(),
+                    tasks,
+                )
+            }
+        };
+        let lane = zext_path_tasks_t {
+            struct_size: size_of::<zext_path_tasks_t>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            receive: 1,
+            lease_apart: 0,
+            reserved: [0; 6],
+            dispatch_bytes: 4096,
+            dispatch_events: 2,
+            dispatch_callbacks: 1,
+            dispatch_overload: ZEXT_DISPATCH_OVERLOAD_REJECT,
+            reserved_dispatch: [0; 7],
+        };
+        let mut cfg = config(false);
+        let asked = stated(&mut cfg, &lane);
+        #[cfg(not(feature = "link-dispatch"))]
+        {
+            assert_eq!(
+                asked, ZEXT_ERR_UNSUPPORTED,
+                "a dispatch task the build lacks"
+            );
+            assert!(cfg.link_settings.path("slow").is_none());
+        }
+        #[cfg(feature = "link-dispatch")]
+        {
+            assert_eq!(asked, Z_OK);
+            use wz_session_core::link_settings::LinkPath;
+            let held = |cfg: &ConfigState| cfg.link_settings.path("slow").map(LinkPath::tasks);
+            assert_eq!(
+                held(&cfg),
+                Some(PathTasks {
+                    receive: true,
+                    dispatch_bytes: core::num::NonZeroUsize::new(4096),
+                    dispatch_events: core::num::NonZeroUsize::new(2),
+                    dispatch_callbacks: core::num::NonZeroUsize::new(1),
+                    dispatch_overload: SubscriberOverload::Reject,
+                    ..PathTasks::NONE
+                })
+            );
+            let keep_latest = zext_path_tasks_t {
+                dispatch_overload: ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST,
+                ..lane
+            };
+            assert_eq!(stated(&mut cfg, &keep_latest), Z_OK);
+            assert_eq!(
+                held(&cfg).map(|tasks| tasks.dispatch_overload),
+                Some(SubscriberOverload::KeepLatest)
+            );
+            // A program compiled before the lane's members hands the struct without them: its
+            // lane is the session's, and it holds what it is handed.
+            let before_members = zext_path_tasks_t {
+                struct_size: core::mem::offset_of!(zext_path_tasks_t, dispatch_events),
+                ..lane
+            };
+            assert_eq!(stated(&mut cfg, &before_members), Z_OK);
+            assert_eq!(
+                held(&cfg),
+                Some(PathTasks {
+                    receive: true,
+                    dispatch_bytes: core::num::NonZeroUsize::new(4096),
+                    ..PathTasks::NONE
+                })
+            );
+        }
+        let before = cfg.link_settings.clone();
+        let mut reserved = lane;
+        reserved.reserved_dispatch[6] = 1;
+        // More events than the slots is judged where the build runs the task, and the task
+        // itself refused where it does not.
+        let past_slots = if cfg!(feature = "link-dispatch") {
+            Z_EINVAL
+        } else {
+            crate::result::ZEXT_ERR_UNSUPPORTED
+        };
+        let refused = [
+            (
+                zext_path_tasks_t {
+                    dispatch_overload: 3,
+                    ..lane
+                },
+                Z_EINVAL,
+            ),
+            (reserved, Z_EINVAL),
+            (
+                zext_path_tasks_t {
+                    dispatch_bytes: 0,
+                    ..lane
+                },
+                Z_EINVAL,
+            ),
+            (
+                zext_path_tasks_t {
+                    dispatch_events: u32::try_from(wz_session_core::caps::DELIVERY_LANE_EVENTS + 1)
+                        .unwrap_or(u32::MAX),
+                    ..lane
+                },
+                past_slots,
+            ),
+        ];
+        for (at, (tasks, code)) in refused.iter().enumerate() {
+            assert_eq!(stated(&mut cfg, tasks), *code, "refusal {at}");
+            assert_eq!(cfg.link_settings, before, "refusal {at} left the config");
+        }
+        assert_eq!(
+            [
+                ZEXT_DISPATCH_OVERLOAD_BLOCK,
+                ZEXT_DISPATCH_OVERLOAD_REJECT,
+                ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST
+            ],
+            [0, 1, 2]
+        );
     }
 
     /// A node's statement is held by its zid, as zenoh writes a zid with its trailing zeros

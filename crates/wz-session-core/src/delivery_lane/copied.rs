@@ -27,6 +27,7 @@
 use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 
 use super::{DeliveryLane, Next, Overload, Refusal, Stats};
 use crate::caps;
@@ -195,18 +196,39 @@ impl CopiedLane {
     }
 }
 
+/// What the statement of a lane of a set of links bounds it by: its byte area, and, each in place
+/// of the session's delivery-lane limit of the same name where it states one, the samples that wait
+/// at once and the callbacks they owe at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneBounds {
+    /// The bytes of the area.
+    pub bytes: NonZeroUsize,
+    /// The most samples waiting at once, never more than the lane's event slots; `None` is the
+    /// session's `DELIVERY_LANE_EVENTS`.
+    pub events: Option<NonZeroUsize>,
+    /// The most callbacks owed at once; `None` is the session's `DELIVERY_LANE_CALLBACKS`.
+    pub callbacks: Option<NonZeroUsize>,
+}
+
 impl<X> CopiedLane<X> {
-    /// The lane of a set of links, whose bound its statement names: a byte area `bytes` long,
-    /// held to the other delivery-lane limits of `limits`, that under `block` loses nothing, a
+    /// The lane of a set of links, whose bounds its statement names (`bounds`), held to the
+    /// delivery-lane limits of `limits` it leaves unstated, that under `block` loses nothing, a
     /// sample larger than the area waiting outside it as one that finds no room does. `None` when
     /// the heap has no room for the area, which a statement names and a build does not bound.
-    pub fn try_with_bytes(limits: &SessionLimits, bytes: core::num::NonZeroUsize) -> Option<Self> {
+    pub fn try_with_bounds(limits: &SessionLimits, bounds: LaneBounds) -> Option<Self> {
+        let bytes = bounds.bytes.get();
         let mut area = Vec::new();
-        area.try_reserve_exact(bytes.get()).ok()?;
-        area.resize(bytes.get(), 0);
+        area.try_reserve_exact(bytes).ok()?;
+        area.resize(bytes, 0);
+        let lane = Lane::with_bounds(
+            limits,
+            bytes,
+            bounds.events.map(NonZeroUsize::get),
+            bounds.callbacks.map(NonZeroUsize::get),
+        );
         Some(Self {
             whole: true,
-            ..Self::over_area(Lane::with_limits_over(limits, bytes.get()), area)
+            ..Self::over_area(lane, area)
         })
     }
 
@@ -242,10 +264,11 @@ impl<X> CopiedLane<X> {
         if overload == SubscriberOverload::Block
             && (self.whole || self.lane.can_ever_fit(captured.total))
         {
+            // The callback the sample owes is room too: one that would be refused for it waits.
             let no_room = matches!(
                 self.lane.fits(captured.total),
                 Err(Refusal::EventsFull | Refusal::BytesFull)
-            );
+            ) || !self.lane.admits_callbacks(1);
             // One larger than the area reaches here only in a lane that loses nothing, which hands
             // it out alone.
             let never = !self.lane.can_ever_fit(captured.total);
@@ -271,7 +294,7 @@ impl<X> CopiedLane<X> {
     pub fn admit_held(&mut self) -> bool {
         let mut admitted = false;
         while let Some(front) = self.held.front() {
-            if self.lane.fits(front.bytes.len()).is_err() {
+            if self.lane.fits(front.bytes.len()).is_err() || !self.lane.admits_callbacks(1) {
                 break;
             }
             let Some(held) = self.held.pop_front() else {
@@ -288,7 +311,7 @@ impl<X> CopiedLane<X> {
 
     /// The oldest sample waiting outside the lane, with what was kept beside it, its bytes moved
     /// into `scratch`, where it is larger than the area and the lane holds nothing: a lane that
-    /// loses nothing ([`Self::try_with_bytes`]) hands it out alone, as the area could never hold
+    /// loses nothing ([`Self::try_with_bounds`]) hands it out alone, as the area could never hold
     /// it. `None` otherwise. It holds no charge of the lane, so it is not completed.
     pub fn take_alone_with(&mut self, scratch: &mut Vec<u8>) -> Option<(SampleMeta, X)> {
         let front = self.held.front()?;
@@ -822,6 +845,111 @@ mod tests {
         assert_eq!(deliver(&mut lane), Some(1));
         assert!(lane.is_stopped());
     }
+    /// The bounds of a lane of `bytes` bytes that leaves the rest to the session's limits.
+    fn of_bytes(bytes: NonZeroUsize) -> LaneBounds {
+        LaneBounds {
+            bytes,
+            events: None,
+            callbacks: None,
+        }
+    }
+
+    /// A lane of a set of links of stated events and callbacks: each bound in place of the
+    /// session's, a sample past either held under `block` and lost nowhere, refused and counted
+    /// under `reject`, and the newest queued taken out for it under `keep-latest`. Turned red by a
+    /// stated bound read as the session's, by a sample past the callback budget refused under
+    /// `block`, or by a refused sample left uncounted.
+    #[test]
+    fn a_lane_of_stated_events_and_callbacks_answers_past_them_as_its_overload_says() {
+        let limits = SessionLimits::defaults();
+        let sample = |payload: &'static [u8], reliability| {
+            SampleRef::new("k", payload, SampleKind::Put, reliability)
+        };
+        let bounds = |events, callbacks| LaneBounds {
+            bytes: NonZeroUsize::new(4096).expect("a whole page"),
+            events: NonZeroUsize::new(events),
+            callbacks: NonZeroUsize::new(callbacks),
+        };
+        // Two events, as many callbacks: the third sample finds no slot.
+        let mut lane = CopiedLane::<u8>::try_with_bounds(&limits, bounds(2, 2)).expect("room");
+        assert_eq!(lane.stats().lane.event_capacity, 2);
+        assert_eq!(lane.stats().lane.callback_budget, 2);
+        for n in 0..2 {
+            assert_eq!(
+                lane.admit_with(
+                    &sample(b"a", Reliability::Reliable),
+                    SubscriberOverload::Reject,
+                    n
+                ),
+                Admission::Admitted
+            );
+        }
+        assert_eq!(
+            lane.admit_with(
+                &sample(b"c", Reliability::Reliable),
+                SubscriberOverload::Reject,
+                2
+            ),
+            Admission::Refused
+        );
+        assert_eq!(
+            lane.admit_with(
+                &sample(b"d", Reliability::BestEffort),
+                SubscriberOverload::Reject,
+                3
+            ),
+            Admission::Refused
+        );
+        let stats = lane.stats();
+        assert_eq!((stats.dropped_reliable, stats.dropped_best_effort), (1, 1));
+        assert_eq!(stats.lane.refused.events_full, 2);
+        assert!(!lane.holds(), "a refused sample waits nowhere");
+
+        // Under keep-latest the newest queued behind the head goes for the newcomer, counted.
+        assert_eq!(
+            lane.admit_with(
+                &sample(b"e", Reliability::Reliable),
+                SubscriberOverload::KeepLatest,
+                4
+            ),
+            Admission::Admitted
+        );
+        assert_eq!(lane.stats().dropped_reliable, 2);
+        let mut scratch = Vec::new();
+        assert_eq!(lane.take_head_with(&mut scratch).map(|(_, n)| n), Some(0));
+        lane.complete();
+        assert_eq!(lane.take_head_with(&mut scratch).map(|(_, n)| n), Some(4));
+        lane.complete();
+
+        // Four events but one callback: under block the second sample waits for the first's
+        // callback to have run, and goes in then.
+        let mut lane = CopiedLane::<u8>::try_with_bounds(&limits, bounds(4, 1)).expect("room");
+        assert_eq!(
+            lane.admit_with(
+                &sample(b"a", Reliability::Reliable),
+                SubscriberOverload::Block,
+                0
+            ),
+            Admission::Admitted
+        );
+        assert_eq!(
+            lane.admit_with(
+                &sample(b"b", Reliability::Reliable),
+                SubscriberOverload::Block,
+                1
+            ),
+            Admission::Held
+        );
+        assert!(!lane.admit_held(), "the callback owed is not run yet");
+        assert_eq!(lane.take_head_with(&mut scratch).map(|(_, n)| n), Some(0));
+        lane.complete();
+        assert!(lane.admit_held());
+        assert_eq!(lane.take_head_with(&mut scratch).map(|(_, n)| n), Some(1));
+        lane.complete();
+        let stats = lane.stats();
+        assert_eq!((stats.dropped_reliable, stats.lane.refused.total), (0, 0));
+    }
+
     /// A lane of a set of links: its byte area is the bound its statement names, and what the host
     /// keeps beside each sample comes back with it, in order, for one admitted at once and for one
     /// held under `block` until the drain admits it. Turned red by an area sized by the limits, or
@@ -829,8 +957,9 @@ mod tests {
     #[test]
     fn a_lane_of_stated_bytes_gives_back_what_was_kept_beside_each_sample() {
         let bytes = core::num::NonZeroUsize::new(16).expect("sixteen bytes");
-        let mut lane = CopiedLane::<u32>::try_with_bytes(&SessionLimits::defaults(), bytes)
-            .expect("room for sixteen bytes");
+        let mut lane =
+            CopiedLane::<u32>::try_with_bounds(&SessionLimits::defaults(), of_bytes(bytes))
+                .expect("room for sixteen bytes");
         assert_eq!(lane.stats().lane.byte_capacity, 16);
         let sample = |payload: &'static [u8]| {
             SampleRef::new("k", payload, SampleKind::Put, Reliability::Reliable)
@@ -870,8 +999,9 @@ mod tests {
     #[test]
     fn a_sample_larger_than_a_lane_that_loses_nothing_is_handed_out_alone() {
         let bytes = core::num::NonZeroUsize::new(16).expect("sixteen bytes");
-        let mut lane = CopiedLane::<u32>::try_with_bytes(&SessionLimits::defaults(), bytes)
-            .expect("room for sixteen bytes");
+        let mut lane =
+            CopiedLane::<u32>::try_with_bounds(&SessionLimits::defaults(), of_bytes(bytes))
+                .expect("room for sixteen bytes");
         let sample = |payload: &'static [u8]| {
             SampleRef::new("k", payload, SampleKind::Put, Reliability::BestEffort)
         };

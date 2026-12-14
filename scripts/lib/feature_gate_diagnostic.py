@@ -1157,11 +1157,14 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `was_told`, `note_told` and `retracts`, and
                 # `SessionLinkActions::declares_on_use`.
                 "keyexpr-declare-on-use",
-                # `link-loss-count` counts the frames a session handed a link that the link did
-                # not write. What it gates in public is METHODS under a simple cfg: the link's
-                # count, `LinkTx::lost_frames`, and the session's reading of it at a link,
-                # `SessionLinkActions::link_lost_frames_at`.
-                "link-loss-count",
+                # `link-loss-count` LEFT this list: the messages a send place lost at once
+                # (`send_place::LostMessages`) are under the bare feature in a public module, a
+                # simple site the submodule probe reads, so the feature is probed there.
+                # `link-loss-detail` keeps the detail of a loss beside that count. What it gates
+                # in public under a simple cfg is METHODS (`TransportTx::framed_data_lost_this_life`,
+                # `SessionLinkActions::link_framed_data_lost_at`) and fields of types every build
+                # with the count has (`LostMessages::framed_data`, `PlaceMessage::control`).
+                "link-loss-detail",
                 "multicast-declarations",
                 # `session-unicast-accept` gates a link's place in its session's receive pool,
                 # METHODS of `link::records::RxRegion` under a simple cfg (`pooled`, `idle`,

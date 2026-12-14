@@ -96,20 +96,14 @@ unsafe fn task_given_back(record: NonNull<wz_host_sync::ThreadRecord>) {
 /// # Safety
 /// `this_` must be null, or a valid, writable moved task.
 unsafe fn take_task(this_: *mut crate::abi::z_moved_task_t) -> Option<wz_host_sync::Thread> {
-    if this_.is_null() {
-        return None;
+    // SAFETY: the caller's contract; a live handle is a block `z_task_init` made whose thread's
+    // handle is not taken yet, so its record is held and the block lives; the thread is taken once.
+    unsafe {
+        crate::abi::retire(this_, |v| {
+            (*(*(v.handle as *const TaskState)).thread.get()).take()
+        })
     }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*this_)._this.handle };
-    // SAFETY: gravestoned before the box is touched, so a second call sees a
-    // null handle and returns `None`.
-    unsafe { (*this_)._this = crate::abi::z_owned_task_t::null_value() };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: a block `z_task_init` made whose thread's handle is not taken yet,
-    // so its record is held and the block lives; the thread is taken once.
-    unsafe { (*(*(handle as *const TaskState)).thread.get()).take() }
+    .flatten()
 }
 
 /// Spawn a task running `fun(arg)` (zenoh-c `z_task_init`).
@@ -225,6 +219,12 @@ pub unsafe extern "C" fn z_task_detach(this_: *mut crate::abi::z_moved_task_t) {
 /// `this_` must be null or a valid moved task.
 #[no_mangle]
 pub unsafe extern "C" fn z_task_drop(this_: *mut crate::abi::z_moved_task_t) {
+    crate::abi::owned_row!(
+        drop crate::abi::z_owned_task_t,
+        crate::abi::z_moved_task_t,
+        z_internal_task_null,
+        z_task_drop,
+    );
     // SAFETY: the caller's contract, delegated.
     unsafe { z_task_detach(this_) };
 }

@@ -241,6 +241,12 @@ pub unsafe extern "C" fn ze_serializer_finish(
 /// `this_` must be null or a valid moved serializer.
 #[no_mangle]
 pub unsafe extern "C" fn ze_serializer_drop(this_: *mut ze_moved_serializer_t) {
+    crate::abi::owned_row!(
+        drop ze_owned_serializer_t,
+        ze_moved_serializer_t,
+        ze_internal_serializer_null,
+        ze_serializer_drop,
+    );
     // SAFETY: as `ze_serializer_finish` — one state type, one handle shape.
     unsafe { crate::bytes::z_bytes_writer_drop(this_ as *mut crate::abi::z_moved_bytes_writer_t) }
 }
