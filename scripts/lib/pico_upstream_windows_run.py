@@ -6,13 +6,16 @@
 Windows size rows, made on a Windows machine bx places the run on (bx.toml
 `[commands.pico-upstream-windows]` and `[commands.pico-upstream-windows-measure]` for the programs,
 `[commands.pico-size-windows]`, `[commands.pico-size-windows-st]` and
-`[commands.pico-size-features-windows]` for the sizes).
+`[commands.pico-size-features-windows]` for the sizes), the split form's package built and tested there
+(`[commands.pico-split-windows]`), and the release library fuzzed there (`[commands.pico-fuzz-windows]`).
 
     pico_upstream_windows_run.py --run OUT
     pico_upstream_windows_run.py --build-into OUT
     pico_upstream_windows_run.py --run-measure OUT
     pico_upstream_windows_run.py --run-size OUT [--profile PROFILE]
     pico_upstream_windows_run.py --run-size-features OUT
+    pico_upstream_windows_run.py --run-split OUT
+    pico_upstream_windows_run.py --run-fuzz OUT
     pico_upstream_windows_run.py --selftest
 
 `--run` makes in OUT what the Platform workflow's `package-windows` and `pico-upstream-windows` jobs
@@ -66,6 +69,19 @@ row to commit, so a run over a table that holds one exits 1 and its report (`OUT
 is what fills the table. Neither takes a router or `WZ_PICO_PROGRAMS`: a size is no time, so any
 Windows machine reads it.
 
+`--run-split` makes the package of the same profile and width in its split form, the core library and the one
+over it, and tests it, as the Platform workflow's `package-windows` job does for that form: no program of
+zenoh-pico is run on it, so it takes no `WZ_PICO_PROGRAMS`.
+
+`--run-fuzz` fuzzes a library as the Fuzz workflow's `fuzz-windows` job does (`pico_windows_fuzz.py --run`):
+`WZ_FUZZ_PROFILE` is the registered profile, `WZ_FUZZ_SECONDS` how long, and both must be given. It is the
+machine's own width, x64. The compiler is the fuzz targets' nightly with its rust-src, which bx installs as
+`[platform.windows.tools.rust-nightly]` (`NIGHTLY_PLACE`). Its own `bin` goes in front of the run's `PATH`:
+bx puts the pinned compiler's there, which is no rustup proxy and reads no `RUSTUP_TOOLCHAIN`. The corpus is
+an empty directory of the run, removed when it ends; the record, the log and what crashed are in
+`OUT/report`. It ends 0 only when the library was built, the control that shows its sanitizer sees a fault in
+a DLL's global held, and the fuzzer ran with no finding.
+
 The router is the stock Windows release of zenoh at the version `scripts/build-zenohd.sh` pins, which
 bx installs as `[platform.windows.tools.zenohd]` (`ZENOHD_PLACE`, held to that table by the
 selftest). The hosted job builds the same release from its source with `cargo install`; a build
@@ -109,6 +125,12 @@ LICENSING = ("--license-file", "LICENSE", "--license-file", "LICENSE-COMMERCIAL.
              "--copyright", "Copyright (c) 2026 newmassrael")
 #: Where bx's tool store keeps the router, under the account's home (`[platform.windows.tools.zenohd]`).
 ZENOHD_PLACE = ".local/share/zenohd-{version}/zenohd.exe"
+#: Where rustup keeps the fuzz targets' nightly, under the account's home (`[platform.windows.tools.rust-nightly]`).
+NIGHTLY_PLACE = ".rustup/toolchains/{version}-x86_64-pc-windows-msvc"
+NIGHTLY_PINS = ROOT / "crates" / "wz-fuzz" / "rust-toolchain.toml"
+NIGHTLY_RE = re.compile(r'^channel = "(nightly-[0-9]+-[0-9]+-[0-9]+)"', re.MULTILINE)
+#: What a caller asks a fuzzed run by; bx.toml's `[env] pass` hands both to the machine.
+FUZZ_PROFILE, FUZZ_SECONDS = "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS"
 ZENOHD_VERSION_RE = re.compile(r'^ZENOHD_VERSION="\$\{ZENOHD_VERSION:-([0-9]+\.[0-9]+\.[0-9]+)\}"', re.MULTILINE)
 
 
@@ -175,12 +197,14 @@ def programs_command(python: pathlib.Path, zenohd: pathlib.Path, arch: str, buil
     return [python, LIB / "pico_upstream_programs.py", *of, "--zenohd", zenohd, *words]
 
 
-def package_zip(directory: pathlib.Path, arch: str, commit: str) -> pathlib.Path:
-    """The package without `std` of `arch` that `--build` left in `directory` of the tree at `commit`, by
+def package_zip(directory: pathlib.Path, arch: str, commit: str, form: str = "single") -> pathlib.Path:
+    """The package without `std` of `arch` and `form` that `--build` left in `directory` of the tree at `commit`, by
     its name (`pico_windows_package.package_name`): another commit's package may lie beside it."""
-    found = sorted(directory.glob(f"*-windows-{arch}-nostd-{commit[:10]}.zip"))
+    shape = "" if form == "single" else f"-{form}"
+    found = sorted(directory.glob(f"*-windows-{arch}{shape}-nostd-{commit[:10]}.zip"))
     if len(found) != 1:
-        raise Refusal(f"{directory} holds {len(found)} packages without std of {arch} made from {commit[:10]}, not one")
+        raise Refusal(f"{directory} holds {len(found)} {form} packages without std of {arch} made from "
+                      f"{commit[:10]}, not one")
     return found[0]
 
 
@@ -239,14 +263,15 @@ def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tu
     return python, env
 
 
-def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: str, arch: str) -> pathlib.Path:
-    """The package of `profile` for `arch`, built in `directory`, which then holds nothing else."""
+def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: str, arch: str,
+                  form: str = "single") -> pathlib.Path:
+    """The package of `profile` for `arch` in `form`, built in `directory`, which then holds nothing else."""
     if call([python, LIB / "pico_windows_package.py", "--build", emptied(directory), "--profile", profile, "--arch", arch,
-             "--form", "single", *LICENSING], env) != 0:
+             "--form", form, *LICENSING], env) != 0:
         raise Refusal(f"the package of {profile} did not build")
     said = subprocess.run([str(a) for a in source_command(False)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8").stdout
-    return package_zip(directory, arch, commit_of(said))
+    return package_zip(directory, arch, commit_of(said), form)
 
 
 def report_into(report: pathlib.Path, env: dict) -> None:
@@ -309,12 +334,27 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
     return 1
 
 
-def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str) -> pathlib.Path:
-    """The release package of `arch`, built in `out` and passed by its regression test."""
-    built = built_package(python, env, out / "package", PROFILE, arch)
+def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str, form: str = "single") -> pathlib.Path:
+    """The release package of `arch` in `form`, built in `out` and passed by its regression test."""
+    built = built_package(python, env, out / "package", PROFILE, arch, form)
     if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
         raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
     return built
+
+
+def run_split(out: pathlib.Path) -> int:
+    """`--run-split`: 0 where the split form's package built and its regression test passed."""
+    arch = arch_of(os.environ)
+    if os.environ.get("WZ_PICO_PROGRAMS"):
+        raise Refusal("WZ_PICO_PROGRAMS names programs, and the split form's package runs none")
+    if sys.platform != "win32":
+        raise Refusal("the run builds a Windows package and runs its DLLs: a Windows host makes it")
+    report = emptied(out / "report")
+    python, env = build_environment(out, sizes=False)
+    report_into(report, env)
+    built = tested_package(python, env, out, arch, "split")
+    print(f"  pico-upstream-windows split package on Windows {arch}: PASS: {built.name}", flush=True)
+    return 0
 
 
 def build_into(out: pathlib.Path) -> int:
@@ -345,6 +385,49 @@ def run(out: pathlib.Path, measure: bool) -> int:
     built = None if prebuilt else tested_package(python, env, out, arch)
     report_into(report, env)
     return call(programs_command(python, zenohd, arch, built, programs), env)
+
+
+def nightly_home(text: str, home: pathlib.Path) -> pathlib.Path:
+    """The toolchain under `home` of the nightly a rust-toolchain.toml's `text` pins."""
+    found = NIGHTLY_RE.search(text)
+    if found is None:
+        raise Refusal("crates/wz-fuzz/rust-toolchain.toml pins no dated nightly")
+    return home / NIGHTLY_PLACE.format(version=found.group(1))
+
+
+def fuzz_asked(env: dict) -> tuple[str, int]:
+    """The profile and the seconds of a fuzzed run its caller names: neither has a default, so a run no one
+    asked for is refused and not taken for one of some length."""
+    profile, seconds = env.get(FUZZ_PROFILE, ""), env.get(FUZZ_SECONDS, "")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", profile) or not (
+            ROOT / "configs" / "profiles" / f"{profile}.conf").is_file():
+        raise Refusal(f"{FUZZ_PROFILE} names a registered profile (configs/profiles), not '{profile}'")
+    if not re.fullmatch(r"[1-9][0-9]*", seconds):
+        raise Refusal(f"{FUZZ_SECONDS} is a whole number of seconds, at least one, not '{seconds}'")
+    if arch_of(env) != "x64":
+        raise Refusal("the library is fuzzed at the machine's own width, x64")
+    return profile, int(seconds)
+
+
+def fuzz_command(python: pathlib.Path, profile: str, seconds: int, report: pathlib.Path, corpus: str) -> list:
+    return [python, LIB / "pico_windows_fuzz.py", "--run", profile, "--seconds", seconds, "--out", report,
+            "--corpus", corpus]
+
+
+def run_fuzz(out: pathlib.Path) -> int:
+    """`--run-fuzz`: the fuzzer's own status, 0 only where it passed."""
+    profile, seconds = fuzz_asked(os.environ)
+    if sys.platform != "win32":
+        raise Refusal("the run builds a Windows DLL and fuzzes it: a Windows host makes it")
+    nightly = nightly_home(NIGHTLY_PINS.read_text(encoding="utf-8"), pathlib.Path.home()) / "bin"
+    if not (nightly / "rustc.exe").is_file():
+        raise Refusal(f"no compiler at {nightly}: bx installs it as [platform.windows.tools.rust-nightly]")
+    report = emptied(out / "report")
+    python, env = build_environment(out, sizes=False)
+    env["PATH"] = os.pathsep.join([str(nightly), env["PATH"]])
+    report_into(report, env)
+    with tempfile.TemporaryDirectory(prefix="pico-fuzz-corpus-", ignore_cleanup_errors=True) as corpus:
+        return call(fuzz_command(python, profile, seconds, report, corpus), env)
 
 
 def bx_tool_table(text: str, name: str) -> dict[str, str]:
@@ -487,11 +570,11 @@ def selftest() -> int:
         d = pathlib.Path(tmp)
         here, before = "a" * 40, "b" * 40
         named = {at: f"{pico_windows_package.package_name('1.0', 'p', *at)}.zip"
-                 for at in (("x64", here), ("x64", before), ("x86", here))}
+                 for at in (("x64", here), ("x64", before), ("x86", here), ("x64", here, "split"), ("x86", here, "split"))}
         for name in (*named.values(), named["x64", here].replace("-nostd-", "-std-")):
             (d / name).write_bytes(b"")
         # Red when the packages in a directory are counted: an earlier run's, of another commit, is there.
-        expect("the package of the width and the commit is found among the others",
+        expect("the package of the width, the commit and the form is found among the others",
                [package_zip(d, *at).name for at in named] == list(named.values()), named)
         try:
             package_zip(d, "x64", "c" * 40)
@@ -574,6 +657,43 @@ def selftest() -> int:
            passed is not None and {f'"{name}"' for name in ("WZ_PICO_ARCH", "WZ_PICO_PROGRAMS",
                                                             pico_windows_package.SOURCE_ENV)}
            <= set(passed.group(1).split(", ")), passed and passed.group(1))
+    expect("bx.toml gives the run the profile and the seconds a fuzzed run is asked by",
+           passed is not None and {f'"{FUZZ_PROFILE}"', f'"{FUZZ_SECONDS}"'} <= set(passed.group(1).split(", ")))
+    asks = {FUZZ_PROFILE: PROFILE, FUZZ_SECONDS: "60"}
+    expect("a fuzzed run is of the profile and the seconds its caller names, from a corpus and into a report of its own",
+           fuzz_asked(asks) == (PROFILE, 60)
+           and [str(a) for a in fuzz_command(py, PROFILE, 60, pathlib.Path("r"), "c")[2:]]
+           == ["--run", PROFILE, "--seconds", "60", "--out", "r", "--corpus", "c"])
+    for name, value in ((FUZZ_PROFILE, ""), (FUZZ_PROFILE, "no-such-profile"), (FUZZ_PROFILE, "../profiles/" + PROFILE),
+                        (FUZZ_SECONDS, ""), (FUZZ_SECONDS, "0"), (FUZZ_SECONDS, "-5"), (FUZZ_SECONDS, "1m"),
+                        ("WZ_PICO_ARCH", "x86")):
+        try:
+            fuzz_asked({**asks, name: value})
+            expect(f"a fuzzed run is refused where {name} is '{value}'", False)
+        except Refusal as err:
+            expect(f"a fuzzed run is refused where {name} is '{value}'", name in str(err) or "width" in str(err), err)
+    try:
+        nightly_home('[toolchain]\nchannel = "nightly"\n', pathlib.Path("/h"))
+        expect("a nightly of no date is refused", False)
+    except Refusal:
+        expect("a nightly of no date is refused", True)
+    pins = NIGHTLY_PINS.read_text(encoding="utf-8")
+    declared_text = (ROOT / "bx.toml").read_text(encoding="utf-8")
+    table = bx_tool_table(declared_text, "rust-nightly")
+    read = re.search(table.get("version_pattern", "(?!)"), pins, re.MULTILINE)
+    # Red when the run looks for the nightly where bx did not install it, or bx installs it with no rust-src.
+    expect("the run's nightly is where bx.toml's [platform.windows.tools.rust-nightly] has it, with its sources",
+           read is not None and ROOT / table.get("version_file", "") == NIGHTLY_PINS
+           and table.get("path") == f"~/{NIGHTLY_PLACE}/lib/rustlib/src/rust/library/Cargo.toml"
+           and "--component rust-src" in table.get("install", "")
+           and nightly_home(pins, pathlib.Path("/h")) == pathlib.Path("/h") / NIGHTLY_PLACE.format(version=read.group(1)),
+           table)
+    fuzzed = declared.get("pico-fuzz-windows", {})
+    words = shlex.split(fuzzed.get("run", ""))
+    expect("bx.toml declares the fuzzed run on Windows, brings its report back and gives it the nightly",
+           fuzzed.get("platform") == "windows" and words[2:4] == ["scripts/lib/pico_upstream_windows_run.py", "--run-fuzz"]
+           and fuzzed.get("artifacts") == f'["{words[4]}/report"]'
+           and f'needed_by = ["{pathlib.Path(__file__).name} {words[3]}"]' in declared_text.splitlines(), fuzzed)
     told = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     for sizes in (False, True):
         done = subprocess.run([str(a) for a in source_command(sizes)], capture_output=True, text=True,
@@ -584,6 +704,11 @@ def selftest() -> int:
         expect(f"bx.toml declares the Windows tool {name} the run needs, for this run",
                "pico_upstream_windows_run.py" in (ROOT / "bx.toml").read_text(encoding="utf-8")
                and bool(bx_tool_table((ROOT / "bx.toml").read_text(encoding="utf-8"), name)))
+    split = declared.get("pico-split-windows", {})
+    words = shlex.split(split.get("run", ""))
+    expect("bx.toml declares the split form's package on Windows and brings the package and its report back",
+           split.get("platform") == "windows" and words[2:4] == ["scripts/lib/pico_upstream_windows_run.py", "--run-split"]
+           and split.get("artifacts") == f'["{words[4]}/package", "{words[4]}/report"]', split)
     print(f"  pico-upstream-windows selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -596,6 +721,8 @@ def parsed(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--run-measure", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-size", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-size-features", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-split", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-fuzz", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--profile", choices=SIZE_PROFILES, help="the release profile --run-size reads")
     args = ap.parse_args(argv)
@@ -614,6 +741,10 @@ def main(argv: list[str]) -> int:
             return run_size(args.run_size.absolute(), args.profile, False)
         if args.run_size_features is not None:
             return run_size(args.run_size_features.absolute(), args.profile, True)
+        if args.run_split is not None:
+            return run_split(args.run_split.absolute())
+        if args.run_fuzz is not None:
+            return run_fuzz(args.run_fuzz.absolute())
         if args.build_into is not None:
             return build_into(args.build_into.absolute())
         measure = args.run_measure is not None

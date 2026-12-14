@@ -732,6 +732,7 @@
 "wz-capi-coop:*:329fc648 key-matching-listener" = ""
 "wz-capi-coop:*:329fc648 link-sets" = ""
 "wz-capi-coop:*:329fc648 link-settings" = ""
+"wz-capi-coop:*:329fc648 link-times" = ""
 "wz-capi-coop:*:329fc648 listen" = ""
 "wz-capi-coop:*:329fc648 local-subscriber" = ""
 "wz-capi-coop:*:329fc648 multicast-send-hold" = ""
@@ -1201,6 +1202,30 @@
 # it as it refuses the receive task beside it.
 "wz-capi-coop:engine::path_task_admission:::b4ccfa8c" = "wz-capi-coop|hook|engine::path_task_admission::|"
 "wz-capi-coop:engine::path_task_admission:::b4ccfa8c link-dispatch" = ""
+
+# What a put whose retry was spent with no link taking it answers, the failure a list's passes went
+# on past before it, in the same build.
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542" = "wz-capi-coop|hook|engine::push::put::spent_retry_tests::|"
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 admission-retry" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 link-report" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 listen" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 publish-target" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 query" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 queryable" = ""
+
+# A list's report passes with a retry and a set's does not (`publish-reached-targets` beside
+# `publish-target`), in the build the list legs of `tests::put_targets::` take.
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542" = "wz-capi-coop|hook|engine::push::statements::fallback_tests::|"
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 admission-retry" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 link-report" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 listen" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 publish-target" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 query" = ""
+"wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542 queryable" = ""
 
 # The process's table of engines grown on the host's pages (`host-pages`): a table that grows
 # with nothing of the allocator (`engine::reach::tests::`), and an open refused at its dials
@@ -2750,6 +2775,31 @@
 "wz-capi-coop:tests::put_targets:::4276d381 query" = ""
 "wz-capi-coop:tests::put_targets:::4276d381 queryable" = ""
 
+# Puts to sets and to lists of nodes with their sends reported and retried where each face has a send
+# place of its own (`face-send-places`), whose retry passes the faces apart.
+"wz-capi-coop:tests::put_targets:::5295080a" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::5295080a admission-retry" = ""
+"wz-capi-coop:tests::put_targets:::5295080a face-send-places" = ""
+"wz-capi-coop:tests::put_targets:::5295080a link-report" = ""
+"wz-capi-coop:tests::put_targets:::5295080a listen" = ""
+"wz-capi-coop:tests::put_targets:::5295080a local-subscriber" = ""
+"wz-capi-coop:tests::put_targets:::5295080a publish-reached-targets" = ""
+"wz-capi-coop:tests::put_targets:::5295080a publish-target" = ""
+"wz-capi-coop:tests::put_targets:::5295080a query" = ""
+"wz-capi-coop:tests::put_targets:::5295080a queryable" = ""
+
+# Puts to sets and to lists of nodes (`TargetNodes::reached`) with their sends reported and retried,
+# in the send-lock form: each link's outcome noted as the put's legs settle it.
+"wz-capi-coop:tests::put_targets:::8cb79542" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::8cb79542 admission-retry" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 link-report" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 listen" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 publish-target" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 query" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 queryable" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): a listener's put to sets of the two
 # clients that dialled it, the session's own subscribers among them.
 "wz-capi-coop:tests::put_targets:::ca9cb1ab" = "wz-capi-coop|hook|tests::put_targets::|"
@@ -3028,6 +3078,32 @@
 "wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 tx-lend-only" = ""
 "wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 wz-session-core/rx-lent-only" = ""
 
+# The same close of a session with two peer faces (`close-tells-peers`), where a link holds one
+# record, in each form of the locks: a send place of each face's, the session's one send lock (no
+# `face-send-places`) and one thread.
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da" = "wz-capi-coop|hook|tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame|"
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da -default" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da listen" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da push" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da std" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da tx-lend-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da wz-session-core/rx-lent-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6" = "wz-capi-coop|hook|tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame|"
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 -default" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 listen" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 push" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 std" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 threads" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 tx-lend-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 wz-session-core/rx-lent-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d" = "wz-capi-coop|hook|tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame|"
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d listen" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d tx-lend-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d wz-session-core/rx-lent-only" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
@@ -3113,6 +3189,26 @@
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-compression" = ""
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-lowlatency" = ""
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-qos" = ""
+
+# How long a message that may not be dropped waits for room on the links it goes out on, each for
+# its own statement's (`link-times`): where each face has a send place and where the session has the
+# one send lock (no `face-send-places`).
+"wz-capi-coop:tests::tx_expiry:::7945033c" = "wz-capi-coop|hook|tests::tx_expiry::|"
+"wz-capi-coop:tests::tx_expiry:::7945033c -default" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c link-times" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c listen" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c publish-targets" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c push" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c query" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c queryable" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c std" = ""
+"wz-capi-coop:tests::tx_expiry:::7945033c threads" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2" = "wz-capi-coop|hook|tests::tx_expiry::|"
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 link-times" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 listen" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 publish-targets" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 query" = ""
+"wz-capi-coop:tests::tx_expiry:::fa46bec2 queryable" = ""
 
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node
@@ -4899,6 +4995,10 @@
 "wz-capi-pico:link_report:::db5e7839 session-step" = ""
 "wz-capi-pico:link_report:::db5e7839 time-base" = ""
 
+# A report that counts the sends past its room as taken or not (`publication-reached-targets`).
+"wz-capi-pico:link_report::tests:::a7e129f8" = "wz-capi-pico|hook|link_report::tests::|"
+"wz-capi-pico:link_report::tests:::a7e129f8 publication-reached-targets" = ""
+
 # A declaring door's rule of its set (`entity-link-rules`): its bits judged before the session.
 "wz-capi-pico:link_sets:::731e8679" = "wz-capi-pico|hook|link_sets::|"
 "wz-capi-pico:link_sets:::731e8679 entity-link-rules" = ""
@@ -4932,13 +5032,15 @@
 "wz-capi-pico:link_settings:::48f66ad6 link-dispatch" = ""
 "wz-capi-pico:link_settings:::48f66ad6 object-pool" = ""
 
-# What one link is opened with apart from the session's (`link-settings`): the door's unit
+# What one link is opened with apart from the session's (`link-settings`), its times among it
+# (`link-times`): the door's unit
 # tests and the integration file that reads it on the wire (`files::link_settings::`), each
 # with the program's transport (`app-transport`) its stack and group tests need, and the
 # target `it` built with `object-pool`. The one filter names both.
 "wz-capi-pico:link_settings:::b81a045f" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::b81a045f app-transport" = ""
 "wz-capi-pico:link_settings:::b81a045f link-settings" = ""
+"wz-capi-pico:link_settings:::b81a045f link-times" = ""
 "wz-capi-pico:link_settings:::b81a045f object-pool" = ""
 
 # The path door where the build runs a path's receive task (`link-tasks`): the door holds
@@ -5064,6 +5166,19 @@
 "wz-capi-pico:publication:::05441e88 publication-targets" = ""
 "wz-capi-pico:publication:::05441e88 session-step" = ""
 "wz-capi-pico:publication:::05441e88 time-base" = ""
+
+# One write to each node of a list that is reached (`publication-reached-targets`): the list read and
+# admitted, its mode's place in each options struct, what the write reads by its links, and a hub's
+# writes to lists of the nodes that dialled it.
+"wz-capi-pico:publication:::66a27bef" = "wz-capi-pico|hook|publication::|"
+"wz-capi-pico:publication:::66a27bef app-transport" = ""
+"wz-capi-pico:publication:::66a27bef config-drive" = ""
+"wz-capi-pico:publication:::66a27bef config-limits" = ""
+"wz-capi-pico:publication:::66a27bef config-policy" = ""
+"wz-capi-pico:publication:::66a27bef connectivity" = ""
+"wz-capi-pico:publication:::66a27bef publication-reached-targets" = ""
+"wz-capi-pico:publication:::66a27bef session-step" = ""
+"wz-capi-pico:publication:::66a27bef time-base" = ""
 
 # The write doors with every statement beside their options (`publication::`), a retry among
 # them, over a session whose config reads its policy and its limits: the form that sends a
@@ -6038,11 +6153,12 @@
 "wz-runtime-coop:faces:::381af856 connectivity" = ""
 "wz-runtime-coop:faces:::381af856 session-unicast" = ""
 
-# A face's lost frames, read with no lend of its place (`link-loss-count`), on the heap
-# profile's faces (`faces::`).
+# A face's lost frames, read with no lend of its place (`link-loss-count`), and the wait for room
+# its link states, told to its place (`link-times`), on the heap profile's faces (`faces::`).
 "wz-runtime-coop:faces:::abb3e672" = "wz-runtime-coop|hook|faces::|"
 "wz-runtime-coop:faces:::abb3e672 alloc" = ""
 "wz-runtime-coop:faces:::abb3e672 link-loss-count" = ""
+"wz-runtime-coop:faces:::abb3e672 link-times" = ""
 "wz-runtime-coop:faces:::abb3e672 session-unicast" = ""
 
 # A port the open could not listen on, kept apart and listened on again at its pace
@@ -7583,8 +7699,8 @@
 "wz-session-core:link_restriction:::731e8679" = "wz-session-core|hook|link_restriction::|"
 "wz-session-core:link_restriction:::731e8679 entity-link-rules" = ""
 
-# What one link is opened with apart from the session's (`link-settings`): its statements
-# (`link_settings::`) and the origin the Open announces in place of the derived one
+# What one link is opened with apart from the session's (`link-settings`, `link-times`): its
+# statements (`link_settings::`) and the origin the Open announces in place of the derived one
 # (`session_actions::bundle_tests::facts_lock::`); and the frames a link did not write, counted
 # on it (`link-loss-count`, with `codec-push`, whose frame the test hands the link). The
 # bundle's tests need `session-unicast` and a handshake body, which `link-settings` turns on.
@@ -7593,6 +7709,7 @@
 "wz-session-core:link_settings:::9102cf10 codec-push" = ""
 "wz-session-core:link_settings:::9102cf10 link-loss-count" = ""
 "wz-session-core:link_settings:::9102cf10 link-settings" = ""
+"wz-session-core:link_settings:::9102cf10 link-times" = ""
 "wz-session-core:link_settings:::9102cf10 session-unicast" = ""
 
 # The set of a program's listeners on one entity of a C ABI (`listener-sets`, which the
@@ -7674,6 +7791,11 @@
 # As `inline_keys_give_room_of_zero_bytes`'s: the bytes an ABI keeps with a write filter's row.
 "wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length|"
 "wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
+
+# A write to the nodes of a list that are reached (`publish-reached-targets`): the list checked, the
+# faces it takes and where it is unreached, beside the sets'.
+"wz-session-core:peer_target:::db463743" = "wz-session-core|hook|peer_target::|"
+"wz-session-core:peer_target:::db463743 publish-reached-targets" = ""
 
 # The one leg a write to one node falls back to (`publish-fallback`): its face, else the lowest
 # group whose members include it, else nowhere.

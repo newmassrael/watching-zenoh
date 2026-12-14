@@ -1520,6 +1520,14 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 lease_ms: stated.lease(params.lease_ms),
                 join_interval_ms: stated.join_interval_ms.unwrap_or(params.join_interval_ms),
                 max_sessions: stated.max_members.or(params.max_sessions),
+                #[cfg(feature = "link-times")]
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    // A group's link is ended by no lease of its own, which bounds no wait.
+                    wait_before_close_us: stated
+                        .send_wait_us(u64::MAX)
+                        .unwrap_or(params.tx_queue.wait_before_close_us),
+                    ..params.tx_queue
+                },
                 ..params
             },
             None => params,
@@ -1652,6 +1660,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             shared,
             #[cfg(feature = "transport-stats")]
             InRow(stats.0),
+            #[cfg(feature = "link-times")]
+            stated.and_then(|stated| stated.group_keep_alive),
         );
         let counts = tx.part(Stage::<L, C>::counts);
         let join = GroupJoinPart {
@@ -3105,6 +3115,10 @@ struct GroupRun<T> {
     /// the messages of the members of a session before it, whose rows are this one's members'
     /// again.
     fresh: bool,
+    /// How many keepalives the group sends in a lease where its endpoint states it
+    /// (`link-times`), told the session's step as it is opened.
+    #[cfg(feature = "link-times")]
+    keep_alives: Option<u32>,
 }
 
 /// The state the session core's one step body keeps for a group's session between its steps.
@@ -3289,6 +3303,7 @@ impl<T> Vacant<'_, T> {
         transport: T,
         shared: JoinShared,
         #[cfg(feature = "transport-stats")] stats: InRow<RunStats>,
+        #[cfg(feature = "link-times")] keep_alives: Option<u32>,
     ) {
         let Self(place) = self;
         place.table = Some(table);
@@ -3300,6 +3315,8 @@ impl<T> Vacant<'_, T> {
             stats,
             step: None,
             fresh: true,
+            #[cfg(feature = "link-times")]
+            keep_alives,
         });
     }
 }
@@ -3399,11 +3416,15 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: as above, under the session's lock, and nothing is handed out while the session is
         // opened.
         let dispatcher = prepared.exclusive(unsafe { Hold::assume() });
-        run.step = Some(SessionStep::opened(
+        let step = run.step.insert(SessionStep::opened(
             dispatcher,
             &mut StepLink(&mut run.transport),
             due,
         ));
+        #[cfg(feature = "link-times")]
+        step.state_keep_alives(run.keep_alives);
+        #[cfg(not(feature = "link-times"))]
+        let _ = step;
     }
 
     /// One step of the session the place holds, its members' chains staged in `chains`, the
@@ -5380,6 +5401,8 @@ mod place_tests {
                 shared,
                 #[cfg(feature = "transport-stats")]
                 stats,
+                #[cfg(feature = "link-times")]
+                None,
             );
         place.open(due);
     }
@@ -5939,6 +5962,8 @@ mod place_tests {
                 cells,
                 #[cfg(feature = "transport-stats")]
                 stats,
+                #[cfg(feature = "link-times")]
+                None,
             );
         assert!(!place.holds(), "a join not opened yet holds no session");
         assert!(

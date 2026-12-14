@@ -19,8 +19,8 @@ datagram lies.
 | read a message's head once, refuse a chain | `read_unit` 2750 | `unit_walk::read_head` 32 |
 | the `Frame` arm: gate the head, then lend the records | `frame_in_place` 2343, `admit_head_in_place` 985 | `member_frame_in_place` 861 |
 | lend the records | `walk_records_in_place` 2536 | `lend_member_records` 951 |
-| the `Fragment` arm | `UnitStage::fragment` (1577), `fragment_in_face` 1933 | `stage_member_fragment` 1410 |
-| a gate-dropped channel | `UnitStage::frame_dropped` | `clear_member_channel` 1352 |
+| the `Fragment` arm | `RxReassembly::take_fragment`, `fragment_in_face` 1933 | `stage_member_fragment` 1410 |
+| a gate-dropped channel | `RxReassembly::frame_dropped` | `clear_member_channel` 1352 |
 | the control arm | `control_unit` 2077, `read_control_in_place` 2158 | `group_control` 533, `member_closed` 1375 |
 | a refused head | `refused_unit` 2096 | `Head::Refused` in `walk_kept` |
 
@@ -41,7 +41,7 @@ and the `Frame` arm's order (gate the head, pass a dropped frame's records over,
 resume where a kept walk stopped). `unit_walk::walk_units` and `read_head` are deleted, and so are
 `walk_kept`'s unit loop and `member_frame_in_place`'s admission and resume logic.
 
-Each kind's own half becomes one seam, the receive's kind. It extends `UnitStage` and holds:
+Each kind's own half becomes one seam, the receive's kind. It extends `RxReassembly` and holds:
 
 | the kind answers | the link | the group |
 |---|---|---|
@@ -159,3 +159,19 @@ Size: `size_ledger_gate.py --explain` on both cases, before and after. Speed: th
 ## 7. Order
 
 D4c and D4d land, then D4r (this file), then D5.
+
+## 8. What is left, 2026-12-14
+
+The one walk is on main. These are the bytes it and the group's step still carry.
+
+1. The 1,130 B by which the group's step is over the 6,000 aimed at
+   (`docs/size/steps/group-face-kind.md`, `group-turn`): first `begin`, 863 of `Session::group_step`
+   (the carrier, the beacon and the tick, the sends held back), then the row's place, its check and
+   what the step came to, 840.
+2. Done: the release DLL walked a member's datagram by two copies of the one walk. It carries both
+   places a member's fragments rejoin, the face's Router and the member's own buffers, and
+   `ChosenChains` chose between them outside the walk: `GroupStep::read_one` was 12,053 B there, read
+   at `9e87b15e86`, against 5,192 of the same reads in `pico-api-coop-nostd`, which carries one.
+   `ChosenChains` is now itself the chains the walk is given (`MemberChains`), and chooses at each
+   call of them, so the walk is one body in that build too: the DLL's flash is 6,036 B less, and the
+   images that carry one place (`nostd`, `pdef`, `api`) are unchanged.

@@ -1510,8 +1510,9 @@ pub enum StatementNotHonoured {
     /// A publish addressed to a set of nodes, one of which no link it may use reached when it was
     /// decided, or the session itself where the publish's destination or the session's policy
     /// leaves its own subscribers out: sent to none of them, links and own subscribers alike,
-    /// rather than to some. Not a statement the engine lacks but the one call it could not carry
-    /// out whole now.
+    /// rather than to some. Or one addressed to a list sent to the nodes of it that are reached
+    /// (`TargetNodes::reached`), none of which was. Not a statement the engine lacks but the one
+    /// call it could not carry out now.
     #[cfg(feature = "publish-targets")]
     NodesUnreached,
     /// A report of what became of each send of a query or a publish, link by link: an engine that
