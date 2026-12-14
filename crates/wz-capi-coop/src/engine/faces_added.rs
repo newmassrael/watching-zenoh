@@ -654,6 +654,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(face) = self.direct.get(at) {
             self.arm_life(face, 0);
         }
+        // A read already waiting computed its bound before this due was written: rung, it asks
+        // the dial now rather than at the end of its idle wait.
+        #[cfg(feature = "threads")]
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
     }
 
     /// Whether the session would refuse a face now for holding as many as `max_faces` admits

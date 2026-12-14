@@ -3501,9 +3501,9 @@ perf_fail() {
 # matrix runs P and W, and the gate says so. The record (perf_matrix.py external-record) carries the label and the
 # digests of the library and its config.h into the run's local result file only.
 perf_external_arm() {
-    local dir="$1" lib="${WZ_PERF_EXTERNAL_LIB:-}" inc="${WZ_PERF_EXTERNAL_INCLUDE:-}" why="" lib_dir
+    local dir="$1" lib="${WZ_PERF_EXTERNAL_LIB:-}" inc="${WZ_PERF_EXTERNAL_INCLUDE:-}" why="" lib_dir program=0
     local cc_args=()
-    rm -f "$dir/bin/perf_probe_X" "$dir/external.json"
+    rm -f "$dir/bin/perf_probe_X" "$dir/bin/perf_probe_Xapp" "$dir/external.json"
     if [ -z "$lib" ] || [ -z "$inc" ]; then
         why="WZ_PERF_EXTERNAL_LIB and WZ_PERF_EXTERNAL_INCLUDE are not both set; docs/pico-perf-matrix.md says what they name"
     elif [ ! -f "$lib" ]; then
@@ -3522,6 +3522,15 @@ perf_external_arm() {
             2>"$dir/build-probe-X.log"; then
             rm -f "$dir/bin/perf_probe_X"
             why="perf_probe did not build against the external library (see $dir/build-probe-X.log)"
+        elif [ "${WZ_PERF_EXTERNAL_PROGRAM_ASKED:-0}" = 1 ]; then
+            # A package of wz's built from this tree, with the program's transport: its probe over that transport,
+            # against the tree's zext headers, as arm W's (Wapp).
+            cc -std=gnu11 -O2 "$root/scripts/host-bench/perf_probe.c" -DZENOH_LINUX -DPERF_WZ_ARM \
+                -DPERF_PROGRAM_TRANSPORT -I"$inc" -I"$root/crates/wz-capi-core/include" \
+                -o "$dir/bin/perf_probe_Xapp" "$lib" "-Wl,-rpath,$lib_dir" \
+                -lpthread ${cc_args[@]+"${cc_args[@]}"} 2>"$dir/build-probe-Xapp.log" \
+                || perf_fail "arm X's probe over the program's transport did not build (see $dir/build-probe-Xapp.log)"
+            program=1
         fi
     fi
     if [ -n "$why" ]; then
@@ -3529,8 +3538,8 @@ perf_external_arm() {
         python3 -I "$root/scripts/host-bench/perf_matrix.py" external-record "$dir/external.json" "$why" \
             || perf_fail "the record of arm X could not be written"
     else
-        python3 -I "$root/scripts/host-bench/perf_matrix.py" external-record "$dir/external.json" \
-            || perf_fail "the record of arm X could not be written"
+        WZ_PERF_EXTERNAL_PROGRAM="$program" python3 -I "$root/scripts/host-bench/perf_matrix.py" external-record \
+            "$dir/external.json" || perf_fail "the record of arm X could not be written"
         echo "pico-compare: arm X built against the external library"
     fi
 }
@@ -3845,6 +3854,7 @@ perf_pair() {
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$bin" --run "$run" "${perf_reps_args[@]}" \
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
+        --links "${PICO_CMP_PERF_LINKS:-1,10,limit}" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" --pings "${PICO_CMP_PINGS:-20000}" \
         --reference-record "$head/reference.json" --base-record "$base/base.json" \
         --run-text-record "$out/perf-pair/run-text.json"
@@ -3934,6 +3944,13 @@ perf_package_arm() {
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico "${package_named[@]}" \
         --first-link "$first" --out "$dir/package-X-first" >"$dir/build-package-X-first.log" 2>&1 \
         || perf_fail "the first link of the profile $profile's package did not build (see $dir/build-package-X-first.log)"
+    # The package carries the program's transport where its profile turns app-transport on, and the reserve cells read
+    # a listener over it: arm X is then given its probe over that transport too.
+    if grep -q '^CONFIG_WZ_CAP_APP_TRANSPORT=y$' "$root/configs/profiles/$profile.conf"; then
+        export WZ_PERF_EXTERNAL_PROGRAM_ASKED=1
+    else
+        export WZ_PERF_EXTERNAL_PROGRAM_ASKED=0
+    fi
     export WZ_PERF_EXTERNAL_LIB="$first/libwz_capi_pico.so" WZ_PERF_EXTERNAL_INCLUDE="$dir/include-X" \
         WZ_PERF_EXTERNAL_NAME="package-$profile"
     perf_external_arm "$dir"
@@ -3979,7 +3996,8 @@ run_text_verdict() {
 
 # perf_matrix [reps] [sizes]: build the arms (unless PICO_CMP_NO_BUILD=1), run the matrix and judge the run. The
 # cells can be narrowed with PICO_CMP_PERF_TRANSPORTS, PICO_CMP_PERF_BATCHING and PICO_CMP_PERF_WORKLOADS (comma
-# lists of perf_matrix.py's words), to the cells PICO_CMP_PERF_CELLS names (tcp/on/thr/64,...; run --cells) or to
+# lists of perf_matrix.py's words; `reserve` adds the reserve cells, at the links PICO_CMP_PERF_LINKS names, run
+# --links), to the cells PICO_CMP_PERF_CELLS names (tcp/on/thr/64,...; run --cells) or to
 # the cells an earlier run's perf.json PICO_CMP_PERF_ONLY_DEBTS names did not win (run --only-debts, which ends
 # without a run, exit 0, when none is owed), and a cell's length set with PICO_CMP_PERF_WARMUP_MS and
 # PICO_CMP_PERF_WINDOW_S (perf_matrix.py's own when unset; changed only on a `perf_matrix.py lengths` reading that
@@ -4022,6 +4040,7 @@ perf_matrix() {
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$run" "${perf_reps_args[@]}" \
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
+        --links "${PICO_CMP_PERF_LINKS:-1,10,limit}" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" \
         --pings "${PICO_CMP_PINGS:-20000}" ${PICO_CMP_PERF_WARMUP_MS:+--warmup-ms "$PICO_CMP_PERF_WARMUP_MS"} \
         ${PICO_CMP_PERF_WINDOW_S:+--window-s "$PICO_CMP_PERF_WINDOW_S"} --reference-record "$dir/reference.json" \
@@ -4163,6 +4182,7 @@ perf_heap_count() {
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$counted/run" --reps 1 \
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
+        --links "${PICO_CMP_PERF_LINKS:-1,10,limit}" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" --pings "${PICO_CMP_PINGS:-20000}" \
         --reference-record "$dir/reference.json" --arms P,W --heap-shim "$counted/heap_peak.so" \
         ${sites_args[@]+"${sites_args[@]}"} || rc=$?

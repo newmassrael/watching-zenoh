@@ -625,13 +625,15 @@ impl Destinations {
         Self(wz_dgram_dest::Destinations::unjudged())
     }
 
-    /// The datagrams sent to one of `kept` kept, and, with `interface`, only those that arrived on
-    /// it where the host says which.
-    pub(crate) fn of_groups(
-        kept: impl IntoIterator<Item = IpAddr>,
-        interface: Option<u32>,
-    ) -> Self {
-        Self(wz_dgram_dest::Destinations::of_groups(kept, interface))
+    /// The datagrams sent to `group` or one of `joins` kept, and, with `interface`, only those
+    /// that arrived on it where the host says which. Out of line and of one argument type: a link's
+    /// and a scouting socket's rule are made by one body, not one for each shape of the addresses.
+    #[inline(never)]
+    pub(crate) fn of_groups(group: IpAddr, joins: &[IpAddr], interface: Option<u32>) -> Self {
+        Self(wz_dgram_dest::Destinations::of_groups(
+            core::iter::once(group).chain(joins.iter().copied()),
+            interface,
+        ))
     }
 
     /// Whether the datagram `arrival` tells of is this socket's.
@@ -838,7 +840,8 @@ fn destinations_of(plan: &Plan<'_>, pinned: bool) -> Destinations {
         }
     });
     Destinations::of_groups(
-        core::iter::once(plan.group).chain(plan.joins.iter().copied()),
+        plan.group,
+        plan.joins,
         interface.filter(|index| *index != 0),
     )
 }
@@ -993,7 +996,7 @@ fn scout_joined<S: MulticastSocket>(
     let (told, keeps) = if at.ip().is_unspecified() && S::GIVES_DESTINATION {
         (
             Told::Destination,
-            Destinations::of_groups([plan.group], None),
+            Destinations::of_groups(plan.group, &[], None),
         )
     } else {
         (Told::Nothing, Destinations::unjudged())
@@ -2267,7 +2270,7 @@ pub(crate) fn foreign_membership<S: MulticastSocket + 'static>(
     let sockets = bind_link_told::<S>(own, port, &joined_to_both, told)?;
     // The link's own group alone is kept: the second membership is the host's, not the link's.
     let destinations = if judged {
-        Destinations::of_groups([own], None)
+        Destinations::of_groups(own, &[], None)
     } else {
         Destinations::unjudged()
     };
@@ -3390,6 +3393,34 @@ mod tests {
         flags & libc::O_NONBLOCK != 0
     }
 
+    /// A link's rule keeps what was sent to its group or to one of its `#join=` groups, on its
+    /// interface where it is pinned to one, and nothing else; a rule of no `#join=` group keeps its
+    /// group alone, on any interface where it is pinned to none. Turned red by a rule that leaves
+    /// out the group or a `#join=` group, or keeps another group's.
+    #[test]
+    fn a_rule_keeps_its_group_and_each_join_and_no_other() {
+        let first = IpAddr::V4(Ipv4Addr::new(239, 255, 77, 43));
+        let second = IpAddr::V4(Ipv4Addr::new(239, 255, 77, 44));
+        let other = IpAddr::V4(Ipv4Addr::new(239, 255, 77, 45));
+        let group = IpAddr::V4(GROUP);
+        let sent = |to: IpAddr, interface: Option<u32>| Arrival {
+            len: 1,
+            from: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
+            cut: false,
+            to: Some(to),
+            interface,
+        };
+        let link = Destinations::of_groups(group, &[first, second], Some(3));
+        for kept in [group, first, second] {
+            assert!(link.keeps(&sent(kept, Some(3))), "{kept}");
+        }
+        assert!(!link.keeps(&sent(other, Some(3))), "another group");
+        assert!(!link.keeps(&sent(group, Some(4))), "another interface");
+        let alone = Destinations::of_groups(group, &[], None);
+        assert!(alone.keeps(&sent(group, Some(4))), "any interface");
+        assert!(!alone.keeps(&sent(first, Some(4))), "no #join= group");
+    }
+
     /// A link laid from its plan alone (`lay_link`, the fixed-memory node's) has both sockets
     /// blocking, and the heap profile's (`bind_link`) has neither, the plan the same: the same
     /// group, written to on the joined socket's port. Turned red by a lay that leaves a socket
@@ -4112,7 +4143,7 @@ mod tests {
                 write,
                 to,
                 rx,
-                Destinations::of_groups([kept], None),
+                Destinations::of_groups(kept, &[], None),
             );
             member.send_to(to, b"mine?").expect("sent");
             let mut seen = false;
@@ -4126,7 +4157,7 @@ mod tests {
             assert_eq!(seen, keeps, "kept {kept}");
             assert_eq!(link.foreign(), u32::from(!keeps), "counted, kept {kept}");
         }
-        let untold = Destinations::of_groups([IpAddr::V4(Ipv4Addr::LOCALHOST)], None);
+        let untold = Destinations::of_groups(IpAddr::V4(Ipv4Addr::LOCALHOST), &[], None);
         let from = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9);
         assert!(
             !untold.keeps(&Arrival::untold(1, from, false)),

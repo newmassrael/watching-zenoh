@@ -840,6 +840,9 @@ impl NotOpened {
             // multicast bind), the entropy of its multilink key, its auth segment.
             #[cfg(feature = "peer-scouting")]
             Self::Engine(OpenError::ScoutAnswer) => Z_ENETWORK,
+            // The completion port or the timer of the session's waits, which the host did not make.
+            #[cfg(windows)]
+            Self::Engine(OpenError::NoWait { .. }) => Z_ENETWORK,
             #[cfg(feature = "transport_multilink")]
             Self::Engine(OpenError::MultiLinkKey) => Z_ENETWORK,
             #[cfg(feature = "zenoh-c-shared-memory")]
@@ -2371,6 +2374,11 @@ mod tests {
             Z_ENETWORK
         );
         assert_eq!(NotOpened::Engine(OpenError::HeapRefused).code(), Z_ENETWORK);
+        #[cfg(windows)]
+        assert_eq!(
+            NotOpened::Engine(OpenError::NoWait { code: 1450 }).code(),
+            Z_ENETWORK
+        );
         assert_eq!(NotOpened::ReadTask.code(), Z_ENETWORK);
         #[cfg(feature = "peer-scouting")]
         assert_eq!(NotOpened::Engine(OpenError::ScoutAnswer).code(), Z_ENETWORK);
@@ -4503,7 +4511,11 @@ mod tests {
 
     /// A group no other test joins, on a port of this test's, on the interface the host joins a
     /// group on where the locator names none.
-    #[cfg(feature = "peer")]
+    #[cfg(any(
+        all(feature = "multicast-transport", target_os = "linux"),
+        all(feature = "peer", not(feature = "multicast-transport")),
+        all(feature = "peer", not(feature = "transport_compression"))
+    ))]
     fn group_endpoint() -> String {
         format!("udp/239.255.77.14:{}", wz_host_test_support::free_port())
     }

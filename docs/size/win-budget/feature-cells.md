@@ -311,6 +311,11 @@ then Windows x64 by the same ratio as today.
   `DocumentRows::read` -831, `next_member` -495, `keyword` +186 (now a body of its own). A
   string's text handed on between its escapes as one piece instead of a character at a time was
   measured and not kept: `walk_string_body` +85, +166 with the run found by `position`.
+- **CD5, one table walks the whole document.** The members of `zext` and `scouting/gossip` are
+  names of `config_members`' table, each read into the rows by its form (`RowsForm`), so one
+  walker reads the document and refuses a member stated twice or a name it does not hold by one
+  rule; the write and the doors stay. The reader's lasting owner is U12, a reader and printer
+  generated from the document's typed description (`docs/zenoh-logic-as-sce-kinds.md`).
 - **Confirmation.** Linux: section 5's reading, the door's library less config-policy's, after
   each step; Windows: the row, read by the main session on the tip of the last step.
 
@@ -644,13 +649,16 @@ keeps the transport as what it is to a driver: a socket.
   the socket trait's few calls (`try_read`, `try_write`, `wait_readable`, `wait_writable`,
   `close`) one match. The stack (`IpLinks`) dials, listens and joins by the locator's owner
   (`kind_for_locator`, as the table reads it now), so `StreamDriver`, `UdpDriver`,
-  `GroupLinkDriver`, the dial and the faces are compiled once, and `EitherLinks`, `EitherWaits`,
+  `GroupLinkDriver`, the dial and the faces are compiled once, and `EitherLinks`, `JoinedWaits`,
   `EitherGroup`, `EitherDial` and their engine instance are gone. A build without the door names
   the host's socket types as today: its bodies do not change.
 - **R2, the program's waits are the stack's.** A program event (`zext_transport_received`,
   `_event`, `_accepted`) wakes the waker the stack's idle wait registered, as a socket's
-  readiness does; `app_link`'s own waits (`wait_parked`, `OwnerWaits`, `Held::wait_*`, two
-  waker vtables) are not built.
+  readiness does (`JoinedWaits`, `wake_beside`). `app_link`'s own wait of one link (`wait_parked`)
+  stays: it is the program's links' counterpart of the kernel's poll of one descriptor, and the
+  session's wake has one consumer, so a sender waiting for room cannot park on it. Taking it away
+  changes the ABI's contract (the program handing a blocking wait), outside this door's steps;
+  every wait of a link is one body over it (`until`).
 - **R3, the table under a guard.** `TableLock` hands a guard that lets the lock go when dropped,
   and `AppTransport::with` is a call between the two; each table method is one body called
   directly. No closure is handed through `dyn`, so the 40 closure bodies, vtables and shims and the
@@ -686,10 +694,31 @@ the table's 9,000 after R5: it is the budget's own allowance (`arch-win-ext.md` 
 machine's decisions are read from the table's methods before R5 is written; R1 to R4 and R6 are
 read alone first (expected about 62 KB taken), so the margin is known before R5.
 
-Order: R3 (self-contained, `wz-session-core`), R1 with R2 (`wz-runtime-coop`, `wz-capi-coop`,
-`wz-capi-pico`), R4, R6, then R5. Behaviour held by the app transport's door tests
+Order: R3 (self-contained, `wz-session-core`), the program's sockets placed as the host stack's
+own so the drivers are built once (R1's first half), R2, R4, R6, then R5. R1's second half, the
+program's links one kind inside `IpLinks` with no `EitherLinks`, is measured again after R2: a
+session over the program's transport alone builds no host stack today (no socket, no TLS material
+read), which one kind inside `IpLinks` would make it build, against a glue of about 4 to 6 KB,
+3.3 KB of it the dispatch of the two stacks' waits, which R2 keeps. Behaviour held by the app transport's door tests
 (`wz-capi-pico` `app_transport_doors`), `wz-runtime-coop`'s app link tests, the table's tests and
 the formal model's traces (`docs/formal/app-transport`).
+
+- **Read after R3 and AT1 (`22c7b1f2c2`, `56583e681f`).** The release DLL (x64, `ship`) -26,532
+  and -18,252. AT3's four waits are one body in AT1 (`until` over `wait_parked`): their bodies
+  11,292 to 8,316 (-2,976), within AT1's -18,252.
+- **R1's second half, read again after R2 (`edd7412c6f`, the x64 release DLL).** The two stacks'
+  glue is 4,718 bytes of bodies of their own: the waits' dispatch 3,729 (`EitherWaits` `wait` 956,
+  `clone` 423, `wake` 396, `wait_ready` 270, `hold_links` 68; `BothWaits::wait_sorted` 971;
+  `EitherLinks::waits` 645) and the dial, the ports, the rows and the queues 989. Not taken: one
+  kind inside `IpLinks` would make a session over the program's transport alone build the host's
+  stack, and a session over both (`link-settings`) still dispatches its waits between the two.
+  Next is R4.
+- **R2b, the waits' dispatch one body (`ef84dcb1e2`).** `EitherWaits`, `BothWaits` and
+  `EitherWake` are one `JoinedWaits`: the system's waits and, where the session holds the
+  program's transport, the program's side beside them. A session over the system's sockets alone
+  waits on them as they are after one look at a side it does not hold; one over the program's
+  transport alone parks on system waits that hold no socket and on their wake, not a look a
+  millisecond long.
 
 ## 4. Order
 

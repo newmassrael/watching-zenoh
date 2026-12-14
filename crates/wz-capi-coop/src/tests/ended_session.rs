@@ -25,7 +25,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, EngineHold};
+use crate::{AfterStart, CoopConfig, EngineHold, OpenUntil, StartRefused};
 
 /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
 struct Dropped(Arc<AtomicUsize>);
@@ -183,6 +183,44 @@ fn a_peer_keeps_its_transport_past_the_loss_of_its_only_link() {
             "seed {seed:#x}: only the write before the link came up is counted"
         );
         SessionDrive::close(&*driven);
+    });
+}
+
+/// A start the program's close overtook, the close begun but its session not yet marked closed, is
+/// refused as one on a closed session, so the program reads its own close and not a session that
+/// was never prepared, and the start takes nothing of the hold. The CONTROL is the same start on a
+/// session whose close has not begun, taken. Turned red by a start that reads the close's end
+/// alone (`Session::is_closed`), which takes the hold of a session whose close began and dials.
+#[test]
+fn a_start_the_close_overtook_is_refused_as_closed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let control = sim.assembled(sim.config());
+        control.hold_links_to_start(AfterStart::Open(OpenUntil::DialBegun));
+        assert_eq!(
+            control.start_held_links(),
+            Ok(()),
+            "CONTROL: seed {seed:#x}: a start with no close begun"
+        );
+        SessionDrive::close(&*control);
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.assembled(sim.config());
+        engine.hold_links_to_start(AfterStart::Open(OpenUntil::DialBegun));
+        engine.mark_closing();
+        assert_eq!(
+            engine.start_held_links(),
+            Err(StartRefused::Closed),
+            "seed {seed:#x}: a start once the close began"
+        );
+        assert_eq!(
+            engine.start_held_links(),
+            Err(StartRefused::Closed),
+            "seed {seed:#x}: and again, nothing taken by the first"
+        );
+        SessionDrive::close(&*engine);
     });
 }
 

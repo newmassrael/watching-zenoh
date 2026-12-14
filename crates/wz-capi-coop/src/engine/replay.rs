@@ -2628,21 +2628,14 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     }
 
     /// Answer the query that came in on `group` with the operation's own message
-    /// (`SendTo::answer_group`): a leg of the plan to the group's row, written under the row's send
-    /// place once the session's lock is let go of, or now, through the row's send place `tx`
-    /// reaches.
-    #[cfg(all(feature = "group", feature = "queryable"))]
+    /// (`SendTo::answer_group`), now, through the row's send place `tx` reaches. Where the build
+    /// writes plans an answer is written after its take, under the row's place, and takes no leg
+    /// of a plan (`Session::answer_after_take`).
+    #[cfg(all(feature = "group", feature = "queryable", not(wz_plans)))]
     pub(super) fn own_group(
         &mut self,
         group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>, Abi>,
     ) {
-        #[cfg(wz_plans)]
-        if let Some(draft) = self.draft.as_mut() {
-            if let Some(index) = draft.entry(|_| Some(Told::Own)) {
-                draft.leg(group.at(), index);
-            }
-            return;
-        }
         let Some(own) = self.own else {
             return;
         };
@@ -2727,8 +2720,8 @@ pub(super) enum Told {
     #[cfg(feature = "group")]
     Change(Kept),
     /// The operation's own message, which its caller hands the plan's write and which borrows
-    /// nothing of the session's state (a reply's parts, a keep-alive): written as the caller made
-    /// it, its link's forms resolved at the write.
+    /// nothing of the session's state (a keep-alive, a lease's message): written as the caller
+    /// made it, its link's forms resolved at the write.
     Own,
 }
 

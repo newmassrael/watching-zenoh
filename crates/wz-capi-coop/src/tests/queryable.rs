@@ -2010,6 +2010,155 @@ fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_pla
     });
 }
 
+/// Where the build writes plans, an answer is decided under the session's lock with no slot of the
+/// session's plans taken and written at once to its face: a callback's reply and its Final, and a
+/// kept query's reply and the release that sends its Final, each reach the router in order, while
+/// the count of plans begun does not move. CONTROL: the queryable's declaration takes a slot.
+/// Turned red by an answer written through a plan (`Session::planned_with` in
+/// `Session::write_at_query_place`).
+#[cfg(wz_plans)]
+#[test]
+fn an_answer_takes_no_slot_of_the_plans() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf9),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let begun = || engine.takes.plans_begun.load(SeqCst);
+        let before = begun();
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/slot/**", move |engine, query, row| {
+            if query.keyexpr.ends_with("/kept") {
+                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+            } else {
+                reply_own(engine, query, row, b"now").expect("a reply on a link with room");
+            }
+        });
+        assert!(
+            begun() > before,
+            "CONTROL: the queryable's declaration takes a slot (seed {seed:#x})"
+        );
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        let before = begun();
+        router.send(Command::Query(12, "demo/slot/now"));
+        sim.steps_until(&engine, 0, "the reply and its final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        router.send(Command::Query(13, "demo/slot/kept"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        engine
+            .reply_query(
+                held,
+                "demo/slot/kept",
+                &AnswerParts::keyed("demo/slot/kept", b"later").into(),
+            )
+            .expect("a reply on a link with room");
+        engine.release_query(held);
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
+            (
+                vec!["reply", "final", "reply", "final"],
+                vec![12, 12, 13, 13]
+            ),
+            "each answer reaches the router, its Final after its reply (seed {seed:#x})"
+        );
+        assert_eq!(begun(), before, "an answer takes a slot (seed {seed:#x})");
+    });
+}
+
+/// Where the build writes plans, a query its callback keeps, answered from outside the read while
+/// the session's link to the router takes no bytes, waits for the link's room with nothing of the
+/// session held: every reply is answered `Ok`, none refused to the program, the one that found no
+/// room is written once the link reads again, and every reply reaches the router, the Final after
+/// them. CONTROL: a reply waited for room (what was set beside the wait ran), the session free in
+/// that wait. Turned red by an answer that gives up a reply its link had no room for where its
+/// writer waits for room (`Session::answer_on`), or by one that holds the session across its wait.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+#[test]
+fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xfa),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/wait/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        router.send(Command::Query(14, "demo/wait/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let waited = std::rc::Rc::new(std::cell::Cell::new(None));
+        {
+            let waited = std::rc::Rc::clone(&waited);
+            let session = EngineHold::downgrade(&engine);
+            sim.beside_withheld_room(move || {
+                let free = session
+                    .upgrade()
+                    .is_some_and(|engine| engine.session_is_free());
+                waited.set(Some(free));
+                super::sim::room_again(STAND_IN_AT);
+            });
+        }
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        let mut made = 0;
+        while waited.get().is_none() && made < REPLIES_AT_MOST {
+            let answer = engine.reply_query(
+                held,
+                "demo/wait/a",
+                &AnswerParts::keyed("demo/wait/a", &[0x5a_u8; 512][..]).into(),
+            );
+            assert_eq!(
+                answer,
+                Ok(()),
+                "reply {made} waits for room, not refused (seed {seed:#x})"
+            );
+            made += 1;
+        }
+        assert_eq!(
+            waited.get(),
+            Some(true),
+            "CONTROL: a reply waited for room, the session free in its wait (seed {seed:#x})"
+        );
+        engine.release_query(held);
+        sim.rest(&engine);
+        let mut heard = vec!["reply"; made];
+        heard.push("final");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            heard,
+            "every reply reaches the router, the Final after them (seed {seed:#x})"
+        );
+        assert_eq!(engine.replies_unheld(), 0, "no reply was refused");
+    });
+}
+
 /// A link that takes no bytes for longer than the session's wait for room has what the reader
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its

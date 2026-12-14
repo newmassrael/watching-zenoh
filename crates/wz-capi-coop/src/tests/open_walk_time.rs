@@ -53,7 +53,7 @@ fn the_walk_of_an_open_measured() {
         let walk = begun.elapsed() / TIMES;
         let begun = Instant::now();
         for _ in 0..TIMES {
-            black_box(regions.admitted(black_box(&config)).is_ok());
+            black_box(regions.admitted(0, black_box(&config)).is_ok());
         }
         let admit = begun.elapsed() / TIMES;
         std::println!("open-walk: {name}: walk {walk:?}, admission by a region {admit:?}");
