@@ -83,7 +83,7 @@ pub(crate) enum Kind {
     /// A cancellation token the program holds (`crate::cancellation`), lodged with its counts.
     /// Its pool follows the pools of payload blocks, and no door's number names it: the pools of
     /// its size class report it.
-    #[cfg(feature = "object-pool")]
+    #[cfg(all(feature = "object-pool", feature = "query"))]
     CancellationToken = 27,
 }
 

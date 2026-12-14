@@ -620,15 +620,16 @@ const KINDS: usize = 24;
 const PAYLOADS_END: usize = KINDS + PAYLOAD_CLASSES;
 
 /// How many pools hold cancellation tokens: one, after the pools of payload blocks, in a build
-/// with `object-pool`, and none in a build without, whose tokens are its port's
-/// (`wz_capi_port::cancellation::CancellationToken::new`) and whose pools stay as they were.
-const TOKEN_POOLS: usize = cfg!(feature = "object-pool") as usize;
+/// with `object-pool` and the token doors (`query`), and none in another, whose tokens, if it
+/// has any, are its port's (`wz_capi_port::cancellation::CancellationToken::new`) and whose pools
+/// stay as they were.
+const TOKEN_POOLS: usize = cfg!(all(feature = "object-pool", feature = "query")) as usize;
 
 /// How many pools there are: one for each kind, then the pools of payload blocks, smallest first,
 /// then the pool of cancellation tokens where the build has one.
 const POOLS: usize = PAYLOADS_END + TOKEN_POOLS;
 
-#[cfg(feature = "object-pool")]
+#[cfg(all(feature = "object-pool", feature = "query"))]
 const _: () = assert!(
     Kind::CancellationToken as usize == PAYLOADS_END,
     "the pool of cancellation tokens follows the pools of payload blocks"
@@ -636,20 +637,17 @@ const _: () = assert!(
 
 /// The cancellation tokens the build's pools hold: one for each get the build's sessions hold
 /// pending at the build's limits, as a kernel's static table of tokens is reckoned
-/// (`wz_capi_port::cancellation::TOKEN_PLACES`).
+/// (`wz_capi_port::cancellation::TOKEN_PLACES`); none in a build without the token doors.
 #[cfg(feature = "object-pool")]
-const BUILT_TOKENS: usize = {
-    let gets = if cfg!(feature = "query") {
-        caps::MAX_PENDING_QUERIES
-    } else {
-        0
-    };
+const BUILT_TOKENS: usize = if cfg!(feature = "query") {
     let liveliness_gets = if cfg!(feature = "liveliness-get") {
         caps::MAX_PENDING_LIVELINESS_GETS
     } else {
         0
     };
-    caps::HELD_SESSIONS.saturating_mul(gets.saturating_add(liveliness_gets))
+    caps::HELD_SESSIONS.saturating_mul(caps::MAX_PENDING_QUERIES.saturating_add(liveliness_gets))
+} else {
+    0
 };
 
 /// Write `value` into the element of `row` at `at`, reached by walking the row from its first
@@ -785,7 +783,7 @@ impl Plan {
         }
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
         plan = plan.with::<crate::serde::WriterState>(Kind::Writer, objects.writers);
-        #[cfg(feature = "object-pool")]
+        #[cfg(all(feature = "object-pool", feature = "query"))]
         {
             let tokens = match objects.cancellation_tokens {
                 Some(tokens) => tokens,
@@ -2492,7 +2490,7 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
 
 /// The pool of cancellation tokens alone, as [`kind_report`] reports a kind's; with none reserved,
 /// the report of no slot.
-#[cfg(all(test, feature = "object-pool"))]
+#[cfg(all(test, feature = "object-pool", feature = "query"))]
 pub(crate) fn token_report() -> ClassReport {
     RESERVED.with(|reserved| {
         reserved.pools().map_or_else(ClassReport::default, |pools| {
@@ -2836,7 +2834,7 @@ mod tests {
     /// pending, and its tokens have a pool of their own, of slots of a token's lodging. Turned red
     /// by a count left unread for the gets' (`resolve`), or a pool the tokens do not have
     /// (`Plan::listed`).
-    #[cfg(feature = "object-pool")]
+    #[cfg(all(feature = "object-pool", feature = "query"))]
     #[test]
     fn a_programs_tokens_are_as_stated_or_one_for_each_pending_get() {
         let unstated = Counts {
