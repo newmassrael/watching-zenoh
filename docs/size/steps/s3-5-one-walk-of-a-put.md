@@ -148,14 +148,18 @@ As `docs/c-abi-architecture.md` section 5, phase 6, assigns them:
   into the frame the place opens or joins, numbered and emitted, and the outcome told as one
   `LegFate` (took, no room, took nothing). It is `dispatch_network_message_in` with
   `TxRoute::push` and `TxRoute::write` folded in, entered from the walk with the put's parts and
-  not through `push_as`, `send_push_at`, `dispatch_network_message_at` and `dispatch_asked`. It
-  waits for nothing: a conduit another sender holds and a link with no room are both
-  `LegFate::NoRoom`.
+  not through `push_as`, `send_push_at`, `dispatch_network_message_at` and `dispatch_asked`. In
+  a build whose reader waits (`wz_in_place`, the zenoh-pico preset's) a blocking put waits for its
+  room once, inside `send_put` and within its deadline, a cfg arm of the one body and not a second
+  one; a build whose reader never waits answers a conduit another sender holds and a link with no
+  room both `LegFate::NoRoom`, which the walk waits for. The preset's contract is zenoh-pico's
+  blocking send.
 - **One walk, in L3.** `Session::put_walk(&PutOn) -> FilteredPut`, in place of `put_on_links` and
   the five walks of section 1: the refusals and the prepared put as now; the take the form makes
   (`PutHold`: the session's lock, the send lock or each face's place, the one thing the forms
   differ in); the plan; one loop over its faces calling `send_put`; the faces that answered
-  `NoRoom` kept in one `FaceSlots`. Where the put may wait and that set is not empty, the hold is
+  `NoRoom` kept in one `FaceSlots`. Where the put may wait and that set is not empty (a build whose
+  reader never waits), the hold is
   let go of, one wait for any of those faces' room within the put's deadline
   (`passes_until_room`, its one body since S3-1e), and the loop again over that set alone; a
   spent deadline drops a droppable put and expires a blocking one, as now. The local subscribers
@@ -194,6 +198,10 @@ After the push, as now: `tell_staged`; on `Pushed`, `count_pushed` (with `expiry
 ## 4. What goes
 
 In the one change, by name:
+
+- Landed: `push_as`, `send_push_at` and its encoder closure, `push_in_one_step` and
+  `join_push_qos` are `send_put` and its step, and the `rest-puts` switch is gone: the step is
+  `send_put`'s own in every build whose links each lend their one ring record.
 
 - `wz-capi-coop` `engine.rs`: `put_on_links` (into `put_walk`), `decide_alone`, `put_legs`,
   `put_leg`, `put_on_faces`, `legs_unheld`, `send_prepared` (both forms), `fan_out_unheld` and
