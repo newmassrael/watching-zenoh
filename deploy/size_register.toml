@@ -2361,10 +2361,13 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "cap-C"
-title = "a publisher's gate kept on the face's record: 1,865 B of the release DLL"
+title = "the rules of a table of link gates written once for both of its lengths"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
-status = "not-started"
+status = "branch"
+branch = "ship-caps-cf-1217"
+change = "Ica0a2c9c433863cb023071a30ad84361099cccdb"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
 after = ["cap-B"]
 families = ["advanced", "peers"]
 cases = ["*"]
@@ -2375,7 +2378,10 @@ id = "cap-F"
 title = "the document's lists of rows read by one body, and a key named on a link by one door: 3,883 B of the release DLL"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
-status = "not-started"
+status = "branch"
+branch = "ship-caps-cf-1217"
+change = "I2ca90c8440bf13d02219eb72a549651d23562697"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=-176"]
 families = ["rest", "declare"]
 cases = ["*"]
 owner = "ship-caps-1216"

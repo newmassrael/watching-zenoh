@@ -74,7 +74,10 @@ use core::fmt;
 #[cfg(feature = "shared-key-ids")]
 use crate::json5::number_as_u64;
 use crate::json5::Json5Value;
-use crate::json5_lex::{Json5Error, Json5Str, Lexer};
+use crate::json5_lex::Lexer;
+use crate::json5_rows::{
+    after_member, first, next_member, open_object, read_rows, Refused, RowMember, RowValue,
+};
 #[cfg(feature = "shared-key-ids")]
 use crate::keyexpr_canon::validate_keyexpr;
 use crate::keyexpr_canon::KeyexprRefusal;
@@ -1077,18 +1080,6 @@ fn two_fields<'a>(
     }
 }
 
-/// A `zext/key-ids` member [`read_member_in`] refused. The door that reads a member this way
-/// answers one code for every refusal, so it carries no reason: the reasons are the tree reader's
-/// (`read_document_member`), whose rules it applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemberRefused;
-
-impl From<Json5Error> for MemberRefused {
-    fn from(_: Json5Error) -> Self {
-        Self
-    }
-}
-
 /// The key ids the `zext/key-ids` member whose value `lex` is at states, read with no tree: the
 /// member is walked once, each entry of its lists decoded into the row it names, and `lex` is left
 /// past the member. What it accepts and what it refuses are `read_document_member`'s rules,
@@ -1096,73 +1087,61 @@ impl From<Json5Error> for MemberRefused {
 /// field not read or stated twice, an id that is no wire id, a text that is no string, the faults
 /// of a dictionary (`dictionary_faults`), an empty locator, a locator stated twice, and a form
 /// the build's domain `in_domain` leaves out. The member nests at most `max_depth` deep, itself
-/// being 1, as [`Lexer::skip_value`] bounds a value.
+/// being 1, as [`Lexer::skip_value`] bounds a value. The door that reads a member this way answers
+/// one code for every refusal, so it carries no reason: the reasons are the tree reader's
+/// (`read_document_member`), whose rules it applies.
 pub fn read_member_in(
     lex: &mut Lexer<'_>,
     max_depth: usize,
     in_domain: impl Fn(KeyWireForm) -> bool,
-) -> Result<KeyIdsAtOpen, MemberRefused> {
+) -> Result<KeyIdsAtOpen, Refused> {
     let mut read = KeyIdsAtOpen::default();
-    open_in(lex, b'{', max_depth)?;
+    let depth = max_depth.checked_sub(1).ok_or(Refused)?;
+    open_object(lex)?;
     #[cfg(feature = "shared-key-ids")]
     let mut dictionary = false;
     let mut links = false;
-    while let Some(name) = next_member_in(lex)? {
+    while let Some(name) = next_member(lex)? {
         #[cfg(feature = "shared-key-ids")]
         if name.eq_str("dictionary") {
-            first_in(&mut dictionary)?;
-            // `open_in` refused a depth of 0 above.
-            read.ids = lexed_dictionary(lex, max_depth.saturating_sub(1))?;
-            after_in(lex, b'}')?;
+            first(&mut dictionary)?;
+            read.ids = lexed_dictionary(lex, depth)?;
+            after_member(lex)?;
             continue;
         }
         if name.eq_str("links") {
-            first_in(&mut links)?;
-            read.links = lexed_links(lex, max_depth.saturating_sub(1), &in_domain)?;
+            first(&mut links)?;
+            read.links = lexed_links(lex, depth, &in_domain)?;
         } else {
-            return Err(MemberRefused);
+            return Err(Refused);
         }
-        after_in(lex, b'}')?;
+        after_member(lex)?;
     }
     Ok(read)
 }
 
 /// `zext/key-ids/dictionary` at `lex`: `None` for a list of no entry, as the tree reader reads it.
 #[cfg(feature = "shared-key-ids")]
-fn lexed_dictionary(
-    lex: &mut Lexer<'_>,
-    depth: usize,
-) -> Result<Option<SharedKeyIds>, MemberRefused> {
-    open_in(lex, b'[', depth)?;
+fn lexed_dictionary(lex: &mut Lexer<'_>, depth: usize) -> Result<Option<SharedKeyIds>, Refused> {
+    const ENTRY: [RowMember; 2] = [
+        RowMember {
+            name: "id",
+            value: RowValue::Whole,
+        },
+        RowMember {
+            name: "key",
+            value: RowValue::Text,
+        },
+    ];
     let mut entries: Vec<(usize, ExprId, String)> = Vec::new();
-    while next_element_in(lex)? {
-        // `open_in` refused a depth of 0 above.
-        open_in(lex, b'{', depth.saturating_sub(1))?;
-        let (mut id, mut key) = (None, None);
-        while let Some(field) = next_member_in(lex)? {
-            if field.eq_str("id") && id.is_none() {
-                if !lex.at_number() {
-                    return Err(MemberRefused);
-                }
-                let number = number_as_u64(lex.number()?);
-                id = Some(
-                    number
-                        .and_then(|number| ExprId::try_from(number).ok())
-                        .ok_or(MemberRefused)?,
-                );
-            } else if field.eq_str("key") && key.is_none() {
-                key = Some(lexed_text(lex)?);
-            } else {
-                return Err(MemberRefused);
-            }
-            after_in(lex, b'}')?;
-        }
-        let (Some(id), Some(key)) = (id, key) else {
-            return Err(MemberRefused);
+    read_rows(lex, depth, &ENTRY, &mut |mut entry| {
+        let id = entry.whole(0).and_then(|id| ExprId::try_from(id).ok());
+        let (Some(id), Some(key)) = (id, entry.text(1)) else {
+            return Err(Refused);
         };
         entries.push((entries.len(), id, key));
-        after_in(lex, b']')?;
-    }
+        Ok(())
+    })?;
     if entries.is_empty() {
         return Ok(None);
     }
@@ -1174,7 +1153,7 @@ fn lexed_dictionary(
             .collect(),
     )
     .map(|ids| Some(alloc::sync::Arc::new(ids)))
-    .map_err(|_| MemberRefused)
+    .map_err(|_| Refused)
 }
 
 /// `zext/key-ids/links` at `lex`, in its order.
@@ -1182,108 +1161,32 @@ fn lexed_links(
     lex: &mut Lexer<'_>,
     depth: usize,
     in_domain: &impl Fn(KeyWireForm) -> bool,
-) -> Result<Vec<(String, KeyWireForm)>, MemberRefused> {
-    open_in(lex, b'[', depth)?;
+) -> Result<Vec<(String, KeyWireForm)>, Refused> {
+    const LINK: [RowMember; 2] = [
+        RowMember {
+            name: "locator",
+            value: RowValue::Text,
+        },
+        RowMember {
+            name: "form",
+            value: RowValue::Text,
+        },
+    ];
     let mut links: Vec<(String, KeyWireForm)> = Vec::new();
-    while next_element_in(lex)? {
-        // `open_in` refused a depth of 0 above.
-        open_in(lex, b'{', depth.saturating_sub(1))?;
-        let (mut locator, mut form) = (None, None);
-        while let Some(field) = next_member_in(lex)? {
-            if field.eq_str("locator") && locator.is_none() {
-                locator = Some(lexed_text(lex)?);
-            } else if field.eq_str("form") && form.is_none() {
-                form = Some(lexed_text(lex)?);
-            } else {
-                return Err(MemberRefused);
-            }
-            after_in(lex, b'}')?;
-        }
-        let (Some(locator), Some(form)) = (locator, form) else {
-            return Err(MemberRefused);
+    read_rows(lex, depth, &LINK, &mut |mut link| {
+        let (Some(locator), Some(form)) = (link.text(0), link.text(1)) else {
+            return Err(Refused);
         };
         if locator.is_empty() || links.iter().any(|(stated, _)| *stated == locator) {
-            return Err(MemberRefused);
+            return Err(Refused);
         }
         let form = key_wire_form_named(&form)
             .filter(|named| in_domain(*named))
-            .ok_or(MemberRefused)?;
+            .ok_or(Refused)?;
         links.push((locator, form));
-        after_in(lex, b']')?;
-    }
-    Ok(links)
-}
-
-/// The string at `lex`, its escapes resolved: what a row keeps.
-fn lexed_text(lex: &mut Lexer<'_>) -> Result<String, MemberRefused> {
-    if !lex.at_string() {
-        return Err(MemberRefused);
-    }
-    let mut text = String::new();
-    lex.string()?.decode_into(&mut text)?;
-    Ok(text)
-}
-
-/// Into the object or list `open` starts, when it is next and `depth` admits one more level.
-fn open_in(lex: &mut Lexer<'_>, open: u8, depth: usize) -> Result<(), MemberRefused> {
-    if depth == 0 || lex.peek() != Some(open) {
-        return Err(MemberRefused);
-    }
-    lex.bump();
-    Ok(())
-}
-
-/// The name of the next member of an open object, past its `:`, or `None` past its `}`.
-fn next_member_in<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, MemberRefused> {
-    lex.skip_trivia()?;
-    match lex.peek() {
-        Some(b'}') => {
-            lex.bump();
-            return Ok(None);
-        }
-        None => return Err(MemberRefused),
-        _ => {}
-    }
-    let name = lex.member_name()?;
-    lex.skip_trivia()?;
-    lex.consume(b':', ": after a member name")?;
-    lex.skip_trivia()?;
-    Ok(Some(name))
-}
-
-/// Whether an open list has another element, `false` past its `]`.
-fn next_element_in(lex: &mut Lexer<'_>) -> Result<bool, MemberRefused> {
-    lex.skip_trivia()?;
-    match lex.peek() {
-        Some(b']') => {
-            lex.bump();
-            Ok(false)
-        }
-        None => Err(MemberRefused),
-        _ => Ok(true),
-    }
-}
-
-/// Past a member's or an element's value: its `,`, or the `close` the next read takes.
-fn after_in(lex: &mut Lexer<'_>, close: u8) -> Result<(), MemberRefused> {
-    lex.skip_trivia()?;
-    match lex.peek() {
-        Some(b',') => {
-            lex.bump();
-            Ok(())
-        }
-        Some(byte) if byte == close => Ok(()),
-        _ => Err(MemberRefused),
-    }
-}
-
-/// The first reading of a member: a second one is refused.
-fn first_in(seen: &mut bool) -> Result<(), MemberRefused> {
-    if core::mem::replace(seen, true) {
-        Err(MemberRefused)
-    } else {
         Ok(())
-    }
+    })?;
+    Ok(links)
 }
 
 /// The value of `key-wire-form` the text names, as the declaration spells it.
@@ -3382,9 +3285,6 @@ mod forms_tests {
             vec![Reason::KeyIds(KeyIdsReason::DictionaryNotInBuild)]
         );
         let mut lex = Lexer::new(dictionary);
-        assert_eq!(
-            read_member_in(&mut lex, 8, form_in_domain),
-            Err(MemberRefused)
-        );
+        assert_eq!(read_member_in(&mut lex, 8, form_in_domain), Err(Refused));
     }
 }
