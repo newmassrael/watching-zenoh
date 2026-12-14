@@ -884,6 +884,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "link-takeover": {
+              "description": "What a listening session does with a link taken off its port from a node it holds a link from that it took off a port too: the node opened a new session, its end of the held one having gone with no word that reached this end.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "handshake-regions": {
               "description": "Whether the unicast establishment reads and states the region extensions.",
               "enum": [

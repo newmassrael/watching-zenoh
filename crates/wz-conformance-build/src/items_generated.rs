@@ -1121,6 +1121,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "link-takeover",
+        "WZ_POLICY_LINK_TAKEOVER",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "handshake-regions",
         "WZ_POLICY_HANDSHAKE_REGIONS",
         &["off", "on"],

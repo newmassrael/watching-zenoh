@@ -583,6 +583,157 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
     });
 }
 
+/// What a liveliness subscriber of `session` on `keyexpr` hears: each sample as its kind and key.
+#[cfg(feature = "liveliness")]
+type TokensHeard = Arc<
+    Mutex<
+        Vec<(
+            wz_session_core::declare::liveliness_sample::LivelinessSampleKind,
+            String,
+        )>,
+    >,
+>;
+
+/// A liveliness subscriber of `session` on `keyexpr` that asks for no history, and what it hears.
+#[cfg(feature = "liveliness")]
+fn tokens_heard(session: &IpEngine, keyexpr: &str) -> TokensHeard {
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    let heard = TokensHeard::default();
+    let into = heard.clone();
+    let sink = wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+        into.lock()
+            .unwrap()
+            .push((sample.kind, sample.keyexpr.to_owned()));
+    });
+    session
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
+        )
+        .expect("the session declares the liveliness subscriber");
+    heard
+}
+
+/// `session` declares a token on `keyexpr`.
+#[cfg(feature = "liveliness")]
+fn declare_token(session: &IpEngine, keyexpr: &str) {
+    session
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::token(),
+        )
+        .expect("the session declares the token");
+}
+
+/// A node whose end of its session went with no word that reached the listener, the listener's
+/// end of the link left open and silent, and that opens a new session from the same zid takes the
+/// held session's place at once where the listener's `link-takeover` is `on`: the held link is
+/// ended, the token the held session declared goes with its face, and the new session's own token
+/// and the listener's put are carried over the new link, all with the clock standing still, long
+/// before the held link's lease could end it; with the link admission on as well. Under `off`, the
+/// CONTROL, the listener keeps both links as zenoh-pico's peer keeps each link it takes
+/// (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`): two
+/// faces and the held token, at rest. Turned red by a listener that judges a link taken off its
+/// port by no other it took from the same node (`LinkSupervisor::read_node`), or an admission
+/// that refuses such a link (`LinkBook::reserve`). Run under each seed of `SEEDS`.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover() {
+    use wz_session_core::declare::liveliness_sample::LivelinessSampleKind::{Delete, Put};
+    use wz_session_core::policy::{LinkAdmission, LinkTakeover};
+    let token = |kind| (kind, "demo/takeover/node".to_owned());
+    let cases = [
+        (LinkTakeover::Off, false),
+        (LinkTakeover::On, false),
+        (LinkTakeover::On, true),
+    ];
+    each_seed(|seed| {
+        for &(value, admits) in cases
+            .iter()
+            .filter(|(_, admits)| !admits || cfg!(feature = "link-admission"))
+        {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |_| {},
+                |config| {
+                    let mut policy = crate::engine::resolve_policy(config);
+                    policy
+                        .select_link_takeover(value)
+                        .expect("a host build allows every value");
+                    policy
+                        .select_link_admission(LinkAdmission::from(admits))
+                        .expect("on is asked only of a build that carries link-admission");
+                    policy
+                },
+            );
+            let listener = sim.hand(listener);
+            let tokens = tokens_heard(&listener, "demo/takeover/**");
+            let held = sim.open_ip_on(
+                host(3),
+                CoopConfig {
+                    endpoints: vec![endpoint.clone()],
+                    zid: config_zid(0xc1),
+                    ..client_config()
+                },
+            );
+            let held_turned = sim.beside(&held);
+            declare_token(&held, "demo/takeover/node");
+            sim.turns_until("the held session's token", || {
+                *tokens.lock().unwrap() == [token(Put)]
+            });
+            // The node's end of the held session goes with no word that reaches the listener:
+            // the link stays open, and nothing of that session is stepped from here on.
+            drop(held_turned);
+            let again = world_client(&sim, &endpoint, 4, 0xc1);
+            let heard = hearing(&again, "demo/takeover/data");
+            if value == LinkTakeover::Off {
+                sim.turns_until(
+                    "CONTROL: the new session's face beside the held one",
+                    || listener.faces_up() == 2,
+                );
+                sim.turns_to_rest();
+                assert_eq!(
+                    (listener.faces_up(), tokens.lock().unwrap().clone()),
+                    (2, vec![token(Put)]),
+                    "CONTROL: the held link and its token stand until its lease"
+                );
+                continue;
+            }
+            sim.turns_until("the held session to go as the new one comes up", || {
+                again.faces_up() == 1 && tokens.lock().unwrap().len() == 2
+            });
+            declare_token(&again, "demo/takeover/node");
+            sim.turns_until("the new session's token", || {
+                tokens.lock().unwrap().len() == 3
+            });
+            put(&listener, "demo/takeover/data", b"after");
+            sim.turns_until("the listener's put over the new link", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                (
+                    listener.faces_up(),
+                    tokens.lock().unwrap().clone(),
+                    heard.lock().unwrap().clone()
+                ),
+                (
+                    1,
+                    vec![token(Put), token(Delete), token(Put)],
+                    vec![b"after".to_vec()]
+                ),
+                "admission {admits}: the held link ended, the new one carries"
+            );
+        }
+    });
+}
+
 /// What a peer whose establishment a listener refuses reads is the session's
 /// `establishment-failure` policy, here for an OpenSyn sent where an InitSyn is awaited: under
 /// upstream's `close-with-reason`, a Close of the link with the reason INVALID (the stream's two
