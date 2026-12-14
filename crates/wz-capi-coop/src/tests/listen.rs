@@ -2700,6 +2700,137 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
     });
 }
 
+/// A face's own deadlines are served by its look and its step, not by the session's bookkeeping:
+/// a listener whose one client holds it to a short lease sends that client a keep-alive at each
+/// third of the lease, and runs its bookkeeping at none of the eight KeepAlives counted after the
+/// bring-up's. CONTROL: the bookkeeping ran as the client's face came up, and the client's link
+/// is still up after them. Turned red by a ledger due by a face's own deadline
+/// (`Timing::settle_ledger`), which the look reads before its step moves it, or by a keep-alive's
+/// verdict dispatched to the face's tables (`DirectSink`), which counts as a write of them: either
+/// has each keep-alive's look run the bookkeeping. Run under each seed of `SEEDS`, both sessions
+/// handed to the world and its clock moved 10 ms a turn, so the lease is read on that clock.
+#[test]
+fn a_faces_keep_alive_runs_no_bookkeeping() {
+    let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.idle_wait_ms = 10_000;
+            config.lease_ms = 60_000;
+        });
+        let before_up = listener.services();
+        let client = sim.open_handed(
+            host(3),
+            CoopConfig {
+                endpoints: vec![endpoint],
+                zid: config_zid(0xc1),
+                lease_ms: 900,
+                ..client_config()
+            },
+        );
+        sim.turns_until("the client's face", || {
+            listener.faces_up() == 1 && client.faces_up() == 1
+        });
+        assert!(
+            listener.services() > before_up,
+            "CONTROL: the bookkeeping ran as the face came up"
+        );
+        // Whatever the bring-up left owed is served by the looks before the second KeepAlive, a
+        // whole tick of the line after the first.
+        let sent = keep_alives(&listener);
+        sim.turns_with_time(10, "two KeepAlives past the bring-up", || {
+            keep_alives(&listener) >= sent + 2
+        });
+        let (before, sent) = (listener.services(), keep_alives(&listener));
+        sim.turns_with_time(10, "eight KeepAlives more, or a face lost", || {
+            keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || client.faces_up() != 1
+        });
+        assert_eq!(
+            (listener.faces_up(), client.faces_up()),
+            (1, 1),
+            "CONTROL: the client's lease of the listener ran out"
+        );
+        assert_eq!(
+            listener.services() - before,
+            0,
+            "the bookkeeping ran at a face's keep-alive"
+        );
+    });
+}
+
+/// A face an owner of the read team holds sends its KeepAlives at their due though no other read
+/// waits on it: a listener whose lease is short and whose wait bound is long keeps its client's
+/// link up across eight KeepAlives with the face owned throughout. CONTROL: an owner holds the
+/// face, and none was given back since. Turned red by an owner's wait bounded past its faces' dues
+/// (`Session::owned_wait_ms` leaving `Session::row_due_us` out), whose KeepAlive is then late
+/// past the lease the client holds the listener to. Run under each seed of `SEEDS`, the
+/// listener's read driven as a team the world turns (`Sim::hand_team`), an owner turned only once
+/// its set is ready or its wait's bound past on the world's clock, moved 10 ms a turn.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+#[test]
+fn an_owned_faces_keep_alives_are_sent_at_their_due() {
+    use wz_session_core::policy::ConcurrentReads;
+
+    let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+    let owned = |session: &IpEngine| {
+        session.takes.faces_owned.load(Ordering::SeqCst)
+            > session.takes.owned_given_back.load(Ordering::SeqCst)
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.idle_wait_ms = 10_000;
+                config.lease_ms = 1_000;
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_concurrent_reads(ConcurrentReads::On)
+                    .expect("a build carrying concurrent-reads admits it on");
+                policy
+            },
+        );
+        let listener = sim.hand_team(engine, 1);
+        let client = sim.open_handed(
+            host(3),
+            CoopConfig {
+                endpoints: vec![endpoint],
+                zid: config_zid(0xc1),
+                ..client_config()
+            },
+        );
+        sim.turns_until("the client's face, owned", || {
+            listener.faces_up() == 1 && client.faces_up() == 1 && owned(&listener)
+        });
+        let (sent, back) = (
+            keep_alives(&listener),
+            listener.takes.owned_given_back.load(Ordering::SeqCst),
+        );
+        sim.turns_with_time(10, "eight KeepAlives, or a face lost", || {
+            keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || client.faces_up() != 1
+        });
+        assert_eq!(
+            (listener.faces_up(), client.faces_up()),
+            (1, 1),
+            "the link went while an owner of the team held its face"
+        );
+        assert_eq!(
+            listener.takes.owned_given_back.load(Ordering::SeqCst),
+            back,
+            "CONTROL: the face stayed owned"
+        );
+    });
+}
+
 /// When, on the world's clock, a get was answered and when its callback was let go of, each read
 /// at the first wait at rest after it (`watch_the_get`).
 #[derive(Clone, Default)]
