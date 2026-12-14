@@ -314,6 +314,20 @@ its id taken out of `owed` and of the rows' `owes`; until then the rows' grade p
 reads once every item is taken back. The x64 and x86 bytes are the same bodies compiled for each
 width.
 
+Read again on main at `8ec2845f7a` against `bdb818ed19`, each the DLL `scripts/size-verdict.sh`
+links on Linux for x64 (`ship`) by rustc 1.100 with the capabilities both have, a body owing
+what it carries over `e940ec1b2a`, at most what it grew by (the 1.97 reading of `04501dcc43`
+less the compiler's move that `bdb818ed19` built by both compilers reads):
+
+| step | paid | still owed (x64) |
+|---|---|---|
+| WR-1 | `DocumentRows::read` and its readers, now `config_members`' walk, 20,051 to 17,413; the group's open (`IpLinks::open_group`, `AppLinks::open_group`, `JoinedPorts`) 11,767 to 9,737 | `apply_document`, `write_document` and `judge_document` 2,706 (9,538); `place_session`, its closures, `session_links` and `open_placed` 2,233 (14,482) |
+| WR-3 | `group_leg` 1,436 to none; `state_parts` 569 to none; `open_links` 9,682 to 1,793; `end_links` 4,926 to 2,248 with `lend_links` | `OpenHold::face_slots` and `group_table` 812; `link_wait` 372 (4,505); `Session::next_group_member` 199 (839) |
+| WR-4 | `message_catalog` 23,217 to 11,099; the engine's `declare_row` 8,905 to 3,894; drop glue 26,970 to 19,294; `resolve_rows`' module 889 to 867 | none: it left `owed` |
+
+WR-1's and WR-3's bytes in `owed` stay as read on Windows, as no x86 reading was made, and the
+release rows keep their ratio until a Windows reading of the same statement locks them lower.
+
 ## 8. Order, and what needs no other lane
 
 1. **SS-0**, built (`fed551d2ff`): the gate places a generated source by its `include!` site (no

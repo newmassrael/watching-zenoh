@@ -1546,12 +1546,30 @@ impl OwnerPool {
         true
     }
 
-    /// Take the faces of `session`'s run `run` (of every run with `None`) back from the pool,
-    /// with `owners` its rows' owners: the owners holding them woken, each letting go of them
-    /// after the turn it is in, and the calling thread's own let go of here where it is an owner,
-    /// since its loop is below on this stack. Returns once none is owned, the rows the calling
-    /// thread let go of returned to be given back. With `task-deadlines` it returns once `by`
-    /// passed too, with whether none is owned: a later reclaim of the run waits for the rest.
+    /// Wake the owners holding faces of `session`, whose runs are over, to let go of them after the
+    /// turn each is in, and whether any is still held, given back to the seat, or owed a call
+    /// an owner is making: what [`Self::reclaim`] waits for, asked without waiting.
+    #[cfg(feature = "held-close")]
+    pub(crate) fn holds_session(&'static self, session: usize) -> bool {
+        let of = |reg: &Registered| reg.session == session;
+        let state = self.state.get().lock();
+        for member in (0..MOST_OWNERS).filter(|&member| holds_of(&state, member, of)) {
+            self.tell(member);
+        }
+        state.register.iter().flatten().any(of)
+            || state
+                .owed
+                .iter()
+                .any(|owed| owed.session == session && owed.by.is_some())
+    }
+
+    /// Take the faces of `session`'s runs a stop of `run` ends (`stop_ends`; of every run with
+    /// `None`) back from the pool, with `owners` its rows' owners: the owners holding them woken,
+    /// each letting go of them after the turn it is in, and the calling thread's own let go of here
+    /// where it is an owner, since its loop is below on this stack. Returns once none is owned, the
+    /// rows the calling thread let go of returned to be given back. With `task-deadlines` it
+    /// returns once `by` passed too, with whether none is owned: a later reclaim of the run waits
+    /// for the rest.
     pub(crate) fn reclaim(
         &'static self,
         session: usize,
@@ -1559,7 +1577,9 @@ impl OwnerPool {
         owners: &Owners,
         #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
     ) -> Reclaimed {
-        let of = |reg: &Registered| reg.session == session && run.is_none_or(|run| reg.run == run);
+        let of = |reg: &Registered| {
+            reg.session == session && run.is_none_or(|run| super::stop_ends(reg.run, run))
+        };
         let here = os::current_word();
         let me = (0..MOST_OWNERS).find(|&member| {
             self.alive(member)

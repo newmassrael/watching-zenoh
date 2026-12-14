@@ -523,6 +523,9 @@ pub use engine::{
     SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
     SessionUsrPwd, StartRefused, StepReport,
 };
+/// A close that keeps its session closing until it is done, under one deadline.
+#[cfg(feature = "held-close")]
+pub use engine::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane
 /// turn on).

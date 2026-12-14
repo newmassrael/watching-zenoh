@@ -244,6 +244,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/gossip/grown.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/held_close.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/history_gates.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
@@ -330,6 +331,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/peer_dials.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/promised_put_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
@@ -390,6 +392,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_stack.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/held_close.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/history_gate.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_group.rs` | excluded: test | Test-only file by its name. |
@@ -652,6 +655,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/sync.rs` | S7 | |
 | `crates/wz-capi-pico/src/task_attributes.rs` | S7 | |
 | `crates/wz-capi-pico/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which counts and refuses allocations a test asks it to; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/three_peers_dial_once_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/time_base.rs` | S12 | |
 | `crates/wz-capi-pico/src/tls_config.rs` | S7 | |
 | `crates/wz-capi-pico/src/tls_memory.rs` | S7 | |

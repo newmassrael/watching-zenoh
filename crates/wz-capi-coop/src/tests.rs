@@ -7598,6 +7598,10 @@ mod declare_on_use;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// Two closes that wait for their session's threads, asked at once on two threads of the model
+// checker's run.
+#[cfg(all(feature = "held-close", feature = "threads", feature = "model"))]
+mod held_close;
 // The keep-alives of a session sent beside its read.
 #[cfg(all(feature = "push", feature = "lease-beside-read"))]
 mod lease_turn;
@@ -7992,6 +7996,14 @@ mod crossing_links;
     feature = "threads"
 ))]
 mod glare;
+// Three peers that each listen and dial the other two dial each endpoint they state once.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod peer_dials;
 // One face to a node is the link admission's (`link-admission`); without it each link is a face.
 #[cfg(all(
     feature = "link-admission",

@@ -485,6 +485,7 @@ alloc = [
     "sce-portable-bytes/alloc",
     "dep:hashbrown",
     "dep:foldhash",
+    "dep:zeroize",
     "zeroize/alloc",
     "dep:wz-heap",
     "wz-keyexpr-match/alloc",
@@ -1950,6 +1951,14 @@ link-quic-datagram = []
 # zenoh-pico's link keeps no room for: off by default, named by the engines that tell a program a
 # link's facts (the pico ABI's `link-facts`).
 link-loss-count = []
+# `link-loss-detail`: of those messages, the data messages a frame had taken
+# (`transport_tx::LinkTx::framed_data_lost_this_life`): each data message of a batch the send place
+# gave up, and the one message of a chain of fragments once a fragment of it was lost or the chain
+# was cut with some of it gone, never a control message nor one dropped for want of room. The send
+# place then reads whether each message it writes is a control message, and each link keeps a word
+# more; off by default, named by the engines that tell a program the detail of a link's loss (the
+# pico ABI's `link-loss-detail`).
+link-loss-detail = ["link-loss-count"]
 
 # `link-end-names`: a link's end may be a name (`link::LinkEnd::Named`: a socket path, a vsock
 # address, a pipe, a device) or a locator written whole, as an engine that reports its faces by
@@ -2200,11 +2209,10 @@ keccak = { version = "0.1", default-features = false, optional = true }
 # (we use the block API), so default-features are off.
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"], optional = true }
 #
-# The key wrapper (`Zeroizing<[u8; N]>` on the slot profile, `Zeroizing<Vec<u8>>` on the
-# heap profile). Its `alloc` feature declares `extern crate alloc`, so only the `alloc`
-# feature of THIS crate turns it on (`zeroize/alloc`); the slot profile uses the array
-# form, which needs none.
-zeroize = { version = "1", default-features = false }
+# The heap profile's key wrapper (`Zeroizing<Vec<u8>>`), so the `alloc` feature of THIS crate
+# is what links it (`dep:zeroize`, `zeroize/alloc`). The slot profile's key is an array held in
+# the key, which wipes itself (`signing_key::KeyBlock`), and links none.
+zeroize = { version = "1", default-features = false, optional = true }
 # no-alloc backing store for the application-layer registries. When the
 # `alloc` feature is off (MCU no-heap profile, §2.3) `BoundedVec<T, N>`
 # (src/bounded.rs) wraps `heapless::Vec<T, N>`; when on it wraps

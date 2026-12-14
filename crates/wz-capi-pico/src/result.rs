@@ -249,6 +249,11 @@ pub const ZEXT_ERR_NOT_FOUND: ZResult = -11;
 /// a retry (`crate::publish_retry`): no link had room for it on any pass, so nothing took it.
 pub const ZEXT_ERR_BUSY: ZResult = -12;
 
+/// `zext_close` under `ZEXT_CLOSE_STAY_CLOSING` with a `timeout_ms`: the close's deadline passed
+/// before the session's threads and the callbacks in flight ended. Nothing of the session was let
+/// go of; it stays closing and refuses what a closed session refuses, and the same call goes on.
+pub const ZEXT_ERR_SESSION_CLOSING: ZResult = -13;
+
 // -17 to -24: a session's open, its scout, its drive and its step.
 
 /// Answered by no door: each scout's window lies in storage lent for its call, so a scout asked

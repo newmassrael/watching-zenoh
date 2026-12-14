@@ -1488,6 +1488,12 @@ session-counts = ["link-facts", "wz-capi-coop?/session-counts"]
 # a close that marks the session closing first and leaves it so when a step fails or something
 # is still owed. Off by default: upstream reads only whether a session is closed.
 session-state = ["unstable-api", "wz-capi-coop?/session-state"]
+# `link-loss-detail`: two counts of a loss's detail in `zext_session_links_t`, the data messages
+# the session's links lost after a frame had taken them (`framed_data_lost_this_life`) and, of the
+# links lost, those whose peer the session had begun to tell its declarations
+# (`declared_links_lost`), with `loss_detail_result` saying they were read. Off by default, as
+# zenoh-pico counts neither; without it both are 0 and the result `ZEXT_ERR_UNSUPPORTED`.
+link-loss-detail = ["link-facts", "wz-capi-port/link-loss-detail", "wz-capi-coop?/link-loss-detail"]
 # `link-accessors`: the link accessors zenoh-pico leaves as stubs answer what the session's link
 # said: `z_link_interfaces` the NICs the link's stack named as it came up, `z_link_auth_identifier`
 # the common name of the certificate a `tls/` or `quic/` peer presented and `z_link_priorities` the
@@ -1510,6 +1516,12 @@ transmit-hold = ["multi-thread", "testing-doors", "wz-capi-coop?/transmit-hold"]
 # the whole set, and closed with them. Off by default, as zenoh-pico has no such door; the
 # engine opens such a session.
 open-declared = []
+# `close-keep-closing`: `zext_close` with `ZEXT_CLOSE_STAY_CLOSING` (`session-state`) and a
+# `timeout_ms` other than 0, a close that waits for its session's threads under one deadline over
+# every call of it and leaves the session closing where they have not ended (`wz-capi-coop`'s
+# `held-close`). Off by default, as zenoh-pico's close has no such form; without it `zext_close`
+# answers that form `ZEXT_ERR_UNSUPPORTED`.
+close-keep-closing = ["open-declared", "session-state", "wz-capi-coop?/held-close"]
 # `link-peer`: `zext_sample_get_link_peer`, `zext_query_get_link_peer` and `zext_reply_get_link_peer`, the node
 # at the far end of the link each message came over, as its handshake named it. Off by default:
 # without it the views of a message keep no room for it, so the sample, query and reply objects keep
@@ -1916,10 +1928,12 @@ pinning-lock = [
     "testing-doors",
     "transmit-hold",
     "open-declared",
+    "close-keep-closing",
     "declaration-refusal-excludes",
     "unheld-token-retraction",
     "link-peer",
     "link-facts",
+    "link-loss-detail",
     "link-accessors",
     "placed-channels",
     "scout-storage",

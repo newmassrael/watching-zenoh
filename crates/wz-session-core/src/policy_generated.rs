@@ -1518,6 +1518,58 @@ impl Default for DeclaredKeyRetire {
     }
 }
 
+/// `retraction-naming`: What a session's retraction of a subscriber, a queryable or a
+/// liveliness token names beside the entity's id. `none` is upstream's: no key, beside an
+/// empty key for a subscriber and a queryable and the id alone for a token. `declared`, as
+/// zenoh-pico, names the key as the declaring library names the entity's own key: the id of
+/// the key expression declared for it and the rest of the key, or the whole key where none
+/// was declared; an entity that library retracts by its id alone, as zenoh-pico does a
+/// client's subscribers and queryables, is retracted so. `whole` names the whole key as one
+/// text wherever `declared` names a key, so a peer reads it without the declaration. Every
+/// peer finds the entity by its id under each value, and a key that cannot be composed
+/// within the bound of a key goes by the id alone. The retraction of a key expression and
+/// the end of an Interest carry no key under any value. The library is built with one
+/// value, which no session or document chooses.
+/// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
+/// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
+/// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @
+/// `wire_expr: WireExpr::empty(),`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetractionNaming {
+    /// `none`.
+    None,
+    /// `declared`.
+    Declared,
+    /// `whole`.
+    Whole,
+}
+
+impl RetractionNaming {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Declared => "declared",
+            Self::Whole => "whole",
+        }
+    }
+
+    const CHOICES: [&str; 3] = ["none", "declared", "whole"];
+    const ALL: [Self; 3] = [Self::None, Self::Declared, Self::Whole];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_RETRACTION_NAMING");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::None)
+    }
+}
+
+impl Default for RetractionNaming {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `link-refusal`: What a listening session tells a peer whose connection it has no room
 /// for: it holds as many links as max_faces admits, or no place or memory for another.
 /// `close-with-reason` is upstream's: the session reads what the peer sent, writes a Close
@@ -1778,6 +1830,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("held-replies-at-deadline", Original::ZenohPico, "discard"),
     ("redeclared-key-announce", Original::ZenohPico, "again"),
     ("reply-err-key", Original::ZenohPico, "empty"),
+    ("retraction-naming", Original::ZenohPico, "declared"),
     ("link-refusal", Original::ZenohPico, "fin"),
     ("establishment-failure", Original::ZenohPico, "fin"),
     ("lease-expiry", Original::ZenohPico, "once-a-lease"),
@@ -2151,6 +2204,11 @@ pub struct SessionPolicy {
     /// last holder lets go of it (`zenoh/src/api/session.rs` @
     /// `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`).
     declared_key_retire: DeclaredKeyRetireBound,
+    /// `retraction-naming`. Upstream: Retracts a liveliness token by its id alone
+    /// (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a
+    /// subscriber and a queryable by the id beside an empty key, which every peer reads as
+    /// no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`).
+    retraction_naming: RetractionNamingBound,
     /// `link-refusal`. Upstream: Closes a link past the count it holds with a Close that
     /// says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
@@ -2255,6 +2313,7 @@ impl SessionPolicy {
             liveliness_interest_keyexprs: Bound::build_default(),
             declared_key_announce: Bound::build_default(),
             declared_key_retire: Bound::build_default(),
+            retraction_naming: Bound::build_default(),
             link_refusal: Bound::build_default(),
             establishment_failure: Bound::build_default(),
             link_activation: Bound::build_default(),
@@ -2302,6 +2361,7 @@ impl SessionPolicy {
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
+            retraction_naming: Bound::inside(RetractionNaming::of_original(original)),
             link_refusal: Bound::inside(LinkRefusal::of_original(original)),
             establishment_failure: Bound::inside(EstablishmentFailure::of_original(original)),
             lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
@@ -3392,6 +3452,20 @@ impl SessionPolicy {
         value: DeclaredKeyRetire,
     ) -> Result<(), OutsideDomain<DeclaredKeyRetire>> {
         self.declared_key_retire = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `retraction-naming` as this snapshot holds it.
+    pub const fn retraction_naming(&self) -> RetractionNaming {
+        self.retraction_naming.get()
+    }
+
+    /// Selects `retraction-naming`, when the build's domain holds `value`.
+    pub fn select_retraction_naming(
+        &mut self,
+        value: RetractionNaming,
+    ) -> Result<(), OutsideDomain<RetractionNaming>> {
+        self.retraction_naming = Bound::select(value)?;
         Ok(())
     }
 
@@ -11801,6 +11875,116 @@ impl PolicyField for DeclaredKeyRetire {
     }
 }
 
+/// How `retraction-naming` is held: in no byte when its domain is one value.
+type RetractionNamingBound = Bound<RetractionNaming, { RetractionNaming::HELD }>;
+
+impl PolicyValue for RetractionNaming {
+    const POLICY: &'static str = "retraction-naming";
+    const ALL: &'static [Self] = &[Self::None, Self::Declared, Self::Whole];
+    const IDS: &'static [&'static str] = &["none", "declared", "whole"];
+    const NAMES: &'static str = "retraction-naming\0none\0declared\0whole";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
+            option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED"),
+            option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED"),
+        Self::Declared as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(value) => value,
+        None => Self::None,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl RetractionNaming {
+    /// Whether the build's environment states `retraction-naming` (`WZ_POLICY_RETRACTION_NAMING`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_RETRACTION_NAMING").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Declared,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else upstream's.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::None;
+        };
+        let own = match original {
+            Original::ZenohPico => Self::Declared,
+            _ => Self::None,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::None
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    RetractionNaming::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<RetractionNaming>(RetractionNaming::DEFAULT as usize),
+    "the default of retraction-naming is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for RetractionNaming {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::RetractionNaming);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_retraction_naming(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.retraction_naming.get()
+    }
+}
+
 /// How `link-refusal` is held: in no byte when its domain is one value.
 type LinkRefusalBound = Bound<LinkRefusal, { LinkRefusal::HELD }>;
 
@@ -12304,6 +12488,7 @@ pub enum SnapshotField {
     LivelinessInterestKeyexprs,
     DeclaredKeyAnnounce,
     DeclaredKeyRetire,
+    RetractionNaming,
     LinkRefusal,
     EstablishmentFailure,
     LinkActivation,
@@ -12423,6 +12608,7 @@ impl SnapshotField {
             Self::LivelinessInterestKeyexprs => LivelinessInterestKeyexprs::NAMES,
             Self::DeclaredKeyAnnounce => DeclaredKeyAnnounce::NAMES,
             Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
+            Self::RetractionNaming => RetractionNaming::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
@@ -12547,6 +12733,7 @@ impl SnapshotField {
             }
             Self::DeclaredKeyAnnounce => select_at::<DeclaredKeyAnnounce>(policy, index),
             Self::DeclaredKeyRetire => select_at::<DeclaredKeyRetire>(policy, index),
+            Self::RetractionNaming => select_at::<RetractionNaming>(policy, index),
             Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
             Self::EstablishmentFailure => select_at::<EstablishmentFailure>(policy, index),
             Self::LinkActivation => select_at::<LinkActivation>(policy, index),
@@ -12666,6 +12853,7 @@ impl SnapshotField {
             Self::LivelinessInterestKeyexprs => held_at::<LivelinessInterestKeyexprs>(policy),
             Self::DeclaredKeyAnnounce => held_at::<DeclaredKeyAnnounce>(policy),
             Self::DeclaredKeyRetire => held_at::<DeclaredKeyRetire>(policy),
+            Self::RetractionNaming => held_at::<RetractionNaming>(policy),
             Self::LinkRefusal => held_at::<LinkRefusal>(policy),
             Self::EstablishmentFailure => held_at::<EstablishmentFailure>(policy),
             Self::LinkActivation => held_at::<LinkActivation>(policy),
@@ -12676,7 +12864,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 51 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 52 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -12790,6 +12978,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<LivelinessInterestKeyexprs>(),
     PolicyEntry::of::<DeclaredKeyAnnounce>(),
     PolicyEntry::of::<DeclaredKeyRetire>(),
+    PolicyEntry::of::<RetractionNaming>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<EstablishmentFailure>(),
     PolicyEntry::of::<LinkActivation>(),

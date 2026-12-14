@@ -964,22 +964,22 @@ impl wz_capi_port::SessionApi for SharedSession {
         match SharedSession::unicast_link_at(self, at, &mut names) {
             Ok((session, row)) => {
                 let actions = session.actions();
-                let facts = LinkFacts {
-                    role: if actions.link_accepted() {
-                        LinkRole::Accepted
-                    } else {
-                        LinkRole::Dialled
-                    },
-                    declarations_synced: LinkFacts::synced(
-                        actions.declarations_synced(),
-                        actions.meets_remote_as_peer_hat(),
-                        actions.peer_declarations_settled(),
-                    ),
-                    lost_frames: actions.link_lost_frames_at(row.link),
-                    messages_lost_this_life: actions.link_messages_lost_at(row.link),
-                    // The tokio engine runs no path's dispatch task.
-                    dispatch_lost: None,
+                // Of the facts an engine that keeps none says (`LinkFacts::unstated`), this
+                // engine says all but the detail of a loss, which it keeps no count of, and the
+                // losses of a path's dispatch lane, as it runs no path's dispatch task.
+                let mut facts = LinkFacts::unstated(&row);
+                facts.role = if actions.link_accepted() {
+                    LinkRole::Accepted
+                } else {
+                    LinkRole::Dialled
                 };
+                facts.declarations_synced = LinkFacts::synced(
+                    actions.declarations_synced(),
+                    actions.meets_remote_as_peer_hat(),
+                    actions.peer_declarations_settled(),
+                );
+                facts.lost_frames = actions.link_lost_frames_at(row.link);
+                facts.messages_lost_this_life = actions.link_messages_lost_at(row.link);
                 let (row, texts) = LinkTexts::copied(&row, &names);
                 Some((row, texts, facts))
             }

@@ -373,6 +373,247 @@ fn a_lent_token_declaration_is_announced_as_the_owned_one_is() {
     assert_eq!(lent.oversize(), 0, "nothing was past the bounded buffer");
 }
 
+/// The forms a peer's retraction of an entity names its key in, beside the id it was declared
+/// under: none, as upstream zenoh's routers send; an empty key, as its session sends a
+/// subscriber's and a queryable's; the peer's declaration `5` of `demo/a` and the rest, as
+/// zenoh-pico does; and the whole key.
+const RETRACTION_FORMS: [Option<(u16, &str)>; 4] =
+    [None, Some((0, "")), Some((5, "/b")), Some((0, "demo/a/b"))];
+
+/// The peer's declarations the zenoh-pico form names a key by.
+fn peers_declarations() -> HashMap<u64, String> {
+    let mut table = HashMap::new();
+    table.insert(5, String::from("demo/a"));
+    table
+}
+
+/// The retraction of the entity `id`, built by `id_only` where `names` is none and by `named`
+/// with the key `names` gives otherwise.
+fn retraction<E: core::fmt::Debug>(
+    id_only: impl Fn(crate::policy::DeclareQosExt, u64) -> DeclareOwned,
+    named: impl Fn(crate::policy::DeclareQosExt, u64, u16, &str) -> Result<DeclareOwned, E>,
+    id: u64,
+    names: Option<(u16, &str)>,
+) -> DeclareOwned {
+    let form = crate::policy::DeclareQosExt::Stamped;
+    match names {
+        None => id_only(form, id),
+        Some((mapping, rest)) => named(form, id, mapping, rest).expect("a key within the bound"),
+    }
+}
+
+/// A peer's retraction of a subscriber takes it out by its id in every form its key is named in,
+/// and leaves its sibling, owned and lent alike. Turned red by a receive that reads the
+/// retraction's key and takes nothing, or another entity, out for a form it does not resolve.
+#[test]
+fn a_subscribers_retraction_takes_it_out_by_its_id_in_every_form() {
+    use super::subscriber::RemoteSubscriberRegistry;
+    use crate::declare_build::build_undeclare_subscriber_on_wire;
+    for names in RETRACTION_FORMS {
+        let (owned_log, lent_log) = (log(), log());
+        let mut owned = RemoteSubscriberRegistry::new();
+        let mut lent = RemoteSubscriberRegistry::new();
+        for (registry, log) in [(&mut owned, &owned_log), (&mut lent, &lent_log)] {
+            let seen = log.clone();
+            registry
+                .on_subscriber_declared(move |d: &dyn DeclView| {
+                    seen.lock()
+                        .expect("not poisoned")
+                        .push(format!("+{} {}", d.id(), d.keyexpr()));
+                })
+                .expect("no quota is stated on this table");
+            let seen = log.clone();
+            registry
+                .on_subscriber_undeclared(move |id| {
+                    seen.lock().expect("not poisoned").push(format!("-{id}"));
+                })
+                .expect("no quota is stated on this table");
+        }
+        let table = peers_declarations();
+        for declare in [
+            build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("demo/a/b"),
+            )
+            .expect("build"),
+            build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                2,
+                0,
+                Some("demo/a/c"),
+            )
+            .expect("build"),
+            retraction(
+                build_undeclare_subscriber,
+                build_undeclare_subscriber_on_wire,
+                1,
+                names,
+            ),
+        ] {
+            both_declare(
+                &declare,
+                |messages| owned.dispatch_messages(messages, &table),
+                |record| lent.dispatch_record(record, &table),
+            );
+        }
+        assert_eq!(
+            lines(&lent_log),
+            vec!["+1 demo/a/b", "+2 demo/a/c", "-1"],
+            "{names:?}"
+        );
+        assert_eq!(lines(&owned_log), lines(&lent_log), "{names:?}: as owned");
+        for registry in [&owned, &lent] {
+            assert!(!registry.has_matching("demo/a/b"), "{names:?}: taken out");
+            assert!(
+                registry.has_matching("demo/a/c"),
+                "{names:?}: its sibling stays"
+            );
+        }
+    }
+}
+
+/// The queryable twin of the subscriber's test above, turned red as it is.
+#[test]
+fn a_queryables_retraction_takes_it_out_by_its_id_in_every_form() {
+    use super::queryable::{QuerierCriterion, RemoteQueryableRegistry};
+    use crate::declare_build::build_undeclare_queryable_on_wire;
+    let info = QueryableInfo {
+        complete: false,
+        distance: 0,
+    };
+    for names in RETRACTION_FORMS {
+        let (owned_log, lent_log) = (log(), log());
+        let mut owned = RemoteQueryableRegistry::new();
+        let mut lent = RemoteQueryableRegistry::new();
+        for (registry, log) in [(&mut owned, &owned_log), (&mut lent, &lent_log)] {
+            let seen = log.clone();
+            registry
+                .on_queryable_declared(move |d: &dyn DeclView| {
+                    seen.lock()
+                        .expect("not poisoned")
+                        .push(format!("+{} {}", d.id(), d.keyexpr()));
+                })
+                .expect("no quota is stated on this table");
+            let seen = log.clone();
+            registry
+                .on_queryable_undeclared(move |id| {
+                    seen.lock().expect("not poisoned").push(format!("-{id}"));
+                })
+                .expect("no quota is stated on this table");
+        }
+        let table = peers_declarations();
+        for declare in [
+            build_declare_queryable_with_id_info(
+                crate::policy::DeclareQosExt::Stamped,
+                1,
+                "demo/a/b",
+                info,
+            )
+            .expect("build"),
+            build_declare_queryable_with_id_info(
+                crate::policy::DeclareQosExt::Stamped,
+                2,
+                "demo/a/c",
+                info,
+            )
+            .expect("build"),
+            retraction(
+                build_undeclare_queryable,
+                build_undeclare_queryable_on_wire,
+                1,
+                names,
+            ),
+        ] {
+            both_declare(
+                &declare,
+                |messages| owned.dispatch_messages(messages, &table),
+                |record| lent.dispatch_record(record, &table),
+            );
+        }
+        assert_eq!(
+            lines(&lent_log),
+            vec!["+1 demo/a/b", "+2 demo/a/c", "-1"],
+            "{names:?}"
+        );
+        assert_eq!(lines(&owned_log), lines(&lent_log), "{names:?}: as owned");
+        let gone = QuerierCriterion::new("demo/a/b", Locality::Any, false).expect("a short key");
+        let kept = QuerierCriterion::new("demo/a/c", Locality::Any, false).expect("a short key");
+        for registry in [&owned, &lent] {
+            assert!(!registry.has_matching_for(&gone), "{names:?}: taken out");
+            assert!(
+                registry.has_matching_for(&kept),
+                "{names:?}: its sibling stays"
+            );
+        }
+    }
+}
+
+/// The token twin of the subscriber's test above: a known token's retraction is told by its id
+/// in every form, and its sibling is not told gone. Turned red as the subscriber's test is.
+#[test]
+fn a_tokens_retraction_takes_it_out_by_its_id_in_every_form() {
+    use super::liveliness::LivelinessRegistry;
+    use crate::declare_build::build_undeclare_token_on_wire;
+    for names in RETRACTION_FORMS {
+        let (owned_log, lent_log) = (log(), log());
+        let mut owned = LivelinessRegistry::new();
+        let mut lent = LivelinessRegistry::new();
+        for (registry, log) in [(&mut owned, &owned_log), (&mut lent, &lent_log)] {
+            let seen = log.clone();
+            registry
+                .on_token_declared(move |d: &dyn DeclView| {
+                    seen.lock()
+                        .expect("not poisoned")
+                        .push(format!("+{} {}", d.id(), d.keyexpr()));
+                })
+                .expect("no quota is stated on this table");
+            let seen = log.clone();
+            registry
+                .on_token_undeclared(move |id| {
+                    seen.lock().expect("not poisoned").push(format!("-{id}"));
+                })
+                .expect("no quota is stated on this table");
+        }
+        let table = peers_declarations();
+        for declare in [
+            build_declare_token(
+                crate::policy::DeclareQosExt::Stamped,
+                3,
+                0,
+                Some("demo/a/b"),
+            )
+            .expect("build"),
+            build_declare_token(
+                crate::policy::DeclareQosExt::Stamped,
+                4,
+                0,
+                Some("demo/a/c"),
+            )
+            .expect("build"),
+            retraction(
+                build_undeclare_token,
+                build_undeclare_token_on_wire,
+                3,
+                names,
+            ),
+        ] {
+            both_declare(
+                &declare,
+                |messages| owned.dispatch_messages(messages, &table),
+                |record| lent.dispatch_record_unclaimed(record, &table, &|_| false),
+            );
+        }
+        assert_eq!(
+            lines(&lent_log),
+            vec!["+3 demo/a/b", "+4 demo/a/c", "-3"],
+            "{names:?}"
+        );
+        assert_eq!(lines(&owned_log), lines(&lent_log), "{names:?}: as owned");
+    }
+}
+
 #[test]
 fn a_lent_token_reaches_a_liveliness_subscriber_and_a_current_replays_final_completes_its_history()
 {

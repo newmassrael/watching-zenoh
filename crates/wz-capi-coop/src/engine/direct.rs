@@ -4600,6 +4600,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
         wz_runtime_coop::faces::LinkLoss {
             frames: tx.lost_frames(),
             messages_this_life: tx.messages_lost_this_life(),
+            #[cfg(feature = "link-loss-detail")]
+            framed_data_this_life: tx.framed_data_lost_this_life(),
         }
     }
 
@@ -6919,6 +6921,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn dial(&mut self, state: &mut EngineState<L, C, Abi>, _at: usize, row: usize) -> LinkInput {
+        // A closing session dials nothing: the life is refused at once and kept why, as a dial the
+        // network refused at once is.
+        if !self.engine.begins_dials() {
+            keep_refusal(
+                state,
+                self.face.at(),
+                EndpointAt::Dial(row),
+                Refusal::SessionClosed,
+            );
+            return LinkInput::DialRefused;
+        }
         // A group's dial is the join the row's pump column holds unbuilt, which the open made
         // before the life was opened, answered as the stack stands (`GroupFace::join_answer`), or,
         // where it holds none, a join of the group made again once the life's wait is over
@@ -8788,7 +8801,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Where the engine lies: what the session names itself by to the pool.
     #[cfg(wz_owners)]
-    fn pooled_at(&self) -> usize {
+    pub(super) fn pooled_at(&self) -> usize {
         core::ptr::from_ref(self) as usize
     }
 

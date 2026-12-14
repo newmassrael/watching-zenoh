@@ -1143,6 +1143,11 @@
 "wz-capi-coop:engine::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::group:::65bc6508 group" = ""
 
+# The stop of a session's read task with a close that waits for its threads (`held-close`): a stop
+# ends the run that close ended ahead of it too.
+"wz-capi-coop:engine::held:::7f5c1497" = "wz-capi-coop|hook|engine::held::|"
+"wz-capi-coop:engine::held:::7f5c1497 held-close" = ""
+
 # The phase a hold of a session's links reads as (`session-state`).
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120" = "wz-capi-coop|hook|engine::held::tests::a_hold_is_read_as_the_phase_of_its_session|"
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120 session-state" = ""
@@ -2298,6 +2303,13 @@
 "wz-capi-coop:tests::handshake_axes:::11e4169d listen" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
 
+# Two closes that wait for the session's threads asked at once on two threads (`held-close`): one
+# closes it, and the session is marked closing after both, under each schedule the model checker
+# searches (`model`).
+"wz-capi-coop:tests::held_close:::e007d0b8" = "wz-capi-coop|hook|tests::held_close::|"
+"wz-capi-coop:tests::held_close:::e007d0b8 held-close" = ""
+"wz-capi-coop:tests::held_close:::e007d0b8 model" = ""
+
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the
 # history makes while it answers, compiled with `listen`, which dials the links beside the first.
@@ -2420,9 +2432,10 @@
 "wz-capi-coop:tests::link_accessors:fe7ffef6 listen" = ""
 
 # What a connectivity reader is told of one link (`link-facts`): two ends over loopback, each
-# stepped by its read task (`tests::link_facts::`, which the listening end needs `listen` for).
+# stepped by its read task (`tests::link_facts::`, which the listening end needs `listen` for),
+# with the detail of a loss (`link-loss-detail`): the links lost whose peer was being told.
 "wz-capi-coop:tests::link_facts:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts::|"
-"wz-capi-coop:tests::link_facts:::dd3f2373 link-facts" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 link-loss-detail" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 listen" = ""
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read
@@ -2433,7 +2446,7 @@
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 router" = ""
 
 # The same two ends over loopback, each stepped by its read task on a thread of its own
-# (`tests::link_facts_host::`, which a default's `threads` compiles). Same build as above.
+# (`tests::link_facts_host::`, which a default's `threads` compiles), without the detail of a loss.
 "wz-capi-coop:tests::link_facts_host:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts_host::|"
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
@@ -3108,7 +3121,11 @@
 # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
 # `liveliness-get` join so that the Interests of a liveliness subscriber and of a liveliness
 # get are held to the link's key-wire form too (one test each, compiled only with them).
+# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`),
+# which the build decides, so the module judges each value's retraction of a subscriber.
 "wz-capi-coop:tests::shared_key_ids:::da050f60" = "wz-capi-coop|hook|tests::shared_key_ids::|"
+"wz-capi-coop:tests::shared_key_ids:::da050f60 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
+"wz-capi-coop:tests::shared_key_ids:::da050f60 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 listen" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 liveliness" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 liveliness-get" = ""
@@ -4701,7 +4718,7 @@
 "wz-capi-pico:files::link_facts_doors:::37120f9b" = "wz-capi-pico|hook|files::link_facts_doors::|"
 "wz-capi-pico:files::link_facts_doors:::37120f9b app-transport" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b config-drive" = ""
-"wz-capi-pico:files::link_facts_doors:::37120f9b link-facts" = ""
+"wz-capi-pico:files::link_facts_doors:::37120f9b link-loss-detail" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b object-pool" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b session-step" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
@@ -4730,6 +4747,19 @@
 "wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 object-pool" = ""
 "wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 session-step" = ""
 "wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 time-base" = ""
+
+# A close that waits for its session's threads under a deadline (`close-keep-closing`) while a call
+# of the session's own queryable runs on another thread (`files::local_delivery::closing::`).
+"wz-capi-pico:files::local_delivery::closing:::80880267" = "wz-capi-pico|hook|files::local_delivery::closing::|"
+"wz-capi-pico:files::local_delivery::closing:::80880267 app-transport" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 close-keep-closing" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 config-drive" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 config-policy" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 local-queryable" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 local-subscriber" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 object-pool" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 session-step" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 time-base" = ""
 
 # A matching listener past the table a document lowered, refused with pico's out of memory and
 # its slot left null (`files::matching_listener_refused::`, its test behind `config-document`).
@@ -4764,6 +4794,17 @@
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 peer" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 session-step" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 time-base" = ""
+
+# The same with the close that waits for its session's threads under a deadline
+# (`close-keep-closing`).
+"wz-capi-pico:files::open_declared_sessions:::06d64013" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::06d64013 app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 close-keep-closing" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::06d64013 time-base" = ""
 
 # A session read prepared until its start and a close left closing at a failed step
 # (`session-state`, `files::open_declared_sessions::`), beside the doors it reads.
@@ -5056,8 +5097,8 @@
 
 # Which end opened each link and whether its declarations are synced (`link-facts`): the doors'
 # unit tests with those over the program's transport (`app-transport`, `world_tests`), and the
-# integration file over loopback, which the target `it` builds with `object-pool`. One build
-# for the two rows.
+# integration file over loopback, which the target `it` builds with `object-pool`, there with the
+# detail of a loss (`link-loss-detail`) its doors answer read.
 "wz-capi-pico:link_facts:::37120f9b" = "wz-capi-pico|hook|link_facts::|"
 "wz-capi-pico:link_facts:::37120f9b app-transport" = ""
 "wz-capi-pico:link_facts:::37120f9b link-facts" = ""
@@ -5222,6 +5263,11 @@
 "wz-capi-pico:open_declared:::a5884c1a" = "wz-capi-pico|hook|open_declared::|"
 "wz-capi-pico:open_declared:::a5884c1a open-declared" = ""
 "wz-capi-pico:open_declared:::a5884c1a session-state" = ""
+
+# The ways of `zext_close` with the close that waits for its session's threads under a deadline
+# (`close-keep-closing`).
+"wz-capi-pico:open_declared:::d38d1d07" = "wz-capi-pico|hook|open_declared::|"
+"wz-capi-pico:open_declared:::d38d1d07 close-keep-closing" = ""
 
 # The pico ABI's single-threaded arm stated (`single-thread`), as the release client is built:
 # the feature reaches the host's locks, so a thread the library would start is refused. One
@@ -6305,13 +6351,15 @@
 "wz-runtime-coop:faces:::381af856 connectivity" = ""
 "wz-runtime-coop:faces:::381af856 session-unicast" = ""
 
-# A face's lost frames, read with no lend of its place (`link-loss-count`), and the wait for room
-# its link states, told to its place (`link-times`), on the heap profile's faces (`faces::`).
-"wz-runtime-coop:faces:::abb3e672" = "wz-runtime-coop|hook|faces::|"
-"wz-runtime-coop:faces:::abb3e672 alloc" = ""
-"wz-runtime-coop:faces:::abb3e672 link-loss-count" = ""
-"wz-runtime-coop:faces:::abb3e672 link-times" = ""
-"wz-runtime-coop:faces:::abb3e672 session-unicast" = ""
+# A face's lost frames, read with no lend of its place, with the detail of a loss
+# (`link-loss-detail`, which turns on `link-loss-count`): the data messages its link lost after a
+# frame had taken them. The count alone is a default build's, and the wait for room its link
+# states, told to its place (`link-times`), on the heap profile's faces (`faces::`).
+"wz-runtime-coop:faces:::83785510" = "wz-runtime-coop|hook|faces::|"
+"wz-runtime-coop:faces:::83785510 alloc" = ""
+"wz-runtime-coop:faces:::83785510 link-loss-detail" = ""
+"wz-runtime-coop:faces:::83785510 link-times" = ""
+"wz-runtime-coop:faces:::83785510 session-unicast" = ""
 
 # A port the open could not listen on, kept apart and listened on again at its pace
 # (`listen-in-background`): its time, its place and its end with the links (`faces::tests`).
@@ -6774,7 +6822,12 @@
 # `declarations-synced-event` and `remote-declaration-watch` join for the declaration
 # listener's synced event and the peer it names (`session::tests`, three tests); the census
 # of the hosted run of d7dc86a826 named all three unclaimed.
+# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
+# the build decides it and the default build holds upstream's `none` alone, so the session's
+# tests of a retraction the declaring ABI hands a key judge `declared` here.
 "wz-runtime-tokio:*:50964007" = "wz-runtime-tokio|lane||"
+"wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
+"wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-runtime-tokio:*:50964007 access-acl" = ""
 "wz-runtime-tokio:*:50964007 access-acl-multicast" = ""
 "wz-runtime-tokio:*:50964007 access-downsampling" = ""
@@ -7252,7 +7305,13 @@
 "wz-session-core:*:7e915390 pubsub-delete" = ""
 "wz-session-core:*:7e915390 pubsub-put" = ""
 "wz-session-core:*:7e915390 query-queryable" = ""
+
+# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
+# the build decides it and the default build holds upstream's `none` alone, so the bundle's
+# tests of what a retraction names judge `declared` and `whole` here.
 "wz-session-core:*:991a4e99" = "wz-session-core|hook||"
+"wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
+"wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-session-core:*:991a4e99 attachment-bytes" = ""
 "wz-session-core:*:991a4e99 clock-quality" = ""
 "wz-session-core:*:991a4e99 clock-source" = ""
@@ -8154,11 +8213,12 @@
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
 
 # The messages a batch its send place gave up held, and the one message a chain of fragments
-# carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), in the
-# build of the session's own count below.
+# carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), with
+# the data messages a frame had taken apart (`link-loss-detail`), in the build of the session's own
+# count below.
 "wz-session-core:send_place::tests:::03ef4860" = "wz-session-core|hook|send_place::tests::|"
 "wz-session-core:send_place::tests:::03ef4860 codec-push" = ""
-"wz-session-core:send_place::tests:::03ef4860 link-loss-count" = ""
+"wz-session-core:send_place::tests:::03ef4860 link-loss-detail" = ""
 "wz-session-core:send_place::tests:::03ef4860 link-settings" = ""
 "wz-session-core:send_place::tests:::03ef4860 session-unicast" = ""
 "wz-session-core:send_place::tests:::03ef4860 transport-fragmentation" = ""
@@ -8587,11 +8647,11 @@
 
 # The session's count of the messages its link lost in its life (`link-loss-count`): one in a
 # frame the driver dropped and one answered as sent with no room, started again where a reconnect
-# places the next link. The bundle's tests need `session-unicast` and a handshake body, which
-# `link-settings` turns on.
+# places the next link, the data messages a frame took read apart (`link-loss-detail`). The
+# bundle's tests need `session-unicast` and a handshake body, which `link-settings` turns on.
 "wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860" = "wz-session-core|hook|session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life|"
 "wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 codec-push" = ""
-"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-loss-detail" = ""
 "wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 transport-fragmentation" = ""
@@ -9436,13 +9496,14 @@
 "wz-session-mcu:group_drive::stage:::514eb56a group-tx-coalesce" = ""
 "wz-session-mcu:group_drive::stage:::514eb56a transport-multicast" = ""
 
-# The messages a group's link lost in the join's life (`link-loss-count`): each message of a
-# datagram the stack failed and each dropped before a frame took it, and the group's counts kept
-# at a word each with the count added.
-"wz-session-mcu:group_drive::stage::tests:::55fb922a" = "wz-session-mcu|hook|group_drive::stage::tests::|"
-"wz-session-mcu:group_drive::stage::tests:::55fb922a codec-push" = ""
-"wz-session-mcu:group_drive::stage::tests:::55fb922a link-loss-count" = ""
-"wz-session-mcu:group_drive::stage::tests:::55fb922a transport-multicast" = ""
+# The messages a group's link lost in the join's life, with the detail of a loss
+# (`link-loss-detail`, which turns on `link-loss-count`): each message of a datagram the stack
+# failed and each dropped before a frame took it, of them the data messages a frame had taken, and
+# the group's counts kept at a word each with the counts added.
+"wz-session-mcu:group_drive::stage::tests:::a26ad531" = "wz-session-mcu|hook|group_drive::stage::tests::|"
+"wz-session-mcu:group_drive::stage::tests:::a26ad531 codec-push" = ""
+"wz-session-mcu:group_drive::stage::tests:::a26ad531 link-loss-detail" = ""
+"wz-session-mcu:group_drive::stage::tests:::a26ad531 transport-multicast" = ""
 
 # A reply its codec refuses, staged on a group drive with the client core (`client-core`).
 "wz-session-mcu:group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place:1e7749e4" = "wz-session-mcu|hook|group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place|"

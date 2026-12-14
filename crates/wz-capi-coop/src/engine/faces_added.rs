@@ -620,6 +620,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: &mut EngineState<L, C, Abi>,
         dial: Beside<'_>,
     ) -> Result<FaceId, Refusal> {
+        if !self.begins_dials() {
+            return Err(Refusal::SessionClosed);
+        }
         core.dial_face(
             dial,
             |core, at| self.make_row(core, at),

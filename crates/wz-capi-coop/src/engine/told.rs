@@ -368,6 +368,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
                     // The session's paths are read past the engine's lock (`Session`).
                     dispatch_lost: None,
+                    #[cfg(feature = "link-loss-detail")]
+                    framed_data_lost_this_life: loss.map(|loss| loss.framed_data_this_life),
                 };
                 #[cfg(feature = "router")]
                 {
@@ -400,7 +402,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-facts")]
     fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
         #[cfg(feature = "group")]
-        let groups_messages_lost_this_life = self
+        let groups_messages = self
             .engine
             .groups
             .placed()
@@ -408,10 +410,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .fold(0, u64::saturating_add);
         // A build that joins no group: no group's link lost anything.
         #[cfg(not(feature = "group"))]
-        let groups_messages_lost_this_life = 0;
+        let groups_messages = 0;
+        #[cfg(all(feature = "link-loss-detail", feature = "group"))]
+        let groups_framed_data = self
+            .engine
+            .groups
+            .placed()
+            .map(|(_, group)| group.framed_data_lost_this_life())
+            .fold(0, u64::saturating_add);
+        #[cfg(all(feature = "link-loss-detail", not(feature = "group")))]
+        let groups_framed_data = 0;
         wz_capi_port::SessionLinkCounts {
             links_lost: Some(self.engine.links_lost),
-            groups_messages_lost_this_life: Some(groups_messages_lost_this_life),
+            #[cfg(feature = "link-loss-detail")]
+            declared_links_lost: Some(self.engine.declared_links_lost),
+            groups_messages_lost_this_life: Some(groups_messages),
+            #[cfg(feature = "link-loss-detail")]
+            groups_framed_data_lost_this_life: Some(groups_framed_data),
             // The session's paths are read past the engine's lock (`Session`).
             dispatch_lost: None,
         }

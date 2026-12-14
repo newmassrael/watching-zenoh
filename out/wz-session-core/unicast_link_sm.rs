@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 3827becbde3ceaedd2bb4e2360a344deeb1a453fa6695875cadcf30277b75dd8
+// source-hash: 8b59e4f73cfe1f4711665f82a58e2d46f01496a57443480ac1834ee142a08a15
 // source: unicast_link.scxml
 
 
@@ -3181,6 +3181,8 @@ compile_error!("feature `key-wire-forms` requires `alloc`, which this build leav
 compile_error!("feature `keyexpr-declare-on-use` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
 compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-loss-detail", not(feature = "link-loss-count")))]
+compile_error!("feature `link-loss-detail` requires `link-loss-count`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-pipeline", not(feature = "alloc")))]
 compile_error!("feature `link-pipeline` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-settings", not(feature = "alloc")))]

@@ -110,7 +110,7 @@ message or a new door.
   its key, and each peer is told the change under that id, a completeness by the declaration
   again, an origin that stops admitting remote traffic by the retraction. A session-local origin
   is refused with `ZEXT_ERR_UNSUPPORTED` where the build has no local delivery, never turned into
-  a remote one. `ZEXT_CAP_LOCAL_SUBSCRIBER` and `ZEXT_CAP_LOCAL_QUERYABLE` say whether a
+  a remote one; the origin of everyone is the peers' there, and reads back so. `ZEXT_CAP_LOCAL_SUBSCRIBER` and `ZEXT_CAP_LOCAL_QUERYABLE` say whether a
   session-local origin is honoured.
 - **Adapter's share.** The held record of an entity that is not declared, and the choice of a
   change in place over the undeclaration and declaration of section 0.

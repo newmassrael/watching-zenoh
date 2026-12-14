@@ -1551,6 +1551,63 @@ fn a_close_begun_refuses_new_gets_and_lets_the_standing_one_end() {
     });
 }
 
+/// A close that waits for the session's threads, refused for a get that stands, leaves the session
+/// closing with no deadline set, as a close that stops at what is still owed leaves it: a get asked
+/// from then on is refused, and the one asked before stands on, not ended. Once it ended, a call of
+/// the close sets the deadline, has nothing to wait for and closes. The CONTROL is the get standing
+/// before the close. Turned red by a refusal that leaves the session open, or one that sets the
+/// deadline (`Session::hold_close`).
+#[cfg(feature = "held-close")]
+#[test]
+fn a_close_with_a_deadline_refused_for_a_standing_get_leaves_the_session_closing() {
+    use crate::{CloseRefusing, CloseWithin, HoldCloseRefused, SessionPhase};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        assert_eq!(
+            ask_of(&engine, "demo/g/held", owner, 1),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the get stands"
+        );
+        assert_eq!(
+            engine
+                .hold_close(CloseRefusing::Unsettled, CloseWithin::Ms(50))
+                .err(),
+            Some(HoldCloseRefused::Unsettled),
+            "seed {seed:#x}"
+        );
+        assert_eq!(
+            engine.phase(),
+            SessionPhase::Closing,
+            "seed {seed:#x}: left closing"
+        );
+        assert!(!engine.close_held(), "seed {seed:#x}: with no deadline set");
+        assert_eq!(
+            ask_of(&engine, "demo/g/late", owner, 2),
+            Err(Refusal::Closed),
+            "a get after the mark is refused"
+        );
+        assert!(
+            !owner.ended.lock().unwrap().contains(&1),
+            "the standing get is not ended"
+        );
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        let held = engine
+            .hold_close(CloseRefusing::Unsettled, CloseWithin::Ms(50))
+            .expect("nothing owed once the get ended");
+        assert!(engine.close_held(), "seed {seed:#x}: the deadline set");
+        assert!(held.quiet(), "a sim session has no thread to wait for");
+        SessionDrive::close(&*engine);
+        drop(held);
+        assert_eq!(engine.phase(), SessionPhase::Closed, "seed {seed:#x}");
+    });
+}
+
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
 /// gone, so the loss ends its leg on the get's row, and the read that read the loss hands the end
 /// out. The session dials nothing more, so that loss ends the session too, and the get's end is
