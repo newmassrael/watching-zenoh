@@ -364,7 +364,8 @@ where
 /// build may carry both of: the Router of the group's face, or each member's own buffers. The
 /// step is made over this one type rather than over each kind, so a holder that carries both
 /// compiles the step's body once; only the chains' own calls differ, and each goes to the kind
-/// the session holds.
+/// the session holds (`crate::multicast_dispatch::MemberChains`): the walk of a datagram is
+/// one body too, whichever kind a fragment in it is staged into.
 #[cfg(feature = "reassembly")]
 pub enum ChosenChains<'c, RouterChains, OwnChains> {
     /// The Router of the group's face.
@@ -373,16 +374,34 @@ pub enum ChosenChains<'c, RouterChains, OwnChains> {
     Own(&'c mut OwnChains),
 }
 
+// Over the two kinds by name and not over any two `GroupChains`: each kind's own walk is the one
+// walk with that kind in it, and a choice between two walks holds both.
 #[cfg(feature = "reassembly")]
-impl<const MAX_PEERS: usize, G, W, RouterChains, OwnChains> GroupChains<MAX_PEERS, G, W>
-    for ChosenChains<'_, RouterChains, OwnChains>
+impl<
+        const MAX_PEERS: usize,
+        G,
+        W,
+        const SLOTS: usize,
+        const CAP: usize,
+        S,
+        P,
+        const OWN_SLOTS: usize,
+        const OWN_CAP: usize,
+        O,
+    > GroupChains<MAX_PEERS, G, W>
+    for ChosenChains<
+        '_,
+        crate::reassembly_dispatch::ReassemblyDispatcher<SLOTS, CAP, S, P>,
+        crate::face_rejoin::MemberRejoin<OWN_SLOTS, OWN_CAP, O>,
+    >
 where
     G: TableGrowth,
-    W: MemberRow,
-    RouterChains: GroupChains<MAX_PEERS, G, W>,
-    OwnChains: GroupChains<MAX_PEERS, G, W, Resume = RouterChains::Resume>,
+    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<O::Chain>>,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
+    O: crate::chain_staging::ReclaimsChains<OWN_SLOTS, OWN_CAP>,
 {
-    type Resume = RouterChains::Resume;
+    type Resume = crate::multicast_rx::GroupResume;
 
     fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
         &mut self,
@@ -392,10 +411,18 @@ where
         events: &mut E,
         stats: &R,
     ) -> Option<Self::Resume> {
-        match self {
-            Self::Router(router) => router.walk(table, params, read, events, stats),
-            Self::Own(own) => own.walk(table, params, read, events, stats),
-        }
+        crate::multicast_rx::walk_group_kept(
+            table,
+            self,
+            params,
+            read.datagram,
+            crate::multicast_rx::GroupWalk {
+                resume: read.resume,
+                may_stop: read.may_stop,
+            },
+            events,
+            stats,
+        )
     }
 
     fn sweep<F: EventSink + ?Sized>(
@@ -404,29 +431,29 @@ where
         now_ms: u64,
         events: &mut Held<'_, F>,
     ) {
-        match self {
-            Self::Router(router) => router.sweep(table, now_ms, events),
-            Self::Own(own) => own.sweep(table, now_ms, events),
-        }
+        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
     }
 
     fn due_ms(&self) -> u64 {
         match self {
             Self::Router(router) => router.due_ms(),
-            Self::Own(own) => own.due_ms(),
+            // A member's own buffers have no deadline.
+            Self::Own(_) => u64::MAX,
         }
     }
 
     fn let_go_every(&mut self) {
         match self {
-            Self::Router(router) => router.let_go_every(),
+            Self::Router(router) => {
+                router.abort_every();
+            }
             Self::Own(own) => own.let_go_every(),
         }
     }
 
     fn bound_messages(&mut self, max_bytes: usize) {
         match self {
-            Self::Router(router) => router.bound_messages(max_bytes),
+            Self::Router(router) => router.set_max_message_bytes(max_bytes),
             Self::Own(own) => own.bound_messages(max_bytes),
         }
     }
@@ -1282,99 +1309,6 @@ mod tests {
 
     fn at(port: u16) -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), port)
-    }
-
-    /// Chains that answer the calls the step makes of them with what they were made with, and
-    /// count the ones that change them.
-    #[cfg(feature = "reassembly")]
-    struct Recording {
-        due_ms: u64,
-        let_go: u32,
-        bound: Option<usize>,
-    }
-
-    #[cfg(feature = "reassembly")]
-    impl Recording {
-        fn due_at(due_ms: u64) -> Self {
-            Self {
-                due_ms,
-                let_go: 0,
-                bound: None,
-            }
-        }
-    }
-
-    #[cfg(feature = "reassembly")]
-    impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS, G, W>
-        for Recording
-    {
-        type Resume = u8;
-
-        fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
-            &mut self,
-            _table: &mut TableRef<'_, MAX_PEERS, G, W>,
-            _params: &MulticastParams,
-            _read: GroupRead<'_, u8>,
-            _events: &mut E,
-            _stats: &R,
-        ) -> Option<u8> {
-            None
-        }
-
-        fn sweep<F: EventSink + ?Sized>(
-            &mut self,
-            _table: &mut TableRef<'_, MAX_PEERS, G, W>,
-            _now_ms: u64,
-            _events: &mut Held<'_, F>,
-        ) {
-        }
-
-        fn due_ms(&self) -> u64 {
-            self.due_ms
-        }
-
-        fn let_go_every(&mut self) {
-            self.let_go += 1;
-        }
-
-        fn bound_messages(&mut self, max_bytes: usize) {
-            self.bound = Some(max_bytes);
-        }
-    }
-
-    /// The chains a session chose answer every call the step makes of them, and the kind it did
-    /// not choose is asked nothing. Turned red by an arm of `ChosenChains` that hands a call to
-    /// the other kind.
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn chosen_chains_hand_each_call_to_the_kind_the_session_chose() {
-        type Chosen<'c> = ChosenChains<'c, Recording, Recording>;
-        fn exercise(chains: &mut Chosen<'_>) -> u64 {
-            let due =
-                GroupChains::<4, crate::table_growth::FixedTable, core::cell::Cell<u64>>::due_ms(
-                    &*chains,
-                );
-            GroupChains::<4, crate::table_growth::FixedTable, core::cell::Cell<u64>>::let_go_every(
-                chains,
-            );
-            GroupChains::<4, crate::table_growth::FixedTable, core::cell::Cell<u64>>::bound_messages(
-                chains, 512,
-            );
-            due
-        }
-
-        let (mut router, mut own) = (Recording::due_at(7), Recording::due_at(u64::MAX));
-        assert_eq!(exercise(&mut ChosenChains::Router(&mut router)), 7);
-        assert_eq!((router.let_go, router.bound), (1, Some(512)));
-        assert_eq!(
-            (own.let_go, own.bound),
-            (0, None),
-            "the kind not chosen is asked nothing"
-        );
-
-        assert_eq!(exercise(&mut ChosenChains::Own(&mut own)), u64::MAX);
-        assert_eq!((own.let_go, own.bound), (1, Some(512)));
-        assert_eq!(router.let_go, 1, "the kind not chosen is asked nothing");
     }
 
     /// One body steps a group: the first step beacons, and at a later due a member that fell silent

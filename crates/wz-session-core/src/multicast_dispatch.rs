@@ -3183,6 +3183,94 @@ where
     }
 }
 
+/// A fragment staged into the kind of chains its session chose ([`MemberChains::stage`] of
+/// `ChosenChains`).
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+pub(crate) enum ChosenStaged<R, O> {
+    /// Into the Router of the group's face.
+    Router(R),
+    /// Into the member's own buffers.
+    Own(O),
+}
+
+// The choice is made at each call and not before the walk, so a build that carries both kinds holds
+// one walk of a member's datagram.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
+    for crate::group_step::ChosenChains<'_, R, O>
+{
+    type Staged<'f> = ChosenStaged<R::Staged<'f>, O::Staged<'f>>;
+
+    fn clear_channel(
+        &mut self,
+        member: usize,
+        chains: &mut X,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        match self {
+            Self::Router(router) => router.clear_channel(member, chains, priority, reliable),
+            Self::Own(own) => own.clear_channel(member, chains, priority, reliable),
+        }
+    }
+
+    fn let_go(&mut self, member: usize, chains: &mut X) {
+        match self {
+            Self::Router(router) => router.let_go(member, chains),
+            Self::Own(own) => own.let_go(member, chains),
+        }
+    }
+
+    fn sweep_deadlines<F: FnMut(crate::driver_loop::IterationEvent<'_, '_>)>(
+        &mut self,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        match self {
+            Self::Router(router) => MemberChains::<X>::sweep_deadlines(*router, now_ms, on_event),
+            Self::Own(own) => MemberChains::<X>::sweep_deadlines(*own, now_ms, on_event),
+        }
+    }
+
+    fn stage<'f>(&mut self, chains: &mut X, fragment: MemberFragment<'f>) -> Self::Staged<'f> {
+        match self {
+            Self::Router(router) => ChosenStaged::Router(router.stage(chains, fragment)),
+            Self::Own(own) => ChosenStaged::Own(own.stage(chains, fragment)),
+        }
+    }
+
+    fn hand<F: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        staged: Self::Staged<'_>,
+        now_ms: u64,
+        face: crate::driver_loop::ChainFace<'_>,
+        sink: &mut F,
+    ) {
+        match (self, staged) {
+            (Self::Router(router), ChosenStaged::Router(staged)) => {
+                MemberChains::<X>::hand(*router, staged, now_ms, face, sink)
+            }
+            (Self::Own(own), ChosenStaged::Own(staged)) => {
+                MemberChains::<X>::hand(*own, staged, now_ms, face, sink)
+            }
+            // A session keeps the kind it chose, so what one kind staged is handed by it.
+            _ => {}
+        }
+    }
+}
+
 // No deadline: a member's partial message waits for its next fragment, or for its gate to clear
 // it, as zenoh-pico's does.
 #[cfg(all(
