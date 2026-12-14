@@ -3852,28 +3852,12 @@ implies = []
 help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies."
 
 [[capability]]
-id = "window-joins"
-kconfig = "WZ_CAP_WINDOW_JOINS"
-# Held where each face has its own send place (`face-send-places`): no switch of its own, as the join
-# costs a put in the window its append alone and a library whose faces keep their places apart has
-# its bodies anyway. The cooperative engine's cfg `wz_window_joins` (wz-capi-coop's build.rs) is
-# also the library's fixed form: a face takes its place apart only where the faces' locks are made
-# (no one lock: a host target with 8- and 64-bit atomics, `WZ_COOP_VALUE_LOCKS` unset), and the
-# library names `push`. The send lock of a library whose faces share their place joins nothing, as
-# zenoh-pico writes each put of a batch through its transport's serialization of a message
-# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`).
-held_when = "face-send-places"
-os_needs = []
-abis = ["core", "pico"]
-implies = []
-help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link, under its face's own send place; what reaches the peer is the same either way (wz-own). Held where each face has its own send place; where the faces share one, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room."
-
-[[capability]]
 id = "rest-puts"
 kconfig = "WZ_CAP_REST_PUTS"
 # Held where no link of a session runs the multilink extension (`transport_multilink`): no switch
-# of its own, as the one put body of the session core (`SessionLinkActions::send_put`) takes the
-# step wherever a link lends its one ring record. The session core's cfg `wz_rest_puts` (its
+# of its own, as the one body every put of the session core takes (`PlaceState::open_with`) lays
+# the frame and the put into what a link lends under one proof of its room wherever a link lends
+# its one ring record. The session core's cfg `wz_rest_puts` (its
 # build.rs) is also the library's fixed form: the links lend (`tx-lend-only`), allocate (`alloc`),
 # and keep no slot table (`session-slot`), no QoS lanes (`transport-qos`) and no pipeline
 # (`link-pipeline`), and the library writes the Push (`codec-push`). zenoh-pico sends each put

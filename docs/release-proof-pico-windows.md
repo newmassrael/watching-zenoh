@@ -668,7 +668,6 @@ build without it does; `why` is what the behaviour does once on.
 | `thread-names` | 1818 |  | carried | each thread the library starts names itself by its role and a count (`zext-read-00`, `zext-owner-00`, `zext-stream-00`), as zenoh names each thread of its runtimes, where a task zenoh-pico starts keeps the name of the thread that started it; it has no policy, as it changes nothing a session sends or answers, and Layer S tells the allocations of a call apart by the name of the thread that made each. The multi-threaded library alone: the capability implies `multi-thread`, so `host-peer-ext-admin-st` leaves it out |
 | `tx-fragment-credit` | 2373 | `tx-fragment-credit`, `off` | carried | a chain may be cut for want of credit and a stop fragment sent, which zenoh-pico never sends |
 | `tx-held-wait` | 2385 | `tx-held-wait`, `off` | carried | a droppable message waits out its `wait_before_drop`, where zenoh-pico drops it at once |
-| `window-joins` | 3386 |  | carried | a put of the program's batch window is appended to the frame its peer's link holds open with nothing asked of the link, where zenoh-pico writes each through its transport's serialization of a message; it has no policy and no switch, held where each face has its own send place, as what reaches the peer is the same either way |
 
 ## 10. What the gate holds
 
