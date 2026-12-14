@@ -1724,6 +1724,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."tree_run.py"]
+mem_mb = 512
+where = "local"
+
+[tool."tree_run.py --selftest"]
+mem_mb = 128
+where = "local"
+
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."unit_times.py"]
 mem_mb = 12288
