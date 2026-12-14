@@ -566,7 +566,8 @@ const LONG_WAIT_MS: u64 = 5_000;
 
 /// A publisher whose queue is [`keeping`]'s with no window, dialling every one of `links`, each a
 /// stand-in's address and how long its statement says a blocking put waits for its room, in
-/// milliseconds, `None` for one that states nothing. Its lease is longer than every wait.
+/// milliseconds, `None` for one that states nothing: one link in a build without `listen`, whose
+/// session dials no second. Its lease is longer than every wait.
 #[cfg(feature = "link-times")]
 fn publisher_stating(
     sim: &Sim,
@@ -592,6 +593,7 @@ fn publisher_stating(
             tx_queue: keeping(None),
             lease_ms: 60_000,
             endpoints: links.iter().map(|(at, _)| format!("tcp/{at}")).collect(),
+            #[cfg(feature = "listen")]
             dial_set: crate::DialSet::Every,
             whatami: wz_session_core::WhatAmI::Peer,
             ..sim.config()
