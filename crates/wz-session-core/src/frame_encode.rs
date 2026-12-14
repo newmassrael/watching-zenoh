@@ -300,7 +300,7 @@ pub(crate) fn begin_frame(
     parent_flags: u8,
     ext_qos: Option<Priority>,
 ) -> Result<(), CodecError> {
-    // The codec lays the header out on the stack over the session's one sink, and the header
+    // The codec writes the header on the stack through a sink it calls directly, and the header
     // lands in `buf` in one write, whole or not at all: written into `buf` itself, each of its
     // bytes was a call through the buffer's table.
     let mut head = [0u8; frame_head::FRAME_HEAD_ROOM];
