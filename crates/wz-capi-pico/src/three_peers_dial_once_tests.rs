@@ -693,17 +693,19 @@ fn admissions() -> Vec<&'static [(&'static CStr, &'static CStr)]> {
 /// The first node opens while the other two do not listen yet and dials the third's endpoint, then
 /// the second's, again while its retry lasts; the two open, dial it and are held by it, and only
 /// then listen where it dials, so its dials reach nodes it holds. All run for [`RUN`] under
-/// `policies`; then the third closes while the first two run on for [`AFTER_CLOSE`]. How many
-/// connections the first made to the second and to the third when the third closed, and how many
-/// once the two had run on.
-fn third_closes(policies: &'static [(&'static CStr, &'static CStr)]) -> [[usize; 2]; 2] {
+/// `policies`; then the node at `lost`, the second or the third, closes while the other two run
+/// on for [`AFTER_CLOSE`]. How many connections the first made to the second and to the third
+/// before that node closed, and how many once the other two had run on.
+fn one_closes(policies: &'static [(&'static CStr, &'static CStr)], lost: usize) -> [[usize; 2]; 2] {
     let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
     let relayed = [free_port(), free_port()];
-    let (ran, closed) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(4)));
+    // Every node and the test: all ran, and the test read the connections made so far.
+    let (ran, read) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(4)));
+    // The two left and the test: they ran on, and the test read the connections again.
     let (watched, counted) = (Arc::new(Barrier::new(3)), Arc::new(Barrier::new(3)));
     let node = |at: usize, connect: Vec<u16>, retry: Option<&'static CStr>| {
         let listen = ports[at];
-        let (ran, closed) = (ran.clone(), closed.clone());
+        let (ran, read) = (ran.clone(), read.clone());
         let (watched, counted) = (watched.clone(), counted.clone());
         std::thread::spawn(move || unsafe {
             let mut session = open_under(listen, &connect, ZIDS[at], retry, policies);
@@ -713,13 +715,12 @@ fn third_closes(policies: &'static [(&'static CStr, &'static CStr)]) -> [[usize;
                 std::thread::sleep(Duration::from_millis(100));
             }
             ran.wait();
-            if at == 2 {
+            read.wait();
+            if at == lost {
                 z_close(z_session_loan_mut(&mut session), std::ptr::null());
                 z_session_drop(z_session_move(&mut session));
-                closed.wait();
                 return;
             }
-            closed.wait();
             let until = Instant::now() + AFTER_CLOSE;
             while Instant::now() < until {
                 put(&session);
@@ -739,15 +740,20 @@ fn third_closes(policies: &'static [(&'static CStr, &'static CStr)]) -> [[usize;
     let second = node(1, vec![back[0].port], None);
     let third = node(2, vec![back[1].port], None);
     std::thread::sleep(Duration::from_millis(500));
-    let relays = [0, 1].map(|at| Relay::on(relayed[at], ports[at + 1], Upstream::Waits));
+    // Each joined to its node once, so a dial of a node that closed ends at once, as a dial the
+    // node's port refuses.
+    let relays = [0, 1].map(|at| {
+        let listens = Arc::new(AtomicBool::new(true));
+        Relay::on(relayed[at], ports[at + 1], Upstream::Once { listens })
+    });
     let made = || {
         relays
             .each_ref()
             .map(|relay| relay.carried.lock().unwrap().len())
     };
     ran.wait();
-    closed.wait();
     let before = made();
+    read.wait();
     watched.wait();
     let after = made();
     counted.wait();
@@ -761,23 +767,33 @@ fn third_closes(policies: &'static [(&'static CStr, &'static CStr)]) -> [[usize;
 }
 
 /// A node that holds the two others over the links they dialled to it, its own dials of them
-/// answered, loses the third as it closes: it does not dial the second's endpoint, whose session
-/// stands, under the build's policies and with its links admitted, as zenoh's runtime dials again
-/// only the endpoints of the session that closed (`zenoh/src/net/runtime/orchestrator.rs` @
-/// `peers.retain(|p| endpoints.contains(p));`) and zenoh-pico's peer dials no lost peer again
-/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`).
-/// Turned red by a dial woken by the loss that walks on to the endpoint of a node the session
-/// holds.
+/// answered, loses one of them as it closes, each in turn: it does not dial the endpoint of the
+/// other, whose session stands, under the build's policies and with its links admitted, as
+/// zenoh's runtime dials again only the endpoints of the session that closed
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `peers.retain(|p| endpoints.contains(p));`) and
+/// zenoh-pico's peer dials no lost peer again (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+/// `// Peer will be dropped thanks to the error`). The lost node's endpoint, dialled again, ends
+/// at once, so a walk past it reaches the other's at once. Turned red by a dial woken by the loss
+/// that walks on to the endpoint of a node the session holds.
 #[test]
 fn a_peer_that_loses_one_peer_dials_no_node_it_holds() {
     let read: Vec<_> = admissions()
         .into_iter()
-        .map(|policies| (policies, third_closes(policies)))
+        .flat_map(|policies| [1, 2].map(|lost| (policies, lost, one_closes(policies, lost))))
         .collect();
     assert!(
         read.iter()
-            .all(|(_, [before, after])| after[0] == before[0]),
-        "under each policy, the first node's connections to the second and the third when the \
-         third closed and after: {read:?}"
+            .all(|(_, lost, [before, after])| after[2 - lost] == before[2 - lost]),
+        "under each policy and each node lost, the first node's connections to the second and \
+         the third before the loss and after: {read:?}"
     );
+    // CONTROL: the node whose endpoint the dial role settled on is dialled again once lost.
+    for policies in admissions() {
+        assert!(
+            read.iter().any(|(stated, lost, [before, after])| {
+                *stated == policies && after[lost - 1] > before[lost - 1]
+            }),
+            "{policies:?}: a lost node is dialled again: {read:?}"
+        );
+    }
 }
