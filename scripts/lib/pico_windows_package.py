@@ -234,6 +234,11 @@ from the run that built it; each failed row of a feature
 prints the two `size_ledger_gate.py --explain --dll` runs that read, from those files, where the bytes
 it adds are (`explain_lines`): a red row is read function by function from the run that found it, as
 the release DLL's is from its symbols, and no build is made again to find its bytes.
+The libraries are built side by side, as many at once as the run's cores and memory hold
+(`build_width`), each in a target directory no other build is in (`build_places`), and their lines
+are printed in one order whatever order they end in. Each library built is kept in the user cache by
+what it was built from (`library_key`), so a run of the same sources takes it from there and builds
+the ones it lacks.
 
 `--pinned-toolchain` holds a Windows host to the MSVC toolset and the CMake every build this lane
 grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): a Visual Studio installation whose default
@@ -382,11 +387,14 @@ Exit 0 on success, 1 on a failed verify, test or runtime check, 2 on a refusal.
 from __future__ import annotations
 
 import ast
+import concurrent.futures
+import contextlib
 import dataclasses
 import hashlib
 import json
 import os
 import pathlib
+import queue
 import re
 import secrets
 import shutil
@@ -395,8 +403,10 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Mapping
+import zlib
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from typing import TypeVar
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import wz_config  # noqa: E402
@@ -411,6 +421,7 @@ import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each revision of the ABI says, which no shipped text holds)
 import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
+import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -727,11 +738,26 @@ SIZE_READING = "reading.json"
 REFERENCE_DLL = "zenohpico.dll"
 REFERENCE_HEADER = "config.h"
 # Where `--size-features` keeps, in the reading directory, the DLL and the PDB of each library a row
-# it failed reads, a directory each (`kept_library_dir`). Every library is built into one target
-# directory, so the next build writes over the one before: without these copies the bytes of a red
+# it failed reads, a directory each (`kept_library_dir`). A target directory builds several libraries
+# in turn, so the next build writes over the one before: without these copies the bytes of a red
 # row could be found only by building its libraries again. The twin's are kept whatever its rows
 # read (`kept_after`): its DLL and PDB are the like-for-like library's by area, which no Linux run reads.
 SIZE_LIBRARIES = "libraries"
+# The memory one library's build is counted at (`build_width`): fat LTO is one rustc, which holds the
+# whole library at once, near 1 GB of it.
+LIBRARY_BUILD_MB = 1024
+# The most target directories `build_places` names beside the first, each with a number of two digits.
+MOST_PLACES = 100
+# Where a machine keeps the libraries `--size-features` built, under its user cache, each named by what
+# it was built from (`library_key`), and the bytes they may hold: both widths of a few commits, about
+# 120 libraries a width, each a DLL and its compressed PDB.
+LIBRARY_CACHE = "watching-zenoh/pico-windows-libraries"
+LIBRARY_CACHE_LIMIT = 4 << 30
+# The directories at the top of the tree no build of the library reads: what a run writes, what git and
+# the forge keep, and the documents and captures only tests read. Every other file counts as read.
+UNBUILT_DIRS = frozenset({".git", ".github", ".githooks", ".claude", "build", "captures", "docs", "target"})
+# The variables that say how a run is made and reach no build.
+RUN_VARIABLES = frozenset({"WZ_BUILD_SOURCE", wz_jobs.JOBS_ENV, "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"})
 # zenoh-pico built as the same build, besides its switches: its own Release build (its CMake gives
 # an MSVC build of another type `/Od`), shared, without examples and tests, and linked as rustc links
 # every optimized DLL, unreferenced code and data removed and identical functions folded. Neither
@@ -3191,6 +3217,173 @@ def kept_after(red: set[tuple[str, ...]]) -> set[tuple[str, ...]]:
     return set(red) | {()}
 
 
+def build_width(libraries: int, env: Mapping[str, str], given: wz_jobs.Limits) -> tuple[int, int]:
+    """How many of `libraries` builds run at once in a run given `given`, and the cargo jobs of each:
+    the cores and the memory the run was given bound them (`wz_jobs.derive`, `LIBRARY_BUILD_MB` a
+    build), and the cores are shared among them. A library's link is one thread, so builds side by
+    side are what keeps the cores busy."""
+    at_once, _, _ = wz_jobs.derive(env.get(wz_jobs.JOBS_ENV), env.get(wz_jobs.GRANT_ENV), given, LIBRARY_BUILD_MB)
+    width = max(1, min(libraries, at_once, MOST_PLACES))
+    return width, max(1, -(-wz_jobs.cores(env, given) // width))
+
+
+def build_places(first: pathlib.Path, width: int) -> list[pathlib.Path]:
+    """The target directories `width` builds run in at once: `first`, and others beside it. Two cargos
+    never share one, since the second would wait for the first. Each name is as long as `first`'s: the
+    path of a file a build script wrote is in the library's constants, so a library measured in a
+    directory of a longer name would read larger."""
+    return [first, *(first.with_name(f"{first.name[:-2]}{at:02d}") for at in range(1, width))]
+
+
+class Places:
+    """The target directories of a run, each lent to one build at a time."""
+
+    def __init__(self, directories: list[pathlib.Path]) -> None:
+        self._free: queue.SimpleQueue[pathlib.Path] = queue.SimpleQueue()
+        for directory in directories:
+            self._free.put(directory)
+
+    @contextlib.contextmanager
+    def one(self) -> Iterator[pathlib.Path]:
+        """A directory no other build has, until the caller is done with it. There is one for each build
+        a run makes at once, so asking for one more is the run's own mistake, and `queue.Empty`."""
+        directory = self._free.get_nowait()
+        try:
+            yield directory
+        finally:
+            self._free.put(directory)
+
+
+Item = TypeVar("Item")
+Made = TypeVar("Made")
+
+
+@contextlib.contextmanager
+def side_by_side(items: list[Item], places: Places, make: Callable[[Item, pathlib.Path], Made],
+                 pool: concurrent.futures.Executor | wz_jobs.SerialPool
+                 ) -> Iterator[dict[Item, concurrent.futures.Future[Made]]]:
+    """`make(item, place)` of each item on `pool`, which runs no more at once than `places` has; every
+    item's future, which holds what `make` returned or raised, so the caller reads them in its own order.
+    Leaving it starts no further item and waits for the ones running."""
+    def one(item: Item) -> Made:
+        with places.one() as place:
+            return make(item, place)
+
+    try:
+        yield {item: pool.submit(one, item) for item in items}
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def whole_path(path: pathlib.Path, windows: bool = sys.platform == "win32") -> pathlib.Path:
+    """The absolute `path` as a program on Windows opens it whatever its length: one of more than
+    `PATH_LIMIT` characters is not found there by its plain name on a host that does not turn long paths
+    on, and a submodule's documents are named that long under a build machine's checkout."""
+    return type(path)(f"\\\\?\\{path}") if windows else path
+
+
+def source_word(path: pathlib.Path) -> str:
+    """What `sources_digest` counts of the file or link `path`: a file's content; a link's text, with the
+    content of the file it leads to. One that leads to a directory, or to nothing, has its text alone:
+    opening a directory is refused on every system, as another error on each."""
+    link = os.readlink(path) if path.is_symlink() else None
+    said = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            while block := f.read(1 << 20):
+                said.update(block)
+    except OSError:
+        if link is None:
+            raise
+        return f"a link to {link}, no file"
+    return said.hexdigest() if link is None else f"a link to {link}, {said.hexdigest()}"
+
+
+def sources_digest(root: pathlib.Path, products: pathlib.Path) -> str:
+    """One SHA-256 over every file under `root` a build of the library may read, by its path
+    (`source_word`): all of them but those of `UNBUILT_DIRS`, cargo's `products` and the bytecode Python
+    writes. A build script reads files of the tree cargo is told nothing of, so no file is left out
+    because no crate names it. The files a link to a directory leads to are counted where they stand in
+    the tree. Such a link is listed among the directories or among the files, by system."""
+    digest = hashlib.sha256()
+    root, products = whole_path(root), whole_path(products)
+    for directory, names, files in os.walk(root):
+        here = pathlib.Path(directory)
+        left_out = {"__pycache__"} | (UNBUILT_DIRS if here == root else frozenset())
+        names[:] = sorted(name for name in names if name not in left_out and here / name != products)
+        links = [name for name in names if (here / name).is_symlink()]
+        names[:] = [name for name in names if name not in links]
+        for name in sorted([*files, *links]):
+            path = here / name
+            digest.update(f"{path.relative_to(root).as_posix()}\0{source_word(path)}\n"
+                          .encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+def library_key(sources: str, command: list[str], place: pathlib.Path, env: Mapping[str, str],
+                toolchain: str) -> str:
+    """The name a library is kept under (`LibraryCache`), one SHA-256 of what its build reads: the tree's
+    `sources_digest`, the cargo `command` with no target directory, the directory `place` the target
+    directories are in (a path of it is in the library), the settings of `env` that reach the code and
+    each variable of wz's own but `RUN_VARIABLES`, and what built it (`toolchain`)."""
+    reach = {name: value for name, value in env.items()
+             if build_normalization.codegen_setting(name) or name in ("CARGO_HOME", "VCToolsVersion")
+             or (name.startswith("WZ_") and name not in RUN_VARIABLES)}
+    return hashlib.sha256(json.dumps([sources, command, str(place), reach, toolchain],
+                                     sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def library_cache_root(env: Mapping[str, str], home: pathlib.Path) -> pathlib.Path:
+    """`LIBRARY_CACHE` under the user cache: `$XDG_CACHE_HOME` where it is absolute, else `~/.cache`."""
+    xdg = pathlib.Path(env.get("XDG_CACHE_HOME", ""))
+    return (xdg if xdg.is_absolute() else home / ".cache") / LIBRARY_CACHE
+
+
+@dataclass(frozen=True)
+class LibraryCache:
+    """The libraries kept in `root` by their `library_key`, at most `limit` bytes of them: the DLL and
+    the PDB of each in one zip, written whole under another name and renamed, whose own checksums say
+    it is what was written. Nothing here fails a run: a library that cannot be kept, or read back whole, is
+    one that is built again."""
+    root: pathlib.Path
+    limit: int
+
+    def take(self, key: str, directory: pathlib.Path) -> bool:
+        """Whether the library of `key` was kept, its files written into `directory`."""
+        path = self.root / f"{key}.zip"
+        try:
+            with zipfile.ZipFile(path) as kept:
+                directory.mkdir(parents=True, exist_ok=True)
+                for name in (f"{LIBRARY}.dll", f"{LIBRARY}.pdb"):
+                    with kept.open(name) as held, open(directory / name, "wb") as out:
+                        shutil.copyfileobj(held, out)
+            os.utime(path)
+        except (OSError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
+            return False
+        return True
+
+    def keep(self, key: str, directory: pathlib.Path) -> None:
+        """Keep the library in `directory` as `key`'s, then let go of the ones used longest ago past
+        `limit`. One another run is reading is let go by a later run, where the system refuses it now."""
+        part = self.root / f"{key}.{os.getpid()}.part"
+        with contextlib.suppress(OSError):
+            self.root.mkdir(parents=True, exist_ok=True)
+            try:
+                with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as kept:
+                    for name in (f"{LIBRARY}.dll", f"{LIBRARY}.pdb"):
+                        kept.write(directory / name, name)
+                os.replace(part, self.root / f"{key}.zip")
+            finally:
+                part.unlink(missing_ok=True)
+            held = 0
+            for used, size, path in sorted(((at.st_mtime, at.st_size, path) for path in self.root.glob("*.zip")
+                                            for at in (path.stat(),)), reverse=True):
+                held += size
+                if held > self.limit:
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+
+
 def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> list[str]:
     """The runs that read where the bytes of the row `case` are, from the libraries `--size-features`
     kept (`SIZE_LIBRARIES`, relative to the reading directory): `size_ledger_gate.py --explain
@@ -3317,12 +3510,18 @@ def trace(cmd: list[str]) -> None:
     print("+ " + " ".join(cmd), file=sys.stderr, flush=True)
 
 
-def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) -> str:
+def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None, held: bool = False) -> str:
+    """What `cmd` printed on standard output; a failure is refused. `held`: what it says on standard
+    error is printed in one piece once it ends, so commands run side by side are read apart."""
     trace(cmd)
     # The tools read here (cargo, git) write UTF-8; without `encoding` Python decodes a pipe with the
     # host's code page (cp1252 on a hosted Windows runner) and a single byte of another script ends
     # the build (2026-11-21: `cargo metadata`, byte 0x81).
-    proc = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, encoding="utf-8")
+    # A compiler a build script runs may say its own words in that code page, which are only shown.
+    proc = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE if held else None,
+                          encoding="utf-8", errors="replace" if held else "strict")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr, flush=True)
     if proc.returncode != 0:
         raise Refusal(f"`{' '.join(cmd[:3])}` failed with exit status {proc.returncode}")
     return proc.stdout
@@ -5011,7 +5210,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     pinned = toolchain_findings(instances, cmake_said)
     if pinned:
         raise Refusal("; ".join(pinned))
-    toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
+    toolchain, date, reference_cache = reading["toolchain"], reading["date"], reading["reference_cache"]
     arch, release = plan.get("arch"), plan.get("features")
     if arch not in ARCHES:
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN} names no width a package is made for")
@@ -5038,13 +5237,22 @@ def size_features(reading_dir: pathlib.Path) -> int:
     pin = str(plan.get("reference_pin", ""))[:12]
     pico_text = pe_sizes(pico_image)["text"]
     say(f"{where}: zenoh-pico {pin} as the release DLL's same build {size_line(pico_image)}")
-    # Built as the package's release DLL is, in its target directory, so what the package's build
-    # compiled of the crates beneath is not compiled again.
+    # Built as the package's release DLL is, the first of them in its target directory, so what the
+    # package's build compiled of the crates beneath is not compiled again there.
     target = ARCHES[arch][0]
     metadata = json.loads(run(build_normalization.metadata_command(ROOT / "Cargo.toml", target), CRATES))
-    target_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
+    target_root = pathlib.Path(metadata["target_directory"])
     release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV, **toolset_env(instances)}
+    libraries = feature_builds(bases)
+    # What this process holds is not counted against the builds, which are programs of their own.
+    width, jobs = build_width(len(libraries), os.environ, wz_jobs.limits(room=lambda: None))
+    places = Places(build_places(target_root / NOSTD_DIR, width))
+    env["CARGO_BUILD_JOBS"] = str(jobs)
+    print(f"{where}: {len(libraries)} libraries, {width} at a time, {jobs} cargo job(s) each", flush=True)
+    sources = sources_digest(ROOT, target_root)
+    built_by = run(["rustc", "-vV"], CRATES, env) + str(toolchain)
+    cache = LibraryCache(library_cache_root(os.environ, pathlib.Path.home()), LIBRARY_CACHE_LIMIT)
     # The text of each library built whole over the like-for-like one, by its name (`held_closure`):
     # the twin's, each base a feature is read over and each base with its feature.
     texts: dict[tuple[str, ...], int] = {}
@@ -5055,51 +5263,63 @@ def size_features(reading_dir: pathlib.Path) -> int:
     # The libraries a failed row reads: their DLLs and PDBs stay kept, every other library's go.
     red: set[tuple[str, ...]] = set()
     like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
-    for library in feature_builds(bases):
-        features = like + list(library)
-        said = f"{where}: {library_name(library)}"
-        facts = reference_facts(arch, features, table, decl, like_limits)
-        differ = reference_mismatch(plan, facts)
-        if differ:
-            say(f"{said}: FAIL: its zenoh-pico differs from the reading's in {', '.join(differ)}, so the "
-                f"reading is no same build of it")
-            failed = True
-            continue
-        try:
-            ids = parse_tree(run(["cargo", "tree", "-p", LIB_CRATE, *library_args(features), "--target", target,
-                                  "-e", "normal", "--prefix", "none", "--format", "{p}"], CRATES, env))
-            budget = path_budget_refusal([target_dir], target, release_dirs, cmake_builders(ids, metadata))
-            if budget:
-                raise Refusal(budget)
-            report = run(["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", target,
-                          *library_args(features), *dict(NOSTD_BUILDS)["release"], "--target-dir", str(target_dir),
-                          "--message-format=json-render-diagnostics", "--", *LINK_ARGS], CRATES, env)
-        except Refusal as err:
-            say(f"{said}: FAIL: {err}")
-            failed = True
-            continue
-        try:
-            linked = reported_link(report, LIBRARY, library_name(library))
-            for path, suffix in ((linked.dll, ".dll"), (linked.pdb, ".pdb")):
-                copy(path, kept / kept_library_dir(library) / f"{LIBRARY}{suffix}")
-        except Refusal as err:
-            say(f"{said}: FAIL: {err}")
-            failed = True
-            continue
-        image = linked.dll.read_bytes()
-        found, notes = size_findings(facts, image, pico_image, header, cache)
-        wz_text = pe_sizes(image)["text"]
-        say(f"{said}: {size_line(image)}")
-        say(f"{said}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
-        for note in notes:
-            say(f"{said}: {note}")
-        for finding in found:
-            say(f"{said}: FAIL: {finding}")
-        if found:
-            red.add(library)
-            failed = True
-            continue
-        texts[library] = wz_text
+    facts = {library: reference_facts(arch, like + list(library), table, decl, like_limits)
+             for library in libraries}
+    differs = {library: reference_mismatch(plan, facts[library]) for library in libraries}
+
+    def made(library: tuple[str, ...], place: pathlib.Path) -> bool:
+        """Put `library`'s DLL and PDB in its kept directory, built in the target directory `place`
+        unless a run before this one kept them: whether one did."""
+        features = library_args(like + list(library))
+        directory = kept / kept_library_dir(library)
+        command = ["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", target, *features,
+                   *dict(NOSTD_BUILDS)["release"], "--message-format=json-render-diagnostics"]
+        key = library_key(sources, [*command, *LINK_ARGS], target_root, env, built_by)
+        if cache.take(key, directory):
+            return True
+        ids = parse_tree(run(["cargo", "tree", "-p", LIB_CRATE, *features, "--target", target,
+                              "-e", "normal", "--prefix", "none", "--format", "{p}"], CRATES, env, held=True))
+        budget = path_budget_refusal([place], target, release_dirs, cmake_builders(ids, metadata))
+        if budget:
+            raise Refusal(budget)
+        report = run([*command, "--target-dir", str(place), "--", *LINK_ARGS], CRATES, env, held=True)
+        linked = reported_link(report, LIBRARY, library_name(library))
+        for path, suffix in ((linked.dll, ".dll"), (linked.pdb, ".pdb")):
+            copy(path, directory / f"{LIBRARY}{suffix}")
+        cache.keep(key, directory)
+        return False
+
+    reused = 0
+    with side_by_side([library for library in libraries if not differs[library]], places, made,
+                      concurrent.futures.ThreadPoolExecutor(max_workers=width)) as builds:
+        for library in libraries:
+            said = f"{where}: {library_name(library)}"
+            if differs[library]:
+                say(f"{said}: FAIL: its zenoh-pico differs from the reading's in {', '.join(differs[library])}, "
+                    f"so the reading is no same build of it")
+                failed = True
+                continue
+            try:
+                reused += builds[library].result()
+            except Refusal as err:
+                say(f"{said}: FAIL: {err}")
+                failed = True
+                continue
+            image = (kept / kept_library_dir(library) / f"{LIBRARY}.dll").read_bytes()
+            found, notes = size_findings(facts[library], image, pico_image, header, reference_cache)
+            wz_text = pe_sizes(image)["text"]
+            say(f"{said}: {size_line(image)}")
+            say(f"{said}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
+            for note in notes:
+                say(f"{said}: {note}")
+            for finding in found:
+                say(f"{said}: FAIL: {finding}")
+            if found:
+                red.add(library)
+                failed = True
+                continue
+            texts[library] = wz_text
+    print(f"{where}: {reused} of {len(libraries)} libraries are of an earlier run of the same sources", flush=True)
     # Each case graded once every library it reads is built: the twin on its own text, a feature on
     # the most it adds over any of its bases, the text of the library it adds that much in.
     for case, (width, feature) in FEATURE_CASES.items():
@@ -5138,7 +5358,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
             for line in explain_lines(case, base, over):
                 say(f"{said}: where its bytes are, read from the libraries this run kept: {line}")
         failed = failed or bool(graded)
-    for library in feature_builds(bases):
+    for library in libraries:
         if library not in kept_after(red):
             shutil.rmtree(kept / kept_library_dir(library), ignore_errors=True)
     say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
@@ -8582,6 +8802,129 @@ def selftest() -> int:
                    for feature, feature_bases in bases.items() for base in feature_bases)
            and with_feature(("switch-doors",), "keyexpr-on-links") in libraries
            and with_feature(("instance-key",), "proto-text") in libraries)
+    def given(cpus: int, memory_mb: int | None) -> wz_jobs.Limits:
+        return wz_jobs.Limits(cpus, None, memory_mb, "a grant")
+
+    expect("as many libraries are built at once as the cores and the memory given hold, a GB a build, no more "
+           "than there are, the cores shared among them",
+           [build_width(112, {}, given(18, 20000)), build_width(112, {}, given(18, 5120)),
+            build_width(3, {}, given(18, 20000)), build_width(112, {wz_jobs.GRANT_ENV: "4"}, given(18, 20000)),
+            build_width(112, {}, given(4, None)), build_width(112, {}, given(18, 100))]
+           == [(18, 1), (5, 4), (3, 6), (4, 1), (4, 1), (1, 18)])
+    places = build_places(pathlib.Path("/t/target") / NOSTD_DIR, MOST_PLACES)
+    expect("the builds that run at once each have a target directory of their own, the package's first, every "
+           "name as long as its",
+           places[0] == pathlib.Path("/t/target") / NOSTD_DIR and len(set(places)) == MOST_PLACES
+           and {len(str(place)) for place in places} == {len(str(places[0]))}
+           and build_places(places[0], 1) == places[:1])
+    lent = Places(places[:2])
+    with lent.one() as one:
+        with lent.one() as other:
+            try:
+                with lent.one():
+                    expect("a third build at once in two directories is refused", False)
+            except queue.Empty:
+                expect("a third build at once in two directories is refused", True)
+        with lent.one() as returned:
+            expect("a directory is lent to one build at a time, and to the next one once it is given back",
+                   {one, other} == set(places[:2]) and returned == other)
+
+    def make(item: int, _place: pathlib.Path) -> int:
+        if item == 1:
+            raise Refusal("the second")
+        return item * 10
+
+    with side_by_side([0, 1, 2], lent, make, wz_jobs.SerialPool()) as runs:
+        expect("each item is read by its own name, and one that is refused keeps no other from being made",
+               (runs[0].result(), str(runs[1].exception()), runs[2].result()) == (0, "the second", 20))
+    with lent.one(), lent.one():
+        expect("a build that is refused gives its directory back", True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp) / "tree"
+        for name in ("crates/a/src/lib.rs", "crates/a/docs/x.md", "deploy/d.toml", "docs/d.md", "target/o", "built/o"):
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(name, encoding="utf-8")
+        first = sources_digest(tree, tree / "built")
+        for name in ("docs/d.md", "target/o", "built/o"):
+            (tree / name).write_text("moved", encoding="utf-8")
+        unmoved = sources_digest(tree, tree / "built")
+        moves = []
+        for name in ("crates/a/src/lib.rs", "crates/a/docs/x.md", "deploy/d.toml"):
+            (tree / name).write_text("moved", encoding="utf-8")
+            moves.append(sources_digest(tree, tree / "built"))
+        (tree / "deploy" / "d.toml").rename(tree / "deploy" / "e.toml")
+        moves.append(sources_digest(tree, tree / "built"))
+        expect("a tree's digest moves with each file a build may read and with its name, and with none of the "
+               "documents or the products", unmoved == first and len({first, *moves}) == 5)
+        wide = whole_path(pathlib.PureWindowsPath("C:\\r\\0"), windows=True)
+        expect("a long path is opened on Windows by the name that has no limit, and its place in the tree is the same",
+               (str(wide), (wide / "a" / "b").relative_to(wide).as_posix()) == ("\\\\?\\C:\\r\\0", "a/b")
+               and whole_path(tree, windows=False) == tree)
+        # The links as git checks them out, one to a directory and one to a file.
+        led = {}
+        for at, (name, to) in enumerate((("dir", "src"), ("dir", "docs"), ("dir", "gone"),
+                                         ("file", "docs/x.md"), ("file", "../../docs/d.md"))):
+            link = tree / "crates" / "a" / name
+            link.unlink(missing_ok=True)
+            link.symlink_to(to, target_is_directory=name == "dir")
+            led[at] = sources_digest(tree, tree / "built")
+        (tree / "docs" / "d.md").write_text("moved again", encoding="utf-8")
+        led["read"] = sources_digest(tree, tree / "built")
+        # Red when a link to a directory is opened as a file, or passed over where the walk lists it apart.
+        expect("a tree's digest moves with where a link to a directory, to a file and to nothing leads, and with "
+               "the file one leads to", len({moves[-1], *led.values()}) == 7)
+
+        base = {"sources": "s", "command": ["cargo", "a"], "place": pathlib.Path("/t"),
+                "env": {"WZ_POLICY_X": "on", "PATH": "/bin"}, "toolchain": "r"}
+        same = [{**base, "env": {**base["env"], **more}} for more in (
+            {"PATH": "/other"}, {"WZ_BUILD_SOURCE": "c"}, {"WZ_JOBS": "3"}, {"CARGO_BUILD_JOBS": "3"})]
+        others = [{**base, **more} for more in (
+            {"sources": "t"}, {"command": ["cargo", "b"]}, {"place": pathlib.Path("/u")}, {"toolchain": "q"},
+            {"env": {**base["env"], "WZ_POLICY_X": "off"}}, {"env": {**base["env"], "RUSTFLAGS": "-C x"}},
+            {"env": {**base["env"], "VCToolsVersion": "14"}})]
+        key = library_key(**base)
+        expect("a library is of the sources, the command, the place, the toolchain and the settings that reach the "
+               "code, and of nothing that only says how the run is made",
+               {library_key(**words) for words in same} == {key}
+               and len({key, *(library_key(**words) for words in others)}) == 1 + len(others))
+
+        made = pathlib.Path(tmp) / "made"
+        made.mkdir()
+        (made / f"{LIBRARY}.dll").write_bytes(b"dll" * 100)
+        (made / f"{LIBRARY}.pdb").write_bytes(b"pdb" * 100)
+        store = LibraryCache(pathlib.Path(tmp) / "store", 1 << 20)
+        before = store.take(key, pathlib.Path(tmp) / "again")
+        store.keep(key, made)
+        again = pathlib.Path(tmp) / "again"
+        expect("a library kept by its key is given back byte for byte, and none of another key",
+               not before and store.take(key, again)
+               and [(again / f"{LIBRARY}{end}").read_bytes() for end in (".dll", ".pdb")] == [b"dll" * 100, b"pdb" * 100]
+               and not store.take("0" * 64, again)
+               and [path.name for path in store.root.iterdir()] == [f"{key}.zip"])
+        whole = (store.root / f"{key}.zip").read_bytes()
+        taken = []
+        # The second: the library's own bytes, right after the header zip writes before them.
+        stored = 30 + len(f"{LIBRARY}.dll")
+        for damaged in (whole[:-30], whole[:stored] + b"\0" * 4 + whole[stored + 4:], b""):
+            (store.root / f"{key}.zip").write_bytes(damaged)
+            taken.append(store.take(key, again))
+        expect(f"one that is not read back whole is none ({taken})", taken == [False] * 3)
+        small = LibraryCache(pathlib.Path(tmp) / "small", 2 * len(whole))
+        for at, name in enumerate(("a", "b")):
+            small.keep(name, made)
+            os.utime(small.root / f"{name}.zip", (1000 + at, 1000 + at))
+        small.take("a", again)
+        small.keep("c", made)
+        expect("past its limit the cache lets go of the library used longest ago, which a reading moves",
+               sorted(path.name for path in small.root.iterdir()) == ["a.zip", "c.zip"])
+        blocked = pathlib.Path(tmp) / "file"
+        blocked.write_text("", encoding="utf-8")
+        LibraryCache(blocked / "store", 1).keep(key, made)
+        expect("a cache that cannot be written keeps nothing and ends no run", True)
+    expect("the cache is in the user's, where XDG_CACHE_HOME says when it names a place",
+           library_cache_root({}, pathlib.Path("/h")) == pathlib.Path("/h/.cache") / LIBRARY_CACHE
+           and library_cache_root({"XDG_CACHE_HOME": "x"}, pathlib.Path("/h")) == pathlib.Path("/h/.cache") / LIBRARY_CACHE
+           and library_cache_root({"XDG_CACHE_HOME": "/x"}, pathlib.Path("/h")) == pathlib.Path("/x") / LIBRARY_CACHE)
     expect("each library is kept under a directory of its own, the like-for-like profile and the "
            "features over it",
            len({kept_library_dir(library) for library in libraries}) == len(libraries)

@@ -42,10 +42,7 @@
 # capability is exported (core is the model under both ABIs and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
-# capability off. `coop_only_abis` names the ABIs of two engines (the zenoh-c ABI's) that carry the
-# capability on their cooperative engine alone: their feature of it hands the tokio engine nothing,
-# and their crate refuses a build of it on that engine by name (docs/design/tokio-engine-exit.md A8:
-# no door is ported onto the engine that is leaving). A build of the pico ABI that names nothing
+# capability off. A build of the pico ABI that names nothing
 # is zenoh-pico's own default build, and one of the zenoh-c ABI zenoh-c's: a capability is on
 # there exactly where `upstream_on` names that
 # original, so no extension of wz's is on until a build or a document turns it on (owner,
@@ -243,17 +240,10 @@ core = ["rx-busy-poll", "open-plan"]
 # pico ABI has no other engine.
 pico = ["os-host"]
 
-# The zenoh-c ABI has two engines and no base of its own: which one a build runs its sessions on
-# is `[engine]`'s to say.
-c = []
-
-# The engine a build of an ABI of two engines runs its sessions on, chosen by one capability
-# (docs/design/tokio-engine-exit.md, T6): `with` where the build carries `by`, `without` where it
-# does not. Neither is a capability, as pico's `os-host` is not. zenoh-c's router is the tokio
-# node's until the router's swap (T5), so a build that carries `router-node` stays on
-# `engine-tokio`, and a client's or a peer's runs on the cooperative engine (`os-host`).
-[engine]
-c = { by = "router-node", with = "engine-tokio", without = "os-host" }
+# `os-host`: the engine a zenoh-c build runs its sessions on, the cooperative one on the host's
+# `std` (docs/design/tokio-engine-exit.md, T5). It is not a capability: no plane comes or goes
+# with it. The zenoh-c ABI has no other engine.
+c = ["os-host"]
 
 # The operating-system facilities every HOST build asks for whatever its capabilities
 # (docs/target-build-contract.md T9): the runtime keeps threads, dials TCP, and draws entropy for
@@ -1703,7 +1693,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["multi-thread"]
 help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors)."
 
@@ -1718,7 +1707,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["multi-thread"]
 help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors)."
 
@@ -2456,7 +2444,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["unstable-api"]
 help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors)."
 
@@ -3518,7 +3505,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = []
 help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
 
