@@ -45,7 +45,7 @@
 
 use alloc::sync::Arc;
 use core::cell::UnsafeCell;
-use core::mem::{size_of, ManuallyDrop};
+use core::mem::{size_of, ManuallyDrop, MaybeUninit};
 use core::net::SocketAddr;
 use core::ptr;
 use core::sync::atomic::{
@@ -1700,7 +1700,7 @@ impl Port {
             }
             state.dequeuing = true;
             drop(state);
-            let mut entries = [OVERLAPPED_ENTRY::default(); DEQUEUED];
+            let mut entries = [MaybeUninit::uninit(); DEQUEUED];
             let taken = self.port.dequeue_until(&mut entries, deadline);
             state = self.state.lock();
             state.dequeuing = false;
@@ -1755,7 +1755,7 @@ impl Port {
     /// Take what is queued on the port, with no wait, and pay each slot's packet: the port's last
     /// reader is going, and nothing reads what it holds after.
     fn drain(&self) {
-        let mut entries = [OVERLAPPED_ENTRY::default(); DEQUEUED];
+        let mut entries = [MaybeUninit::uninit(); DEQUEUED];
         loop {
             let taken = self.port.dequeue(&mut entries, 0);
             if taken.is_empty() {
