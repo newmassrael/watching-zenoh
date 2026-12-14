@@ -1069,9 +1069,11 @@ impl core::error::Error for OutboundKeyexprError {
 ///     Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
 /// ));
 /// ```
+// Out of line: what makes a refusal's text is laid out here and not at each caller.
 #[cfg(feature = "storage-profile")]
+#[inline(never)]
 pub fn check_outbound_keyexpr_pico_safe(input: &str) -> Result<(), OutboundKeyexprError> {
-    if is_plain_canon(input) {
+    if is_outbound_pico_safe(input) {
         return Ok(());
     }
     outbound_walked(input)
@@ -1079,7 +1081,9 @@ pub fn check_outbound_keyexpr_pico_safe(input: &str) -> Result<(), OutboundKeyex
 
 /// Whether [`check_outbound_keyexpr_pico_safe`] answers `Ok` for `input`: the same verdict for a
 /// caller that tells no one why, with no refusal's text made to be dropped.
+// Out of line: every door and the tables ask it.
 #[cfg(feature = "storage-profile")]
+#[inline(never)]
 pub fn is_outbound_pico_safe(input: &str) -> bool {
     is_plain_canon(input) || matches!(offending_chunk(input), Ok(None))
 }
