@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build a size pair wherever bx finds the tools of the base, and name no machine.
+'''
+changes = '''
+- docs(tests): Name the size verdict's selftest a host one.
+- fix(size): Keep the census row of the size verdict's script.
+- fix(size): Pair a verdict by its tools, not by a machine.
+'''
+verification = '''
+- size_verdict selftest green with the script run whole over a fake bx, red with a machine or a reason named again; four images +0; census, tool memory and 16 gates green.
+'''
+carry = '''
+- No real build has used the toolchain flag yet; the next verdict against a new receipt does.
+'''
