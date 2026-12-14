@@ -235,12 +235,16 @@ pub fn names_node(target: &[u8], zid: &[u8]) -> bool {
 }
 
 /// The nodes one write is addressed to, each by its identity padded to [`MAX_PEER_ID_BYTES`] as a
-/// C ABI holds one, none repeated and none the all-zero identity, which names no node
-/// ([`Self::new`]). Borrowed for the write: a holder that keeps a publish past its call keeps no
-/// set, and so keeps no publish that states one.
+/// C ABI holds one, none the all-zero identity, which names no node: a set sent to all of its nodes
+/// or to none ([`Self::new`]), or a list whose reached nodes are each sent the write whatever
+/// becomes of the others (`Self::reached`). Borrowed for the write: a holder that keeps a publish
+/// past its call keeps no set, and so keeps no publish that states one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetNodes<'a> {
     nodes: &'a [[u8; MAX_PEER_ID_BYTES]],
+    /// Whether the write goes to every node named or to none.
+    #[cfg(feature = "publish-reached-targets")]
+    whole: bool,
 }
 
 /// Why a set of nodes could not be used.
@@ -286,7 +290,44 @@ impl<'a> TargetNodes<'a> {
                 return Err(TargetNodesError::Repeated(at));
             }
         }
-        Ok(Self { nodes })
+        Ok(Self {
+            nodes,
+            #[cfg(feature = "publish-reached-targets")]
+            whole: true,
+        })
+    }
+
+    /// The list `nodes` names, whose write goes to each node of it that is reached and passes the
+    /// others over, or the place of an all-zero identity. An empty list names no node, and its
+    /// write goes nowhere; an identity named twice is one node, as the write asks of each link
+    /// whether the list names its peer.
+    #[cfg(feature = "publish-reached-targets")]
+    pub fn reached(nodes: &'a [[u8; MAX_PEER_ID_BYTES]]) -> Result<Self, TargetNodesError> {
+        match nodes
+            .iter()
+            .position(|node| node.iter().all(|byte| *byte == 0))
+        {
+            Some(at) => Err(TargetNodesError::NoNode(at)),
+            None => Ok(Self {
+                nodes,
+                whole: false,
+            }),
+        }
+    }
+
+    /// Whether the write goes to every node named or to none ([`Self::new`]), and not to those
+    /// reached alone (`Self::reached`): always in a build without `publish-reached-targets`, which
+    /// makes no list.
+    #[inline(always)]
+    pub const fn all_or_none(self) -> bool {
+        #[cfg(feature = "publish-reached-targets")]
+        {
+            self.whole
+        }
+        #[cfg(not(feature = "publish-reached-targets"))]
+        {
+            true
+        }
     }
 
     /// The identities of the set, in the order it was given.
@@ -326,7 +367,7 @@ pub enum Target<'a> {
     /// One node, by its identity: that node's face alone and no subscriber of the session's; a
     /// node no face reaches is sent nothing, never the others.
     Node(&'a [u8]),
-    /// A set of nodes, all of them or none ([`TargetNodes`]).
+    /// The nodes named, all of them or none, or those reached ([`TargetNodes`]).
     Nodes(TargetNodes<'a>),
 }
 
@@ -387,7 +428,8 @@ impl Target<'_> {
     /// before any is: a set that names the session, which `own` may not be handed it on, or one a
     /// node of which other than the session `reached` does not hold of. `reached` is asked each such
     /// node as a set of it alone, in the set's order, until one is not reached; never for another
-    /// target, which is never unreached.
+    /// target, which is never unreached. A list sent to the nodes reached alone is unreached where
+    /// none is, the session among them, each asked until one is.
     pub fn unreached(
         self,
         own: OwnNode<'_>,
@@ -396,12 +438,17 @@ impl Target<'_> {
         let Self::Nodes(nodes) = self else {
             return false;
         };
-        (nodes.names(own.zid) && !own.takes)
-            || !nodes.reaches_others(own.zid, |node| {
-                reached(TargetNodes {
-                    nodes: core::slice::from_ref(node),
-                })
+        let mut reaches = |node: &[u8; MAX_PEER_ID_BYTES]| {
+            reached(TargetNodes {
+                nodes: core::slice::from_ref(node),
+                #[cfg(feature = "publish-reached-targets")]
+                whole: nodes.whole,
             })
+        };
+        if nodes.all_or_none() {
+            return (nodes.names(own.zid) && !own.takes) || !nodes.reaches_others(own.zid, reaches);
+        }
+        !(nodes.names(own.zid) && own.takes) && nodes.reaches_others(own.zid, |node| !reaches(node))
     }
 }
 
@@ -652,6 +699,81 @@ mod tests {
         let set = [a, b];
         let nodes = TargetNodes::new(&set).expect("two nodes, each once");
         assert_eq!(nodes.nodes(), &set);
+    }
+
+    /// A list sent to the nodes reached alone takes an empty list and a repeated identity, refuses
+    /// an identity of no node by its place, and is told apart from a set. Turned red by a list
+    /// checked as a set, or by a set that says it is sent to the nodes reached alone.
+    #[cfg(feature = "publish-reached-targets")]
+    #[test]
+    fn a_list_of_nodes_may_be_empty_and_name_one_twice() {
+        let a = padded(&[0xc1]);
+        let none = TargetNodes::reached(&[]).expect("an empty list");
+        assert!(none.nodes().is_empty() && !none.all_or_none());
+        let twice = [a, a];
+        let list = TargetNodes::reached(&twice).expect("a node named twice");
+        assert!(list.names(&[0xc1]) && !list.all_or_none());
+        assert_eq!(
+            TargetNodes::reached(&[a, [0; MAX_PEER_ID_BYTES]]),
+            Err(TargetNodesError::NoNode(1))
+        );
+        assert!(TargetNodes::new(&[a]).expect("a set").all_or_none());
+    }
+
+    /// A list takes the face of each node of it that has one, once for a node named twice, and is
+    /// unreached only where no node of it is reached: the session's own is reached where its
+    /// subscribers may be handed the write, and an empty list reaches none. Turned red by a list
+    /// judged as a set, whose first node short leaves every node unsent, or by one read as reached
+    /// with no node of it reached.
+    #[cfg(feature = "publish-reached-targets")]
+    #[test]
+    fn a_list_takes_the_faces_reached_and_is_unreached_only_where_none_is() {
+        let own = [0xa1];
+        let takes = OwnNode {
+            zid: &own,
+            takes: true,
+        };
+        let quiet = OwnNode {
+            zid: &own,
+            takes: false,
+        };
+        let up = up_faces();
+        let c2 = padded(&[0xc2]);
+        let gone = padded(&[0xc9]);
+        let listed = |ids| Target::Nodes(TargetNodes::reached(ids).expect("a list"));
+
+        let some = [gone, c2, c2];
+        assert_eq!(
+            taken(listed(&some), &up),
+            [3],
+            "the one node with a face, once"
+        );
+        assert!(!unreached(listed(&some), takes, &up));
+        assert!(!listed(&some).takes_own(&own));
+
+        let with_own = [padded(&own), gone];
+        assert!(taken(listed(&with_own), &up).is_empty());
+        assert!(listed(&with_own).takes_own(&own));
+        assert!(
+            !unreached(listed(&with_own), takes, &up),
+            "its own node alone"
+        );
+        assert!(
+            unreached(listed(&with_own), quiet, &up),
+            "its subscribers may not be handed it"
+        );
+
+        let own_and_c2 = [padded(&own), c2];
+        assert_eq!(taken(listed(&own_and_c2), &up), [3]);
+        assert!(
+            !unreached(listed(&own_and_c2), quiet, &up),
+            "its own node passed over, the other reached"
+        );
+
+        let none = [gone];
+        assert!(unreached(listed(&none), takes, &up));
+        assert!(!listed(&[]).takes_links(&own));
+        assert!(listed(&[]).unreached(takes, |_| unreachable!("no node to ask of")));
     }
 
     /// A set names a node by its identity however many trailing zero bytes either side carries,

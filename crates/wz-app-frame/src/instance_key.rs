@@ -71,124 +71,21 @@
 //! drops are apart, [`DEFAULT_REPORT_INTERVAL_MS`] when it is not stated and
 //! every drop when it is 0.
 
-use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use wz_app_schema::json_doc::describe;
-use wz_app_schema::refusal;
+use wz_app_schema::key_plan::{KeyField, KeyPlan};
+pub use wz_app_schema::key_plan::{KeyValue, Limits, NewError, DEFAULT_REPORT_INTERVAL_MS};
 use wz_session_core::instance_admission::{admit, Admission};
-use wz_session_core::json5::Json5Value;
-use wz_session_core::text_out::{show, PieceOut, Pieces, StrDebug};
-use wz_session_core::{put_pieces, sentence};
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
 
-use crate::e2e_profile::{optional, read_json, DocError, Pointer, Refused};
 use crate::e2e_receiver::{ReceiveError, Receiver, Status, Verdict};
 use crate::e2e_stream_sender::{Protected, SendError, StreamSender, Written};
-use crate::proto_decode::{AtPath, Item, SchemaMessage, SchemaSet, MAX_DECODE_DEPTH};
+use crate::proto_decode::{AtPath, Item, SchemaMessage, SchemaSet};
 #[cfg(feature = "proto-text")]
 use crate::proto_schema::ProtoFile;
-use crate::proto_types::{FieldKind, Label, Msg, ProtoDiagnostic, ScalarKind, Syntax};
-
-/// How long the reports of drops are apart when the description does not say.
-pub const DEFAULT_REPORT_INTERVAL_MS: u64 = 1_000;
-
-/// What the build allows one keyer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    /// The most key fields a message names: the build's `INSTANCE_KEY_FIELDS`.
-    pub fields: usize,
-    /// The most instances, the product of the lists' lengths: the build's
-    /// `INSTANCES_PER_MESSAGE`.
-    pub instances: usize,
-}
-
-/// One value a key field may take.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeyValue {
-    /// The value of an integer field, or the number of an enumeration value.
-    Integer(i128),
-    /// The value of a string field, compared byte for byte.
-    Text(String),
-}
-
-wz_session_core::nested_pieces!(KeyValue);
-
-impl Pieces for KeyValue {
-    fn put_to(&self, out: &mut dyn PieceOut) {
-        match self {
-            Self::Integer(v) => v.put_to(out),
-            Self::Text(s) => StrDebug(s).put_to(out),
-        }
-    }
-}
-
-impl fmt::Display for KeyValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        show(self, f)
-    }
-}
-
-/// What a key field holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// An integer, or an enumeration by its number, within these bounds.
-    Integer { min: i128, max: i128 },
-    /// A string.
-    Text,
-}
-
-/// One key field, resolved against the schema.
-#[derive(Debug, Clone)]
-struct KeyField {
-    /// The field numbers along the path, the holder's first.
-    numbers: Vec<u64>,
-    kind: Kind,
-    /// Whether an absent field is a fact (see the module documentation) rather
-    /// than its default value.
-    presence: bool,
-    /// The list, in the order given: a value's position is its index here.
-    values: Vec<KeyValue>,
-}
-
-impl KeyField {
-    /// The position of a value read from the wire in the list.
-    fn position(&self, value: Item<'_>) -> Option<usize> {
-        let wanted = match value {
-            Item::Signed(v) => Wanted::Integer(i128::from(v)),
-            Item::Unsigned(v) => Wanted::Integer(i128::from(v)),
-            Item::Enum(number) => Wanted::Integer(i128::from(number)),
-            Item::Text(s) => Wanted::Text(s),
-            _ => return None,
-        };
-        self.find(wanted)
-    }
-
-    /// The position of the value a field without presence reads as when it is
-    /// not on the wire.
-    fn default_position(&self) -> Option<usize> {
-        match self.kind {
-            Kind::Integer { .. } => self.find(Wanted::Integer(0)),
-            Kind::Text => self.find(Wanted::Text("")),
-        }
-    }
-
-    fn find(&self, wanted: Wanted<'_>) -> Option<usize> {
-        self.values.iter().position(|v| match (v, wanted) {
-            (KeyValue::Integer(a), Wanted::Integer(b)) => *a == b,
-            (KeyValue::Text(a), Wanted::Text(b)) => a == b,
-            _ => false,
-        })
-    }
-}
-
-/// A decoded value as the lists are searched for it, without a copy.
-#[derive(Clone, Copy)]
-enum Wanted<'v> {
-    Integer(i128),
-    Text(&'v str),
-}
+use crate::proto_types::LinkedTypes;
 
 /// Why a sample has no instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,65 +157,6 @@ pub struct Counts {
     pub not_listed: u64,
 }
 
-/// Why a keyer was not made.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NewError {
-    /// The schema files are refused.
-    Schema(ProtoDiagnostic),
-    /// The description is refused, at the place its path names.
-    Description(DocError),
-    /// More key fields than the build allows.
-    TooManyFields {
-        /// The fields the description names.
-        fields: usize,
-        /// The most the build allows.
-        limit: usize,
-    },
-    /// The lists make more instances than the build allows.
-    TooManyInstances {
-        /// The most the build allows.
-        limit: usize,
-    },
-}
-
-/// A refusal on its way out of the description's reader: one word, as [`Refused`] is.
-type Unmade = Box<NewError>;
-
-impl From<Refused> for Unmade {
-    fn from(refused: Refused) -> Self {
-        Unmade::new(NewError::Description(*refused))
-    }
-}
-
-wz_session_core::nested_pieces!(NewError);
-
-impl Pieces for NewError {
-    fn put_to(&self, out: &mut dyn PieceOut) {
-        match self {
-            Self::Schema(d) => put_pieces!(out, "schema: ", d),
-            Self::Description(e) => put_pieces!(out, "description: ", e),
-            Self::TooManyFields { fields, limit } => put_pieces!(
-                out,
-                fields,
-                " key fields are named, and the build allows at most ",
-                limit
-            ),
-            Self::TooManyInstances { limit } => put_pieces!(
-                out,
-                "the lists make more than the ",
-                limit,
-                " instances the build allows"
-            ),
-        }
-    }
-}
-
-impl fmt::Display for NewError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        show(self, f)
-    }
-}
-
 /// The bytes a keyer keeps for each of its key fields, the field's numbers and listed values
 /// beside it. A report of memory counts it for each field `INSTANCE_KEY_FIELDS` lends a keyer.
 pub const KEY_FIELD_BYTES: usize = core::mem::size_of::<KeyField>();
@@ -333,10 +171,7 @@ pub const INSTANCE_BYTES: usize = core::mem::size_of::<Option<usize>>();
 #[derive(Debug)]
 pub struct Keyer {
     schema: SchemaSet,
-    message: SchemaMessage,
-    fields: Vec<KeyField>,
-    instances: usize,
-    report_interval_ms: u64,
+    plan: KeyPlan,
     counts: Counts,
     /// The drops since the last report.
     pending: u64,
@@ -378,57 +213,11 @@ impl Keyer {
         description: &str,
         limits: Limits,
     ) -> Result<Self, NewError> {
-        Self::read(schema, description, limits).map_err(|unmade| *unmade)
-    }
-
-    #[inline(never)]
-    fn read(schema: SchemaSet, description: &str, limits: Limits) -> Result<Self, Unmade> {
-        let doc = read_json(description)?;
-        let root = Pointer::text("");
-        let entries = root.object(&doc)?;
-        root.check_keys(entries, "message, fields, report_interval_ms")?;
-        let message_path = root.key("message");
-        let name = text(root.required(entries, "message")?, &message_path)?;
-        let message = schema
-            .message(name)
-            .map_err(|why| Unmade::from(message_path.refuse_for(why)))?;
-        let report_interval_ms = match optional(entries, "report_interval_ms") {
-            None => DEFAULT_REPORT_INTERVAL_MS,
-            Some(value) => interval(value, &root.key("report_interval_ms"))?,
-        };
-        let fields_path = root.key("fields");
-        let listed = fields_path.array(root.required(entries, "fields")?)?;
-        if listed.is_empty() {
-            return Err(Unmade::from(
-                fields_path.refuse("a keyer names at least one key field"),
-            ));
-        }
-        if listed.len() > limits.fields {
-            return Err(Unmade::new(NewError::TooManyFields {
-                fields: listed.len(),
-                limit: limits.fields,
-            }));
-        }
-        let mut fields = Vec::with_capacity(listed.len());
-        let mut instances: usize = 1;
-        for (i, entry) in listed.iter().enumerate() {
-            let field = key_field(&schema, message, entry, &fields_path.index(i), limits)?;
-            instances = instances
-                .checked_mul(field.values.len())
-                .filter(|&n| n <= limits.instances)
-                .ok_or_else(|| {
-                    Unmade::new(NewError::TooManyInstances {
-                        limit: limits.instances,
-                    })
-                })?;
-            fields.push(field);
-        }
+        let (messages, enums) = (schema.linked_messages(), schema.linked_enums());
+        let plan = KeyPlan::read(messages, enums, description, limits)?;
         Ok(Self {
             schema,
-            message,
-            fields,
-            instances,
-            report_interval_ms,
+            plan,
             counts: Counts::default(),
             pending: 0,
             latest: None,
@@ -438,22 +227,22 @@ impl Keyer {
 
     /// How many instances the lists make.
     pub fn instances(&self) -> usize {
-        self.instances
+        self.plan.instances
     }
 
     /// How many key fields it reads.
     pub fn fields(&self) -> usize {
-        self.fields.len()
+        self.plan.fields.len()
     }
 
     /// The full name of the message it reads.
     pub fn message_name(&self) -> &str {
-        self.schema.message_name(self.message)
+        self.schema.message_name(SchemaMessage(self.plan.message))
     }
 
     /// How long its reports of drops are apart.
     pub fn report_interval_ms(&self) -> u64 {
-        self.report_interval_ms
+        self.plan.report_interval_ms
     }
 
     /// The samples dropped so far.
@@ -464,12 +253,12 @@ impl Keyer {
     /// The values of the key fields an instance stands for, in the order the
     /// description lists the fields; `None` for an index past the last.
     pub fn values_of(&self, instance: usize) -> Option<Vec<&KeyValue>> {
-        if instance >= self.instances {
+        if instance >= self.plan.instances {
             return None;
         }
         let mut rest = instance;
-        let mut out: Vec<&KeyValue> = Vec::with_capacity(self.fields.len());
-        for field in self.fields.iter().rev() {
+        let mut out: Vec<&KeyValue> = Vec::with_capacity(self.plan.fields.len());
+        for field in self.plan.fields.iter().rev() {
             let n = field.values.len();
             out.push(&field.values[rest % n]);
             rest /= n;
@@ -484,18 +273,19 @@ impl Keyer {
     ///
     /// Why it is none.
     pub fn instance_of(&self, payload: &[u8]) -> Result<usize, Refusal> {
+        let message = SchemaMessage(self.plan.message);
         let mut index = 0usize;
-        for (i, field) in self.fields.iter().enumerate() {
+        for (i, field) in self.plan.fields.iter().enumerate() {
             // Each read walks the whole payload and refuses it as a listing of it would, so the
             // first refuses a payload that is no message before any field is judged, and a key is
             // read where it lies, with nothing allocated.
             let at = self
                 .schema
-                .read_path(self.message, payload, &field.numbers)
+                .read_path(message, payload, &field.numbers)
                 .map_err(|_| Refusal::Undecodable)?;
             let position = match at {
-                AtPath::Found(value) => field.position(value),
-                AtPath::LeafMissing if !field.presence => field.default_position(),
+                AtPath::Found(value) => position(&field.values, value),
+                AtPath::LeafMissing if !field.presence => field.default,
                 AtPath::LeafMissing | AtPath::HolderMissing => {
                     return Err(Refusal::Absent { field: i })
                 }
@@ -546,7 +336,7 @@ impl Keyer {
             self.last_report_ms.is_some(),
             self.last_report_ms.unwrap_or(0),
             now_ms,
-            self.report_interval_ms,
+            self.plan.report_interval_ms,
         );
         match (due, self.latest) {
             (REPORT_NOW, Some(latest)) => {
@@ -590,286 +380,22 @@ pub(crate) const REPORT_NOW: u8 = 1;
 /// interval again from now.
 pub(crate) const REPORT_REBASE: u8 = 2;
 
-/// The text of a string member, or the refusal at `path`.
-fn text<'v>(value: &'v Json5Value, path: &Pointer<'_>) -> Result<&'v str, Unmade> {
-    Ok(path.read_string(value)?)
-}
-
-/// An integer written as JSON number text: decimal or `0x` hex, with a sign.
-fn integer_of(text: &str) -> Option<i128> {
-    let (negative, body) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let magnitude: u64 = match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            u64::from_str_radix(hex, 16).ok()?
+/// The position of a value read from the wire in the list of a key field.
+fn position(values: &[KeyValue], value: Item<'_>) -> Option<usize> {
+    let number = match value {
+        Item::Signed(v) => i128::from(v),
+        Item::Unsigned(v) => i128::from(v),
+        Item::Enum(number) => i128::from(number),
+        Item::Text(text) => {
+            return values
+                .iter()
+                .position(|v| matches!(v, KeyValue::Text(one) if one == text));
         }
-        Some(_) => return None,
-        None if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) => {
-            body.parse().ok()?
-        }
-        None => return None,
-    };
-    let magnitude = i128::from(magnitude);
-    Some(if negative { -magnitude } else { magnitude })
-}
-
-/// The integer a member holds, or the refusal at `path`.
-fn integer(value: &Json5Value, path: &Pointer<'_>) -> Result<i128, Unmade> {
-    let refused = |reason: String| Unmade::from(path.refuse_for(reason));
-    match value {
-        Json5Value::Number(text) => integer_of(text).ok_or_else(|| {
-            refused(sentence![
-                "`",
-                text,
-                "` is not an integer of at most 64 bits"
-            ])
-        }),
-        other => Err(refused(sentence![
-            "expected a number, found ",
-            describe(other)
-        ])),
-    }
-}
-
-fn interval(value: &Json5Value, path: &Pointer<'_>) -> Result<u64, Unmade> {
-    let n = integer(value, path)?;
-    u64::try_from(n)
-        .map_err(|_| Unmade::from(refusal![path, n, " is not a number of milliseconds"]))
-}
-
-/// The bounds of an integer scalar, or `None` for a scalar that is not one.
-fn integer_bounds(kind: ScalarKind) -> Option<(i128, i128)> {
-    Some(match kind {
-        ScalarKind::Int32 | ScalarKind::Sint32 | ScalarKind::Sfixed32 => {
-            (i128::from(i32::MIN), i128::from(i32::MAX))
-        }
-        ScalarKind::Int64 | ScalarKind::Sint64 | ScalarKind::Sfixed64 => {
-            (i128::from(i64::MIN), i128::from(i64::MAX))
-        }
-        ScalarKind::Uint32 | ScalarKind::Fixed32 => (0, i128::from(u32::MAX)),
-        ScalarKind::Uint64 | ScalarKind::Fixed64 => (0, i128::from(u64::MAX)),
         _ => return None,
-    })
-}
-
-/// One key field of the description, resolved against the message.
-fn key_field(
-    schema: &SchemaSet,
-    message: SchemaMessage,
-    entry: &Json5Value,
-    path: &Pointer<'_>,
-    limits: Limits,
-) -> Result<KeyField, Unmade> {
-    let entries = path.object(entry)?;
-    path.check_keys(entries, "path, values")?;
-    let at_path = path.key("path");
-    let field_path = text(path.required(entries, "path")?, &at_path)?;
-    let (numbers, kind, presence) = resolve(schema, message, field_path, &at_path)?;
-    let values_path = path.key("values");
-    let listed = values_path.array(path.required(entries, "values")?)?;
-    if listed.is_empty() {
-        return Err(Unmade::from(
-            values_path.refuse("a key field lists at least one value"),
-        ));
-    }
-    let mut values: Vec<KeyValue> = Vec::new();
-    for (i, item) in listed.iter().enumerate() {
-        let item_path = values_path.index(i);
-        for value in values_of_item(item, &item_path, kind, limits)? {
-            if values.contains(&value) {
-                return Err(Unmade::from(refusal![
-                    item_path,
-                    "the value ",
-                    value,
-                    " is listed twice"
-                ]));
-            }
-            if values.len() == limits.instances {
-                return Err(Unmade::new(NewError::TooManyInstances {
-                    limit: limits.instances,
-                }));
-            }
-            values.push(value);
-        }
-    }
-    Ok(KeyField {
-        numbers,
-        kind,
-        presence,
-        values,
-    })
-}
-
-/// The values one item of a list stands for: one value, or the values of a
-/// range.
-fn values_of_item(
-    item: &Json5Value,
-    path: &Pointer<'_>,
-    kind: Kind,
-    limits: Limits,
-) -> Result<Vec<KeyValue>, Unmade> {
-    let refused = |reason: String| Unmade::from(path.refuse_for(reason));
-    match (kind, item) {
-        (Kind::Text, Json5Value::String(s)) => Ok(alloc::vec![KeyValue::Text(s.clone())]),
-        (Kind::Text, other) => Err(refused(sentence![
-            "a string field's value is a string, found ",
-            describe(other)
-        ])),
-        (Kind::Integer { min, max }, Json5Value::Number(_)) => {
-            let v = integer(item, path)?;
-            in_bounds(v, min, max, path)?;
-            Ok(alloc::vec![KeyValue::Integer(v)])
-        }
-        (Kind::Integer { min, max }, Json5Value::Object(entries)) => {
-            path.check_keys(entries, "range")?;
-            let range_path = path.key("range");
-            let ends = range_path.array(path.required(entries, "range")?)?;
-            let [low, high] = ends else {
-                return Err(Unmade::from(range_path.refuse(
-                    "a range is two integers, the lowest and the highest value",
-                )));
-            };
-            let (low_path, high_path) = (range_path.index(0), range_path.index(1));
-            let low = integer(low, &low_path)?;
-            let high = integer(high, &high_path)?;
-            in_bounds(low, min, max, &low_path)?;
-            in_bounds(high, min, max, &high_path)?;
-            if low > high {
-                return Err(Unmade::from(refusal![
-                    range_path,
-                    "the range starts at ",
-                    low,
-                    ", above where it ends, ",
-                    high
-                ]));
-            }
-            // Refused before it is written out, so a wide range costs nothing.
-            if high - low >= limits.instances as i128 {
-                return Err(Unmade::new(NewError::TooManyInstances {
-                    limit: limits.instances,
-                }));
-            }
-            Ok((low..=high).map(KeyValue::Integer).collect())
-        }
-        (Kind::Integer { .. }, other) => Err(refused(sentence![
-            "an integer field's value is a number or {\"range\": [low, high]}, found ",
-            describe(other)
-        ])),
-    }
-}
-
-fn in_bounds(v: i128, min: i128, max: i128, path: &Pointer<'_>) -> Result<(), Unmade> {
-    if !(min..=max).contains(&v) {
-        return Err(Unmade::from(refusal![
-            path,
-            v,
-            " does not fit the field, whose values are ",
-            min,
-            " to ",
-            max
-        ]));
-    }
-    Ok(())
-}
-
-/// The field numbers along `path` in `message`, what the last field holds and
-/// whether it has presence.
-fn resolve(
-    schema: &SchemaSet,
-    message: SchemaMessage,
-    path: &str,
-    at_path: &Pointer<'_>,
-) -> Result<(Vec<u64>, Kind, bool), Unmade> {
-    let refused = |reason: String| Unmade::from(at_path.refuse_for(reason));
-    let names: Vec<&str> = path.split('.').collect();
-    if names.iter().any(|n| n.is_empty()) {
-        return Err(refused(sentence![
-            "`",
-            path,
-            "` is not a field path: names joined by single dots"
-        ]));
-    }
-    if names.len() > MAX_DECODE_DEPTH {
-        return Err(refused(sentence![
-            "`",
-            path,
-            "` goes more than ",
-            MAX_DECODE_DEPTH,
-            " messages deep, past what a payload is read to"
-        ]));
-    }
-    let mut holder: &Msg = schema.linked(message);
-    let mut numbers = Vec::with_capacity(names.len());
-    for (depth, name) in names.iter().enumerate() {
-        let Some(field) = holder.fields.iter().find(|f| f.name == *name) else {
-            return Err(refused(sentence![
-                "the message `",
-                holder.full_name,
-                "` has no field `",
-                name,
-                "`"
-            ]));
-        };
-        if field.label == Label::Repeated {
-            return Err(refused(sentence![
-                "`",
-                name,
-                "` is repeated: a key field holds one value"
-            ]));
-        }
-        numbers.push(field.number);
-        let last = depth + 1 == names.len();
-        if !last {
-            let inner = match field.kind {
-                FieldKind::Message(inner) => schema.linked_at(inner),
-                _ => None,
-            };
-            let Some(inner) = inner else {
-                return Err(refused(sentence![
-                    "`",
-                    name,
-                    "` is not a message field, so no field is inside it"
-                ]));
-            };
-            holder = inner;
-            continue;
-        }
-        let kind = match field.kind {
-            FieldKind::Enum(_) => Kind::Integer {
-                min: i128::from(i32::MIN),
-                max: i128::from(i32::MAX),
-            },
-            FieldKind::Scalar(ScalarKind::String) => Kind::Text,
-            FieldKind::Scalar(scalar) => match integer_bounds(scalar) {
-                Some((min, max)) => Kind::Integer { min, max },
-                None => {
-                    return Err(refused(sentence![
-                        "`",
-                        name,
-                        "` is a ",
-                        scalar.keyword(),
-                        ": a key field is an integer, an enumeration or a string"
-                    ]))
-                }
-            },
-            _ => {
-                return Err(refused(sentence![
-                    "`",
-                    name,
-                    "` is a message, a map or a group: a key field is an integer, an \
-                     enumeration or a string"
-                ]))
-            }
-        };
-        let presence = field.label != Label::Implicit
-            || field.oneof.is_some()
-            || holder.syntax == Syntax::Proto2;
-        return Ok((numbers, kind, presence));
-    }
-    // `split` yields at least one name, and the loop returns at the last.
-    Err(refused(sentence!["`", path, "` names no field"]))
+    };
+    values
+        .iter()
+        .position(|v| matches!(v, KeyValue::Integer(one) if *one == number))
 }
 
 /// Why the last values were not given their storage.

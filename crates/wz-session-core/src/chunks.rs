@@ -243,12 +243,25 @@ impl ChunkPool {
 
     /// The free chunk after free chunk `at`, by its place in the pool; the count or past it at the
     /// list's end.
-    // Out of line: a walk along the free list is a call a step, not the step laid out again for
-    // each chunk of an unrolled walk.
-    #[inline(never)]
     fn free_after(&self, at: u32) -> u32 {
         // SAFETY: the chunk is free chunk `at` of the pool.
         unsafe { Self::next_free(self.chunk(at), at) }
+    }
+
+    /// Move `at` to the free chunk after it and take one from `left`, the steps still to make;
+    /// `false`, changing neither, when none is left.
+    // The count is kept here and not in the walk, so the walk's length is no fact its compiler
+    // has: one it knew was laid out eight times over, a call a step as it was.
+    #[inline(never)]
+    fn step_along(&self, at: &mut u32, left: &mut usize) -> bool {
+        match left.checked_sub(1) {
+            Some(fewer) => {
+                *left = fewer;
+                *at = self.free_after(*at);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The free chunk after free chunk `at`, whose first byte is `chunk`, as
@@ -438,15 +451,8 @@ impl ChunkPool {
             return None;
         }
         let head = self.vacant;
-        let mut last = head;
-        for _ in 1..n {
-            last = self.free_after(last);
-            // Never: `n` are free. A walk with this way out is laid out once, where one that only
-            // counts is laid out eight times over.
-            if last >= self.count {
-                return None;
-            }
-        }
+        let (mut last, mut left) = (head, n.wrapping_sub(1));
+        while self.step_along(&mut last, &mut left) {}
         self.vacant = self.free_after(last);
         self.set_free_after(last, self.count);
         // `n` is at most the count, a `u32`.

@@ -241,9 +241,9 @@ impl Derive {
 
 /// One named bit range of a field's logical value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Part {
+pub struct Part<N = String> {
     /// The part's name, unique within its field.
-    pub name: String,
+    pub name: N,
     /// Bit position of the part's least significant bit.
     pub lsb: u8,
     /// How many bits the part spans.
@@ -538,7 +538,7 @@ impl Profile {
         )?;
         let entries = members.entries();
 
-        let name = read_own_name(&members)?;
+        let name = String::from(read_own_name(&members)?);
         let mut fields = read_fields(doc.required(entries, "fields")?)?;
         let header_bytes = fields.iter().map(|f| f.bytes).sum();
         let frame = match optional(entries, "frame") {
@@ -769,14 +769,14 @@ impl Profile {
 /// `name`, which stands at `path` as a string or as a member's key, as a name: a profile's, a
 /// field's or a part's. Out of line: every kind of document reads its names through it.
 #[inline(never)]
-pub(crate) fn read_word(path: &Pointer<'_>, name: &str) -> Result<String, Refused> {
+pub(crate) fn read_word<'n>(path: &Pointer<'_>, name: &'n str) -> Result<&'n str, Refused> {
     check_name(name, path)?;
-    Ok(String::from(name))
+    Ok(name)
 }
 
 /// The name of the document's object `of`.
 #[inline(never)]
-pub(crate) fn read_own_name(of: &Members<'_>) -> Result<String, Refused> {
+pub(crate) fn read_own_name<'v>(of: &Members<'v>) -> Result<&'v str, Refused> {
     read_word(&of.key("name"), of.string("name")?)
 }
 
@@ -813,10 +813,10 @@ fn check_name(name: &str, path: &Pointer<'_>) -> Result<(), Refused> {
 /// one way for every kind of profile: a name no earlier field has (`named`
 /// answers whether one has it), and 1 to 8 bytes.
 #[inline(never)]
-pub(crate) fn read_field_head(
-    field: &Members<'_>,
+pub(crate) fn read_field_head<'v>(
+    field: &Members<'v>,
     named: &dyn Fn(&str) -> bool,
-) -> Result<(String, usize), Refused> {
+) -> Result<(&'v str, usize), Refused> {
     Ok((read_new_name(field, named)?, read_width(field)?))
 }
 
@@ -831,14 +831,14 @@ pub(crate) fn read_width(field: &Members<'_>) -> Result<usize, Refused> {
 
 /// The name of `field`, which no earlier field has: `named` answers whether one has it.
 #[inline(never)]
-pub(crate) fn read_new_name(
-    field: &Members<'_>,
+pub(crate) fn read_new_name<'v>(
+    field: &Members<'v>,
     named: &dyn Fn(&str) -> bool,
-) -> Result<String, Refused> {
+) -> Result<&'v str, Refused> {
     let name = read_own_name(field)?;
-    if named(&name) {
+    if named(name) {
         let at = field.key("name");
-        return Err(at.refuse_named("two fields are called `", &name, "`"));
+        return Err(at.refuse_named("two fields are called `", name, "`"));
     }
     Ok(name)
 }
@@ -876,16 +876,26 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, Refused> {
                 xor
             }
         };
-        let parts = match optional(entries, "split") {
-            None => Vec::new(),
-            Some(v) => read_split(v, &here.key("split"), bits, SPLIT_KEYS)?,
-        };
+        let mut parts = Vec::new();
+        if let Some(v) = optional(entries, "split") {
+            let mut keep = |_: &Pointer<'_>, part: Part<&str>| {
+                parts.push(Part {
+                    name: String::from(part.name),
+                    lsb: part.lsb,
+                    width: part.width,
+                    derive: part.derive,
+                    max: part.max,
+                });
+                Ok(())
+            };
+            read_split(v, &here.key("split"), bits, SPLIT_KEYS, &mut keep)?;
+        }
         let derive = match optional(entries, "derive") {
             None => None,
             Some(_) if !parts.is_empty() => {
                 return Err(split_field(
                     &here.key("derive"),
-                    &name,
+                    name,
                     "derives a value part by part, in the part's own `derive`",
                 ))
             }
@@ -895,13 +905,13 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, Refused> {
         if max.is_some() && !parts.is_empty() {
             return Err(split_field(
                 &here.key("max"),
-                &name,
+                name,
                 "bounds its values part by part, in the part's own `max`",
             ));
         }
 
         fields.push(Field {
-            name,
+            name: String::from(name),
             bytes,
             offset,
             xor,
@@ -917,17 +927,20 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, Refused> {
 /// What a part of a profile's field states.
 const SPLIT_KEYS: &str = "name, lsb, width, derive, max";
 
-/// The parts `value` splits a field of `bits` bits into, each stating no other key than `keys`
-/// ([`crate::json_doc::key_names`]).
+/// What is made of one part as it is read, where it stands.
+type TakePart<'t> = dyn FnMut(&Pointer<'_>, Part<&str>) -> Result<(), Refused> + 't;
+
+/// Hand `take` each part `value` splits a field of `bits` bits into, one that states no other key
+/// than `keys` ([`crate::json_doc::key_names`]).
 pub(crate) fn read_split(
     value: &Json5Value,
     path: &Pointer<'_>,
     bits: u8,
     keys: &str,
-) -> Result<Vec<Part>, Refused> {
+    take: &mut TakePart<'_>,
+) -> Result<(), Refused> {
     let items = path.array(value)?;
     path.check_count(items.len(), MAX_PARTS, "a split", "parts")?;
-    let mut parts: Vec<Part> = Vec::with_capacity(items.len());
     let mut claimed = 0u64;
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
@@ -935,9 +948,15 @@ pub(crate) fn read_split(
         let entries = part.entries();
 
         let name = read_own_name(&part)?;
-        if parts.iter().any(|p| p.name == name) {
+        let called = |other: &Json5Value| match other {
+            Json5Value::Object(of) => {
+                matches!(optional(of, "name"), Some(Json5Value::String(other)) if other == name)
+            }
+            _ => false,
+        };
+        if items.iter().take(i).any(called) {
             let at = part.key("name");
-            return Err(at.refuse_named("two parts of one field are called `", &name, "`"));
+            return Err(at.refuse_named("two parts of one field are called `", name, "`"));
         }
         let (lsb, width) = (part.uint("lsb")?, part.uint("width")?);
         if width == 0 {
@@ -974,15 +993,16 @@ pub(crate) fn read_split(
             Some(v) => Some(read_derive(v, &here.key("derive"), width)?),
         };
         let max = read_max(entries, &here, width, derive.is_some())?;
-        parts.push(Part {
+        let part = Part {
             name,
             lsb,
             width,
             derive,
             max,
-        });
+        };
+        take(&here, part)?;
     }
-    Ok(parts)
+    Ok(())
 }
 
 /// The optional `max` of a field or a part `bits` wide: a value the bits

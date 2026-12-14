@@ -180,7 +180,11 @@ crates/sweep.timestamp
 # What a declared command of bx.toml brings back from a Windows machine (an artifact lands only where git
 # does not look).
 /build/pico-upstream-windows/
+/build/pico-upstream-windows-play/
+/build/pico-upstream-windows-programs/
 /build/pico-size-windows/
 /build/pico-size-windows-st/
 /build/pico-size-features-windows/
 /build/pico-upstream-windows-measure/
+/build/pico-fuzz-windows/
+/build/pico-split-windows/

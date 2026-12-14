@@ -33,6 +33,12 @@ fn main() {
     // The `cfg` of a core whose additional doors are this library: `door_reads.rs`, which both
     // compile, leaves out under it what only a door of the core's own calls.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_apart)");
+    // The `cfg`s the core's build states which of its doors read a sized struct by
+    // (`sized_in.rs`): this library compiles that file for the additional features' doors alone,
+    // each of which does, and has none of the core's own.
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_sized)");
+    println!("cargo:rustc-check-cfg=cfg(wz_additional_reads_sized)");
+    println!("cargo:rustc-cfg=wz_additional_reads_sized");
     let core = wz_cdylib_build::emit_pico_ext_library("zext_pico");
     println!("cargo:rerun-if-env-changed=WZ_CAPI_PICO_CORE_DIR");
     // The target's, not this build script's host: a cross build reads the target's environment.

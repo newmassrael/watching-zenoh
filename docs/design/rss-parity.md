@@ -502,10 +502,10 @@ derived from the platform's stated C library (a loader that reads `DT_RELR`: gli
 1.2.4) and its linker, not a flag; the measured platform states glibc 2.34, so there the count is the
 lever. The first part of the count is the app plane's sentences: a literal piece of `sentence!`
 was `&"..."`, a constant that holds the text's address, one relocation a literal and three when a
-whole sentence was literals and its list of pieces became a constant too. The macro hands a
-literal through a call (`text_out::piece`), which no constant is made of, so the literal's address
-is computed by the code that says the sentence (Drepper's PC-relative addressing, section 2.4), at
-every place at once and with no message moved out of the place that says it.
+whole sentence was literals and its list of pieces became a constant too. The macro joins a
+sentence's literals into one text (`text_out::put_all`) and hands that as an argument, so its one
+address is computed by the code that says the sentence (Drepper's PC-relative addressing, section
+2.4), at every place at once and with no message moved out of the place that says it.
 
 **D3, the PSA key store: in the arena.** The static store's 1,024 slots (57,352 B of `.bss`) were
 virtual size more than resident set (a key takes the first empty slot from the front, so the pages
@@ -579,7 +579,7 @@ be read on the next one. Each table below holds no address after it:
 | the limit names (`CAPACITY_LIMITS`) | 53 | `PackedNames`: the names as one text and `u16` ends |
 | the encoding names (`ENCODING_ID_TO_STR`) | 53 | `ENCODING_NAMES`, packed the same way; the authored list stays its one source |
 | an object's allowed keys (`check_keys`), the catalog's shapes | 60 in the catalog's shapes, 10 in a segment profile's, and each other reader's list | one text a list (`key_names`), a shape a `match` (`catalog_plan::Shape`) |
-| the literal pieces of `put_pieces!` | one a literal | handed through a call, as `sentence!`'s are |
+| the literal pieces of `put_pieces!` | one a literal | one text an argument holds, as `sentence!`'s are |
 
 A `match` over a closed set of policies is the selector D2 names: the compiler lays its arms as a
 table of offsets from the table itself in a library built position-independent, so nothing in it is
