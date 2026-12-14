@@ -268,18 +268,22 @@ pub unsafe extern "C" fn zext_entropy_move(
 /// `this_` is null or a moved entropy source.
 #[no_mangle]
 pub unsafe extern "C" fn zext_entropy_drop(this_: *mut zext_moved_entropy_t) {
-    let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        let handle = (*this_)._this.handle;
-        (*this_)._this = zext_owned_entropy_t::null_value();
-        if !handle.is_null() {
-            drop(Box::from_raw(handle as *mut EntropyHold));
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_entropy_t, zext_entropy_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_entropy_t>::facts());
 }
+
+/// Let go of the source a live handle holds.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_entropy(handle: *mut c_void) {
+    drop(Box::from_raw(handle as *mut EntropyHold));
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_entropy_t,
+    Some(free_entropy as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

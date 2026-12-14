@@ -2025,12 +2025,12 @@ pub unsafe extern "C" fn ze_sample_miss_listener_take(
     dst: *mut ze_owned_sample_miss_listener_t,
     src: *mut ze_moved_sample_miss_listener_t,
 ) {
-    if dst.is_null() || src.is_null() {
-        return;
-    }
-    (*dst).handle = (*src)._this.handle;
-    (*dst)._pad = (*src)._this._pad;
-    (*src)._this = ze_owned_sample_miss_listener_t::null_value();
+    crate::abi::owned_row!(take ze_owned_sample_miss_listener_t, ze_sample_miss_listener_take);
+    crate::abi::obj_move(
+        dst.cast(),
+        src.cast(),
+        <ze_owned_sample_miss_listener_t>::facts(),
+    );
 }
 
 /// Retract a sample-miss listener (pico
@@ -2039,36 +2039,49 @@ pub unsafe extern "C" fn ze_sample_miss_listener_take(
 pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
     listener: *mut ze_moved_sample_miss_listener_t,
 ) -> ZResult {
-    guarded(|| {
-        if listener.is_null() {
-            return Z_OK;
-        }
-        let handle = (*listener)._this.handle;
-        if !handle.is_null() {
-            let [name, _] = (*listener)._this._pad;
-            let state = handle.cast::<AdvSubState>();
-            // A live listener's handle is a keep of its subscriber's place parted into its word
-            // (`KeptIn::into_place`), taken back once, here, and let go of after the listener is
-            // retracted in its subscription's column's turn: outside a callback of that column
-            // the retraction returns once no call runs its closure and its `drop(context)` has
-            // run, inside its own call the closure goes as the call returns. A listener its
-            // subscriber's undeclare retracted first is named by no row now, and nothing happens.
-            let kept = crate::object_slot::adopt_keep::<AdvSubState, AdvSubKept>(state);
-            let row = EntityRow::from_bits(miss_row_of(state).load(Ordering::Acquire));
-            retract_miss_callback(place_engine(state), row, name_of(name));
-            drop(kept);
-            (*listener)._this = ze_owned_sample_miss_listener_t::null_value();
-        }
-        Z_OK
-    })
+    crate::abi::owned_row!(
+        drop ze_owned_sample_miss_listener_t,
+        ze_undeclare_sample_miss_listener
+    );
+    crate::abi::obj_retire(
+        listener.cast(),
+        Z_OK,
+        <ze_owned_sample_miss_listener_t>::facts(),
+    )
 }
 
-/// Drop a sample-miss listener (pico `ze_sample_miss_listener_drop`).
+/// The release of a live sample-miss listener, given its block, which the rule's one drop body
+/// runs.
+///
+/// # Safety
+/// `block` is a live listener's block, let go of once.
+unsafe fn release_miss_listener(block: *mut u8) -> ZResult {
+    let listener = block.cast::<ze_owned_sample_miss_listener_t>();
+    let [name, _] = (*listener)._pad;
+    let state = (*listener).handle.cast::<AdvSubState>();
+    // A live listener's handle is a keep of its subscriber's place parted into its word
+    // (`KeptIn::into_place`), taken back once, here, and let go of after the listener is
+    // retracted in its subscription's column's turn: outside a callback of that column the
+    // retraction returns once no call runs its closure and its `drop(context)` has run, inside
+    // its own call the closure goes as the call returns. A listener its subscriber's undeclare
+    // retracted first is named by no row now, and nothing happens.
+    let kept = crate::object_slot::adopt_keep::<AdvSubState, AdvSubKept>(state);
+    let row = EntityRow::from_bits(miss_row_of(state).load(Ordering::Acquire));
+    retract_miss_callback(place_engine(state), row, name_of(name));
+    drop(kept);
+    Z_OK
+}
+
+crate::abi::impl_type_facts!(ze_owned_sample_miss_listener_t, block release_miss_listener);
+
+/// Drop a sample-miss listener (pico `ze_sample_miss_listener_drop`): its undeclaration, the
+/// answer not returned.
 #[no_mangle]
 pub unsafe extern "C" fn ze_sample_miss_listener_drop(
     listener: *mut ze_moved_sample_miss_listener_t,
 ) {
-    let _ = ze_undeclare_sample_miss_listener(listener);
+    crate::abi::owned_row!(drop ze_owned_sample_miss_listener_t, ze_sample_miss_listener_drop);
+    crate::abi::obj_drop(listener.cast(), <ze_owned_sample_miss_listener_t>::facts());
 }
 
 // --- losses no listener is told of -------------------------------------------

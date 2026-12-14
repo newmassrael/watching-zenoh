@@ -730,18 +730,22 @@ pub unsafe extern "C" fn zext_message_catalog_move(
 /// `this_` is null or a moved catalog, which no other thread reads.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_catalog_drop(this_: *mut zext_moved_message_catalog_t) {
-    let _ = guarded(|| {
-        if !this_.is_null() {
-            let slot = core::ptr::addr_of_mut!((*this_)._this.handle);
-            let handle = *slot;
-            *slot = core::ptr::null_mut();
-            if !handle.is_null() {
-                drop(Box::from_raw(handle.cast::<Held>()));
-            }
-        }
-        Z_OK
-    });
+    crate::abi::owned_row!(drop zext_owned_message_catalog_t, zext_message_catalog_drop);
+    crate::abi::obj_drop(this_.cast(), <zext_owned_message_catalog_t>::facts());
 }
+
+/// Let go of the catalog a live handle holds.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_catalog(handle: *mut c_void) {
+    drop(Box::from_raw(handle.cast::<Held>()));
+}
+
+crate::abi::impl_type_facts!(
+    zext_owned_message_catalog_t,
+    Some(free_catalog as unsafe fn(*mut c_void))
+);
 
 /// Write the gravestone.
 ///

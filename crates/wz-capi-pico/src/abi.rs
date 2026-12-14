@@ -466,8 +466,8 @@ enum Live {
 /// What lets go of what a live owned block holds.
 #[derive(Clone, Copy)]
 enum Release {
-    /// Nothing: a type whose drop is a door of its own (bytes, whose payload is the value's own
-    /// words).
+    /// Nothing: a value that holds nothing to let go of (a closure's, whose program lets its
+    /// context go; a transport's).
     None,
     /// What the handle in the block's first word holds, given that word.
     Handle(unsafe fn(*mut c_void)),
@@ -654,7 +654,11 @@ pub(crate) unsafe fn obj_retire(
         }
         let found = match facts.release {
             Release::Handle(free) => {
-                free(obj.cast::<Handle>().read());
+                // Nulled before the free runs: what the free calls back into, or a panic it
+                // raises, finds a gravestone, not a handle let go of already.
+                let handle = obj.cast::<Handle>().read();
+                core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+                free(handle);
                 crate::result::Z_OK
             }
             Release::Block(free) => free(obj),
@@ -1147,8 +1151,8 @@ pub(crate) use impl_owned_family;
 /// [`impl_value_ownership`].
 ///
 /// Each export is a call into the body every family shares, with its type's facts. A type with a
-/// borrowed form (`HandleOwnership::BORROWABLE`) does not compile here: this drop lets go of
-/// every live handle.
+/// borrowed form (`HandleOwnership::BORROWABLE`) does not compile with a free function: that drop
+/// lets go of every live handle, where a block's release reads whose the value is (bytes).
 macro_rules! impl_handle_ownership7 {
     ($Owned:ty, $Loaned:ty, $Moved:ty, entity,
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
@@ -1268,29 +1272,6 @@ macro_rules! retire_doors {
 }
 
 pub(crate) use retire_doors;
-
-/// The 7-function core but `drop`, for a type whose value is not a handle that a free function
-/// takes (bytes, whose payload is the value's own words).
-macro_rules! impl_handle_ownership6 {
-    ($Owned:ty, $Loaned:ty, $Moved:ty,
-     $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
-     $mv:ident, $take:ident) => {
-        $crate::abi::impl_owned_family!(
-            $Owned,
-            $Loaned,
-            $Moved,
-            ::core::option::Option::None,
-            $null,
-            $check,
-            $loan,
-            $loan_mut,
-            $mv,
-            $take
-        );
-    };
-}
-
-pub(crate) use impl_handle_ownership6;
 
 /// The full-DEF value-type family: the 7-function core plus
 /// `take_from_loaned` (pico `_Z_OWNED_FUNCTIONS_DEF` minus the per-type
@@ -2255,8 +2236,8 @@ mod tests {
         }
     }
 
-    /// Only bytes has a borrowed form; the types the 7-function family emits for have none, which
-    /// the family asserts when it is compiled.
+    /// Only bytes has a borrowed form; the types the 7-function family emits for with a free
+    /// function have none, which the family asserts when it is compiled.
     #[test]
     fn only_bytes_is_borrowable() {
         const { assert!(<z_owned_bytes_t as HandleOwnership>::BORROWABLE) };

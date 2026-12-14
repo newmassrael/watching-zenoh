@@ -11,7 +11,7 @@
 //! before wz sees them. The only correct implementation is therefore libc's own
 //! primitives acting on those bytes, which is what pico's backend does. A design that
 //! kept a handle in the value's first word would compile and then corrupt, since the C
-//! side may copy the struct by value (`z_mutex_take` is `*obj = src->_this`).
+//! side may copy the struct by value (`z_mutex_take` copies `src->_this`).
 //!
 //! macOS differs from Linux in four places, and pico's own macOS arm differs in the
 //! same four: no `getrandom` (it is `arc4random_buf`), no `pthread_condattr_setclock`
