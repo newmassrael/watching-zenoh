@@ -96,7 +96,7 @@ mod engine;
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
 // (`wz_platform::os::mutex_in`) and an image's engine numbers its changes in its own plane.
-#[cfg(any(feature = "std", feature = "os-sys"))]
+#[cfg(all(feature = "face-record", any(feature = "std", feature = "os-sys")))]
 pub mod face_record;
 pub mod group;
 // Memory a program lends through a door, and what hands it back.

@@ -1363,6 +1363,11 @@ pub mod doc_out;
 #[cfg(feature = "alloc")]
 pub mod json5;
 
+// The walk of the objects and lists a document's reader knows, over the same grammar and with no
+// tree, and the one reader of a list of rows.
+#[cfg(feature = "alloc")]
+pub mod json5_rows;
+
 // R2824 — the grammar of `json5` with no allocator: the scans both the tree
 // builder and the no-heap readers walk, so there is one JSON5 in this crate.
 // Unconditional, because it needs nothing.

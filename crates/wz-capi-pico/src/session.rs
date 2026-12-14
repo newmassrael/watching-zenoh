@@ -1134,8 +1134,8 @@ pub unsafe extern "C" fn z_open(
 ) -> ZResult {
     guarded(|| {
         // The request and the session's place are made in a frame of their own, which has
-        // returned before the session's links are opened (`place_session`).
-        let opened = match place_session(zs, Asked::Open(config, options)) {
+        // returned before the session's links are opened (`place_requested`).
+        let opened = match place_requested(zs, config, options) {
             Ok(opening) => open_placed(zs, opening, None),
             Err(code) => code,
         };
@@ -4868,23 +4868,16 @@ fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClock
 #[cfg(any(feature = "config-plan", feature = "open-declared"))]
 unsafe fn open_on_coop(
     zs: *mut z_owned_session_t,
-    request: OpenRequest,
+    mut request: OpenRequest,
     before: Option<&mut dyn BeforeLinks>,
 ) -> ZResult {
-    let mut request = core::mem::ManuallyDrop::new(request);
-    match place_session(zs, Asked::Made(core::ptr::addr_of_mut!(request))) {
+    let placed = place_session(zs, &mut request);
+    // The config's place goes back before any link is opened.
+    drop(request);
+    match placed {
         Ok(opening) => open_placed(zs, opening, before),
         Err(code) => code,
     }
-}
-
-/// What the place step of an open makes its request of: the config and the options [`z_open`] is
-/// handed, read in the step's frame, so the request is a value of that frame alone; or a request
-/// its caller made before, moved out of its place by the step, which its caller reads no more.
-enum Asked {
-    Open(*mut z_moved_config_t, *const z_open_options_t),
-    #[cfg(any(feature = "config-plan", feature = "open-declared"))]
-    Made(*mut core::mem::ManuallyDrop<OpenRequest>),
 }
 
 /// What the steps of an open past its session's place read of the open. The session they step is
@@ -4932,30 +4925,46 @@ enum OpenShort {
     Declared(ZResult),
 }
 
+/// The request [`z_open`] makes of `config` and `options`, and its session placed
+/// ([`place_session`]): the request is read where [`requested`] made it, and has gone, its config's
+/// place given back, before any link is opened.
+///
+/// # Safety
+/// As [`z_open`]'s.
+// Out of line: the request lies in this frame alone, which has returned before the steps past it.
+#[inline(never)]
+unsafe fn place_requested(
+    zs: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    options: *const z_open_options_t,
+) -> Result<Opening, ZResult> {
+    match &mut requested(zs, config, options) {
+        Ok(request) => place_session(zs, request),
+        Err(code) => Err(*code),
+    }
+}
+
 /// The config read, the engine assembled in the session's arena with its links held back, and the
 /// session's handle made and written in its place there and in `zs`: the first step of the open,
 /// whose frame, with every value the config and the request make, has returned before any link is
-/// opened. What the steps after it read of the open is the [`Opening`] it answers.
+/// opened. What the steps after it read of the open is the [`Opening`] it answers; what the
+/// session keeps of `request` is taken out of it, and the rest is its caller's to let go of.
 ///
 /// # Safety
-/// As [`z_open`]'s for `zs` and what `asked` holds; a request made before is [`requested`]'s
-/// of the same `zs`, valid, and read by its caller no more.
+/// As [`z_open`]'s for `zs`; `request` is [`requested`]'s of the same `zs`.
 #[inline(never)]
-unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Opening, ZResult> {
-    let request = match asked {
-        Asked::Open(config, options) => requested(zs, config, options)?,
-        #[cfg(any(feature = "config-plan", feature = "open-declared"))]
-        // SAFETY: the caller's: the request is whole and moved out once, here.
-        Asked::Made(request) => unsafe { core::mem::ManuallyDrop::take(&mut *request) },
-    };
-    // The config is held from here until the engine has written its texts: the two keys its
+unsafe fn place_session(
+    zs: *mut z_owned_session_t,
+    request: &mut OpenRequest,
+) -> Result<Opening, ZResult> {
+    // The config stands until the engine has written its texts: the two keys its
     // endpoints come from are read once, where it holds them, for the group, the endpoints' lists
     // and the texts the open writes into the engine's rows (`unicast_endpoints` below). The keys
     // `open_config` reads them by: `open_request` read the config so and took its mode, which is
     // not judged again.
-    let config = request.config;
+    let config = &request.config;
     let purpose = config.purpose();
-    let (stated, listen) = endpoint_keys(&config);
+    let (stated, listen) = endpoint_keys(config);
     // The locator pico opens its one transport on, when it names a group, is joined as that
     // transport, and a connect locator beside a listened group opens nothing, as the tokio engine's
     // open reads it (pico adds a peer to a unicast transport only). A build without the multicast
@@ -5013,7 +5022,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     #[cfg(feature = "session-groups")]
     let groups = session_group_joins(
         groups,
-        request.groups,
+        core::mem::take(&mut request.groups),
         group.is_some(),
         pico_group(sn_resolution, limits),
         group_declarations(&policy),
@@ -5113,7 +5122,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
         #[cfg(feature = "app-transport")]
-        app_transport: request.app_transport,
+        app_transport: request.app_transport.take(),
         #[cfg(all(feature = "app-transport", feature = "time-base"))]
         time_base: request.time_base.as_ref(),
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
@@ -5205,7 +5214,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                 timeouts: pico_session_timeouts(limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
                 redial_ms: pico_redial_ms(&policy),
-                dial_from: request.dial_from,
+                dial_from: core::mem::take(&mut request.dial_from),
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
                 idle_wait_ms,
@@ -5249,7 +5258,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                 namespace: None,
                 // How the session gossips, from its document's `scouting/gossip` keys.
                 #[cfg(feature = "gossip")]
-                gossip: request.gossip,
+                gossip: request.gossip.take(),
                 // zenoh-pico has no gossip: its peers are introduced by scouting alone.
                 #[cfg(not(feature = "gossip"))]
                 gossip: None,
@@ -5294,10 +5303,10 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
             #[cfg(feature = "link-settings")]
-            link_settings: request.link_settings,
+            link_settings: core::mem::take(&mut request.link_settings),
         },
         policy,
-        request.key_ids,
+        core::mem::take(&mut request.key_ids),
         storage,
     );
     // The config's closed key set, held by the engine before its open installs the session's gate.
@@ -5314,9 +5323,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
         Ok(_) => Ok(engine),
         Err(refused) => Err(wz_capi_coop::OpenError::PeerSlots(refused)),
     });
-    // The config's place goes back once the texts are in the session's rows, before the first link
-    // is opened.
-    drop(config);
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(feature = "multi-thread")]
     let until = if app_driven {
@@ -5377,9 +5383,12 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                         policy,
                         limits,
                         #[cfg(feature = "entity-link-table")]
-                        entity_links: request.entity_links,
+                        entity_links: core::mem::replace(
+                            &mut request.entity_links,
+                            crate::link_table::LinkTable::EMPTY,
+                        ),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-                        e2e: request.e2e,
+                        e2e: request.e2e.take(),
                         #[cfg(feature = "admin-space")]
                         transport_endpoint,
                     },

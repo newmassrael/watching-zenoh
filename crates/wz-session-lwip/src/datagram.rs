@@ -796,13 +796,10 @@ mod tests {
 
         let ends = sink.link_ends().expect("a link that sent has its ends");
         assert_eq!(ends.dst, LinkEnd::Ip(at(7581)), "the peer's end");
-        let LinkEnd::Ip(src) = ends.src else {
-            panic!("an IP link's end is an address");
-        };
-        assert_eq!(
-            src.ip(),
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            "the end lwIP routes the peer from, not the unspecified address"
+        assert!(
+            matches!(ends.src, LinkEnd::Ip(src) if src.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            "the end lwIP routes the peer from, not the unspecified address: {:?}",
+            ends.src
         );
     }
 

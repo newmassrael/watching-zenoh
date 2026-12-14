@@ -31,8 +31,8 @@ open (`_z_locators_by_scout`, `src/net/session.c`) is in its session job and is 
 
 | work | zenoh-pico | wz |
 |---|---|---|
-| a socket per interface | the link layer: `_z_open_link`, or `_z_new_link_udp_unicast` with the interface in the endpoint's config (`src/session/scout.c` @ `static z_result_t _z_scout_open_link(`) | the multicast plan of the group links: `bind_scout_asker` over `Plan::pinned_v4` and, under `scout-group-socket`, `bind_scout_group` (`crates/wz-runtime-posix/src/multicast.rs`) |
-| the interfaces | `_z_udp_unicast_interface_iterator_*` | `interfaces::walk_multicast_interface_addresses` |
+| a socket per interface | the link layer: `_z_open_link`, or `_z_new_link_udp_unicast` with the interface in the endpoint's config (`src/session/scout.c` @ `static z_result_t _z_scout_open_link(`) | the multicast plan of the group links: `bind_scout_asker` and, under `scout-group-socket`, `bind_scout_group` (`crates/wz-runtime-posix/src/multicast.rs`) |
+| the interfaces | `_z_udp_unicast_interface_iterator_*` | `interfaces::walk_multicast_interfaces` |
 | the set of sockets | a static vector of `Z_MAX_NUM_SCOUT_INTERFACES` links (`_z_scout_links`) | `ScoutMembers`: two `BoundedVec`s, the members and their poll entries (`crates/wz-runtime-posix/src/scouting.rs`) |
 | waiting | the transports' `_z_socket_wait_readable` over an iterator, which fills a ready mask (`_z_scout_wait_readable`) | `ReadableAmong::wait_readable_among`, one `poll` of its own (`crates/wz-runtime-posix/src/net/scouting.rs`) |
 | the Scout | `_z_s_msg_make_scout` and the scouting encoder into a 32-byte `_z_wbuf_t` | `scout_frame`: the generated `ScoutingScoutWire` into a `ScoutFrame` of its own bytes |
