@@ -98,3 +98,4 @@ mod unixpipe_link_roundtrip;
 mod unixpipe_listen_multiclient;
 mod ws_link_refused;
 mod ws_link_roundtrip;
+mod zenohd_relays_fragments;
