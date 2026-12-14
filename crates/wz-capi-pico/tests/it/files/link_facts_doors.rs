@@ -69,6 +69,7 @@ fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
         declared_links_lost: u32::MAX,
         loss_detail_result: i8::MAX,
         reserved: [u8::MAX; 3],
+        dispatch_lost: u64::MAX,
     };
     // SAFETY: a session of this test's and a local struct.
     let code = unsafe { zext_session_get_links(z_session_loan(session), &mut out) };
@@ -91,6 +92,7 @@ unsafe extern "C" fn read_link(link: *mut z_loaned_link_t, context: *mut c_void)
         reserved: [0; 6],
         lost_frames: 0xA5A5,
         messages_lost_this_life: 0xA5A5,
+        dispatch_lost: 0xA5A5,
     };
     let code = zext_link_get_facts(z_session_loan(read.session), link, &mut out);
     read.facts.lock().unwrap().push((code, out));
