@@ -252,6 +252,52 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 | C2 | `runtime_cell` (3,680 B in sessions, reading O) one word form per build, not a cell per concurrency inlined at each read | its copies | -1,500 to -2,500 | C1 | O1 (`o1-one-owner.md` O4) |
 | C3 | the counting rule: zenoh-pico's lock is `pthread_mutex_lock` in the C library, outside the image, as its allocator was before `size-boundary-and-job-ratchets.md` 2 | none | 0 B; moves 2,000 to 4,000 B of the system job's ceiling if the owner counts it as he counted the allocator | owner | owner's ruling |
 
+#### 3.3.1 The system job read by line (2026-12-14)
+
+Read on main `bfa2e5beed` from the explain of `pico-api-coop-nostd` (the job table, the owners'
+tables and `--lines` of the bodies that hold the most of the job); nothing was built for it. The
+job is 14,917 B against zenoh-pico's 4,399. O1's steps are folded in this preset and O5 and D6-L1
+were closed with no code (`o1-one-owner.md` 10.1, `d6-one-lock.md` 13), so no step stood for
+what is left.
+
+| owner | B | bodies | what its bytes are, by line |
+|---|---:|---:|---|
+| `wz_host_sync` | 5,086 | 148 | the call of a take and of a release at each site: `crates/wz-host-sync/src/lib.rs` @ `RawLock::lock(self);` and @ `unsafe { RawLock::unlock(self) }` (the `RawMutex` impl's in-line wrappers, which the call's bytes are given to), 367 of the 399 B of this owner in the bodies read |
+| `wz_session_core::runtime_cell` | 3,251 | 112 | the reads and writes of a flag or a word at each site: `crates/wz-session-core/src/runtime_cell.rs` @ `AtomicBool::load(self, order)`, `AtomicBool::store(self, value, order);`, `AtomicU64::load(self, order)` and `AtomicU64::store(self, value, order);`, 600 of 600 B in the bodies read |
+| `wz_cdylib_runtime` | 2,093 | 81 | the panic report (`reported_at` 373, `PanicReport::number` 191, `text` 129, `put` 85), the C heap's shims (246) and their calls |
+| `wz_capi_pico::os::unix` | 956 | 25 | the C API's platform doors, the work of zenoh-pico's `src/system/unix/system.c` |
+| `wz_host_sync::unix` | 770 | 33 | the host's waits, clocks, sleeps and pages |
+| `portable_atomic` | 516 | 34 | `Arc`'s and the program objects' counts |
+| `wz_host_sync::in_place` | 301 | 35 | the guards' shells |
+| `wz_runtime_posix` | 299 | 5 | the clock |
+| the rest | 1,645 | | `alloc::sync` 127, `wz_platform::os::thread_set` 156, `wz_capi_pico::platform`, `::sync`, `wz_runtime_coop::time`, `plane_lock` |
+
+**The first two rows are where a byte is counted, not code zenoh-pico lacks.** zenoh-pico takes its
+session's lock by a call at each site too, written in an inline function of
+`include/zenoh-pico/session/utils.h` (@ `static inline z_result_t _z_session_mutex_lock(_z_session_t *zn) { return _z_mutex_lock(&zn->_mutex_inner); }`),
+so the call's bytes are given to that header and counted in its session job (`session/|net/`), and
+`_z_mutex_lock` itself is one call into pthread (`src/system/unix/system.c:136`, C3). wz writes the
+same call in `wz_host_sync`'s wrapper and the ledger counts it in the system job. A field zenoh-pico
+reads under its lock is a plain read in its caller's job; wz's `runtime_cell` read is the same
+`mov` on x86-64 for a `Relaxed` or `Acquire` load and a `Relaxed` or `Release` store, given to
+`runtime_cell.rs`. So 8,337 B of the job (5,086 + 3,251) are the calls and accesses of code
+that lies in other jobs, and the job's ceiling compares the two libraries' counting rules there.
+
+What shrinks those bytes is not in this job: the number of holds (a take and a release a hold:
+`docs/design/one-message-paths.md` R2, one take a run of one stream's messages; `d6-one-lock.md`
+14.4's LR-6), and the number of cells a thread reads outside the session's lock, which
+`d6-one-lock.md` 13 found each has a reader for.
+
+| step | change | deletes | est. B (image) | waits on |
+|---|---|---|---:|---|
+| SY-1 | the counting rule: a take's or a release's call and a cell's access counted in the job of the body it lies in, as zenoh-pico's are by its header; the system job keeps the lock's, the cell's and the host's own bodies | none | 0 (moves 8,337 B out of the system job; 6,580 of 14,917 stay against 4,399) | the owner's ruling, with C3 |
+| SY-2 | the holds of the session's operations fewer | holds | counted where SY-1 places it | `one-message-paths.md` R2, LR-6 |
+| SY-3 | the panic report and the C heap's shims | none: the report is the no_std library's contract, and its form as parts was measured larger and withdrawn (`docs/size/steps/panic-report-parts.md` 6) | 0 | none |
+
+No code step of this job's own owners is estimated to shrink the image: after SY-1 what stays over
+zenoh-pico's 4,399 (2,181 B) is the panic report (778), the C heap's shims (246), the
+read task's thread set (156) and the host's waits and clocks beside zenoh-pico's `system.c`.
+
 ### 3.4 S-D: the group a face kind over one transport common (T3; the multicast job)
 
 | step | change | deletes | est. B | waits on | lane |
