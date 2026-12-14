@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, WireKey};
+use wz_capi_port::WireKey;
 use wz_session_core::driver_loop::RecordKind;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
