@@ -126,6 +126,11 @@ enum Upstream {
     /// reads its connect made and the stream ended at once, as through a recording relay in front
     /// of a node that does not listen yet. Until `listens` is set the node is taken not to.
     Once { listens: Arc<AtomicBool> },
+    /// Dial the port until it listens, carry the dialler's bytes to the node and the node's first
+    /// answer back after `hold`, then end both streams with nothing more carried: the dialler reads
+    /// its `InitAck` and then the stream ended, as from a node that answers a dial of a node it
+    /// holds already and closes it before its `OpenSyn`.
+    AnswerThenCut { hold: Duration },
 }
 
 /// Join `dialler` to a connection to `127.0.0.1:{to}`, made as `upstream` says, and pump each way
@@ -138,8 +143,12 @@ fn join(
     count: Arc<Mutex<Carried>>,
 ) -> Vec<JoinHandle<()>> {
     dialler.set_nonblocking(false).expect("a blocking stream");
+    let cut_after = match upstream {
+        Upstream::AnswerThenCut { hold } => Some(hold),
+        _ => None,
+    };
     let wait = match upstream {
-        Upstream::Waits => Duration::from_secs(5),
+        Upstream::Waits | Upstream::AnswerThenCut { .. } => Duration::from_secs(5),
         Upstream::Once { listens } if listens.load(Ordering::Acquire) => Duration::ZERO,
         Upstream::Once { .. } => return Vec::new(),
     };
@@ -176,15 +185,28 @@ fn join(
             let _ = from.shutdown(Shutdown::Both);
         })
     };
-    vec![
-        pump(
-            dialler.try_clone().expect("the dialler's end"),
-            node.try_clone().expect("the node's end"),
-            true,
-            count.clone(),
-        ),
-        pump(node, dialler, false, count),
-    ]
+    let out = pump(
+        dialler.try_clone().expect("the dialler's end"),
+        node.try_clone().expect("the node's end"),
+        true,
+        count.clone(),
+    );
+    let Some(hold) = cut_after else {
+        return vec![out, pump(node, dialler, false, count)];
+    };
+    let back = std::thread::spawn(move || {
+        let (mut node, mut dialler) = (node, dialler);
+        let mut buf = [0u8; 4096];
+        if let Ok(n @ 1..) = node.read(&mut buf) {
+            std::thread::sleep(hold);
+            if dialler.write_all(&buf[..n]).is_ok() {
+                count.lock().unwrap().1 += n;
+            }
+        }
+        let _ = dialler.shutdown(Shutdown::Both);
+        let _ = node.shutdown(Shutdown::Both);
+    });
+    vec![out, back]
 }
 
 /// A session that listens on `listen`, dials each of `connect` and opens on `zid`, dialling
@@ -371,7 +393,7 @@ fn first_dials_unanswered(upstream: Upstream) -> [Vec<Carried>; 2] {
     };
     let early = match &upstream {
         Upstream::Once { .. } => Some([relay(0), relay(1)]),
-        Upstream::Waits => None,
+        Upstream::Waits | Upstream::AnswerThenCut { .. } => None,
     };
     let first = node(0, relayed.to_vec(), ran.clone(), close.clone());
     std::thread::sleep(Duration::from_millis(200));
@@ -430,5 +452,205 @@ fn a_peer_whose_first_dials_ended_unanswered_dials_no_endpoint_past_its_answer()
         }),
         "the first node's connections to the second and the third, the bytes each carried out \
          and back: {carried:?}"
+    );
+}
+
+/// How long the other two run on once the first closed: past several of the second a session waits
+/// before it dials a lost endpoint again, so a dial the first made while it closed, or after, is
+/// taken by its relay.
+const AFTER_CLOSE: Duration = Duration::from_millis(2_500);
+
+/// The three nodes opened at one moment and run for [`RUN`] putting each 100 ms; then the first
+/// closes while the other two run on for [`AFTER_CLOSE`], and close after it. What each
+/// connection from node `i` to node `j` carried, at `[i][j]`, and how many connections each other
+/// node had made to the first when its close began. Every relay takes connections until the last
+/// node closed, so a dial the first makes while it closes is counted.
+fn first_closes_first() -> (Vec<Vec<Vec<Carried>>>, [usize; 2]) {
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let relays: Vec<Vec<Option<Relay>>> = (0..3)
+        .map(|from| {
+            (0..3)
+                .map(|to| (from != to).then(|| Relay::to(ports[to])))
+                .collect()
+        })
+        .collect();
+    let start = Arc::new(Barrier::new(3));
+    let (ran, closed) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(3)));
+    let nodes: Vec<JoinHandle<()>> = (0..3)
+        .map(|at| {
+            let listen = ports[at];
+            let connect: Vec<u16> = relays[at]
+                .iter()
+                .flatten()
+                .map(|relay| relay.port)
+                .collect();
+            let (start, ran, closed) = (start.clone(), ran.clone(), closed.clone());
+            std::thread::spawn(move || unsafe {
+                start.wait();
+                let mut session = open(listen, &connect, ZIDS[at], None);
+                let until = Instant::now() + RUN;
+                while Instant::now() < until {
+                    put(&session);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                ran.wait();
+                if at == 0 {
+                    z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                    z_session_drop(z_session_move(&mut session));
+                    closed.wait();
+                } else {
+                    closed.wait();
+                    let until = Instant::now() + AFTER_CLOSE;
+                    while Instant::now() < until {
+                        put(&session);
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                    z_session_drop(z_session_move(&mut session));
+                }
+            })
+        })
+        .collect();
+    ran.wait();
+    let before_close = [1, 2].map(|at| {
+        relays[at][0]
+            .as_ref()
+            .map_or(0, |relay| relay.carried.lock().unwrap().len())
+    });
+    for node in nodes {
+        node.join().expect("a node's thread");
+    }
+    let carried = relays
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|relay| relay.map(Relay::stop).unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    (carried, before_close)
+}
+
+/// Three peers that dial one another at once, the first of which closes while the other two run
+/// on: the first makes one connection to each other node, before its close as after it, and each
+/// of them one to it until it closes, so it holds as many links as nodes that dialled it and nodes
+/// it dialled, as zenoh's runtime ends its connectors before it closes a transport
+/// (`zenoh/src/net/runtime/mod.rs` @ `self.task_controller.terminate_all_async().await;`) and
+/// zenoh-pico's close stops the tasks that add its peers first
+/// (`vendor/zenoh-pico/src/session/utils.c` @ `_Z_RETURN_IF_ERR(_z_runtime_stop(&zn->_runtime));`).
+/// The others dial it again once it is gone, a node they lost. Turned red by a dial the closing
+/// node begins as its links end, or by an endpoint dialled again while its node is held.
+#[test]
+fn a_peer_that_closes_first_dials_no_node_again() {
+    let (carried, before_close) = first_closes_first();
+    assert!(
+        carried[0][1].len() == 1 && carried[0][2].len() == 1,
+        "the first node's connections to the second and the third, the bytes each carried out and \
+         back: {:?} and {:?}",
+        carried[0][1],
+        carried[0][2]
+    );
+    assert_eq!(
+        before_close,
+        [1, 1],
+        "the second's and the third's connections to the first before it closed: {carried:?}"
+    );
+}
+
+/// How long a node's answer to the first node's dial is held before it reaches it: past the links
+/// the other two dial to it coming up, so the answer reaches a node the first holds already.
+const ANSWER_HOLD: Duration = Duration::from_millis(400);
+
+/// The second and the third open first and dial the first, which opens after them and dials, by
+/// relays that carry the answer and then cut (`Upstream::AnswerThenCut`), two more nodes that
+/// listen only and answer under the second's and the third's zids: each dial of the first is
+/// answered by a node it holds already and cut before its `OpenSyn`. All run for [`RUN`], then the
+/// first closes while the others run on for [`AFTER_CLOSE`]. What each connection the first made to
+/// the second's and the third's zid carried, in that order, and the connections the second and the
+/// third made to the first before it closed.
+fn answered_then_cut() -> ([Vec<Carried>; 2], [usize; 2]) {
+    let ports: Vec<u16> = (0..5).map(|_| free_port()).collect();
+    let (ran, closed) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(5)));
+    let back = [Relay::to(ports[0]), Relay::to(ports[0])];
+    let node = |at: usize,
+                zid: &'static str,
+                connect: Vec<u16>,
+                first: bool,
+                ran: Option<Arc<Barrier>>| {
+        let (listen, closed) = (ports[at], closed.clone());
+        std::thread::spawn(move || unsafe {
+            // The first dials until answered, as the program this stands for states it.
+            let mut session = open(listen, &connect, zid, first.then_some(RETRY_MS));
+            if let Some(ran) = ran {
+                let until = Instant::now() + RUN;
+                while Instant::now() < until {
+                    put(&session);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                ran.wait();
+            }
+            if !first {
+                closed.wait();
+                std::thread::sleep(AFTER_CLOSE);
+            }
+            z_close(z_session_loan_mut(&mut session), std::ptr::null());
+            z_session_drop(z_session_move(&mut session));
+            if first {
+                closed.wait();
+            }
+        })
+    };
+    // The nodes that answer the first's dials under the second's and the third's zids.
+    let answering = [
+        node(3, ZIDS[1], Vec::new(), false, None),
+        node(4, ZIDS[2], Vec::new(), false, None),
+    ];
+    let second = node(1, ZIDS[1], vec![back[0].port], false, Some(ran.clone()));
+    let third = node(2, ZIDS[2], vec![back[1].port], false, Some(ran.clone()));
+    std::thread::sleep(Duration::from_millis(200));
+    let cut =
+        [3, 4].map(|at| Relay::on(0, ports[at], Upstream::AnswerThenCut { hold: ANSWER_HOLD }));
+    let first = node(
+        0,
+        ZIDS[0],
+        cut.iter().map(|relay| relay.port).collect(),
+        true,
+        Some(ran.clone()),
+    );
+    ran.wait();
+    let before_close = back
+        .each_ref()
+        .map(|relay| relay.carried.lock().unwrap().len());
+    for node in [first, second, third] {
+        node.join().expect("a node's thread");
+    }
+    for node in answering {
+        node.join().expect("an answering node's thread");
+    }
+    for relay in back {
+        relay.stop();
+    }
+    (cut.map(Relay::stop), before_close)
+}
+
+/// A node whose dials are each answered by a node it holds already and cut before its `OpenSyn`
+/// dials each endpoint that once, for its whole life and its close: the endpoint has had its
+/// answer, a session with that node standing, as zenoh-pico's peer marks a connect locator done
+/// once it was added (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `peer->_state = _Z_PENDING_PEER_STATE_DONE;`), and its close begins no dial. It holds the two
+/// links the others dialled to it. Turned red by a cut handshake at a held node read as an end and
+/// dialled again, or a dial begun while the node closes.
+#[test]
+fn a_peer_whose_dials_are_answered_and_cut_at_held_nodes_dials_each_once() {
+    let (carried, before_close) = answered_then_cut();
+    assert!(
+        carried.iter().all(|links| links.len() == 1),
+        "the first node's connections to the second's and the third's zid, the bytes each carried \
+         out and back: {carried:?}"
+    );
+    assert_eq!(
+        before_close,
+        [1, 1],
+        "the second's and the third's connections to the first before it closed"
     );
 }
