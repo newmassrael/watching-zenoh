@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge the gates of two tables in one body, and read a document's lists of rows in one body.
+'''
+changes = '''
+- docs(size): File the release DLL's last two capability steps.
+- docs(census): Place the reader of a document's rows in slice S3.
+- refactor(capi-pico): Read a document's lists of rows in one body.
+- refactor(session-core): Judge the gates of both tables in one body.
+- test(capi-coop): Hold a gate to a node of two links in each order.
+- refactor(session-core): Judge a target by its own answers alone.
+'''
+verification = '''
+- nostd 0, pdef -112, api -176, ship -8140, RAM 0; a put of the package build 3,174 instructions (was 3,184); named tests of three crates green; clippy in seven forms.
+'''
+carry = '''
+- Whether a node that has answered must close its gate again for a second link is being read against upstream.
+'''
