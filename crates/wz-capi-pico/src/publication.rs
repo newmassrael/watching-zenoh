@@ -3145,6 +3145,8 @@ mod tests {
             capacity: 1,
             count: 7,
             past_capacity: 7,
+            group_entries: 0,
+            reserved_group_entries: [0; 7],
         };
         let unfilled = zext_put_options_t {
             link_report: &mut report,
@@ -4753,6 +4755,8 @@ mod sessions {
                     capacity: entries.len(),
                     count: 7,
                     past_capacity: 7,
+                    group_entries: 0,
+                    reserved_group_entries: [0; 7],
                 };
                 let mut report = fresh_report();
                 let stated = zext_put_options_t {

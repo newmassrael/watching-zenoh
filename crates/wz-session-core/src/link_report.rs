@@ -48,7 +48,8 @@ pub enum LinkRefusal {
 /// A report of what became of each send of one operation, link by link.
 ///
 /// The engine notes one entry for each face or group a send was decided for: a face by its link's
-/// slot and the node at its far end, a group by its slot alone. A send whose end the engine learns
+/// slot and the node at its far end, a group by its slot alone, or, where the report asks it
+/// (`Self::by_member`), by its slot and each member's identity. A send whose end the engine learns
 /// only later (written after the decision) is noted as decided and settled once its end is known,
 /// so the entry holds the last outcome. Both take `&self`: the report is filled while the
 /// operation's own state is borrowed. `Sync`, as the options that lend it are sent and shared by
@@ -66,6 +67,13 @@ pub trait LinkReport: core::fmt::Debug + Sync {
 
     /// The send of entry `entry`, which `Self::note` answered, came to `outcome`.
     fn settle(&self, entry: usize, outcome: LinkOutcome);
+
+    /// Whether a group's send is noted once for each member its table holds as the send is
+    /// decided, by the member's identity, rather than once by the group's slot alone. A group that
+    /// holds no member is noted once either way.
+    fn by_member(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +124,7 @@ mod tests {
         let two = Two::default();
         let report: &dyn LinkReport = &two;
         let node = SessionZid::from_array([0xc1]);
+        assert!(!report.by_member(), "a group once unless the report asks");
         let first = report.note(LinkSlot::new(1), Some(&node), LinkOutcome::Sent);
         let group = report.note(LinkSlot::new(32), None, LinkOutcome::Sent);
         assert_eq!((first, group), (Some(0), Some(1)));

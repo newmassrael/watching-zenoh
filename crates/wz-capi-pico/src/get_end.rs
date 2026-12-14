@@ -924,6 +924,8 @@ mod members {
             capacity: 1,
             count: 7,
             past_capacity: 7,
+            group_entries: 0,
+            reserved_group_entries: [0; 7],
         };
         let ext = zext_get_options_t {
             report: &mut report,

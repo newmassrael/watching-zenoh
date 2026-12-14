@@ -182,6 +182,13 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   group is one entry with its slot and an all-zero node.
 - `count` is the entries written; `past_capacity` the links that had no room
   in the array. Nothing is allocated.
+- `group_entries` (appended past the report's base, so an older program
+  notes a group once): `ZEXT_GROUP_ENTRIES_PER_MEMBER` notes a group once for
+  each member its table holds as the send is decided, by the member's id. A
+  get reads the members under the hold that writes its group leg
+  (`ReportedLegs::note_group_of`); a write's take keeps an entry for each
+  member, noted dropped, which the group's leg settles once it was sent
+  (`keep_members`, `note_group`), as a face's entry is.
 - `result` is the code the operation answers for a send that came to the
   entry's outcome: the engine names why a link refused a send
   (`LinkRefusal`), and the door maps outcome and cause to the code it answers

@@ -2497,7 +2497,7 @@ mod asked {
     fn ask_with(
         engine: &Engine,
         keyexpr: &str,
-        opts: &QueryOptions,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
     ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
         let seen = Arc::new(Mutex::new(Seen::default()));
@@ -2510,7 +2510,7 @@ mod asked {
     fn ask_into(
         engine: &Engine,
         keyexpr: &str,
-        opts: &QueryOptions,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         seen: &Arc<Mutex<Seen>>,
     ) -> Result<usize, Refusal> {
@@ -2587,6 +2587,103 @@ mod asked {
                 b"answer-over-the-group".to_vec()
             )]
         );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A report of a get's sends that notes a group once for each of its members.
+    #[cfg(feature = "link-report")]
+    #[derive(Debug, Default)]
+    struct ByMember(
+        Mutex<
+            Vec<(
+                Option<wz_session_core::link_restriction::LinkSlot>,
+                Option<wz_session_core::session_zid::SessionZid>,
+                wz_session_core::link_report::LinkOutcome,
+            )>,
+        >,
+    );
+
+    #[cfg(feature = "link-report")]
+    impl wz_session_core::link_report::LinkReport for ByMember {
+        fn note(
+            &self,
+            slot: Option<wz_session_core::link_restriction::LinkSlot>,
+            node: Option<&wz_session_core::session_zid::SessionZid>,
+            outcome: wz_session_core::link_report::LinkOutcome,
+        ) -> Option<usize> {
+            let mut noted = self.0.lock().unwrap();
+            noted.push((slot, node.copied(), outcome));
+            Some(noted.len() - 1)
+        }
+
+        fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+            if let Some(noted) = self.0.lock().unwrap().get_mut(entry) {
+                noted.2 = outcome;
+            }
+        }
+
+        fn by_member(&self) -> bool {
+            true
+        }
+    }
+
+    /// A get to every node asked of the group, with a report that notes a group by its members,
+    /// has one entry for each member the group's table holds, by the member's id with the group's
+    /// slot, sent. The CONTROL is both members' replies. Turned red by a group noted once whatever
+    /// the report asks (`ReportedLegs::note_group_of`), or by members read off no table
+    /// (`GroupFace::member_ids`).
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_gets_report_names_each_member_of_its_group_where_asked() {
+        use wz_capi_port::PeerLists as _;
+        use wz_session_core::link_report::LinkOutcome;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        serve(&second, "demo/group/two", b"two");
+        serve(&third, "demo/group/three", b"three");
+        let knows = |engine: &Engine, others: [u8; 2]| {
+            let zids = engine.group_member_zids();
+            others.iter().all(|member| zids.contains(&vec![*member; 4]))
+        };
+        eventually("every member to list the others", || {
+            knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+        });
+
+        let report = ByMember::default();
+        let mut opts: wz_session_core::query_options::QueryOptionsOf<'_> = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 3_000;
+        let opts = opts.with_link_report(&report);
+        let (issued, seen) = ask_with(&first, "demo/group/*", &opts, None);
+        assert_eq!(issued, Ok(1), "one leg, the group");
+        eventually("the get to end", || seen.lock().unwrap().ended);
+        assert_eq!(
+            seen.lock().unwrap().replies.len(),
+            2,
+            "CONTROL: both members answer"
+        );
+        let noted = report.0.lock().unwrap().clone();
+        assert_eq!(noted.len(), 2, "one entry for each member: {noted:?}");
+        assert!(
+            noted
+                .iter()
+                .all(|entry| entry.0 == noted[0].0 && entry.2 == LinkOutcome::Sent),
+            "the group's slot and its outcome: {noted:?}"
+        );
+        let mut nodes: Vec<_> = noted
+            .iter()
+            .filter_map(|entry| entry.1.map(|node| node.as_slice().to_vec()))
+            .collect();
+        nodes.sort();
+        assert_eq!(nodes, vec![vec![2u8; 4], vec![3u8; 4]]);
+        SessionDrive::close(&*third);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }

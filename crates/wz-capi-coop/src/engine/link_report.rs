@@ -29,6 +29,10 @@ pub(super) struct ReportedLegs<'r> {
     report: &'r dyn LinkReport,
     #[cfg(any(feature = "threads", wz_write_reports))]
     entries: [core::cell::Cell<u16>; super::registry::LEG_FACES],
+    /// How many entries a write's take noted for the members of the group at each place, from the
+    /// entry `entries` keeps for that place: its leg settles them all (`Self::keep_members`).
+    #[cfg(all(feature = "group", wz_write_reports))]
+    members: [core::cell::Cell<u16>; super::registry::LEG_FACES],
 }
 
 impl<'r> ReportedLegs<'r> {
@@ -37,7 +41,15 @@ impl<'r> ReportedLegs<'r> {
             report,
             #[cfg(any(feature = "threads", wz_write_reports))]
             entries: [const { core::cell::Cell::new(UNNOTED) }; super::registry::LEG_FACES],
+            #[cfg(all(feature = "group", wz_write_reports))]
+            members: [const { core::cell::Cell::new(0) }; super::registry::LEG_FACES],
         }
+    }
+
+    /// Whether a group is noted once for each of its members (`LinkReport::by_member`).
+    #[cfg(feature = "group")]
+    pub(super) fn by_member(&self) -> bool {
+        self.report.by_member()
     }
 
     /// Note the leg decided for the face at place `at`, whose link is `link` and whose peer
@@ -62,10 +74,84 @@ impl<'r> ReportedLegs<'r> {
         let _ = (at, entry);
     }
 
-    /// Note the leg of the group whose link is `link` as `outcome`.
+    /// Note the leg of the group at place `at`, whose link is `link`, as `outcome`, where its
+    /// members are read as it is decided (a get's, under the session's lock): once for each of
+    /// `members` where the report asks it, and once by the group's slot alone otherwise, or where
+    /// the group holds no member.
     #[cfg(feature = "group")]
-    pub(super) fn note_group(&self, link: FaceLink, outcome: LinkOutcome) {
-        let _ = self.report.note(slot_of(link), None, outcome);
+    pub(super) fn note_group_of(
+        &self,
+        link: FaceLink,
+        members: impl Iterator<Item = SessionZid>,
+        outcome: LinkOutcome,
+    ) {
+        let slot = slot_of(link);
+        let mut noted = false;
+        if self.by_member() {
+            for member in members {
+                let _ = self.report.note(slot, Some(&member), outcome);
+                noted = true;
+            }
+        }
+        if !noted {
+            let _ = self.report.note(slot, None, outcome);
+        }
+    }
+
+    /// Note, where the report asks it, one entry for each of `members` of the group at place `at`,
+    /// whose link is `link`, as the take that decides a write reads them: noted dropped, as a
+    /// face is, and settled by the group's leg once it was sent (`Self::note_group`). Nothing for
+    /// a report that notes a group once, for a group that holds no member, nor for a place past the
+    /// ones kept, whose leg notes the group once.
+    #[cfg(all(feature = "group", wz_write_reports))]
+    pub(super) fn keep_members(
+        &self,
+        at: usize,
+        link: FaceLink,
+        members: impl Iterator<Item = SessionZid>,
+    ) {
+        let (Some(first), Some(count)) = (self.entries.get(at), self.members.get(at)) else {
+            return;
+        };
+        if !self.by_member() {
+            return;
+        }
+        let slot = slot_of(link);
+        for member in members {
+            let entry = self.report.note(slot, Some(&member), LinkOutcome::Dropped);
+            if count.get() == 0 {
+                first.set(
+                    entry
+                        .and_then(|entry| u16::try_from(entry).ok())
+                        .unwrap_or(UNNOTED),
+                );
+            }
+            count.set(count.get().saturating_add(1));
+        }
+    }
+
+    /// Note the leg of a write's group at place `at`, whose link is `link`, as `outcome`: the
+    /// entries its take kept for the group's members settled (`Self::keep_members`), or one entry
+    /// by the group's slot alone where it kept none.
+    #[cfg(all(feature = "group", wz_write_reports))]
+    pub(super) fn note_group(&self, at: usize, link: FaceLink, outcome: LinkOutcome) {
+        let kept = self.members.get(at).map_or(0, core::cell::Cell::get);
+        if kept == 0 {
+            let _ = self.report.note(slot_of(link), None, outcome);
+            return;
+        }
+        let first = self.entries.get(at).map_or(UNNOTED, core::cell::Cell::get);
+        if first == UNNOTED {
+            return;
+        }
+        // The take noted the members one after another, so their entries follow the first; one
+        // past the report's room settles nothing.
+        for entry in 0..kept {
+            self.report.settle(
+                usize::from(first).saturating_add(usize::from(entry)),
+                outcome,
+            );
+        }
     }
 
     /// The send of the face at place `at` came to `outcome` at the plan's write, or at the write
@@ -185,6 +271,160 @@ mod tests {
                 noted.2 = outcome;
             }
         }
+    }
+
+    /// A report of any count of entries that notes a group by its members where `by_member`.
+    #[cfg(feature = "group")]
+    #[derive(Debug, Default)]
+    struct Many {
+        entries: Mutex<Vec<Entry>>,
+        by_member: bool,
+    }
+
+    #[cfg(feature = "group")]
+    impl Many {
+        fn by_member() -> Self {
+            Self {
+                by_member: true,
+                ..Self::default()
+            }
+        }
+
+        fn entries(&self) -> Vec<Entry> {
+            self.entries.lock().unwrap().clone()
+        }
+    }
+
+    #[cfg(feature = "group")]
+    impl LinkReport for Many {
+        fn note(
+            &self,
+            slot: Option<LinkSlot>,
+            node: Option<&SessionZid>,
+            outcome: LinkOutcome,
+        ) -> Option<usize> {
+            let mut entries = self.entries.lock().unwrap();
+            entries.push((slot, node.copied(), outcome));
+            Some(entries.len() - 1)
+        }
+
+        fn settle(&self, entry: usize, outcome: LinkOutcome) {
+            if let Some(noted) = self.entries.lock().unwrap().get_mut(entry) {
+                noted.2 = outcome;
+            }
+        }
+
+        fn by_member(&self) -> bool {
+            self.by_member
+        }
+    }
+
+    /// A group read as it is decided is noted once for each member where the report asks it, by
+    /// the member's id and the group's outcome, and once by its slot alone where the report does
+    /// not ask it or the group holds no member. Turned red by members noted where the report did
+    /// not ask, a group that holds none left unnoted, or a member's entry without its id.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_is_noted_once_for_each_member_where_the_report_asks_it() {
+        let slot = slot_of(FaceLink::UNNAMED);
+        let members = [
+            SessionZid::from_array([0xa1]),
+            SessionZid::from_array([0xa2]),
+        ];
+        let per_member = Many::by_member();
+        ReportedLegs::new(&per_member).note_group_of(
+            FaceLink::UNNAMED,
+            members.into_iter(),
+            LinkOutcome::Dropped,
+        );
+        assert_eq!(
+            per_member.entries(),
+            members
+                .iter()
+                .map(|member| (slot, Some(*member), LinkOutcome::Dropped))
+                .collect::<Vec<_>>()
+        );
+        let none = Many::by_member();
+        ReportedLegs::new(&none).note_group_of(
+            FaceLink::UNNAMED,
+            core::iter::empty(),
+            LinkOutcome::NoRoute,
+        );
+        assert_eq!(
+            none.entries(),
+            vec![(slot, None, LinkOutcome::NoRoute)],
+            "a group with no member, once"
+        );
+        let once = Many::default();
+        ReportedLegs::new(&once).note_group_of(
+            FaceLink::UNNAMED,
+            members.into_iter(),
+            LinkOutcome::Sent,
+        );
+        assert_eq!(
+            once.entries(),
+            vec![(slot, None, LinkOutcome::Sent)],
+            "CONTROL: a report that does not ask notes the group once"
+        );
+    }
+
+    /// A write's take keeps one entry for each member of a group, noted dropped, and the group's
+    /// leg settles every one of them with what the group's send came to; a group whose take kept
+    /// none is noted once at its leg, and a report that does not ask keeps none. Turned red by a
+    /// leg that notes the group again over its members, settles only the first member, or by
+    /// members kept for a report that notes a group once.
+    #[cfg(all(feature = "group", wz_write_reports))]
+    #[test]
+    fn a_writes_group_leg_settles_the_entries_its_take_kept_for_its_members() {
+        let slot = slot_of(FaceLink::UNNAMED);
+        let members = [
+            SessionZid::from_array([0xb1]),
+            SessionZid::from_array([0xb2]),
+        ];
+        let report = Many::by_member();
+        let reported = ReportedLegs::new(&report);
+        // A face noted before the group, as the take notes the faces first.
+        reported.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Dropped);
+        reported.keep_members(1, FaceLink::UNNAMED, members.into_iter());
+        assert_eq!(
+            report
+                .entries()
+                .iter()
+                .map(|entry| entry.2)
+                .collect::<Vec<_>>(),
+            vec![LinkOutcome::Dropped; 3],
+            "the members noted as sends not made yet"
+        );
+        reported.note_group(1, FaceLink::UNNAMED, LinkOutcome::Sent);
+        assert_eq!(
+            report.entries()[1..],
+            [
+                (slot, Some(members[0]), LinkOutcome::Sent),
+                (slot, Some(members[1]), LinkOutcome::Sent),
+            ]
+        );
+        assert_eq!(
+            report.entries()[0].2,
+            LinkOutcome::Dropped,
+            "the face's own"
+        );
+        // A group at a place no member was kept for is noted once at its leg.
+        reported.note_group(0, FaceLink::UNNAMED, LinkOutcome::NoRoute);
+        assert_eq!(report.entries().len(), 4);
+        assert_eq!(report.entries()[3], (slot, None, LinkOutcome::NoRoute));
+        let once = Many::default();
+        let reported = ReportedLegs::new(&once);
+        reported.keep_members(1, FaceLink::UNNAMED, members.into_iter());
+        assert!(
+            once.entries().is_empty(),
+            "nothing kept where a group is noted once"
+        );
+        reported.note_group(1, FaceLink::UNNAMED, LinkOutcome::Sent);
+        assert_eq!(
+            once.entries(),
+            vec![(slot, None, LinkOutcome::Sent)],
+            "CONTROL: the group once"
+        );
     }
 
     /// A face is noted by its peer and, where the build numbers links, its slot; a refusal is

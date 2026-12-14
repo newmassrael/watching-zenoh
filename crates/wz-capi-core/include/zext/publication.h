@@ -341,16 +341,28 @@ typedef struct zext_link_outcome_t {
   z_id_t node;
 } zext_link_outcome_t;
 
+/* How a link report notes the send of a group (the group_entries member of
+ * zext_link_report_t): once, by the group's slot and an all-zero node (0);
+ * or once for each member the group's table holds as the send is decided,
+ * each entry with the group's slot, the member's zenoh id and the group's
+ * outcome and result, a group that holds no member noted once as under 0
+ * (1). Since revision @abi-revision(link-report-group-members). */
+#define ZEXT_GROUP_ENTRIES_ONCE ((uint8_t)0)
+#define ZEXT_GROUP_ENTRIES_PER_MEMBER ((uint8_t)1)
+
 /* What became of each send of one get, link by link, in an array the program
  * owns (link-report): one entry for each face or group a send of it was
- * decided for, in the order the engine decided them, a group once. entries
+ * decided for, in the order the engine decided them, a group once unless
+ * group_entries says otherwise. entries
  * and capacity are the program's, entries NULL only with a capacity of zero.
  * count and past_capacity are written before the function returns, on every
  * path it read the report on: count, the entries written from the first;
  * past_capacity, the sends that found no room left. Nothing is allocated. A
  * struct the library reads and writes, under the SIZED STRUCTS rule; its base
- * is the whole struct as declared here. Z_EINVAL for a NULL entries with a
- * capacity; ZEXT_ERR_UNSUPPORTED for a reserved_size not zero. Since revision
+ * ends where group_entries begins, so a program built before it notes each
+ * group once. Z_EINVAL for a NULL entries with a capacity;
+ * ZEXT_ERR_UNSUPPORTED for a reserved_size, or a reserved_group_entries byte,
+ * not zero, and for a group_entries this library does not name. Since revision
  * @abi-revision(get-link-report). */
 typedef struct zext_link_report_t {
   size_t struct_size; /* set by the program */
@@ -361,6 +373,8 @@ typedef struct zext_link_report_t {
   size_t capacity;
   size_t count;
   size_t past_capacity;
+  uint8_t group_entries; /* a ZEXT_GROUP_ENTRIES_* value */
+  uint8_t reserved_group_entries[7]; /* zero */
 } zext_link_report_t;
 
 /* The QoS one write states, laid over the write's for that write alone (a

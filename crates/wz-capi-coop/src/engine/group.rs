@@ -2000,6 +2000,22 @@ impl<
             })
     }
 
+    /// The identities of the group's members now, by the id each one's JOIN gave, none once its
+    /// session ended: what a report that notes a group by its members names
+    /// (`super::link_report::ReportedLegs::note_group_of`).
+    #[cfg(feature = "link-report")]
+    pub(super) fn member_ids(
+        &self,
+    ) -> impl Iterator<Item = wz_session_core::session_zid::SessionZid> + '_ {
+        self.table()
+            .filter(|_| !self.has_ended())
+            .into_iter()
+            .flat_map(|table| table.members())
+            .filter_map(|member| {
+                wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()
+            })
+    }
+
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
     /// `query` states. The key is named as a put on the group names it: by the declaration the
     /// group was told when it is told the session's keyexprs, and in full otherwise

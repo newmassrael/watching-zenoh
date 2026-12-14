@@ -14924,6 +14924,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn note_group(put: GroupPut<'_>, at: usize, sent: Option<&GroupsSent>) {
         if let Some(report) = put.report {
             report.note_group(
+                at,
                 super::link_sets::group(at),
                 sent.map_or(
                     super::link_report::LinkOutcome::NoRoute,

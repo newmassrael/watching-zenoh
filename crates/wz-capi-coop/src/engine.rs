@@ -11819,6 +11819,17 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     #[cfg(wz_write_reports)]
     fn note_reached(&self, report: &link_report::ReportedLegs<'_>, reached: &DroppedOn);
 
+    /// Note in `report`, where it notes a group by its members, one entry for each member of each
+    /// group of `reached`, the groups the take that decided a write read it goes to
+    /// (`Groups::groups_reached`, `None` for every group), as a send not made yet, which the
+    /// group's leg settles once it was sent (`link_report::ReportedLegs::note_group`).
+    #[cfg(all(feature = "group", wz_write_reports))]
+    fn note_group_members(
+        &self,
+        report: &link_report::ReportedLegs<'_>,
+        reached: Option<filter_scope::GroupPlaces>,
+    );
+
     /// The link of the face at place `at` a query came over under `generation`, while it is up
     /// and still the link of that session: where the query's answer goes. Read off the face's
     /// record of the link, as a lend of the link may find it held by the face's own read. `None`
@@ -11865,6 +11876,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.faces
             .placed()
             .filter_map(|(at, place)| Some((at, place.face.established_wire(place.row)?)))
+    }
+
+    #[cfg(all(feature = "group", wz_write_reports))]
+    fn note_group_members(
+        &self,
+        report: &link_report::ReportedLegs<'_>,
+        reached: Option<filter_scope::GroupPlaces>,
+    ) {
+        if !report.by_member() {
+            return;
+        }
+        for (at, group) in self.engine.groups.placed() {
+            if reached.is_none_or(|reached| reached.contains(at)) {
+                report.keep_members(at, link_sets::group(at), group.member_ids());
+            }
+        }
     }
 
     #[cfg(wz_write_reports)]
@@ -20193,7 +20220,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         } else {
                             link_report::LinkOutcome::Dropped
                         };
-                        reported.note_group(link_sets::group(at), outcome);
+                        reported.note_group_of(
+                            link_sets::group(at),
+                            group.into_iter().flat_map(|group| group.member_ids()),
+                            outcome,
+                        );
                     }
                     if written {
                         issued = issued.saturating_add(1);

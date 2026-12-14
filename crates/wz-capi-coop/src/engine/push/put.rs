@@ -2519,6 +2519,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if groups_to.is_none() {
                 self.keep_group_put(put, publication);
             }
+            #[cfg(wz_write_reports)]
+            if let Some(report) = reported.as_ref() {
+                core.0.note_group_members(report, groups_to);
+            }
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
@@ -2551,6 +2555,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let leg = match reported.as_ref() {
             Some(report) => {
                 core.0.note_reached(report, &reached);
+                // The groups' members after the faces, where the groups are sent the put below.
+                #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+                if group_put.is_some() && self.joins_groups {
+                    core.0.note_group_members(report, groups_to);
+                }
                 LinkLeg {
                     report: Some(report),
                     ..leg
@@ -2876,6 +2885,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         let to_group = !core.0.engine.config.groups.is_empty();
+        // The groups' members after the faces, read under the take, where the groups are sent it.
+        #[cfg(all(feature = "group", wz_write_reports))]
+        if let Some(report) = leg.report {
+            #[cfg(not(feature = "multicast-beside-unicast"))]
+            let to_groups = to_group;
+            #[cfg(feature = "multicast-beside-unicast")]
+            let to_groups = true;
+            if to_groups {
+                core.0.note_group_members(report, groups);
+            }
+        }
         // One it sends to its groups alone and to every one, its key not a plan's, is kept for the
         // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
         #[cfg(wz_prepared_group_puts)]
