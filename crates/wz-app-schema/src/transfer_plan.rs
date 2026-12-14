@@ -339,6 +339,19 @@ impl Answered {
     /// Every one.
     pub const ALL: [Self; 3] = [Self::Accepted, Self::Busy, Self::Refused];
 
+    /// [`TransferPlan::answered`] of a message that `states` a result, the one `named` where its
+    /// protocol names it.
+    #[inline]
+    pub(crate) fn by(class: Class, states: bool, named: Option<OfferResult>) -> Option<Self> {
+        match (class, named) {
+            (Class::EndAnswer, None) if !states => Some(Self::Accepted),
+            (Class::Answer | Class::EndAnswer, Some(OfferResult::Accepted)) => Some(Self::Accepted),
+            (Class::Answer, Some(OfferResult::Busy)) => Some(Self::Busy),
+            (Class::Answer | Class::EndAnswer, _) => Some(Self::Refused),
+            _ => None,
+        }
+    }
+
     /// The word a machine reads for it.
     pub const fn word(self) -> &'static str {
         match self {
@@ -539,15 +552,7 @@ impl<'t> TransferPlan<'t> {
     #[inline]
     pub fn answered(&self, class: Class, result: Option<u64>) -> Option<Answered> {
         let named = result.and_then(|value| self.result_of(value));
-        match (class, named) {
-            (Class::EndAnswer, None) if result.is_none() => Some(Answered::Accepted),
-            (Class::Answer | Class::EndAnswer, Some(OfferResult::Accepted)) => {
-                Some(Answered::Accepted)
-            }
-            (Class::Answer, Some(OfferResult::Busy)) => Some(Answered::Busy),
-            (Class::Answer | Class::EndAnswer, _) => Some(Answered::Refused),
-            _ => None,
-        }
+        Answered::by(class, result.is_some(), named)
     }
 
     /// The row of `class`.
