@@ -1069,7 +1069,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
             // The router tells the peer what it declares for the session from here on.
-            #[cfg(feature = "link-facts")]
+            #[cfg(feature = "link-loss-detail")]
             if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
                 face.up.facts.declare_to();
             }
@@ -1163,7 +1163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(budget) = replay.budget(now_ms, pacing) else {
             return out;
         };
-        #[cfg(feature = "link-facts")]
+        #[cfg(feature = "link-loss-detail")]
         face.up.facts.declare_to();
         #[cfg(feature = "interest-answer")]
         let mut asked = asked_by(asks, face.up.facts.get(), held.row);

@@ -99,9 +99,11 @@ fn each_end_of_a_link_says_which_side_opened_it() {
 }
 
 /// The listener counts each link that came up and went, once a client's link goes and again when
-/// another comes and goes, with no watcher of its faces set. The CONTROL is the count with the
-/// first link up, which no link's going moved yet. Turned red by a count kept only where a watcher
-/// is told, or one a link's life resets.
+/// another comes and goes, with no watcher of its faces set, and of them those whose peer it was
+/// telling its declarations where the build tells the detail of a loss, none kept where it does
+/// not. The CONTROL is the count with the first link up, which no link's going moved yet. Turned
+/// red by a count kept only where a watcher is told, one a link's life resets, or a detail count
+/// answered by a build that keeps none.
 #[test]
 fn links_lost_count_each_link_that_came_up_and_went() {
     use wz_capi_port::{SessionApi, SessionDrive};
@@ -128,7 +130,7 @@ fn links_lost_count_each_link_that_came_up_and_went() {
             assert_eq!(lost(), Some(life), "seed {seed:#x}: life {life}");
             assert_eq!(
                 declared().map(u64::from),
-                Some(life),
+                cfg!(feature = "link-loss-detail").then_some(life),
                 "seed {seed:#x}: life {life}, whose peer was told the declarations"
             );
         }
@@ -142,7 +144,7 @@ fn links_lost_count_each_link_that_came_up_and_went() {
 /// leaves a moment between the two for a loss, so the second link is put back to it. Turned red by
 /// a mark set as the handshake ends, or only where a declaration was sent, or a loss that counts
 /// every link.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "link-loss-detail"))]
 #[test]
 fn declared_links_lost_are_those_whose_peer_was_being_told() {
     use crate::tests::{config, open_with, until, CatchAll, Command, Router};
@@ -254,6 +256,7 @@ fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
             &format!("seed {seed:#x}: the listener to read the link synced"),
             || synced(&listener),
         );
+        #[cfg(feature = "link-loss-detail")]
         assert_eq!(
             listener.declared_to_peer(),
             Some(true),

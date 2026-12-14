@@ -1,6 +1,6 @@
 summary = '''
 zext_session_links_t appends declared_links_lost: of the unicast links that came up and went since
 the session opened, those whose peer the session had begun to tell its declarations, saturating in
-32 bits. declared_links_lost_result says whether the session's engine keeps the count.
+32 bits. loss_detail_result says whether the session keeps it (the link-loss-detail capability).
 '''
 change = "addition"

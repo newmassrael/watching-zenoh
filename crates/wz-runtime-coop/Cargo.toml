@@ -424,6 +424,9 @@ link-loss-count = []
 # go of, so a session reads what its links counted since it began. Off by default: a session that
 # keeps no such totals carries none of it.
 lifetime-counts = ["link-loss-count", "dep:wz-session-core", "wz-session-core/transport-stats"]
+# Of the messages a link lost, the data messages a frame had taken (`faces::LinkLoss`), as
+# `wz-session-core`'s `link-loss-detail` counts them.
+link-loss-detail = ["link-loss-count"]
 
 # A session that reassembles stages its fragments into the slots of a
 # `reassembly_pool_mcu` table of its own (`reassembly_rx::InPlaceReassembly`), a

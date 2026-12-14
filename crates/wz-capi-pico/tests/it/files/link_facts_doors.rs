@@ -28,7 +28,7 @@ use wz_capi_pico::link_facts::{
     zext_link_facts_t, zext_link_get_facts, zext_session_get_links, zext_session_links_t,
     ZEXT_LINK_ROLE_ACCEPTED, ZEXT_LINK_ROLE_DIALLED,
 };
-use wz_capi_pico::result::{ZResult, Z_ERR_SESSION_CLOSED};
+use wz_capi_pico::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_owned_config_t, z_owned_session_t, z_session_loan,
     zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
@@ -67,7 +67,7 @@ fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
         links_lost: u64::MAX,
         framed_data_lost_this_life: u64::MAX,
         declared_links_lost: u32::MAX,
-        declared_links_lost_result: i8::MAX,
+        loss_detail_result: i8::MAX,
         reserved: [u8::MAX; 3],
     };
     // SAFETY: a session of this test's and a local struct.
@@ -196,6 +196,19 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
         ),
         (0, 0, 0, 0, 0, 0),
         "nor any message"
+    );
+    let detail_read = if cfg!(feature = "link-loss-detail") {
+        Z_OK
+    } else {
+        ZEXT_ERR_UNSUPPORTED
+    };
+    assert_eq!(
+        (
+            counts(&listener).1.loss_detail_result,
+            counts(&client).1.loss_detail_result
+        ),
+        (detail_read, detail_read),
+        "the detail of a loss read where the build keeps it"
     );
 
     world.close_keeping(&mut client);

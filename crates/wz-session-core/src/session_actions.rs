@@ -5035,7 +5035,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The data messages the session's link `at` lost after a frame took them, in that link's
     /// current life ([`crate::transport_tx::LinkTx::framed_data_lost_this_life`]), the links taken
     /// in the order [`Self::visit_link_ends`] walks them; `None` past the last.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(feature = "link-loss-detail")]
     pub fn link_framed_data_lost_at(&self, at: usize) -> Option<u64> {
         #[cfg(feature = "transport-multilink")]
         {
@@ -11581,7 +11581,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 priority,
                 held,
                 reserved,
-                #[cfg(feature = "link-loss-count")]
+                #[cfg(feature = "link-loss-detail")]
                 control: message_priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
                 lean,

@@ -258,7 +258,8 @@ pub struct LinkLoss {
     pub messages_this_life: u64,
     /// Of the data messages among them, those lost after a frame had taken them
     /// (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`), a message whose chain
-    /// of fragments was cut with some of it gone counted here too.
+    /// of fragments was cut with some of it gone counted here too (`link-loss-detail`).
+    #[cfg(feature = "link-loss-detail")]
     pub framed_data_this_life: u64,
 }
 
@@ -8228,6 +8229,7 @@ mod tests {
             LinkLoss {
                 frames: counted,
                 messages_this_life: counted * 2,
+                #[cfg(feature = "link-loss-detail")]
                 framed_data_this_life: counted,
             }
         }
@@ -8263,6 +8265,7 @@ mod tests {
         let lost = |frames: u64| LinkLoss {
             frames,
             messages_this_life: frames * 2,
+            #[cfg(feature = "link-loss-detail")]
             framed_data_this_life: frames,
         };
         assert_eq!(bare.link_loss(), None, "CONTROL: no count kept");

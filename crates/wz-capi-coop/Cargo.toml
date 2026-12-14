@@ -1267,6 +1267,17 @@ session-counts = ["link-facts", "transport-stats", "wz-runtime-coop/lifetime-cou
 # failed step or at what is still owed leaves the session in. Upstream reads only whether a
 # session is closed. Off, which is pico's build, neither is in the library.
 session-state = []
+# `link-loss-detail`: beside those facts, two counts of a loss's detail
+# (`wz_capi_port::SessionLinkCounts`): the data messages each link and each group's link lost after
+# a frame had taken them (`wz-session-core`'s `link-loss-detail`), and, of the links lost, those
+# whose peer the session had begun to tell its declarations, read off a mark each face keeps of its
+# replay's first turn. The pico ABI's `link-loss-detail`; without it the engine answers neither.
+link-loss-detail = [
+    "link-facts",
+    "wz-session-core/link-loss-detail",
+    "wz-session-mcu/link-loss-detail",
+    "wz-runtime-coop/link-loss-detail",
+]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the

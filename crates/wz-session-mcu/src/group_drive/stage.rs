@@ -1306,7 +1306,9 @@ mod tests {
     fn a_groups_counts_keep_the_width_of_what_they_count() {
         let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
         let replies = 2;
-        let lost = 1 + 2 * usize::from(cfg!(feature = "link-loss-count"));
+        let lost = 1
+            + usize::from(cfg!(feature = "link-loss-count"))
+            + usize::from(cfg!(feature = "link-loss-detail"));
         let flags = 1;
         let kept = Priority::NUM + replies + lost + flags;
         assert!(
@@ -1364,6 +1366,7 @@ mod tests {
             (1, 1),
             "one datagram failed, holding one message"
         );
+        #[cfg(feature = "link-loss-detail")]
         assert_eq!(
             stage.counts().framed_data_lost_this_life(),
             1,
@@ -1377,6 +1380,7 @@ mod tests {
             2,
             "the dropped message too, and nothing for the one taken"
         );
+        #[cfg(feature = "link-loss-detail")]
         assert_eq!(
             stage.counts().framed_data_lost_this_life(),
             1,

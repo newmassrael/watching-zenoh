@@ -1855,7 +1855,7 @@ impl<
 
     /// The data messages the group's link lost in this join's life after a frame had taken them
     /// (`GroupTxCounts::framed_data_lost_this_life`).
-    #[cfg(feature = "link-facts")]
+    #[cfg(feature = "link-loss-detail")]
     pub(super) fn framed_data_lost_this_life(&self) -> u64 {
         u64::from(self.counts().framed_data_lost_this_life())
     }

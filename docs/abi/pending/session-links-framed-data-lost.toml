@@ -2,6 +2,7 @@ summary = '''
 zext_session_links_t appends framed_data_lost_this_life: the data messages the links up now, and the
 links of the groups joined, lost in their current lives after a frame had taken them, summed and
 saturating. It leaves out what messages_lost_this_life counts besides: the messages dropped for want
-of room before a frame took any of them, and the declarations.
+of room before a frame took any of them, and the declarations. loss_detail_result says whether the
+session keeps it (the link-loss-detail capability).
 '''
 change = "addition"

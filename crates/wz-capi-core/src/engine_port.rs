@@ -977,7 +977,8 @@ impl wz_capi_port::SessionApi for SharedSession {
                     ),
                     lost_frames: actions.link_lost_frames_at(row.link),
                     messages_lost_this_life: actions.link_messages_lost_at(row.link),
-                    framed_data_lost_this_life: actions.link_framed_data_lost_at(row.link),
+                    // This engine keeps no count of a loss's detail (`link-loss-detail`).
+                    framed_data_lost_this_life: None,
                 };
                 let (row, texts) = LinkTexts::copied(&row, &names);
                 Some((row, texts, facts))

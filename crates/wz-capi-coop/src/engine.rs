@@ -7823,7 +7823,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     retired_group_totals: wz_runtime_coop::faces::LinkTotals,
     /// Of those, the links whose peer the session had begun to tell its declarations
     /// ([`UpFacts::declared_to`]), saturating (`SessionLinkCounts::declared_links_lost`).
-    #[cfg(feature = "link-facts")]
+    #[cfg(feature = "link-loss-detail")]
     declared_links_lost: u32,
     /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
     /// once at the open and lying here for the session's life: each join holds a handle on it
@@ -8184,7 +8184,7 @@ struct UpFacts {
     /// made ready, or there was none to send and the telling ended. Between the link's coming up and
     /// its replay's first turn it did not (`Replays::tell_owed`); a session whose router speaks on
     /// its faces hands it the face as the link comes up, which is then.
-    #[cfg(feature = "link-facts")]
+    #[cfg(feature = "link-loss-detail")]
     declared_to: bool,
     /// The link's generation, which the queries it carries are answered under: how an answer
     /// finds its link without a lend of it.
@@ -8314,7 +8314,7 @@ impl UpFacts {
             peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
-            #[cfg(feature = "link-facts")]
+            #[cfg(feature = "link-loss-detail")]
             declared_to: false,
             #[cfg(feature = "queryable")]
             generation,
@@ -8593,6 +8593,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         Some(wz_runtime_coop::faces::LinkLoss {
             frames: self.actions.link_lost_frames_at(0)?,
             messages_this_life: self.actions.link_messages_lost_at(0)?,
+            #[cfg(feature = "link-loss-detail")]
             framed_data_this_life: self.actions.link_framed_data_lost_at(0)?,
         })
     }
@@ -13665,9 +13666,10 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// the link's session, else what the row says. Before the loss, which takes the face's facts.
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause);
 
-    /// Count a link of the face at `at` lost, and among those whose peer the session had begun to
-    /// tell its declarations where it had (`UpFacts::declared_to`): a link that joined the face is
-    /// told none of its own, so the face's telling answers for it.
+    /// Count a link of the face at `at` lost, and, where the build tells the detail of a loss
+    /// (`link-loss-detail`), among those whose peer the session had begun to tell its declarations
+    /// where it had (`UpFacts::declared_to`): a link that joined the face is told none of its own,
+    /// so the face's telling answers for it.
     #[cfg(feature = "link-facts")]
     fn count_link_lost(&mut self, at: usize);
 
@@ -13839,16 +13841,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "link-facts")]
     fn count_link_lost(&mut self, at: usize) {
-        let declared_to = self
-            .faces
-            .face(at)
-            .and_then(|face| face.up.facts.get())
-            .is_some_and(|facts| facts.declared_to);
-        let engine = &mut self.engine;
-        engine.links_lost = engine.links_lost.saturating_add(1);
-        engine.declared_links_lost = engine
-            .declared_links_lost
-            .saturating_add(u32::from(declared_to));
+        #[cfg(feature = "link-loss-detail")]
+        {
+            let declared_to = self
+                .faces
+                .face(at)
+                .and_then(|face| face.up.facts.get())
+                .is_some_and(|facts| facts.declared_to);
+            self.engine.declared_links_lost = self
+                .engine
+                .declared_links_lost
+                .saturating_add(u32::from(declared_to));
+        }
+        #[cfg(not(feature = "link-loss-detail"))]
+        let _ = at;
+        self.engine.links_lost = self.engine.links_lost.saturating_add(1);
     }
 
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {
@@ -15310,7 +15317,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
                 .write(wz_runtime_coop::faces::LinkTotals::default());
-            #[cfg(feature = "link-facts")]
+            #[cfg(feature = "link-loss-detail")]
             addr_of_mut!((*at).engine.declared_links_lost).write(0);
             addr_of_mut!((*at).engine.config).write(config);
             #[cfg(feature = "routing-namespace")]
@@ -15455,7 +15462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             links_lost: _,
                         #[cfg(all(feature = "session-counts", feature = "group"))]
                             retired_group_totals: _,
-                        #[cfg(feature = "link-facts")]
+                        #[cfg(feature = "link-loss-detail")]
                             declared_links_lost: _,
                         #[cfg(feature = "group")]
                             group_pace: _,
@@ -16510,7 +16517,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the session began to tell the peer of its first face whose link is up its
     /// declarations (`UpFacts::declared_to`), `None` while no link is.
-    #[cfg(all(test, feature = "link-facts"))]
+    #[cfg(all(test, feature = "link-loss-detail"))]
     pub(crate) fn declared_to_peer(&self) -> Option<bool> {
         let core = self.live()?;
         let declared_to = core
@@ -16524,7 +16531,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Put each face whose link is up back where its link came up and no turn of its declarations
     /// was made.
-    #[cfg(all(test, feature = "link-facts"))]
+    #[cfg(all(test, feature = "link-loss-detail"))]
     pub(crate) fn forget_declared_to(&self) {
         if let Some(mut core) = self.live() {
             let core = &mut core.0;
@@ -26329,7 +26336,7 @@ mod up_facts_tests {
             peer_hat: None,
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: false,
-            #[cfg(feature = "link-facts")]
+            #[cfg(feature = "link-loss-detail")]
             declared_to: false,
             #[cfg(feature = "queryable")]
             generation: 0,

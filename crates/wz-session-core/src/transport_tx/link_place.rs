@@ -146,6 +146,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         self.route
             .with_conduit_link(channel(reliable), priority, |link| {
                 link.count_lost_messages(u64::from(messages.all));
+                #[cfg(feature = "link-loss-detail")]
                 link.count_framed_data_lost(u64::from(messages.framed_data));
             });
     }

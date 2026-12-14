@@ -949,11 +949,13 @@ fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
         Some(1),
         "the message of the frame the driver dropped"
     );
+    #[cfg(feature = "link-loss-detail")]
     assert_eq!(
         actions.link_framed_data_lost_at(0),
         Some(1),
         "a put a frame had taken"
     );
+    #[cfg(feature = "link-loss-detail")]
     assert_eq!(actions.link_framed_data_lost_at(1), None, "one link");
 
     link.oversize.store(false, Ordering::SeqCst);
@@ -969,6 +971,7 @@ fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
         Some(2),
         "the message dropped for want of room"
     );
+    #[cfg(feature = "link-loss-detail")]
     assert_eq!(
         actions.link_framed_data_lost_at(0),
         Some(1),
@@ -982,6 +985,7 @@ fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
         Some(0),
         "the next life counts from zero"
     );
+    #[cfg(feature = "link-loss-detail")]
     assert_eq!(
         actions.link_framed_data_lost_at(0),
         Some(0),
@@ -11048,7 +11052,7 @@ mod group_tx_tests {
                     priority: Priority::DEFAULT,
                     held: false,
                     reserved: false,
-                    #[cfg(feature = "link-loss-count")]
+                    #[cfg(feature = "link-loss-detail")]
                     control: false,
                     #[cfg(feature = "transport-lowlatency")]
                     lean: false,

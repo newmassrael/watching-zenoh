@@ -211,7 +211,14 @@ across a reconnect, read for unicast links only: a group's member reads
   write included (`crates/wz-capi-coop/src/engine/standing.rs` @
   `pub(super) fn declare_to(&mut self) {`), and reads the mark where the departure is counted. It
   saturates in 32 bits, where every value is a count, so whether it was read is said beside it
-  (`declared_links_lost_result`) and not by a mark among the counts.
+  (`loss_detail_result`) and not by a mark among the counts.
+
+`framed_data_lost_this_life` and `declared_links_lost` are the detail of a loss, kept by their own
+capability, `link-loss-detail` (Kconfig `WZ_CAP_LINK_LOSS_DETAIL`), off by default: keeping them has
+the send place read whether each message it writes is a control message, each link keep a word
+more and each face a mark of its first telling, which a program that reads only what it lost does
+not pay for. `loss_detail_result` says whether both were read: `Z_OK`, or `ZEXT_ERR_UNSUPPORTED` in
+a build without the capability, which leaves both 0.
 
 A link's life is the time from its placing to its departure. On the cooperative engine every link
 the session dials or accepts gets its own transmit half when it is placed, so a link that comes

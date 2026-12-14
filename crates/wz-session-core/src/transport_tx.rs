@@ -833,7 +833,7 @@ pub struct LinkTx<R: SessionRuntime> {
     lost_messages: R::Word,
     /// The data messages lost after a frame took them, in the link's current life
     /// ([`Self::framed_data_lost_this_life`]).
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(feature = "link-loss-detail")]
     framed_data_lost: R::Word,
 }
 
@@ -903,7 +903,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "link-loss-count")]
             lost_messages: <R::Word as crate::runtime_cell::WordCell>::new(0),
-            #[cfg(feature = "link-loss-count")]
+            #[cfg(feature = "link-loss-detail")]
             framed_data_lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
         }
     }
@@ -938,7 +938,7 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// or once the chain was cut with some of it gone. Of [`Self::messages_lost_this_life`]'s it
     /// leaves out what was dropped for want of room before a frame took any of it, and every
     /// control message (a declaration, an interest).
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(feature = "link-loss-detail")]
     pub fn framed_data_lost_this_life(&self) -> u64 {
         crate::runtime_cell::WordCell::load(
             &self.framed_data_lost,
@@ -948,7 +948,7 @@ impl<R: SessionRuntime> LinkTx<R> {
 
     /// Count `messages` more data messages lost after a frame took them
     /// ([`Self::framed_data_lost_this_life`]).
-    #[cfg(all(feature = "link-loss-count", wz_data_send))]
+    #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     pub(crate) fn count_framed_data_lost(&self, messages: u64) {
         crate::runtime_cell::WordCell::fetch_add(
             &self.framed_data_lost,
@@ -971,9 +971,17 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// A new life of the link in this half's place: its lost messages start again at zero.
     #[cfg(feature = "link-loss-count")]
     pub(crate) fn begin_life(&self) {
-        for count in [&self.lost_messages, &self.framed_data_lost] {
-            crate::runtime_cell::WordCell::store(count, 0, core::sync::atomic::Ordering::Relaxed);
-        }
+        crate::runtime_cell::WordCell::store(
+            &self.lost_messages,
+            0,
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        #[cfg(feature = "link-loss-detail")]
+        crate::runtime_cell::WordCell::store(
+            &self.framed_data_lost,
+            0,
+            core::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// The link this half sends by, resolved under its place's hold, which the answer keeps until
@@ -2158,7 +2166,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             reliable: emit.reliable,
             express: false,
             droppable: emit.deadline.droppable(),
-            #[cfg(feature = "link-loss-count")]
+            #[cfg(feature = "link-loss-detail")]
             control: on.control,
         };
         // A lean message is a batch of its own, which leaves no frame open behind it.
@@ -2899,7 +2907,7 @@ impl<R: SessionRuntime> GroupTx<R> {
                 priority,
                 held: false,
                 reserved,
-                #[cfg(feature = "link-loss-count")]
+                #[cfg(feature = "link-loss-detail")]
                 control: message.conduit.priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
@@ -4445,7 +4453,7 @@ pub(crate) struct PushOn {
     pub(crate) reserved: bool,
     /// The message is a control message, whatever conduit it rides
     /// ([`crate::send_place::PlaceMessage`]).
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(feature = "link-loss-detail")]
     pub(crate) control: bool,
     /// The message is one of the lean transport: a batch of its own, no frame
     /// ([`crate::send_place::SendPlace::push_lean`]).

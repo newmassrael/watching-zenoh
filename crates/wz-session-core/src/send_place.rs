@@ -185,6 +185,7 @@ pub struct LostMessages {
     /// The data messages the place had taken into a frame: of a batch given up, each message that
     /// is no control message (a declaration, an interest), and a message sent in fragments once,
     /// whether a fragment of it was lost or its chain was cut with some of it gone.
+    #[cfg(feature = "link-loss-detail")]
     pub framed_data: u32,
 }
 
@@ -525,7 +526,7 @@ pub struct PlaceMessage {
     pub droppable: bool,
     /// Whether it is a control message (a declaration, an interest), whatever conduit it rides:
     /// what its loss is told apart by ([`LostMessages::framed_data`]).
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(feature = "link-loss-detail")]
     pub control: bool,
 }
 
@@ -538,7 +539,7 @@ impl PlaceMessage {
             reliable: outbound.conduit.reliable,
             express: outbound.express(),
             droppable: outbound.droppable(),
-            #[cfg(feature = "link-loss-count")]
+            #[cfg(feature = "link-loss-detail")]
             control: outbound.conduit.priority == Priority::Control,
         }
     }
@@ -697,16 +698,17 @@ struct BatchLoss {
     /// Whether a fragment of the chain being sent was lost, which loses its message.
     chain_lost: bool,
     /// What the message being written adds to `data`: one, or nothing for a control message.
-    #[cfg(wz_data_send)]
+    #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     writes: u32,
     /// How many data messages the batch's frame holds, or the chain being sent carries.
+    #[cfg(feature = "link-loss-detail")]
     data: u32,
 }
 
 #[cfg(feature = "link-loss-count")]
 impl BatchLoss {
     /// The message that is written from here on is `message`.
-    #[cfg(wz_data_send)]
+    #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     fn writes(&mut self, message: &PlaceMessage) {
         self.writes = u32::from(!message.control);
     }
@@ -715,11 +717,14 @@ impl BatchLoss {
     #[cfg(wz_data_send)]
     fn opened(&mut self) {
         self.fragment = None;
-        self.data = self.writes;
+        #[cfg(feature = "link-loss-detail")]
+        {
+            self.data = self.writes;
+        }
     }
 
     /// The message being written joined the batch's frame.
-    #[cfg(wz_data_send)]
+    #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     fn joined(&mut self) {
         // No batch holds messages enough to wrap the count.
         self.data = self.data.wrapping_add(self.writes);
@@ -735,7 +740,10 @@ impl BatchLoss {
     fn fragment(&mut self, first: bool, more: bool) {
         if first {
             self.chain_lost = false;
-            self.data = self.writes;
+            #[cfg(feature = "link-loss-detail")]
+            {
+                self.data = self.writes;
+            }
         }
         self.fragment = Some(more);
     }
@@ -1589,6 +1597,7 @@ impl PlaceState {
         if all != 0 {
             let lost = LostMessages {
                 all,
+                #[cfg(feature = "link-loss-detail")]
                 framed_data: self.loss.data,
             };
             io.lost_messages(lost, lane.priority, lane.reliable);
@@ -1864,7 +1873,7 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(feature = "link-loss-detail")]
         {
             self.loss.writes(&message);
         }
@@ -1885,7 +1894,7 @@ impl PlaceState {
                     {
                         self.messages = self.messages.saturating_add(1);
                     }
-                    #[cfg(feature = "link-loss-count")]
+                    #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
                     return Ok(self.written(io, message.express, ride.in_window, may_wait));
                 }
@@ -2156,7 +2165,7 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(feature = "link-loss-detail")]
         {
             self.loss.writes(&message);
         }
@@ -2234,7 +2243,7 @@ impl PlaceState {
         self.len = at.saturating_add(written);
         self.messages = self.messages.saturating_add(1);
         // A message appended in its sender's window is a publication.
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(feature = "link-loss-detail")]
         {
             self.loss.writes = 1;
             self.loss.joined();
@@ -2611,7 +2620,7 @@ impl PlaceState {
     // Out of line: a chain is cut from each place that finds it no room, none of them a path a
     // frame that leaves takes. In a build that does nothing here there is nothing to call.
     #[cfg_attr(
-        any(feature = "tx-fragment-credit", feature = "link-loss-count"),
+        any(feature = "tx-fragment-credit", feature = "link-loss-detail"),
         inline(never)
     )]
     fn cut_chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
@@ -2622,7 +2631,7 @@ impl PlaceState {
         sn: Sn,
         lost: bool,
     ) {
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(feature = "link-loss-detail")]
         if lost && self.loss.data != 0 {
             let cut = LostMessages {
                 all: 0,
@@ -2894,7 +2903,7 @@ mod tests {
         #[cfg(feature = "link-loss-count")]
         lost: Cell<u32>,
         /// Those of them that were data the place had taken into a frame, and the chains it cut.
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(feature = "link-loss-detail")]
         framed_data_lost: Cell<u32>,
     }
 
@@ -2953,6 +2962,7 @@ mod tests {
             _reliable: bool,
         ) {
             self.lost.set(self.lost.get() + messages.all);
+            #[cfg(feature = "link-loss-detail")]
             self.framed_data_lost
                 .set(self.framed_data_lost.get() + messages.framed_data);
         }
@@ -3003,7 +3013,7 @@ mod tests {
             reliable,
             express: false,
             droppable,
-            #[cfg(feature = "link-loss-count")]
+            #[cfg(feature = "link-loss-detail")]
             control: false,
         }
     }
@@ -5380,7 +5390,7 @@ mod tests {
     /// batch given up and not the control message beside them, and no message dropped before a
     /// frame took it. The CONTROL is the count of them all. Turned red by a control message counted
     /// as data, or a class carried from one batch into the next.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(feature = "link-loss-detail")]
     #[test]
     fn framed_data_lost_of_a_batch_leaves_out_its_control_messages() {
         let windowed = PlaceRide {
@@ -5436,7 +5446,7 @@ mod tests {
     /// a probe cut keeps it for its sender and a control message's chain is no data's; a chain one
     /// of whose fragments was lost loses it once. Turned red by a cut chain left out, counted with
     /// the batches given up, or counted for a message its sender sends again.
-    #[cfg(all(feature = "link-loss-count", feature = "transport-fragmentation"))]
+    #[cfg(all(feature = "link-loss-detail", feature = "transport-fragmentation"))]
     #[test]
     fn framed_data_lost_of_a_chain_cut_is_its_one_message() {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
