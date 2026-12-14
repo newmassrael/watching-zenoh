@@ -84,9 +84,9 @@ pub(crate) const fn engine_places() -> wz_capi_coop::arena::HeldPlaces {
 
 /// One row's table of places.
 struct Table {
-    /// The places lent from the session's arena; a table of none where the session's tables take
-    /// their memory on use.
-    cells: LentByteCells,
+    /// The places lent from the session's arena, of the one form its tables are lent in; a table
+    /// of none where the session's tables take their memory on use.
+    cells: LentByteCells<wz_capi_coop::arena::LinkCellFlag>,
     /// The places taken of the allocator where the session's tables take their memory on use.
     #[cfg(feature = "tables-on-use")]
     own: OwnTable,

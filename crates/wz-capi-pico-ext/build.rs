@@ -22,23 +22,31 @@
 //! Apple one is told to (`-undefined dynamic_lookup`).
 
 fn main() {
-    // The core's features the transfer endpoint's binding to a session is compiled under
-    // (`crates/wz-capi-pico/src/transfer_endpoint.rs`), which this library does not offer: the
-    // binding calls doors of the core this library's view does not import and keeps the core's
-    // time base by its Rust type, so its doors are the core library's alone. Named here so the
-    // shared file's `cfg` reads as off, not as a name nothing declares.
+    // This crate is the library of the additional doors, which the split form compiles with
+    // `wz_additional_apart` as it compiles every crate of the target: what of a shared file only a
+    // library that carries those doors uses (the 64-bit clock a transfer endpoint's binding keeps,
+    // `door_reads.rs`) is stated present here by this `cfg`, and by `not(wz_additional_apart)` in
+    // the one library.
+    println!("cargo:rustc-check-cfg=cfg(wz_additional_library)");
+    println!("cargo:rustc-cfg=wz_additional_library");
+    // The core's features the binding's tests run under (`transfer_endpoint/binding.rs`), over the
+    // core's simulated world: the doors' tests are the core crate's to run, so this library offers
+    // none of them, and names them here so the shared file's `cfg` reads as off.
     println!(
-        "cargo:rustc-check-cfg=cfg(feature, values(\"publication-options\", \"link-peer\", \"connectivity\"))"
+        "cargo:rustc-check-cfg=cfg(feature, values(\"peer\", \"config-policy\", \"config-limits\", \"app-transport\", \"session-step\", \"config-drive\"))"
     );
     // The `cfg` of a core whose additional doors are this library: `door_reads.rs`, which both
     // compile, leaves out under it what only a door of the core's own calls.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_apart)");
     // The `cfg`s the core's build states which of its doors read a sized struct by
     // (`sized_in.rs`): this library compiles that file for the additional features' doors alone,
-    // each of which does, and has none of the core's own.
+    // each of which does. They are this library's own doors, which `wz_additional_apart` does not
+    // take out, and the split form gives that `cfg` to every crate of the target, this one too: so
+    // the read is stated as an own door's (`wz_reads_sized`), not as an additional door's of a
+    // core, which that `cfg` leaves out.
     println!("cargo:rustc-check-cfg=cfg(wz_reads_sized)");
     println!("cargo:rustc-check-cfg=cfg(wz_additional_reads_sized)");
-    println!("cargo:rustc-cfg=wz_additional_reads_sized");
+    println!("cargo:rustc-cfg=wz_reads_sized");
     let core = wz_cdylib_build::emit_pico_ext_library("zext_pico");
     println!("cargo:rerun-if-env-changed=WZ_CAPI_PICO_CORE_DIR");
     // The target's, not this build script's host: a cross build reads the target's environment.

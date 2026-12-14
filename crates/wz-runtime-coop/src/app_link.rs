@@ -86,8 +86,8 @@ use wz_session_core::text_out::FixedText;
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
 use crate::group_transport::{
-    GroupBuffer, GroupHalves, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
-    GroupTransport, JoinedPorts, SplitGroup,
+    GroupBuffer, GroupHalves, GroupLent, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
+    GroupTransport, JoinedPorts, RxBytes, SplitGroup,
 };
 use crate::ip_link::BodyOf;
 use crate::ip_stack::{IpOpened, IpPump, LinkPlace};
@@ -1346,13 +1346,16 @@ impl DatagramSocket for AppDatagramSocket {
 /// A group the program joins over its transport: this engine's [`GroupTransport`]. Leaving the
 /// group is closing the link, once both its halves let go of it: the half that sends and the half
 /// that receives hold the link apart, so a send made while a datagram the receive lent is read (a
-/// reply its reader answers) reaches the program.
-pub struct AppGroupTransport {
+/// reply its reader answers) reaches the program. `L` is the buffer its session lends, which its
+/// receive half holds (`GroupRx`).
+pub struct AppGroupTransport<L: RxBytes = ByteBuf> {
     held: Option<Rc<Held>>,
+    /// The buffer its receive half holds.
+    rx: PhantomData<fn() -> L>,
 }
 
 /// The half of an [`AppGroupTransport`] that receives.
-pub struct AppGroupReceive {
+pub struct AppGroupReceive<L: RxBytes = ByteBuf> {
     held: Option<Rc<Held>>,
     /// Whether the join was kept under way by its open ([`Held::opened`]): asked of the program
     /// until it said how it went.
@@ -1361,7 +1364,7 @@ pub struct AppGroupReceive {
     /// that a datagram asked to be kept is lent again whole: a buffer the session lent, as long
     /// as the group's batch, or one of the transport's own, room for the widest datagram, both
     /// taken when the group is joined.
-    rx: GroupRx<alloc::vec::Vec<u8>>,
+    rx: GroupRx<alloc::vec::Vec<u8>, L>,
     /// How many bytes of `rx` the datagram the last receive lent holds.
     len: usize,
     /// The source of the datagram in `rx`, `None` while it holds none.
@@ -1375,7 +1378,7 @@ pub struct AppGroupReceive {
     oversized: u64,
 }
 
-impl AppGroupTransport {
+impl<L: RxBytes> AppGroupTransport<L> {
     /// Join the group `locator` names (a `udp/` locator with `#iface=`) over `transport`, the
     /// group's link held to the session's queue bound and waited on with `waits`, its two halves
     /// made apart, receiving into what the session gave the group (`SessionLinks::lend_groups`): a
@@ -1386,7 +1389,7 @@ impl AppGroupTransport {
         transport: &SessionTransport,
         waits: &AppWaits,
         locator: &str,
-        rx: GroupBuffer,
+        rx: GroupBuffer<L>,
     ) -> Result<GroupHalves<Self>, LinkOpenError> {
         let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::NoMemory)?;
         // A join the program of a bound transport answers later is kept under way, and no session
@@ -1397,6 +1400,7 @@ impl AppGroupTransport {
         Ok(GroupHalves {
             transport: Self {
                 held: Some(Rc::clone(&held)),
+                rx: PhantomData,
             },
             receive: AppGroupReceive {
                 held: Some(held),
@@ -1411,7 +1415,7 @@ impl AppGroupTransport {
     }
 }
 
-impl AppGroupReceive {
+impl<L: RxBytes> AppGroupReceive<L> {
     /// Lend the next datagram to `f`: the one kept, or the program's next, copied into `rx`
     /// first, so the link is not held while `f` runs.
     #[inline(never)]
@@ -1466,7 +1470,7 @@ impl AppGroupReceive {
     }
 }
 
-impl GroupTransport for AppGroupTransport {
+impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
     fn open(&mut self) -> bool {
         self.held.as_ref().is_some_and(|held| {
             held.transport
@@ -1534,11 +1538,11 @@ impl GroupTransport for AppGroupTransport {
     }
 }
 
-impl SplitGroup for AppGroupTransport {
-    type Receive = AppGroupReceive;
+impl<L: RxBytes> SplitGroup for AppGroupTransport<L> {
+    type Receive = AppGroupReceive<L>;
 }
 
-impl GroupReceive for AppGroupReceive {
+impl<L: RxBytes> GroupReceive for AppGroupReceive<L> {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         self.receive(f)
     }
@@ -1568,11 +1572,6 @@ impl GroupReceive for AppGroupReceive {
     // group that was left gives none.
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.held.as_ref()?.handle))
-    }
-
-    // Asked once the group is left, when no receive copies into the buffer again.
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        self.rx.give_back()
     }
 
     // A half that let go of the group's link joins nothing.
@@ -1671,7 +1670,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
         debug_assert!(
             self.place.cells.table().is_none()
                 && self.lent.tables().is_none()
-                && self.group_rx.table().is_none(),
+                && !self.group_rx.lends(),
             "cells and buffers are lent after the links are made"
         );
         AppLinks {
@@ -1825,7 +1824,7 @@ where
     type Dial = AppDial<N, P>;
 
     // A group the program joins over its transport, held as this engine's own type.
-    type Group = AppGroupTransport;
+    type Group = AppGroupTransport<GroupLent<N>>;
 
     // A port the program listens on, held by value in the row the session keeps it in.
     type Listener = AppListener<N, P>;
@@ -1942,7 +1941,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<GroupHalves<AppGroupTransport>, LinkOpenError> {
+    ) -> Result<GroupHalves<AppGroupTransport<GroupLent<N>>>, LinkOpenError> {
         let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -3356,9 +3355,8 @@ mod tests {
 
     /// A group joined over a buffer the session lent reads each datagram into it, where it lies
     /// until the next receive, drops and counts one longer than the buffer instead of reading it
-    /// cut, reads the next in its place, and gives the buffer back once as it is left. The
-    /// CONTROL is a group over its own buffer, which holds the longer datagram whole and gives
-    /// nothing back.
+    /// cut, reads the next in its place, and holds the buffer until it is dropped, which gives it
+    /// back. The CONTROL is a group over its own buffer, which holds the longer datagram whole.
     #[test]
     fn a_group_over_a_lent_buffer_reads_into_it_and_drops_what_it_cannot_hold() {
         use wz_session_core::byte_cells::{ByteCells, ByteSource};
@@ -3393,10 +3391,6 @@ mod tests {
         assert_eq!(own.oversized, 0);
         assert!(!own.lends_until_next_receive());
         own.close();
-        assert!(
-            own.give_back_rx().is_none(),
-            "CONTROL: its own buffer stays"
-        );
 
         let buf = CELLS.claim().expect("the cell");
         let base = buf.raw().0 as usize;
@@ -3420,11 +3414,13 @@ mod tests {
         assert_eq!(lent.oversized, 1, "the dropped datagram is counted");
         assert!(!lent.recv_with(&mut |_, _| {}));
         lent.close();
-        let back = lent.give_back_rx().expect("the lent buffer");
-        assert!(lent.give_back_rx().is_none(), "given back once");
-        assert_eq!(CELLS.in_use(), 1, "the session holds it until it lets go");
-        drop(back);
-        assert_eq!(CELLS.in_use(), 0);
+        assert_eq!(
+            CELLS.in_use(),
+            1,
+            "a closed half holds its buffer until dropped"
+        );
+        drop(lent);
+        assert_eq!(CELLS.in_use(), 0, "the table has its buffer again");
     }
 
     /// Links lent a table of group buffers give each group they join one of them, and refuse a
@@ -3483,7 +3479,12 @@ mod tests {
         );
         first.transport.close();
         first.receive.close();
-        drop(first.receive.give_back_rx().expect("the lent buffer"));
+        assert_eq!(
+            groups.in_use(),
+            1,
+            "a closed group holds its buffer until dropped"
+        );
+        drop(first);
         assert_eq!(groups.in_use(), 0, "the table has its buffer again");
     }
 

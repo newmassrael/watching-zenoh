@@ -224,21 +224,19 @@ impl CompletionPort {
         if !skip || !skips_for(protocol) {
             return Ok(InPlace::Queued);
         }
-        // SAFETY: a socket is a kernel handle the call takes by value.
-        if unsafe { SetFileCompletionNotificationModes(socket as HANDLE, SKIP_IN_PLACE) } == 0 {
-            return Ok(InPlace::Queued);
-        }
-        Ok(InPlace::Skipped)
+        Ok(skip_in_place(socket))
     }
 
     /// Move `socket`, associated with another port, to this one under `key`: every overlapped call
     /// posted on it from here on completes here, and none on the port it leaves. Win32 has no form
     /// of the move, so it is the I/O manager's own (`FileReplaceCompletionInformation`). Made with
-    /// nothing standing on the socket, so no operation's completion is split between the two; the
-    /// skip of a completion in place is the socket's and stays as it was. The system's status when
-    /// it refuses, the socket then where it was.
+    /// nothing standing on the socket, so no operation's completion is split between the two. The
+    /// move takes the skip of a completion in place off the socket, so it is given again where
+    /// `was` says the socket had it: what the socket does with a completion in place once moved,
+    /// which the system may refuse it. The system's status when it refuses the move, the socket
+    /// then where it was, as it was.
     #[cfg(feature = "owner-ports")]
-    pub fn take_over(&self, socket: ws::SOCKET, key: usize) -> Result<(), i32> {
+    pub fn take_over(&self, socket: ws::SOCKET, key: usize, was: InPlace) -> Result<InPlace, i32> {
         let moved = FILE_COMPLETION_INFORMATION {
             Port: self.port,
             Key: key as *mut core::ffi::c_void,
@@ -261,7 +259,10 @@ impl CompletionPort {
         if rc < 0 {
             return Err(rc);
         }
-        Ok(())
+        Ok(match was {
+            InPlace::Skipped => skip_in_place(socket),
+            InPlace::Queued => InPlace::Queued,
+        })
     }
 
     /// Post a wake: the next dequeue, or the one waiting now, ends with a packet of [`WAKE_KEY`]
@@ -495,7 +496,7 @@ fn a_socket_moves() -> bool {
     let moves = first
         .associate(socket, socket, ws::IPPROTO_UDP, false)
         .is_ok()
-        && second.take_over(socket, socket).is_ok();
+        && second.take_over(socket, socket, InPlace::Queued).is_ok();
     super::close(socket);
     moves
 }
@@ -504,6 +505,16 @@ fn a_socket_moves() -> bool {
 /// once a process.
 static TCP_SKIPS: AtomicU8 = AtomicU8::new(UNASKED);
 static UDP_SKIPS: AtomicU8 = AtomicU8::new(UNASKED);
+
+/// Give `socket` the skip of a completion in place: what it does with one from here on, queued
+/// where the system refuses the skip.
+fn skip_in_place(socket: ws::SOCKET) -> InPlace {
+    // SAFETY: a socket is a kernel handle the call takes by value.
+    if unsafe { SetFileCompletionNotificationModes(socket as HANDLE, SKIP_IN_PLACE) } == 0 {
+        return InPlace::Queued;
+    }
+    InPlace::Skipped
+}
 
 /// Whether a socket of `protocol` is given the skip.
 fn skips_for(protocol: i32) -> bool {
@@ -939,13 +950,17 @@ mod tests {
             (std::vec![7], none.clone()),
             "CONTROL: the first port before the move"
         );
-        second.take_over(socket, 9).expect("the socket moves");
+        second
+            .take_over(socket, 9, InPlace::Queued)
+            .expect("the socket moves");
         assert_eq!(
             round(&second, &first),
             (std::vec![9], none.clone()),
             "the second port under its key once moved"
         );
-        first.take_over(socket, 7).expect("the socket moves back");
+        first
+            .take_over(socket, 7, InPlace::Queued)
+            .expect("the socket moves back");
         assert_eq!(
             round(&first, &second),
             (std::vec![7], none),

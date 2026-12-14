@@ -5,7 +5,9 @@
 //! (`get`, `querier`) writes it, the responder (`queryable`) reads it.
 //!
 //! It is here and not in either half so that a build with only one of the two planes still
-//! has it, and a build with neither does not.
+//! has it, and so does a build with neither: zenoh-pico's readers of a loaned query and its
+//! constructor of the default policy name it in every build (`crate::lent_query`,
+//! `crate::query_values`).
 
 /// pico `z_reply_keyexpr_t` (`api/constants.h:288-290`): the reply-keyexpr
 /// policy a query accepts, as wide as the target's C ABI makes it (`crate::c_enum`).
@@ -25,6 +27,7 @@ pub const Z_REPLY_KEYEXPR_MATCHING_QUERY: z_reply_keyexpr_t = 1;
 ///
 /// A get reads it for the flag it appends (pico appends `_anyke` only where the caller wrote
 /// none), and a query for the acceptance `z_query_accepts_replies` answers.
+#[cfg(any(feature = "query", feature = "queryable"))]
 pub(crate) fn parameters_has_anyke(parameters: &[u8]) -> bool {
     wz_session_core::selector_params::has_bare_flag(
         parameters,

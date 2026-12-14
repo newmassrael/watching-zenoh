@@ -1689,9 +1689,9 @@ records out of `LinkSupervisor`, which both forms hold; both wait for D6.5b. S1h
 
 **Interlock.** `cut-hang-1203` (`d99243498a`, a branch tip that is not on main) was to make
 `EventSink::lend_rejoined` and `end_rejoined` required on every sink, and S1h to carry the pair onto
-the hands. On main neither is forwarded: both are provided methods of `EventSink`
-(`wz-session-core/src/driver_loop.rs` @ `fn lend_rejoined(&mut self, _message: &crate::byte_cells::KeptBytes) {}`),
-and a hand is the sink itself since `bebde90bb7`, so no `HandSink` or `RecordHand` is left to carry them.
+the hands. On main neither is a method of `EventSink`: no sink took a kept chain, and the walk lets
+it go as it ends (`wz-session-core/src/driver_loop.rs` @ `fn walk_rejoined`); a hand is the sink
+itself since `bebde90bb7`, so no `HandSink` or `RecordHand` is left to carry anything.
 
 **The second part (2026-12-05).** With the hands above landed (`1705d10579`), what was left of
 the tokio read beside the walk goes:

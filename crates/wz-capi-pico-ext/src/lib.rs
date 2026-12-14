@@ -65,7 +65,13 @@ mod ffi;
     feature = "replay-cache",
     feature = "transfer-receiver",
     feature = "e2e-sender-demux",
-    feature = "instance-key"
+    feature = "instance-key",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
 ))]
 #[allow(dead_code)]
 #[path = "../../wz-capi-pico/src/door_reads.rs"]
@@ -80,7 +86,16 @@ pub mod core_view;
 pub use core_view::closures;
 #[cfg(feature = "event-ring")]
 pub use core_view::event_log;
-#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
+))]
 pub use core_view::pubsub;
 #[cfg(all(feature = "e2e-supervision", feature = "message-catalog"))]
 pub use core_view::stream_supervision;
@@ -88,7 +103,15 @@ pub use core_view::stream_supervision;
 pub use core_view::time_base;
 #[cfg(all(feature = "transfer-endpoint", not(feature = "replay-cache")))]
 pub use core_view::zid;
+// The core's doors a transfer endpoint's binding to a session calls, where the build has them.
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub use core_view::{connectivity, link_peer, publication};
 #[cfg(feature = "replay-cache")]
 pub use core_view::{decl_watch, get, get_end, query, zid};
 

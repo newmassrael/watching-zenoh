@@ -150,7 +150,9 @@ type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
 /// ([`MemberRejoin`]), as each of zenoh-pico's member entries holds its own.
 type MemberColumns = wz_runtime_coop::reassembly_rx::SessionMemberRow<
     Cell<u64>,
-    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
+    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
+        crate::arena::LinkCellFlag,
+    >>::Chains,
 >;
 
 /// Where a group's member table lies for as long as the session does: in the group's row of the
@@ -171,7 +173,9 @@ pub(super) type MemberKeys = <crate::PeerGrowth as TableGrowth>::IndexKeys;
 /// chain buffers, and how many of them this group holds. It lies in the group's row of the
 /// session's table of groups beside its member table, across the group's joins.
 type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
-    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
+    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
+        crate::arena::LinkCellFlag,
+    >>::Chains,
 >;
 
 /// The most chain buffers one group claims of the session's pool at once, `None` where that grows:
@@ -260,9 +264,9 @@ impl<
             );
             core::ptr::addr_of_mut!((*at).rejoin).write(core::cell::UnsafeCell::new(
                 MemberRejoin::new(
-                    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::chains(
-                        chains,
-                    ),
+                    <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
+                        crate::arena::LinkCellFlag,
+                    >>::chains(chains),
                 ),
             ));
         }
@@ -6222,7 +6226,7 @@ mod place_tests {
                 unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
             wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
-                    .lend_byte_cells(16, 1)
+                    .lend_byte_cells_of::<crate::arena::LinkCellFlag>(16, 1)
                     .expect("the arena holds the chain table"),
                 1,
             )
@@ -6284,8 +6288,9 @@ mod place_tests {
             table: core::ptr::NonNull::from(members),
             ..seed(&wire, &shared)
         };
-        let mut chains =
-            MemberRejoin::new(<crate::ChainPolicy as ChainStore>::chains(&one_chain()));
+        let mut chains = MemberRejoin::new(<crate::ChainPolicy as ChainStore<
+            crate::arena::LinkCellFlag,
+        >>::chains(&one_chain()));
         let mut place = GroupPlace::empty();
 
         build(&mut place, over_members());
@@ -6515,7 +6520,7 @@ mod place_tests {
             #[cfg(not(feature = "grow-with-peers"))]
             let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
-                    .lend_byte_cells(16, 1)
+                    .lend_byte_cells_of::<crate::arena::LinkCellFlag>(16, 1)
                     .expect("the arena holds the chain table"),
                 1,
             );
@@ -6602,7 +6607,7 @@ mod place_tests {
         let mut lend = Placer::over(&mut arena);
         let rows = Table::lent_rows(&mut lend, 2);
         #[cfg(not(feature = "grow-with-peers"))]
-        let cells = lend.byte_cells(16, 1);
+        let cells = lend.byte_cells_of::<crate::arena::LinkCellFlag>(16, 1);
         assert!(
             lend.whole().is_err(),
             "an arena of no bytes holds no group's row"
