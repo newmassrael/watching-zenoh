@@ -3,8 +3,9 @@
 
 //! The registry of the doors of every owned type, which the gravestone test walks: one row a door,
 //! entered before `main` by the door itself (`crate::abi::owned_row!`, in the body of each take and
-//! drop the families emit), so a type a family makes is walked without a line of the test naming
-//! it. A test build's alone: the library has no registry.
+//! drop the families emit), and one row a type beside its facts (`crate::abi::impl_type_facts!`),
+//! so a type a family makes is walked without a line of the test naming it, and a type whose drop
+//! enters no row is named. A test build's alone: the library has no registry.
 //!
 //! The rule every row is held to: a move leaves its source a gravestone, every byte zero, and a
 //! drop of a gravestone lets nothing go; the value the move carried is let go of once by its drop.
@@ -122,12 +123,18 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
+    /// A take door: its C name and its call.
+    type TakeDoor = (&'static str, fn(*mut u8, *mut u8));
+
+    /// A drop door: its C name and its call.
+    type DropDoor = (&'static str, fn(*mut u8));
+
     /// The doors of one owned type the registry holds.
     struct Doors {
         facts: fn() -> &'static TypeFacts,
         live: Option<unsafe fn(*mut u8)>,
-        takes: Vec<(&'static str, fn(*mut u8, *mut u8))>,
-        drops: Vec<(&'static str, fn(*mut u8))>,
+        takes: Vec<TakeDoor>,
+        drops: Vec<DropDoor>,
     }
 
     /// The type a row names, the last segment of the path its family wrote.
@@ -180,8 +187,8 @@ mod tests {
         ty: &str,
         facts: &TypeFacts,
         live: Option<unsafe fn(*mut u8)>,
-        take: Option<(&str, fn(*mut u8, *mut u8))>,
-        (dropped_by, let_go): (&str, fn(*mut u8)),
+        take: Option<TakeDoor>,
+        (dropped_by, let_go): DropDoor,
     ) -> Option<String> {
         let size = facts.size();
         let value = match live {
@@ -238,11 +245,12 @@ mod tests {
 
     /// Every owned type the registry holds follows the one rule after a move: through each of its
     /// takes and each of its drops, the move leaves the source every byte zero, a drop of that
-    /// gravestone lets nothing go, and the drop of the moved value lets it go once. A type with a
-    /// take and no drop in the registry fails too: its drop is not the rule's body. Turned red by
-    /// a take that copies and leaves the source (`core::ptr::write_bytes(src, 0, size)` in
-    /// `crate::abi::take_block` gone), a drop that runs its release for a null handle
-    /// (`if handle.is_null()` in `crate::abi::obj_retire`), or a family door whose body calls
+    /// gravestone lets nothing go, and the drop of the moved value lets it go once. A type the
+    /// registry knows of with no drop in it fails too: its drop is not the rule's body. Turned red
+    /// by a take that copies and leaves the source (`core::ptr::write_bytes(src, 0, size)` in
+    /// `crate::abi::take_block` gone, or a take of its own that copies), a drop that runs its
+    /// release for a gravestone (`|| !facts.holds(obj)` in `crate::abi::obj_retire` gone), a drop
+    /// of its own beside facts (`z_bytes_drop` off its family), or a family door whose body calls
     /// another type's facts.
     #[test]
     fn every_owned_type_leaves_a_gravestone_after_a_move() {
@@ -258,7 +266,7 @@ mod tests {
                 found.push(format!("{ty}: no drop of it is on the rule's body"));
                 continue;
             }
-            let takes: Vec<Option<(&str, fn(*mut u8, *mut u8))>> = if doors.takes.is_empty() {
+            let takes: Vec<Option<TakeDoor>> = if doors.takes.is_empty() {
                 vec![None]
             } else {
                 doors.takes.iter().copied().map(Some).collect()
