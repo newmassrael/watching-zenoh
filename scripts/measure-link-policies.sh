@@ -30,7 +30,7 @@
 #   R4  WZ_POLICY_HELD_PUBLISH_DROP=every-face
 #   R5  WZ_POLICY_RELIABLE_GAP_RECONNECT=always
 #   R6  WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on, built with `publish-retry` as well: the probe's
-#       drop streams state a bounded retry of RETRY_ATTEMPTS attempts RETRY_DELAY_MS apart
+#       drop streams state a bounded retry of RETRY_ATTEMPTS attempts RETRY_DELAY_US apart
 #       (`zext_publisher_put`). zenoh-pico has no door to state one, so R6 measures wz alone.
 #
 # Every run is appended to <out>/runs.jsonl; <out>/meta.json records the commit, the host and the
@@ -58,9 +58,9 @@ refuse() {
 
 ALL_ROWS="R0,R1,R2,R3,R4,R5,R6"
 # The retry R6's puts state: enough attempts to outlast a stall of a few milliseconds, each a
-# millisecond apart, within the bounds of `zext_retry_t`.
+# millisecond apart.
 RETRY_ATTEMPTS=10
-RETRY_DELAY_MS=1
+RETRY_DELAY_US=1000
 rows="$ALL_ROWS"
 repeats=""
 scenarios=""
@@ -200,7 +200,7 @@ for row in "${row_list[@]}"; do
         measure_env+=("WZ_LINK_POLICY_CONTROL=1")
     fi
     if [[ "$row" == R6 ]]; then
-        measure_env+=("WZ_LINK_POLICY_RETRY=$RETRY_ATTEMPTS,$RETRY_DELAY_MS")
+        measure_env+=("WZ_LINK_POLICY_RETRY=$RETRY_ATTEMPTS,$RETRY_DELAY_US")
     fi
     if [[ -n "$repeats" ]]; then
         measure_env+=("WZ_LINK_POLICY_REPEATS=$repeats")

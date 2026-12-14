@@ -1878,7 +1878,7 @@ enum GetOn<'a> {
     Token(&'a str),
     /// The startup get's key, asked of the node a link reaches alone ([`links::addressed`]).
     #[cfg(feature = "link-history-gate")]
-    Peer(wz_session_core::link_gate::GatePeer),
+    Peer(wz_session_core::link_gate::GateKey),
 }
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when

@@ -576,19 +576,24 @@ pub enum LentEnd {
     /// The address of an IP socket.
     Ip(core::net::SocketAddr),
     /// The name of an end of another family, as its kind writes it after the scheme.
+    #[cfg(feature = "link-end-names")]
     Named(TextId),
 }
 
 impl LentEnd {
     /// The end, as its driver lent it, its name read from `texts`.
     pub fn lent<T: RowTexts + ?Sized>(self, texts: &T) -> LinkEnd<'_> {
+        #[cfg(not(feature = "link-end-names"))]
+        let _ = texts;
         match self {
             Self::Ip(at) => LinkEnd::Ip(at),
+            #[cfg(feature = "link-end-names")]
             Self::Named(name) => LinkEnd::Named(texts.text(name)),
         }
     }
 
     /// The handle the end is named by, to be named anew; `None` for an address.
+    #[cfg(feature = "link-end-names")]
     fn named_mut(&mut self) -> Option<&mut TextId> {
         match self {
             Self::Ip(_) => None,
@@ -623,6 +628,7 @@ pub enum RowEnds {
     },
     /// Two locators written whole, as an engine that reports its faces by their snapshots keeps
     /// them, each an entry of the table of texts.
+    #[cfg(feature = "link-end-names")]
     Written {
         /// This end's locator.
         src: TextId,
@@ -631,6 +637,7 @@ pub enum RowEnds {
     },
 }
 
+#[cfg(feature = "link-end-names")]
 impl RowEnds {
     /// The handles the two ends are named by, this end's and the peer's, to be named anew;
     /// `None` for an end that names no text.
@@ -644,21 +651,32 @@ impl RowEnds {
 }
 
 /// The texts of a link's two ends held in place, entry `0` the source's and `1` the peer's, each
-/// the empty text until one is held. Plain bytes, so it is dropped with nothing to free.
+/// the empty text until one is held. Plain bytes, so it is dropped with nothing to free; of no
+/// size in a build whose links' ends are addresses alone, which names none (`link-end-names`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct EndTexts {
+    #[cfg(feature = "link-end-names")]
     texts: [RowText; 2],
 }
 
 impl EndTexts {
     /// The text in entry `at`, the empty text for none.
     fn text(&self, at: usize) -> &str {
-        self.texts.get(at).map_or("", RowText::as_str)
+        #[cfg(feature = "link-end-names")]
+        {
+            self.texts.get(at).map_or("", RowText::as_str)
+        }
+        #[cfg(not(feature = "link-end-names"))]
+        {
+            let _ = at;
+            ""
+        }
     }
 
     /// `text` held in entry `at`, in place of what was held there; nothing past the two.
     // Out of line: the text's copy into its place is one body for every holder's call, twice in a
     // walk that keeps a link's two ends.
+    #[cfg(feature = "link-end-names")]
     #[inline(never)]
     fn hold(&mut self, at: usize, text: &str) {
         if let Some(entry) = self.texts.get_mut(at) {
@@ -692,12 +710,17 @@ impl EndNames {
 
     /// `end` as a row names it, its name, if it has one, kept in entry `at`.
     fn keep_end(&mut self, at: u16, end: LinkEnd<'_>) -> LentEnd {
+        #[cfg(not(feature = "link-end-names"))]
+        let _ = at;
         match end {
             LinkEnd::Ip(addr) => LentEnd::Ip(addr),
+            #[cfg(feature = "link-end-names")]
             LinkEnd::Named(name) => {
                 self.names.hold(usize::from(at), name);
                 LentEnd::Named(TextId(at))
             }
+            #[cfg(not(feature = "link-end-names"))]
+            LinkEnd::Never(never, _) => match never {},
         }
     }
 
@@ -754,6 +777,7 @@ impl LinkTexts {
         // again, end by end, was a copy of the reading and the holding at each of them.
         let mut copied = (*row, Self::none());
         let (copy, texts) = &mut copied;
+        #[cfg(feature = "link-end-names")]
         for (at, named) in (0u16..).zip(copy.ends.named_mut()) {
             if let Some(id) = named {
                 *id = texts.hold(at, from.text(*id));
@@ -767,6 +791,7 @@ impl LinkTexts {
 
     /// Two locators written whole and the endpoint of the group under their link, as a snapshot
     /// keeps them: the ends and the group a row names them by, and the texts.
+    #[cfg(feature = "link-end-names")]
     pub fn written(
         src: &str,
         dst: &str,
@@ -784,6 +809,7 @@ impl LinkTexts {
     /// `text`, held in entry `at`, by the handle that names it. Out of line: each end and each
     /// written locator a row is copied with holds its text through it, and the copy of a text into
     /// its place is one body for them all.
+    #[cfg(feature = "link-end-names")]
     #[inline(never)]
     fn hold(&mut self, at: u16, text: &str) -> TextId {
         self.texts.hold(usize::from(at), text);
@@ -898,6 +924,7 @@ pub struct FaceLinkRow {
 impl FaceLinkRow {
     /// The `at`-th link of `face`, its locators and its group's endpoint written into the texts
     /// handed with it; `None` past its last link.
+    #[cfg(feature = "link-end-names")]
     pub fn of_snapshot(face: &FaceSnapshot, at: usize) -> Option<(Self, LinkTexts)> {
         let link = face.links.get(at)?;
         let (ends, group, texts) = LinkTexts::written(
@@ -948,6 +975,7 @@ impl FaceLinkRow {
     /// Hand `tell` each row of `face` with its texts, its links in order, or the one row of the
     /// face alone when it has none: what a watcher of the faces' rows is told of a face an engine
     /// reports by its snapshot.
+    #[cfg(feature = "link-end-names")]
     pub fn each_of_snapshot(face: &FaceSnapshot, mut tell: impl FnMut(Self, LinkTexts)) {
         if face.links.is_empty() {
             tell(Self::of_face_alone(face), LinkTexts::none());
@@ -984,6 +1012,7 @@ impl FaceLinkRow {
                     out.push_str(group_locator(endpoint));
                 }
             }
+            #[cfg(feature = "link-end-names")]
             RowEnds::Written { src, .. } => out.push_str(texts.text(src)),
         }
     }
@@ -998,6 +1027,7 @@ impl FaceLinkRow {
                 crate::link::write_locator(kind, dst.lent(texts), out);
             }
             RowEnds::Member { at } => member_end(at, self.group_endpoint(texts), out),
+            #[cfg(feature = "link-end-names")]
             RowEnds::Written { dst, .. } => out.push_str(texts.text(dst)),
         }
     }

@@ -1314,7 +1314,7 @@ fn the_faces_owed_are_the_same_read_in_one_walk_or_place_by_place() {
 /// takes the mark of each of them and keeps the router's face's, which the write takes. CONTROL:
 /// the table has a place no face holds. Turned red by a walk that leaves the mark of a place with
 /// no face (`owes_nothing` in `Replays::owing_changes`).
-#[cfg(all(feature = "std", feature = "listen"))]
+#[cfg(all(feature = "std", feature = "listen", not(wz_told_at_once)))]
 #[test]
 fn a_walk_of_the_faces_owed_takes_the_marks_of_places_with_no_face() {
     let router = Router::start(CatchAll::None);

@@ -245,7 +245,8 @@ pub const ZEXT_ERR_UNSUPPORTED: ZResult = -10;
 pub const ZEXT_ERR_NOT_FOUND: ZResult = -11;
 
 /// What the call changes is in use and was left as it was: another thread changes it, or a write is
-/// still being sent with it. The same call is taken once that is over.
+/// still being sent with it. The same call is taken once that is over. And of a write that states
+/// a retry (`crate::publish_retry`): no link had room for it on any pass, so nothing took it.
 pub const ZEXT_ERR_BUSY: ZResult = -12;
 
 // -17 to -24: a session's open, its scout, its drive and its step.

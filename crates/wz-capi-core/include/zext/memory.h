@@ -813,9 +813,11 @@ typedef struct zext_advanced_publisher_options_t {
   uint32_t link_history_ms; /* above 0: each link that comes up after the
                                declaration takes none of the publisher's
                                puts until its cache has answered a query
-                               of that link's node, or this many ms have
-                               passed (link-history-gate); 0: no link is
-                               gated. Since revision
+                               that came over it, or this many ms have
+                               passed (link-history-gate), a link to the
+                               same node that stands already taking each
+                               of them; 0: no link is gated. Since
+                               revision
                                @abi-revision(publisher-link-history). */
   uint8_t reserved_link_history[4]; /* zero */
 } zext_advanced_publisher_options_t;
@@ -829,7 +831,8 @@ typedef struct zext_advanced_subscriber_options_t {
   bool link_history; /* true: each link that comes up after the declaration
                         has the history of its far node asked of that node
                         alone, and its live samples are dropped until that
-                        get ends (link-history-gate). Since revision
+                        get ends, unless another link reaches the node
+                        already (link-history-gate). Since revision
                         @abi-revision(subscriber-link-history). */
   uint8_t reserved_link_history[7]; /* zero */
 } zext_advanced_subscriber_options_t;
@@ -941,7 +944,9 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * samples that link carries are DROPPED until that get ends, by its final or
  * its timeout; zenoh's own subscriber holds them while the history is out
  * and hands them on after. A sample dropped so is a hole of its source,
- * recovered or told as any other. The links that stand at the declaration
+ * recovered or told as any other. A second link to a node another reaches has
+ * the history asked again, for what the first may have lost unseen, and drops
+ * nothing: the samples of both pass as the first's did. The links that stand at the declaration
  * are asked by the history's own get and are not gated.
  *
  * Z_OK; what ze_declare_advanced_subscriber answers; Z_EINVAL for an ext
