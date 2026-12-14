@@ -7,31 +7,31 @@
 //! A library that opens a session either over the host's sockets or over a transport the program
 //! supplies would otherwise build an engine for each stack's type, every function of the engine
 //! twice, and reach the one a session opened through a table of the engine's functions.
-//! [`EitherLinks`] is one stack whose value is one of the two: every link, dial, listener and wait
-//! it makes is the chosen stack's, carried in an enum of the same two sides, and a call on it is
-//! one match, resolved when the build is made.
+//! [`EitherLinks`] is one stack whose value is one of the two: every dial, listener and wait it
+//! makes is the chosen stack's, carried in an enum of the same two sides, and a call on it is one
+//! match, resolved when the build is made. The links the two make are one type, which the engine
+//! reads and sends through as it does a stack's alone, with no match and no table: the two stacks
+//! hold their sockets in one place (`crate::erased_socket`), so their drivers are one body.
 //!
 //! With `link-settings` the value may be both at once (`EitherLinks::Both`): a session whose
 //! endpoints state the system's sockets for some links and the program's transport for others
 //! holds the two stacks side by side, as zenoh's transport manager holds a manager of each kind of
-//! link, and opens each link over the one its endpoint states. Each link is still one stack's,
-//! carried in the same enum, placed in the session's cells and given the session's buffers as a
-//! link of either stack alone is, and one wait parks for the links of both (`BothWaits`).
+//! link, and opens each link over the one its endpoint states. Each link is placed in the session's
+//! cells and given the session's buffers as a link of either stack alone is, and one wait parks for
+//! the links of both (`BothWaits`).
 
 #[cfg(feature = "link-settings")]
 use core::task::Waker;
 
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::link::{BoxedLinkDriver, LostCause};
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::LinkCarrier;
 
 use crate::group_transport::EitherGroup;
-use crate::link_cells::{CellRef, CountKind};
+use crate::link_cells::CountKind;
 use crate::session_drive::{
-    CloseTurn, Dialled, DynLink, DynSink, LinkListener, LinkWait, LinkWaits, Locator, OnUnit,
-    OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump,
-    WaitOn,
+    LinkListener, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial, PortOpen, SessionLinks,
+    SessionWake, SharedPump, WaitOn,
 };
 #[cfg(feature = "link-settings")]
 use crate::session_drive::{StackWake, LOOK_US};
@@ -92,25 +92,13 @@ impl<A, B> BothStacks<A, B> {
     }
 }
 
-/// A link of [`EitherLinks`]: the pump of the stack that opened it.
-pub enum EitherPump<P, Q> {
-    /// A link the first stack opened.
-    Left(P),
-    /// A link the second stack opened.
-    Right(Q),
-}
-
-/// A dial of [`EitherLinks`] under way: the dial of the stack that began it, or `M`, a dial whose
-/// link was made by the time it was begun.
-pub enum EitherDial<D, E, M> {
+/// A dial of [`EitherLinks`] under way: the dial of the stack that began it, or of the first for a
+/// link made by the time its dial was begun.
+pub enum EitherDial<D, E> {
     /// A dial the first stack began.
     Left(D),
     /// A dial the second stack began.
     Right(E),
-    /// A dial answered already: its link is sent through as either stack's is, behind the table,
-    /// so it is held as made and not handed back to the stack that made it, whose own sinks may
-    /// be of a type of their own.
-    Made(M),
 }
 
 /// The waits of [`EitherLinks`]: the chosen stack's, which every handle its links name is one of,
@@ -349,40 +337,12 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for BothWaits<V, W> {
     }
 }
 
-/// A listener of [`EitherLinks`]: the chosen stack's, each link it yields marked as that stack's.
+/// A listener of [`EitherLinks`]: the chosen stack's.
 pub enum EitherListener<A, B> {
     /// A port the first stack listens on.
     Left(A),
     /// A port the second stack listens on.
     Right(B),
-}
-
-/// `opened`, a link of the first stack, sent through behind the table as either stack's is.
-fn left_link<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind>(
-    opened: OpenedLink<P, N>,
-) -> OpenedLink<EitherPump<P, Q>, N> {
-    // SAFETY: the two halves are put back together at once, the pump reading what the sink owns.
-    unsafe {
-        let (sink, pump) = opened.into_parts();
-        OpenedLink::new(
-            <P::Sink as DynSink>::owner_into_dyn_sink(sink),
-            EitherPump::Left(pump),
-        )
-    }
-}
-
-/// `opened`, a link of the second stack, sent through behind the table as either stack's is.
-fn right_link<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind>(
-    opened: OpenedLink<Q, N>,
-) -> OpenedLink<EitherPump<P, Q>, N> {
-    // SAFETY: the two halves are put back together at once, the pump reading what the sink owns.
-    unsafe {
-        let (sink, pump) = opened.into_parts();
-        OpenedLink::new(
-            <Q::Sink as DynSink>::owner_into_dyn_sink(sink),
-            EitherPump::Right(pump),
-        )
-    }
 }
 
 /// `$body` on whichever side `$value` of the enum `$either` holds, bound to `$side`.
@@ -395,158 +355,36 @@ macro_rules! on_side {
     };
 }
 
-impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for EitherPump<P, Q> {
-    fn service(&self) {
-        on_side!(EitherPump, self, link => link.service())
-    }
-
-    fn service_within(&self, max_wait_ms: u64) {
-        on_side!(EitherPump, self, link => link.service_within(max_wait_ms))
-    }
-
-    fn uses_wake_budget(&self) -> bool {
-        on_side!(EitherPump, self, link => link.uses_wake_budget())
-    }
-
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        on_side!(EitherPump, self, link => link.recv_with(f))
-    }
-
-    fn lend(&self, f: OnUnit<'_>) -> bool {
-        on_side!(EitherPump, self, link => link.lend(f))
-    }
-
-    fn lost(&self) -> Option<LostCause> {
-        on_side!(EitherPump, self, link => link.lost())
-    }
-
-    fn holds_input(&self) -> bool {
-        on_side!(EitherPump, self, link => link.holds_input())
-    }
-
-    fn holds_whole_unit(&self) -> bool {
-        on_side!(EitherPump, self, link => link.holds_whole_unit())
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn waits_for_buffer(&self) -> bool {
-        on_side!(EitherPump, self, link => link.waits_for_buffer())
-    }
-
-    fn owes_write(&self) -> bool {
-        on_side!(EitherPump, self, link => link.owes_write())
-    }
-
-    fn owes_write_if_free(&self) -> Option<bool> {
-        on_side!(EitherPump, self, link => link.owes_write_if_free())
-    }
-
-    fn write_owed_now(&self) {
-        on_side!(EitherPump, self, link => link.write_owed_now())
-    }
-
-    fn close_turn(&self, now_us: u64) -> CloseTurn {
-        on_side!(EitherPump, self, link => link.close_turn(now_us))
-    }
-
-    fn keeps_input(&self) -> bool {
-        on_side!(EitherPump, self, link => link.keeps_input())
-    }
-
-    fn keep(&self) {
-        on_side!(EitherPump, self, link => link.keep())
-    }
-
-    fn read_on(&self) {
-        on_side!(EitherPump, self, link => link.read_on())
-    }
-
-    #[cfg(feature = "transport-lowlatency")]
-    fn lean_framing(&self) {
-        on_side!(EitherPump, self, link => link.lean_framing())
-    }
-
-    fn lends_until_next_receive(&self) -> bool {
-        on_side!(EitherPump, self, link => link.lends_until_next_receive())
-    }
-
-    fn input_wait(&self) -> Option<WaitOn> {
-        on_side!(EitherPump, self, link => link.input_wait())
-    }
-
-    fn room_wait(&self) -> Option<WaitOn> {
-        on_side!(EitherPump, self, link => link.room_wait())
-    }
-
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
-    fn step_due_ms(&self) -> Option<u64> {
-        on_side!(EitherPump, self, link => link.step_due_ms())
-    }
-
-    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
-    fn expiry_left_ms(&self) -> Option<u64> {
-        on_side!(EitherPump, self, link => link.expiry_left_ms())
-    }
-}
-
-/// A link of either stack is shared as its own stack shares it, and read and sent through behind
-/// the tables of its traits: the two stacks' links are of two types.
-impl<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind> SharedPump<N> for EitherPump<P, Q> {
-    type Link = dyn SessionDatagramLink;
-    type Sink = dyn BoxedLinkDriver;
-
-    fn share(self) -> CellRef<dyn SessionDatagramLink, N> {
-        match self {
-            EitherPump::Left(pump) => <P::Link as DynLink>::ref_into_dyn(pump.share()),
-            EitherPump::Right(pump) => <Q::Link as DynLink>::ref_into_dyn(pump.share()),
-        }
-    }
-}
-
-impl<P, Q, N, D, E> PendingDial<EitherPump<P, Q>, N>
-    for EitherDial<D, E, Dialled<EitherPump<P, Q>, N>>
+impl<P, N, D, E> PendingDial<P, N> for EitherDial<D, E>
 where
     P: SharedPump<N>,
-    Q: SharedPump<N>,
     N: CountKind,
     D: PendingDial<P, N>,
-    E: PendingDial<Q, N>,
+    E: PendingDial<P, N>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<EitherPump<P, Q>, N>, LinkOpenError>> {
-        match self {
-            Self::Left(dial) => dial.poll().map(|made| made.map(left_link)),
-            Self::Right(dial) => dial.poll().map(|made| made.map(right_link)),
-            Self::Made(dial) => dial.poll(),
-        }
+    fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>> {
+        on_side!(EitherDial, self, dial => dial.poll())
     }
 
     fn answered_between_steps(&self) -> bool {
-        match self {
-            Self::Left(dial) => dial.answered_between_steps(),
-            Self::Right(dial) => dial.answered_between_steps(),
-            Self::Made(dial) => dial.answered_between_steps(),
-        }
+        on_side!(EitherDial, self, dial => dial.answered_between_steps())
     }
 
     fn answer_wait(&self) -> Option<WaitOn> {
-        match self {
-            Self::Left(dial) => dial.answer_wait(),
-            Self::Right(dial) => dial.answer_wait(),
-            Self::Made(dial) => dial.answer_wait(),
-        }
+        on_side!(EitherDial, self, dial => dial.answer_wait())
     }
 
     // Where either stack's dials may name one.
     const NAMES_ANSWER: bool =
-        <D as PendingDial<P, N>>::NAMES_ANSWER || <E as PendingDial<Q, N>>::NAMES_ANSWER;
+        <D as PendingDial<P, N>>::NAMES_ANSWER || <E as PendingDial<P, N>>::NAMES_ANSWER;
 }
 
-/// A link made at once is a dial answered already.
-impl<D, E, P: SharedPump<N>, N: CountKind> From<OpenedLink<P, N>>
-    for EitherDial<D, E, Dialled<P, N>>
+/// A link made at once is a dial answered already, of either stack's links the first's.
+impl<D: From<OpenedLink<P, N>>, E, P: SharedPump<N>, N: CountKind> From<OpenedLink<P, N>>
+    for EitherDial<D, E>
 {
     fn from(opened: OpenedLink<P, N>) -> Self {
-        Self::Made(Dialled::new(opened))
+        Self::Left(opened.into())
     }
 }
 
@@ -663,23 +501,19 @@ impl<V: SessionWake, W: SessionWake> SessionWake for EitherWake<V, W> {
     }
 }
 
-impl<P, Q, N, A, B> LinkListener<EitherPump<P, Q>, N> for EitherListener<A, B>
+impl<P, N, A, B> LinkListener<P, N> for EitherListener<A, B>
 where
     P: SharedPump<N>,
-    Q: SharedPump<N>,
     N: CountKind,
     A: LinkListener<P, N>,
-    B: LinkListener<Q, N>,
+    B: LinkListener<P, N>,
 {
     fn local(&self) -> Locator {
         on_side!(EitherListener, self, listener => listener.local())
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<EitherPump<P, Q>, N>>, LinkOpenError> {
-        match self {
-            Self::Left(listener) => listener.accept().map(|taken| taken.map(left_link)),
-            Self::Right(listener) => listener.accept().map(|taken| taken.map(right_link)),
-        }
+    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+        on_side!(EitherListener, self, listener => listener.accept())
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -723,7 +557,8 @@ fn sided<D, E>(begun: crate::dial::Begun<D>, side: impl FnOnce(D) -> E) -> crate
     }
 }
 
-/// Either side serves the sessions whose handles are counted as `N` counts them, when both do.
+/// Either side serves the sessions whose handles are counted as `N` counts them, when both do and
+/// hand their sessions links of one type.
 /// Both at once open a link that states no stack over the config's, the program's transport, and
 /// one that takes whoever sends first (`open_acceptor`) over the system's sockets, the stack that
 /// has such a port.
@@ -731,11 +566,11 @@ impl<N, A, B> SessionLinks<N> for EitherLinks<A, B>
 where
     N: CountKind,
     A: SessionLinks<N>,
-    B: SessionLinks<N>,
+    B: SessionLinks<N, Pump = A::Pump>,
 {
-    type Pump = EitherPump<A::Pump, B::Pump>;
+    type Pump = A::Pump;
 
-    type Dial = EitherDial<A::Dial, B::Dial, Dialled<Self::Pump, N>>;
+    type Dial = EitherDial<A::Dial, B::Dial>;
 
     // A group the chosen stack joined, as that stack's own transport.
     type Group = EitherGroup<A::Group, B::Group>;
@@ -802,19 +637,19 @@ where
 
     fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
         match self {
-            Self::Left(links) => links.open_acceptor(port).map(left_link),
-            Self::Right(links) => links.open_acceptor(port).map(right_link),
+            Self::Left(links) => links.open_acceptor(port),
+            Self::Right(links) => links.open_acceptor(port),
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => both.system.open_acceptor(port).map(left_link),
+            Self::Both(both) => both.system.open_acceptor(port),
         }
     }
 
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
         match self {
-            Self::Left(links) => links.open_initiator(to).map(left_link),
-            Self::Right(links) => links.open_initiator(to).map(right_link),
+            Self::Left(links) => links.open_initiator(to),
+            Self::Right(links) => links.open_initiator(to),
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => both.program.open_initiator(to).map(right_link),
+            Self::Both(both) => both.program.open_initiator(to),
         }
     }
 
@@ -1111,7 +946,12 @@ where
             }
             Self::Both(both) => crate::dial::begin::<N, A>(peer, &both.system)
                 .map(|begun| sided(begun, EitherDial::Left)),
-            _ => crate::dial::begin::<N, Self>(peer, self),
+            Self::Left(links) => {
+                crate::dial::begin::<N, A>(peer, links).map(|begun| sided(begun, EitherDial::Left))
+            }
+            Self::Right(links) => {
+                crate::dial::begin::<N, B>(peer, links).map(|begun| sided(begun, EitherDial::Right))
+            }
         }
     }
 
@@ -1179,8 +1019,8 @@ mod tests {
     use wz_session_core::reliability::Reliability;
 
     use crate::ip_stack::OwnedHeapLink;
-    use crate::link_cells::{CellOwner, CellRc, CellRef};
-    use crate::session_drive::Dialled;
+    use crate::link_cells::{CellOwner, CellRc};
+    use crate::session_drive::{Dialled, OnUnit, SessionDatagramLink};
 
     const AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7)), 7447);
     const LEFT: u8 = 1;
@@ -1482,35 +1322,33 @@ mod tests {
         EitherLinks::Right(Second)
     }
 
-    /// The receive is asked of the link of the side that holds it, and of the link a shared
-    /// handle names, and lends that link's datagram. Turned red by a pump or a handle that reads
-    /// the other side's link, or answers the receive itself instead of passing it on.
+    /// Either of two stacks hands on the very link its own opened, the type the stack's session
+    /// would read: the receive of one the first dialled lends the first's datagram, and of one the
+    /// second took the second's. Turned red by an either whose link reads the other stack's, or
+    /// whose pump is a type of its own and does not compile here.
     #[test]
-    fn a_pump_lends_what_the_link_of_its_side_reads() {
-        // SAFETY: each pump is read while its owner, kept to the test's end, lives.
-        let (_left_owner, left_pump) = unsafe { made(LEFT).into_parts() };
-        // SAFETY: as above.
-        let (_right_owner, right_pump) = unsafe { made(RIGHT).into_parts() };
-        let left: EitherPump<OwnedHeapLink, OwnedHeapLink> = EitherPump::Left(left_pump);
-        let right: EitherPump<OwnedHeapLink, OwnedHeapLink> = EitherPump::Right(right_pump);
-        fn lent(link: &dyn SessionDatagramLink) -> Option<u8> {
+    fn either_stack_hands_on_the_link_it_opened() {
+        fn lent(opened: &OpenedLink<OwnedHeapLink>) -> Option<u8> {
             let mut tag = None;
-            assert!(link.recv_with(&mut |bytes| {
+            assert!(opened.pump().recv_with(&mut |bytes| {
                 if let [only] = bytes {
                     tag = Some(*only);
                 }
             }));
             let mut thin = None;
-            assert!(link.lend(OnUnit::new(
+            assert!(opened.pump().lend(OnUnit::new(
                 &mut |bytes: &[u8]| thin = bytes.first().copied()
             )));
             assert_eq!(thin, tag, "both entries of the link lend the one datagram");
             tag
         }
-        assert_eq!(lent(&left), Some(LEFT));
-        assert_eq!(lent(&right), Some(RIGHT));
-        let shared = crate::session_drive::SharedPump::<crate::link_cells::OneTask>::share(left);
-        assert_eq!(lent(&shared), Some(LEFT));
+        let dialled = left()
+            .open_initiator(Locator::udp(AT))
+            .expect("the first stack dials udp/");
+        let taken = right()
+            .open_acceptor(7447)
+            .expect("the second stack takes any port");
+        assert_eq!([lent(&dialled), lent(&taken)], [Some(LEFT), Some(RIGHT)]);
     }
 
     /// Either of two stacks whose links one owner holds hands the sink of a link it dials on as
@@ -1540,7 +1378,6 @@ mod tests {
         let made = left()
             .open_initiator(Locator::udp(AT))
             .expect("the first stack dials udp/");
-        assert!(matches!(made.pump(), EitherPump::Left(_)));
         assert!(made.pump().holds_input(), "the first stack's link answers");
         // The first stack would have dialled it: the refusal is the second's, with no fallback.
         assert!(matches!(
@@ -1562,7 +1399,6 @@ mod tests {
         let taken = right()
             .open_acceptor(7447)
             .expect("the second stack takes any port");
-        assert!(matches!(taken.pump(), EitherPump::Right(_)));
         assert!(!taken.pump().holds_input(), "the second stack's link");
     }
 
@@ -1576,7 +1412,7 @@ mod tests {
             .poll()
             .expect("a dial made at once answers")
             .expect("and answers its link");
-        assert!(matches!(made.pump(), EitherPump::Left(_)));
+        assert!(made.pump().holds_input(), "the first stack's link");
         assert!(dial.poll().is_none(), "a dial answers once");
         assert!(matches!(
             right().begin_initiator(Locator::udp(AT)),
@@ -1585,58 +1421,16 @@ mod tests {
     }
 
     /// A link made at once is a dial answered already, which answers its link once, whichever
-    /// stack made it. Turned red by a dial that hands the link to a side's own dial, or answers it
-    /// twice.
+    /// stack made it. Turned red by a dial that answers another link, or answers it twice.
     #[test]
     fn a_link_made_at_once_is_a_dial_answered_already() {
-        // SAFETY: the two halves are put back together at once.
-        let opened = unsafe {
-            let (sink, pump) = made(RIGHT).into_parts();
-            OpenedLink::new(
-                sink,
-                EitherPump::<OwnedHeapLink, OwnedHeapLink>::Right(pump),
-            )
-        };
-        let mut dial: <Both as SessionLinks>::Dial = EitherDial::from(opened);
-        assert!(matches!(dial, EitherDial::Made(_)));
+        let mut dial: <Both as SessionLinks>::Dial = EitherDial::from(made(RIGHT));
         let made = dial
             .poll()
             .expect("the dial answers")
             .expect("with its link");
-        assert!(matches!(made.pump(), EitherPump::Right(_)));
         assert!(!made.pump().holds_input(), "the second stack's link");
         assert!(dial.poll().is_none(), "a dial answers once");
-    }
-
-    /// A pump is shared as its own stack shares it: a reference on the very link its sink owns,
-    /// behind no second pointer, on either side.
-    #[test]
-    fn a_pump_is_shared_as_its_own_stack_shares_it() {
-        let made = left()
-            .open_initiator(Locator::udp(AT))
-            .expect("the first stack dials udp/");
-        // SAFETY: the pump is shared, and its reference read, while `sink` lives, to the test's end.
-        let (sink, pump) = unsafe { made.into_parts() };
-        let EitherPump::Left(inner) = &pump else {
-            panic!("the first stack's link");
-        };
-        // SAFETY: as above.
-        let before = CellRef::as_ptr(&unsafe { inner.reference() });
-        let shared = crate::session_drive::SharedPump::share(pump);
-        // The first stack hands its reference on: the same link, behind no second pointer.
-        assert!(core::ptr::addr_eq(CellRef::as_ptr(&shared), before));
-        assert!(shared.holds_input());
-        let taken = right()
-            .open_acceptor(7447)
-            .expect("the second stack takes any port");
-        // SAFETY: the pump is shared and read while `taken_sink` lives, to the test's end.
-        let (taken_sink, taken_pump) = unsafe { taken.into_parts() };
-        let other = crate::session_drive::SharedPump::share(taken_pump);
-        assert!(
-            !other.holds_input(),
-            "the second stack's link, shared by its own form"
-        );
-        drop((other, taken_sink, shared, sink));
     }
 
     #[test]
@@ -1758,7 +1552,6 @@ mod tests {
             .accept()
             .expect("the listener is whole")
             .expect("one connection waits");
-        assert!(matches!(taken.pump(), EitherPump::Right(_)));
         assert!(!taken.pump().holds_input(), "the second stack's link");
         assert!(matches!(listener.accept(), Ok(None)));
         assert!(matches!(
