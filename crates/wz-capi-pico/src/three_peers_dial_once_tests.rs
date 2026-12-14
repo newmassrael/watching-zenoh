@@ -357,7 +357,7 @@ fn first_dials_unanswered(upstream: Upstream) -> [Vec<Carried>; 2] {
     let node = |at: usize, connect: Vec<u16>, ran: Arc<Barrier>, close: Arc<Barrier>| {
         let listen = ports[at];
         std::thread::spawn(move || unsafe {
-            let mut session = open(listen, &connect, ZIDS[2 - at], Some(RETRY_MS));
+            let mut session = open(listen, &connect, ZIDS[at], Some(RETRY_MS));
             let until = Instant::now() + RUN;
             while Instant::now() < until {
                 put(&session);
@@ -375,6 +375,7 @@ fn first_dials_unanswered(upstream: Upstream) -> [Vec<Carried>; 2] {
     };
     let first = node(0, relayed.to_vec(), ran.clone(), close.clone());
     std::thread::sleep(Duration::from_millis(200));
+    // Their dials pass relays too, as every connection of the program this stands for does.
     let back = [Relay::to(ports[0]), Relay::to(ports[0])];
     let second = node(1, vec![back[0].port, ports[2]], ran.clone(), close.clone());
     let third = node(2, vec![back[1].port, ports[1]], ran.clone(), close.clone());
@@ -391,7 +392,9 @@ fn first_dials_unanswered(upstream: Upstream) -> [Vec<Carried>; 2] {
     for node in [first, second, third] {
         node.join().expect("a node's thread");
     }
-    eprintln!("PROBE back {:?}", back.map(Relay::stop));
+    for relay in back {
+        relay.stop();
+    }
     relays.map(Relay::stop)
 }
 
@@ -420,7 +423,6 @@ fn a_peer_whose_first_dials_ended_unanswered_dials_no_endpoint_past_its_answer()
     let carried = first_dials_unanswered(Upstream::Once {
         listens: Arc::default(),
     });
-    eprintln!("PROBE once {carried:?}");
     assert!(
         carried.iter().all(|links| {
             let answered = links.iter().filter(|(_, back)| *back > 0).count();
