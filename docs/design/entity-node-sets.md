@@ -135,6 +135,15 @@ own.
   (cooperative engine, three members, the other member answering first),
   `a_fallback_to_the_groups_is_refused_where_the_build_joins_none`,
   `the_groups_fallback_is_read_only_with_a_destination` (pico door).
+- `fallback = ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER` (2,
+  `NodeFallback::GroupsEveryMember`) asks the same groups under the same
+  rules and takes every member's answers: the leg owes one Final for each
+  member the query's target counts, as a get to every node asked of the group
+  does, and the row is not narrowed. A write that states it falls back as
+  under `Groups`, whose datagram every member takes anyway. Tests:
+  `a_get_to_a_node_that_falls_back_for_every_member_takes_each_members_answer`
+  (cooperative engine, the other member answering late),
+  `a_get_that_falls_back_says_whose_answers_it_takes` (its reach).
 
 ### 4.1 A write's group fallback
 

@@ -20177,7 +20177,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|(_, group)| group);
                 // A group that holds no member reaches nobody, as zenoh-pico's get with no peer does.
                 let finals = group.map_or(0, |group| {
-                    group.finals_of(query, remote, reach.fallback_node())
+                    group.finals_of(
+                        query,
+                        remote,
+                        reach.fallback_node(),
+                        reach.takes_every_member(),
+                    )
                 });
                 if finals > 0 {
                     let rows = tables_mut(&mut core.app);
@@ -20189,11 +20194,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         unsent = Some(Declined::GroupsPastBound);
                     }
                     // Narrowed to its node's answers before the query is written, so no other
-                    // member's reply or Final is taken.
+                    // member's reply or Final is taken, unless it takes every member's.
                     #[cfg(feature = "get-to-peer")]
                     let owed = owed
                         && reach
                             .fallback_node()
+                            .filter(|_| !reach.takes_every_member())
                             .is_none_or(|node| rows.admit_answers_only_of(get, node));
                     // The key as the session may send it, as a link is sent it (`GetSend::abi`).
                     let literal = WireKey::literal();

@@ -104,6 +104,23 @@ pub enum NodeFallback {
     /// A query is asked of each multicast group whose member table holds the node, taking that
     /// member's replies and Final alone; a write is sent on one such group ([`fallback_leg`]).
     Groups,
+    /// A query is asked of each multicast group whose member table holds the node, as under
+    /// [`Self::Groups`], and takes the replies and the Final of every member of those groups, the
+    /// node's among them: the answers a get to every node asked of those groups takes. A write is
+    /// sent as under [`Self::Groups`], whose group's datagram every member takes anyway.
+    GroupsEveryMember,
+}
+
+impl NodeFallback {
+    /// Whether a query or a write no link reaches the node of is sent on the groups holding it.
+    pub const fn falls_back(self) -> bool {
+        !matches!(self, Self::Nothing)
+    }
+
+    /// Whether a query that falls back takes every member's answers rather than the node's alone.
+    pub const fn takes_every_member(self) -> bool {
+        matches!(self, Self::GroupsEveryMember)
+    }
 }
 
 /// Where a write addressed to one node that falls back to its groups ([`NodeFallback::Groups`]) is
@@ -942,6 +959,23 @@ mod tests {
         );
         assert!(Target::Node(&[0xc9]).takes_links(&own));
         assert!(!Target::Node(&own).takes_own(&own));
+    }
+
+    /// Each fallback says whether it sends on the groups and whether a query takes every member's
+    /// answers: none sends nowhere, the groups' takes the node's alone, and the every-member one
+    /// takes them all. Turned red by a fallback read as another (`NodeFallback::falls_back`,
+    /// `NodeFallback::takes_every_member`).
+    #[test]
+    fn each_fallback_says_where_it_sends_and_whose_answers_it_takes() {
+        assert_eq!(
+            [
+                NodeFallback::Nothing,
+                NodeFallback::Groups,
+                NodeFallback::GroupsEveryMember
+            ]
+            .map(|fallback| (fallback.falls_back(), fallback.takes_every_member())),
+            [(false, false), (true, false), (true, true)]
+        );
     }
 
     /// A write that falls back goes to a face that reaches its node and to no group, whatever the

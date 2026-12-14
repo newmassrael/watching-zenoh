@@ -1966,21 +1966,24 @@ impl<
 
     /// The Finals the group's members owe `query` asked of it: none where the query
     /// asks no peer (`remote`) or the group asks no queries; for a get that falls back to the
-    /// groups holding the node `fallback` names, that node's one where the group holds it; else
-    /// one of each member the query's target counts.
+    /// groups holding the node `fallback` names, none where the group does not hold it, and that
+    /// node's one where it does, unless the get takes `every_member`'s answers; else one of each
+    /// member the query's target counts.
     #[cfg(feature = "query")]
     pub(super) fn finals_of(
         &self,
         query: &wz_session_core::query_parts::QueryAsk<'_>,
         remote: bool,
         fallback: Option<wz_session_core::session_zid::SessionZid>,
+        every_member: bool,
     ) -> u16 {
         if !remote || !self.declarations().asks_queries() {
             return 0;
         }
         match fallback {
-            Some(node) => u16::from(self.holds_member(&node)),
-            None => u16::try_from(query.remote_finals(self.member_count())).unwrap_or(u16::MAX),
+            Some(node) if !self.holds_member(&node) => 0,
+            Some(_) if !every_member => 1,
+            _ => u16::try_from(query.remote_finals(self.member_count())).unwrap_or(u16::MAX),
         }
     }
 

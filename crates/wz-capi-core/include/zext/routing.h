@@ -71,6 +71,10 @@ typedef uint8_t zext_get_end_t;
  * revision @abi-revision(close-keep-open-refuse-pending). */
 #define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
 #define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
+/* As ZEXT_GET_FALLBACK_GROUP, the replies and finals of every member of
+ * those groups taken, the destination's among them. Since revision
+ * @abi-revision(get-fallback-every-member). */
+#define ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER ((uint8_t)2)
 
 /* Where a liveliness token stands (zext_liveliness_token_state_t::phase). */
 typedef uint8_t zext_token_phase_t;
@@ -281,7 +285,10 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * fallback (get-to-peer, with a destination): ZEXT_GET_FALLBACK_GROUP asks a
  * destination no link reaches of each joined multicast group whose members
  * include it and that asks queries, and takes the replies and the final of
- * that member alone: the other members' answers never reach the callback. A
+ * that member alone: the other members' answers never reach the callback.
+ * ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER asks the same groups and takes the
+ * replies and the final of every member of them, as a get to every node
+ * asked of those groups would. Under either, a
  * link that reaches the destination is asked instead, and no group. A session
  * that joins no group answers ZEXT_ERR_UNSUPPORTED. Since revision
  * @abi-revision(close-keep-open-refuse-pending). ZEXT_GET_FALLBACK_NONE (0)
