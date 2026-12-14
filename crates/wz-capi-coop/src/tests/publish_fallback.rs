@@ -614,7 +614,8 @@ fn a_publish_that_falls_back_reports_each_member_of_its_group_where_asked() {
 /// A put on the groups, one of which holds no member, reports that group's send told that no
 /// member was there, whether the report notes a group once or by its members; the group that holds
 /// a member is told no reason. The sender joins the first group, which a member of its own joins
-/// too, and the second, which no other session joins. The CONTROL is the member hearing the put.
+/// too, and the second, which no other session joins; once that member left the first group, its
+/// send is told so as well. The CONTROL is the member hearing the put.
 /// Turned red by a take that marks no group empty (`note_group_members`, `keep_no_member`) or
 /// a group's leg that tells no reason (`note_group`).
 #[cfg(feature = "link-report")]
@@ -668,4 +669,25 @@ fn a_put_on_a_group_with_no_member_is_reported_no_peer() {
                 .any(|payload| payload == tag.as_bytes())
         });
     }
+    // The first group's one member leaves it: the take reads each table as it stands at the put,
+    // so that group's leg is told no member was there too.
+    wz_capi_port::SessionDrive::close(&*of_first);
+    turns.until("the sender to list no member of the first group", || {
+        groups_listing(&sender, OF_FIRST) == 0
+    });
+    let report = Noted(Mutex::default(), false, Mutex::default());
+    sender
+        .publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"left",
+            &PublishOptions::put().with_link_report(&report),
+        )
+        .expect("a put the groups carry");
+    assert_eq!(
+        *report.2.lock().unwrap(),
+        vec![(0, LinkReason::NoPeer), (1, LinkReason::NoPeer)],
+        "each group, its member gone: {:?}",
+        report.0.lock().unwrap()
+    );
 }

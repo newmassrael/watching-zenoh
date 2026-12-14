@@ -3311,3 +3311,165 @@ fn a_read_task_read_on_a_quiet_world_ends_at_the_sessions_bound() {
         assert_eq!(looks_of(&listener), looks, "no look at the face");
     });
 }
+
+/// A listener of the world holding two clients' faces, every message written as it is sent, after
+/// `declare` ran on each client and the world came to rest: the listener, the clients in the
+/// order they dialled, and where the first client's stream is bound on its host, which a test ends
+/// (`Sim::end_stream_at`).
+#[cfg(all(feature = "link-report", feature = "push"))]
+fn two_faces_written_as_sent(
+    sim: &Sim,
+    declare: impl Fn(&IpEngine),
+) -> (HandedSession, [HandedSession; 2], SocketAddr) {
+    let (listener, endpoint) = world_listening(sim, |config| {
+        config.max_faces = 2;
+        config.tx_queue.batching = false;
+    });
+    let clients = [
+        world_client(sim, &endpoint, 3, 0xc1),
+        world_client(sim, &endpoint, 4, 0xc2),
+    ];
+    for client in &clients {
+        declare(client);
+    }
+    sim.turns_until("two faces", || listener.faces_up() == 2);
+    sim.turns_to_rest();
+    let at: SocketAddr = endpoint
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a tcp endpoint names an address");
+    let first = sim
+        .dialled_from(host(3), at)
+        .expect("the first client dialled the listener");
+    (listener, clients, first)
+}
+
+/// What `report` noted of the face whose peer is the client `id`: its outcome and each reason it
+/// was told; `None` where no entry names that peer.
+#[cfg(all(feature = "link-report", feature = "push"))]
+fn noted_for(
+    report: &super::get::Reported,
+    id: u8,
+) -> Option<(
+    wz_session_core::link_report::LinkOutcome,
+    Vec<wz_session_core::link_report::LinkReason>,
+)> {
+    let entries = report.entries();
+    let at = entries.iter().position(|entry| entry.1 == config_zid(id))?;
+    let reasons = report
+        .reasons()
+        .into_iter()
+        .filter(|(entry, _)| *entry == at)
+        .map(|(_, reason)| reason)
+        .collect();
+    Some((entries[at].2, reasons))
+}
+
+/// A put on two faces whose first face's stream ended under it, before any read of the listener's
+/// found the end, is reported no route on that face and told that its link's end cut it off, and
+/// sent on the other, told no reason: both faces are up as the take decides the put, and the
+/// first one's stream, ended both ways (`Sim::end_stream_at`), takes nothing of the write the
+/// put's leg makes on it, which closes that link's sends. The CONTROL is the second client hearing
+/// the put. Turned red by a leg that settles a send its link took nothing of with its sends closed
+/// as any other (`LinkLeg::settle_on`), which tells no reason. Run under each seed of `SEEDS`,
+/// every session handed to the world.
+#[cfg(all(feature = "push", wz_write_reports))]
+#[test]
+fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alone() {
+    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let heard = Mutex::new(Vec::new());
+        let (listener, _clients, cut) = two_faces_written_as_sent(&sim, |client| {
+            heard.lock().unwrap().push(counting(client, "demo/cut/**"));
+        });
+        sim.end_stream_at(cut);
+        let report = super::get::Reported::with_room(2);
+        let _ = listener.publish_on_wire_all(
+            "demo/cut/put",
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_link_report(&report),
+        );
+        assert_eq!(
+            (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
+            (
+                Some((LinkOutcome::NoRoute, vec![LinkReason::Aborted])),
+                Some((LinkOutcome::Sent, vec![])),
+            ),
+            "seed {seed:#x}: {:?}, {:?}",
+            report.entries(),
+            report.reasons()
+        );
+        let heard = heard.into_inner().unwrap();
+        sim.turns_until("CONTROL: the second client to hear the put", || {
+            heard[1].load(Ordering::SeqCst) == 1
+        });
+    });
+}
+
+/// A get on two faces whose first face's stream ended under it, before any read of the listener's
+/// found the end, is reported no route on that face and told that its link's end cut it off, and
+/// sent on the other, told no reason, in each form of the session's locks: written in the hold
+/// that decides it (the one-lock form, noted at once, `ReportedLegs::note_face_aborted`) as
+/// written after it (settled at its write, `ReportedLegs::settle_aborted`). Both faces are up as
+/// the get is decided, and the first one's stream, ended both ways (`Sim::end_stream_at`), takes
+/// nothing of the request written on it, which closes that link's sends. The CONTROL is the one
+/// leg issued, the live face's. Turned red by a leg whose cut-off send is noted or settled as any
+/// other (`GetSend::cut` unread or left unwritten), which tells no reason. Run under each seed of
+/// `SEEDS`, every session handed to the world.
+#[cfg(all(feature = "link-report", feature = "push"))]
+#[test]
+fn a_get_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alone() {
+    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    use wz_session_core::query_mode::QueryTarget;
+    use wz_session_core::query_options::QueryOptionsOf;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _clients, cut) = two_faces_written_as_sent(&sim, |client| {
+            client
+                .declare_entity_on_wire(
+                    "demo/cut/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(
+                            |_query: &QueryRef<'_>,
+                             _row: QueryRow,
+                             _queryable: wz_capi_port::QblId| {},
+                        ),
+                    ),
+                )
+                .expect("the client declares its queryable");
+        });
+        sim.end_stream_at(cut);
+        let report = super::get::Reported::with_room(2);
+        let opts: QueryOptionsOf<'_> = remote_get().with_target(QueryTarget::All);
+        let (issued, _leg) = ask(
+            &listener,
+            "demo/cut/q",
+            &opts.with_link_report(&report),
+            None,
+        );
+        assert_eq!(
+            issued,
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the live face's leg alone"
+        );
+        assert_eq!(
+            (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
+            (
+                Some((LinkOutcome::NoRoute, vec![LinkReason::Aborted])),
+                Some((LinkOutcome::Sent, vec![])),
+            ),
+            "seed {seed:#x}: {:?}, {:?}",
+            report.entries(),
+            report.reasons()
+        );
+    });
+}
