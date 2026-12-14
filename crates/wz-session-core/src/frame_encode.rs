@@ -352,7 +352,11 @@ pub(crate) mod frame_head {
     /// # Errors
     ///
     /// `BufferOverflow` for an `out` shorter than [`FRAME_HEAD_ROOM`].
-    #[inline(always)]
+    // Out of line where a put at rest writes its frame's header beside the send places: the codec's
+    // body then has this one caller, where a build that writes no extension leaves out the walk of
+    // them, which a body called from two places keeps.
+    #[cfg_attr(wz_rest_puts, inline(never))]
+    #[cfg_attr(not(wz_rest_puts), inline(always))]
     pub(crate) fn lay_frame_head(
         out: &mut [u8],
         sn: u64,
