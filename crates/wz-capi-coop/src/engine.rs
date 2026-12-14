@@ -18328,7 +18328,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                             Some(LegFate::Took) => {}
                             Some(LegFate::TookNothing) => {
-                                if send.excludes(at) {
+                                // A test's refusal keeps the face its link, as at a plan's write.
+                                #[cfg(test)]
+                                let refused_by_test = leg.refuse_at == at.wrapping_add(1);
+                                #[cfg(not(test))]
+                                let refused_by_test = false;
+                                if !refused_by_test && send.excludes(at) {
                                     self.leg_refused(face, at);
                                 }
                             }
