@@ -28,15 +28,17 @@ use wz_capi_pico::open_declared::{
     zext_close, zext_close_options_default, zext_close_options_t, zext_declaration_data_t,
     zext_declaration_kind_t, zext_declaration_publisher_t, zext_declaration_subscriber_t,
     zext_declaration_t, zext_open, zext_open_options_default, zext_open_options_t,
-    ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE, ZEXT_DECLARE_PUBLISHER,
-    ZEXT_DECLARE_SUBSCRIBER,
+    zext_session_start, ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE, ZEXT_DECLARE_PUBLISHER,
+    ZEXT_DECLARE_SUBSCRIBER, ZEXT_OPEN_START_LATER,
 };
-use wz_capi_pico::result::Z_ERR_SESSION_CLOSED;
+use wz_capi_pico::result::{ZEXT_ERR_SESSION_NOT_STARTED, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::{
-    z_closure_sample, z_closure_sample_move, z_config_default, z_internal_publisher_check,
-    z_internal_subscriber_check, z_loaned_keyexpr_t, z_owned_closure_sample_t, z_owned_config_t,
-    z_owned_publisher_t, z_owned_subscriber_t, z_session_is_closed, z_session_loan,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
+    z_declare_publisher, z_delete, z_internal_publisher_check, z_internal_subscriber_check,
+    z_loaned_keyexpr_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_publisher_t, z_owned_subscriber_t, z_publisher_delete, z_publisher_loan,
+    z_publisher_move, z_publisher_put, z_put, z_session_is_closed, z_session_loan,
+    z_undeclare_publisher, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
 
 use crate::streams::Streams;
@@ -164,6 +166,95 @@ unsafe fn open_with(
     }
 }
 
+/// A session of `world` left prepared by its open (`ZEXT_OPEN_START_LATER`), listening over
+/// `streams`.
+fn prepared(world: &World, streams: &Arc<Streams>) -> Node {
+    // SAFETY: `ext` is a live value of this frame, its size stated as a program states it, and
+    // names no declaration.
+    unsafe {
+        let mut ext: zext_open_options_t = std::mem::zeroed();
+        ext.struct_size = std::mem::size_of::<zext_open_options_t>();
+        zext_open_options_default(&mut ext);
+        ext.start = ZEXT_OPEN_START_LATER;
+        world
+            .open_through(
+                &mut listening(streams, Streams::LOCATOR),
+                |session, moved| zext_open(session, moved, std::ptr::null(), &ext),
+            )
+            .expect("a prepared session opens")
+    }
+}
+
+/// What each write of a program answers on `node`: a put, a delete, and the same two through
+/// `publisher`.
+fn writes(node: &Node, key: &CStr, publisher: &z_owned_publisher_t) -> [i8; 4] {
+    let payload = || {
+        // SAFETY: a live value of this frame.
+        unsafe {
+            let mut payload: z_owned_bytes_t = std::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut payload, c"w".as_ptr()), Z_OK);
+            payload
+        }
+    };
+    let key = view(key);
+    // SAFETY: a live session, key and publisher, and payloads moved once.
+    unsafe {
+        let session = z_session_loan(&**node);
+        let key = z_view_keyexpr_loan(&key);
+        let publisher = z_publisher_loan(publisher);
+        [
+            z_put(session, key, z_bytes_move(&mut payload()), std::ptr::null()),
+            z_delete(session, key, std::ptr::null()),
+            z_publisher_put(publisher, z_bytes_move(&mut payload()), std::ptr::null()),
+            z_publisher_delete(publisher, std::ptr::null()),
+        ]
+    }
+}
+
+/// What each get of a program answers on `node`, each of whose closures adds its drop to
+/// `drops`: a get and, where the build has one, a liveliness get.
+#[cfg(feature = "query")]
+fn gets(node: &Node, key: &CStr, drops: &AtomicUsize) -> Vec<i8> {
+    let closure = || {
+        // SAFETY: a live value of this frame; the context outlives the drop.
+        unsafe {
+            let mut closure: wz_capi_pico::z_owned_closure_reply_t = std::mem::zeroed();
+            assert_eq!(
+                wz_capi_pico::z_closure_reply(
+                    &mut closure,
+                    None,
+                    Some(count_drop),
+                    std::ptr::from_ref(drops).cast_mut().cast(),
+                ),
+                Z_OK
+            );
+            closure
+        }
+    };
+    let key = view(key);
+    // SAFETY: a live session and key, and closures moved once.
+    unsafe {
+        let session = z_session_loan(&**node);
+        let key = z_view_keyexpr_loan(&key);
+        vec![
+            wz_capi_pico::z_get(
+                session,
+                key,
+                std::ptr::null(),
+                wz_capi_pico::z_closure_reply_move(&mut closure()),
+                std::ptr::null_mut(),
+            ),
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_pico::liveliness::z_liveliness_get(
+                session,
+                key,
+                wz_capi_pico::z_closure_reply_move(&mut closure()),
+                std::ptr::null_mut(),
+            ),
+        ]
+    }
+}
+
 /// The close options over the `count` elements at `declarations`.
 fn close_options(declarations: *mut zext_declaration_t, count: usize) -> zext_close_options_t {
     // SAFETY: a struct of plain fields, which the door's default then fills to its size.
@@ -224,6 +315,68 @@ fn a_session_opens_and_closes_with_its_declarations() {
         assert!(!z_internal_publisher_check(&publ));
         assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure, once");
         World::release(session);
+    }
+}
+
+/// A session left prepared takes a declaration and a key and refuses every write and every get
+/// `ZEXT_ERR_SESSION_NOT_STARTED`, sending nothing and dropping each get's closure once; started,
+/// it takes the same writes; and closed before its start it answers as a closed session does.
+/// The CONTROL is the started session. Turned red by a write or a get of a prepared session
+/// answered `Z_OK`, which nothing sends then or later.
+#[test]
+fn a_session_not_started_refuses_every_write_and_get() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let key = c"demo/od/prepared";
+    // SAFETY: every pointer is to a live value of this frame.
+    unsafe {
+        for starts in [true, false] {
+            let mut node = prepared(&world, &streams);
+            let mut publ: z_owned_publisher_t = std::mem::zeroed();
+            let viewed = view(key);
+            assert_eq!(
+                z_declare_publisher(
+                    z_session_loan(&*node),
+                    &mut publ,
+                    z_view_keyexpr_loan(&viewed),
+                    std::ptr::null(),
+                ),
+                Z_OK,
+                "a prepared session takes a declaration"
+            );
+            assert_eq!(
+                writes(&node, key, &publ),
+                [ZEXT_ERR_SESSION_NOT_STARTED; 4],
+                "each write"
+            );
+            #[cfg(feature = "query")]
+            {
+                let drops = AtomicUsize::new(0);
+                let answers = gets(&node, key, &drops);
+                assert!(
+                    answers.iter().all(|at| *at == ZEXT_ERR_SESSION_NOT_STARTED),
+                    "each get: {answers:?}"
+                );
+                assert_eq!(
+                    drops.load(Ordering::SeqCst),
+                    answers.len(),
+                    "each get's closure, once"
+                );
+            }
+            if starts {
+                assert_eq!(zext_session_start(z_session_loan(&*node)), Z_OK);
+                assert_eq!(writes(&node, key, &publ), [Z_OK; 4], "CONTROL: started");
+            }
+            assert_eq!(z_undeclare_publisher(z_publisher_move(&mut publ)), Z_OK);
+            assert_eq!(world.close_keeping(&mut node), Z_OK);
+            let session = z_session_loan(&*node);
+            assert_ne!(
+                z_delete(session, z_view_keyexpr_loan(&viewed), std::ptr::null()),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "a closed session is closed, started or not"
+            );
+            World::release(node);
+        }
     }
 }
 

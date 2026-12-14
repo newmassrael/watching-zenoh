@@ -392,10 +392,6 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
         self.cell().transport.borrow().lends_until_next_receive()
     }
 
-    fn give_back_rx(&mut self) -> Option<wz_session_core::byte_cells::ByteBuf> {
-        self.cell().transport.borrow_mut().give_back_rx()
-    }
-
     fn frame_budget(&self) -> Option<u16> {
         self.cell().transport.borrow().frame_budget()
     }

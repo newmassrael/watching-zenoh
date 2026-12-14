@@ -274,6 +274,12 @@
 "wz-capi-c:--test=session_roles:3bd2a72b" = "wz-capi-c|hook|--test=session_roles|"
 "wz-capi-c:--test=session_roles:3bd2a72b router-node" = ""
 
+# An advanced publisher's gate of each new link on its cache through this ABI's door
+# (`link-history-gate`): the wait read, the codes of its refusals, and the declaration on a session,
+# refused without a cache. The filter is the module, so a test added to it is claimed.
+"wz-capi-c:advanced::tests::link_gates:::140143c2" = "wz-capi-c|hook|advanced::tests::link_gates::|"
+"wz-capi-c:advanced::tests::link_gates:::140143c2 link-history-gate" = ""
+
 # The program's transport through this ABI's doors (`app-transport`, on the cooperative engine of
 # `os-host` alone): the doors' refusals and codes, the numbers shared with the pico ABI, the
 # table's layout, the drop of the program's context once, and the open refused for what the

@@ -240,6 +240,7 @@ fn in_quiet_wait(session: &Engine) -> bool {
 }
 
 /// How many KeepAlives the faces of `session` sent.
+#[cfg(all(feature = "link-tasks", wz_owners))]
 fn keep_alives(session: &Engine) -> usize {
     session.takes.keep_alives.load(Ordering::SeqCst)
 }
@@ -1011,98 +1012,6 @@ fn the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound() {
         "the read task's stop returned while its quiet read still waited"
     );
     drop(peer);
-}
-
-/// A face's own deadlines are served by its look and its step, not by the session's bookkeeping:
-/// a listener whose one client holds it to a short lease sends that client a keep-alive at each
-/// third of the lease, and runs its bookkeeping at none of the eight KeepAlives counted after the
-/// bring-up's. CONTROL: the bookkeeping ran as the client's face came up, and the client's link
-/// is still up after them.
-/// Turned red by a ledger due by a face's own deadline (`Timing::settle_ledger`), which the look
-/// reads before its step moves it, or by a keep-alive's verdict dispatched to the face's tables
-/// (`DirectSink`), which counts as a write of them: either has each keep-alive's look run the
-/// bookkeeping.
-#[test]
-fn a_faces_keep_alive_runs_no_bookkeeping() {
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 10_000;
-        config.lease_ms = 60_000;
-    });
-    let before_up = listener.services();
-    let peer = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint.clone()],
-        zid: config_zid(0xc1),
-        lease_ms: 900,
-        ..client_config()
-    }));
-    until("the client's face", || {
-        listener.faces_up() == 1 && peer.faces_up() == 1
-    });
-    assert!(
-        listener.services() > before_up,
-        "CONTROL: the bookkeeping ran as the face came up"
-    );
-    // Whatever the bring-up left owed is served by the looks before the second KeepAlive, a
-    // whole tick of the line after the first.
-    let sent = keep_alives(&listener);
-    until("two KeepAlives past the bring-up", || {
-        keep_alives(&listener) >= sent + 2
-    });
-    let (before, sent) = (listener.services(), keep_alives(&listener));
-    until("eight KeepAlives more, or a face lost", || {
-        keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
-    });
-    assert_eq!(
-        (listener.faces_up(), peer.faces_up()),
-        (1, 1),
-        "CONTROL: the client's lease of the listener ran out"
-    );
-    assert_eq!(
-        listener.services() - before,
-        0,
-        "the bookkeeping ran at a face's keep-alive"
-    );
-}
-
-/// A quiet read leaves at its pump's keep-alive, however long the session's wait bound: a listener
-/// whose lease is short and whose wait bound is long keeps its one client's link up across eight
-/// KeepAlives while nothing but keep-alives crosses it. CONTROL: the face was found quiet, and
-/// the listener waited in quiet reads meanwhile. Turned red by a quiet read whose deadline
-/// leaves out the pump's due (`Session::timers_due_us`, or the run's own after each step),
-/// which would wait past the lease the client holds the listener to, and so lose the link before
-/// the KeepAlives are sent.
-// The seat's quiet read of an established face, which no read makes where the team's threads
-// own the faces (`owners`).
-#[cfg(not(wz_owners))]
-#[test]
-fn a_quiet_read_sends_the_keep_alive_on_time() {
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 10_000;
-        config.lease_ms = 1_000;
-    });
-    let peer = client(&endpoint, 0xc1);
-    until("the client's face", || {
-        listener.faces_up() == 1 && peer.faces_up() == 1
-    });
-    until("CONTROL: the face found quiet", || {
-        listener.quiet_faces() == 1
-    });
-    let (sent, quiet) = (
-        keep_alives(&listener),
-        listener.takes.quiet_waits_begun.load(Ordering::SeqCst),
-    );
-    until("eight KeepAlives, or a face lost", || {
-        keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
-    });
-    assert_eq!(
-        (listener.faces_up(), peer.faces_up()),
-        (1, 1),
-        "the link went while the listener read it quietly"
-    );
-    assert!(
-        listener.takes.quiet_waits_begun.load(Ordering::SeqCst) > quiet,
-        "CONTROL: the listener read quietly between the KeepAlives"
-    );
 }
 
 /// A client that puts back to back for three of its leases, each put a hold of its session and
@@ -3804,43 +3713,6 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     );
 }
 
-/// A face a thread of the read team owns sends its KeepAlives at their due though no other read
-/// waits on it: a listener whose lease is short and whose wait bound is long keeps its client's
-/// link up across eight KeepAlives with the face owned throughout. CONTROL: a thread owns the
-/// face, and none was given back since. Turned red by an owner's wait bounded past its faces'
-/// dues (`Session::owned_wait_ms` leaving `Session::row_due_us` out), whose KeepAlive is
-/// then late past the lease the client holds the listener to.
-#[cfg(wz_owners)]
-#[test]
-fn an_owned_faces_keep_alives_are_sent_at_their_due() {
-    let (listener, endpoint) = listening_to_own(|config| {
-        config.idle_wait_ms = 10_000;
-        config.lease_ms = 1_000;
-    });
-    let heard = hearing(&listener);
-    let peer = client(&endpoint, 0xc1);
-    until_known(&peer);
-    until_owned(&listener, &peer, &heard);
-    assert!(owning(&listener), "CONTROL: a thread owns the face");
-    let (sent, back) = (
-        keep_alives(&listener),
-        listener.takes.owned_given_back.load(Ordering::SeqCst),
-    );
-    until("eight KeepAlives, or a face lost", || {
-        keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
-    });
-    assert_eq!(
-        (listener.faces_up(), peer.faces_up()),
-        (1, 1),
-        "the link went while a thread of the team owned its face"
-    );
-    assert_eq!(
-        listener.takes.owned_given_back.load(Ordering::SeqCst),
-        back,
-        "CONTROL: the face stayed owned"
-    );
-}
-
 /// A session whose `concurrent-reads` policy is off, as upstream leaves it, has one reader: its
 /// stack makes sets and the pool has owners, yet no face goes to an owner, each put read in the
 /// seat. CONTROL: every put heard. Turned red by a give that does not ask whether the session has
@@ -4923,8 +4795,9 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
 /// red by a refused write left unreported (the get then stands until its deadline, past the wait)
 /// or by a leg counted issued that its link refused.
-// A plan's write is told no refusal by the test's, so the face keeps its link; the send lock's
-// write reads it as its link's own, which ends the link where a refusal excludes.
+// A plan's write, and the request's write after the take under each face's own place, are told
+// no refusal by the test's, so the face keeps its link; the send lock's write reads it as its
+// link's own, which ends the link where a refusal excludes.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kept() {

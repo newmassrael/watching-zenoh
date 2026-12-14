@@ -556,6 +556,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/handlers.rs` | S7 | |
 | `crates/wz-capi-pico/src/header_internals.rs` | S7 | |
 | `crates/wz-capi-pico/src/heap_refusal_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/hello.rs` | S7 | |
 | `crates/wz-capi-pico/src/history_queryables.rs` | S7 | |
 | `crates/wz-capi-pico/src/history_storage.rs` | S7 | |
 | `crates/wz-capi-pico/src/instance_key.rs` | S12 | |
@@ -563,6 +564,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/key_set.rs` | S7 | |
 | `crates/wz-capi-pico/src/keyexpr.rs` | S7 | |
 | `crates/wz-capi-pico/src/last_timestamp.rs` | S7 | |
+| `crates/wz-capi-pico/src/lent_query.rs` | S7 | |
+| `crates/wz-capi-pico/src/lent_reply.rs` | S7 | |
 | `crates/wz-capi-pico/src/lib.rs` | S7, S12 | |
 | `crates/wz-capi-pico/src/link_cause.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_facts.rs` | S7 | |
@@ -608,6 +611,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/qos.rs` | S7 | |
 | `crates/wz-capi-pico/src/querier.rs` | S7 | |
 | `crates/wz-capi-pico/src/query.rs` | S7 | |
+| `crates/wz-capi-pico/src/query_values.rs` | S7 | |
 | `crates/wz-capi-pico/src/redeclare.rs` | S12 | |
 | `crates/wz-capi-pico/src/redial_world.rs` | excluded: test | Tests of a stream the program's stack loses in the simulated world, and the dial that follows; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/refusal.rs` | S7 | |
@@ -619,6 +623,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/result.rs` | S7 | |
 | `crates/wz-capi-pico/src/revision.rs` | S7 | |
 | `crates/wz-capi-pico/src/revision_generated.rs` | excluded: generated | The ABI major, released majors and revision, written by `scripts/lib/abi_register.py` from `docs/abi/capi-pico/register.toml`; read with `revision.rs`, which includes it. |
+| `crates/wz-capi-pico/src/sample_miss.rs` | S7 | |
 | `crates/wz-capi-pico/src/scout.rs` | S7 | |
 | `crates/wz-capi-pico/src/segment_sender.rs` | S7 | |
 | `crates/wz-capi-pico/src/serde.rs` | S7 | |

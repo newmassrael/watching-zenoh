@@ -86,7 +86,7 @@ std-thread = []
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", default-features = false }
 
-# The Windows host's: the wait on an address, the threads and `Sleep` (`System_Threading`), the handle a thread is (`Foundation`) and the attributes `CreateThread`
+# The Windows host's: the wait on an address, the threads, and the timer of high resolution a timed wait and a sleep sleep on (`System_Threading`), the handle a thread is (`Foundation`) and the attributes `CreateThread`
 # is declared with (`Security`) and the performance counter the monotonic clock reads
 # (`System_Performance`), the precise system time the wall clock reads (`System_SystemInformation`),
 # the environment block `env_var` reads (`System_Environment`), the process's random number

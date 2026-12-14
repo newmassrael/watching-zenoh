@@ -406,6 +406,20 @@ that classify a document or compare two builds' surfaces, which build with it on
 signatures and answers are unchanged.
 '''
 
+[[revision]]
+revision = 30
+major = 1
+records = ["c-publisher-link-history"]
+summary = '''
+Each new link gated on the cache at an advanced publisher of the zenoh-c ABI (the
+link-history-gate capability): wz_capi_c_declare_advanced_publisher_ext is
+ze_declare_advanced_publisher with a wz_capi_c_advanced_publisher_ext_t, whose link_history_ms
+above 0 keeps each link that comes up after the declaration from the publisher's puts until the
+publisher's cache queryable has answered a query that came over that link, or that many
+milliseconds have passed since it came up. Off, as in zenoh-c, link_history_ms set is
+WZ_CAPI_C_E_UNSUPPORTED.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
@@ -1654,3 +1668,7 @@ since = 27
 [[symbol]]
 name = "wz_capi_c_session_step"
 since = 27
+
+[[symbol]]
+name = "wz_capi_c_declare_advanced_publisher_ext"
+since = 30

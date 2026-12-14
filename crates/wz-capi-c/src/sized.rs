@@ -18,7 +18,10 @@
 use core::mem::size_of;
 use core::ptr;
 
-#[cfg(feature = "app-transport")]
+#[cfg(any(
+    feature = "app-transport",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
 use crate::result::WZ_CAPI_C_E_UNSUPPORTED;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL};
 
@@ -27,7 +30,10 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL};
 /// # Safety
 /// The implementor is `#[repr(C)]`, its first field is `struct_size: usize`, and a value of all
 /// zero bytes is a valid one, each field's absent value.
-#[cfg(feature = "app-transport")]
+#[cfg(any(
+    feature = "app-transport",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
 pub(crate) unsafe trait SizedIn: Sized {
     /// The bytes of the fields every program of this struct has; a field added later lies past
     /// them. At least `struct_size` itself.
@@ -42,7 +48,10 @@ pub(crate) unsafe trait SizedIn: Sized {
 /// # Safety
 /// `at` is null or points at a struct whose first field is `struct_size`, with that many bytes
 /// readable. No alignment is assumed.
-#[cfg(feature = "app-transport")]
+#[cfg(any(
+    feature = "app-transport",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
 pub(crate) unsafe fn read_in<T: SizedIn>(at: *const T) -> Result<T, ZResult> {
     const { assert!(T::BASE >= size_of::<usize>() && T::BASE <= size_of::<T>()) };
     if at.is_null() {
@@ -151,7 +160,10 @@ mod tests {
     const BASE: usize = core::mem::offset_of!(Grown, added);
 
     // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a `Grown`.
-    #[cfg(feature = "app-transport")]
+    #[cfg(any(
+        feature = "app-transport",
+        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+    ))]
     unsafe impl SizedIn for Grown {
         const BASE: usize = BASE;
     }
@@ -164,7 +176,10 @@ mod tests {
 
     /// The bytes of a `Grown` with `struct_size` `size`, padded or cut to `len` bytes, its tail
     /// past this build's struct `tail`.
-    #[cfg(feature = "app-transport")]
+    #[cfg(any(
+        feature = "app-transport",
+        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+    ))]
     fn bytes_of(size: usize, len: usize, tail: u8) -> Vec<u8> {
         let mut bytes = vec![tail; len.max(size_of::<Grown>())];
         bytes[..size_of::<usize>()].copy_from_slice(&size.to_ne_bytes());
@@ -178,7 +193,10 @@ mod tests {
     /// this build's struct is read whole, and a longer one with a zero tail too. Turned red by a
     /// read of this build's struct whatever the program's size, which reads past the shorter
     /// buffer, or by a tail left unchecked.
-    #[cfg(feature = "app-transport")]
+    #[cfg(any(
+        feature = "app-transport",
+        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+    ))]
     #[test]
     fn a_struct_is_read_no_further_than_its_size() {
         let read = |bytes: &[u8]| {

@@ -147,52 +147,23 @@ use wz_session_core::sample::{EncodingRef, QosLevel};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 
-use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
+use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::wire_key_of;
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::{field, field_at};
-use crate::pubsub::{z_closure_drop_callback_t, z_loaned_sample_t, SampleMarshal, SampleParts};
+use crate::pubsub::{z_loaned_sample_t, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
 use wz_capi_port::WireKey;
 
-// --- pico enum-typed option fields -----------------------------------------
-
-/// pico `z_query_target_t` (`api/constants.h:262-266`): which queryables a get
-/// should reach. A plain C enum, as wide as the target's C ABI makes it (`crate::c_enum`).
-pub type z_query_target_t = crate::c_enum::PicoEnum;
-/// pico `Z_QUERY_TARGET_BEST_MATCHING` = 0 (`constants.h:262`), also
-/// `Z_QUERY_TARGET_DEFAULT`.
-pub const Z_QUERY_TARGET_BEST_MATCHING: z_query_target_t = 0;
-/// pico `Z_QUERY_TARGET_ALL` = 1 (`constants.h:263`).
-pub const Z_QUERY_TARGET_ALL: z_query_target_t = 1;
-/// pico `Z_QUERY_TARGET_ALL_COMPLETE` = 2 (`constants.h:264`).
-pub const Z_QUERY_TARGET_ALL_COMPLETE: z_query_target_t = 2;
-
-/// pico `z_consolidation_mode_t` (`api/constants.h:184-189`), the one pico enum with a
-/// negative value, as wide as the target's C ABI makes it (`crate::c_enum`).
-pub type z_consolidation_mode_t = crate::c_enum::PicoSignedEnum;
-/// pico `Z_CONSOLIDATION_MODE_AUTO` = **-1** (`constants.h:184`), also
-/// `Z_CONSOLIDATION_MODE_DEFAULT`. Negative, hence the signed type.
-pub const Z_CONSOLIDATION_MODE_AUTO: z_consolidation_mode_t = -1;
-/// pico `Z_CONSOLIDATION_MODE_NONE` = 0 (`constants.h:185`).
-pub const Z_CONSOLIDATION_MODE_NONE: z_consolidation_mode_t = 0;
-/// pico `Z_CONSOLIDATION_MODE_MONOTONIC` = 1 (`constants.h:186`).
-pub const Z_CONSOLIDATION_MODE_MONOTONIC: z_consolidation_mode_t = 1;
-/// pico `Z_CONSOLIDATION_MODE_LATEST` = 2 (`constants.h:187`).
-pub const Z_CONSOLIDATION_MODE_LATEST: z_consolidation_mode_t = 2;
-
-/// pico `z_query_consolidation_t` (`api/types.h:215-217`) — a one-field struct
-/// wrapping the mode, not a bare enum.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct z_query_consolidation_t {
-    pub mode: z_consolidation_mode_t,
-}
+// The reply's closure, the owned error and the values a get states are in every build; a get's are
+// these.
+pub use crate::lent_reply::*;
+pub use crate::query_values::*;
 
 /// pico `Z_GET_TIMEOUT_DEFAULT` = 10000 ms
 /// (`~/zenoh-pico/include/zenoh-pico/config.h.in:208`).
@@ -210,24 +181,6 @@ pub struct z_query_consolidation_t {
 /// `get_timeout_ms` is now belt-and-suspenders on this build; see there for
 /// the half that is still load-bearing (the `u64 -> u32` saturation).
 pub const Z_GET_TIMEOUT_DEFAULT: u64 = 10_000;
-
-// --- opaque loaned reply ---------------------------------------------------
-
-/// Opaque loaned reply (pico `z_loaned_reply_t`). The C callback holds only a
-/// pointer and passes it back to the accessors, so this stays opaque rather
-/// than reproducing pico's concrete `_z_reply_t` layout — the model
-/// `z_loaned_sample_t` / `z_loaned_query_t` already use.
-#[repr(C)]
-pub struct z_loaned_reply_t {
-    _opaque: [u8; 0],
-}
-
-/// Opaque loaned reply error (pico `z_loaned_reply_err_t`), what `z_reply_err`
-/// hands back.
-#[repr(C)]
-pub struct z_loaned_reply_err_t {
-    _opaque: [u8; 0],
-}
 
 /// A reply as its accessors read it, the one a callback is lent and the head of a kept one
 /// ([`KeptReply`]): its sample, which holds the value of an Ok reply and the payload and encoding
@@ -461,7 +414,7 @@ fn replier_of(responder: Option<(&[u8], u32)>) -> crate::entity::z_entity_global
 ///
 /// # Safety
 /// `handle` must be a live [`KeptReply`]'s handle, let go of once by each owner.
-unsafe fn free_reply_marshal(handle: *mut c_void) {
+pub(crate) unsafe fn free_reply_marshal(handle: *mut c_void) {
     let_go_of_reply(handle);
 }
 
@@ -533,63 +486,21 @@ pub(crate) unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t) -> Option
     Some(&*(reply as *const ReplyMarshal))
 }
 
-/// Read the marshal behind a loaned reply ERROR. `z_reply_err` hands back the
-/// same marshal address re-typed, so this is the mirror of [`reply_marshal`].
+/// The sample of the error behind a loaned reply error, which holds the error's payload and
+/// encoding as an Ok reply's sample holds its value; `None` for a null pointer. `z_reply_err`
+/// hands back the reply's marshal re-typed and an owned error's loan the marshal it holds, so this
+/// reads it as [`reply_marshal`] does.
 ///
 /// # Safety
-/// `err` must be null or a pointer this crate handed back from `z_reply_err`.
-unsafe fn reply_err_marshal<'a>(err: *const z_loaned_reply_err_t) -> Option<&'a ReplyMarshal> {
+/// `err` must be null or a pointer this crate handed back from `z_reply_err` or
+/// `z_reply_err_loan`.
+pub(crate) unsafe fn reply_err_sample(
+    err: *const z_loaned_reply_err_t,
+) -> Option<*const z_loaned_sample_t> {
     if err.is_null() {
         return None;
     }
-    Some(&*(err as *const ReplyMarshal))
-}
-
-// --- C closure types -------------------------------------------------------
-
-/// pico `z_closure_reply_callback_t`: `void call(z_loaned_reply_t*, void*)`
-/// (`session/session.h:159`, aliased at `api/types.h:743`).
-///
-/// The reply pointer is NON-const, unlike the query plane's — pico's own example
-/// signs it `void reply_handler(z_loaned_reply_t *reply, void *ctx)`
-/// (`examples/unix/c11/z_get.c:35`). The accessors still take `const`, so the
-/// mutability is nominal, but the callback typedef must match or a C compiler
-/// rejects the assignment.
-pub type z_closure_reply_callback_t =
-    Option<unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void)>;
-
-/// Owned reply closure (pico `z_owned_closure_reply_t`, 24 B:
-/// `{ context, call, drop }` in that field order — `api/types.h:745-749`).
-#[repr(C)]
-pub struct z_owned_closure_reply_t {
-    pub(crate) context: *mut c_void,
-    pub(crate) call: z_closure_reply_callback_t,
-    pub(crate) drop: z_closure_drop_callback_t,
-}
-
-/// Loaned reply closure (pico `z_loaned_closure_reply_t`), same layout.
-#[repr(C)]
-pub struct z_loaned_closure_reply_t {
-    pub(crate) context: *mut c_void,
-    pub(crate) call: z_closure_reply_callback_t,
-    pub(crate) drop: z_closure_drop_callback_t,
-}
-
-/// Moved reply closure (pico `z_moved_closure_reply_t`).
-#[repr(C)]
-pub struct z_moved_closure_reply_t {
-    pub(crate) _this: z_owned_closure_reply_t,
-}
-
-impl z_owned_closure_reply_t {
-    #[inline]
-    fn null_value() -> Self {
-        Self {
-            context: core::ptr::null_mut(),
-            call: None,
-            drop: None,
-        }
-    }
+    Some((*(err as *const ReplyMarshal)).sample.as_loaned())
 }
 
 /// A C get's reply closure as its door adopts it — the querier plane's instantiation of the
@@ -796,39 +707,6 @@ fn lend_copied(view: &ReplyRef<'_>, then: &mut dyn FnMut(Whole<'_>)) -> bool {
     });
     drop(block);
     true
-}
-
-// --- closure_reply exports -------------------------------------------------
-
-crate::abi::impl_closure_doors!(
-    z_owned_closure_reply_t,
-    z_loaned_closure_reply_t,
-    z_moved_closure_reply_t,
-    z_closure_reply_callback_t,
-    *mut z_loaned_reply_t,
-    z_closure_reply,
-    z_closure_reply_call,
-    z_internal_closure_reply_null,
-    z_internal_closure_reply_check,
-    z_closure_reply_loan,
-    z_closure_reply_move
-);
-
-/// Take an owned reply closure out of `src` into `dst` (pico
-/// `z_closure_reply_take`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_reply_take(
-    dst: *mut z_owned_closure_reply_t,
-    src: *mut z_moved_closure_reply_t,
-) {
-    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
-}
-
-/// Drop an owned reply closure that was never handed to a get (pico
-/// `z_closure_reply_drop`): run the C `drop(context)` and null the struct.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_reply_drop(closure: *mut z_moved_closure_reply_t) {
-    crate::abi::closure_drop(closure.cast());
 }
 
 // --- get options -----------------------------------------------------------
@@ -1044,73 +922,6 @@ static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(crate::option_de
 pub unsafe extern "C" fn z_get_options_default(options: *mut z_get_options_t) {
     // SAFETY: the caller's.
     unsafe { write_defaults(options.cast(), &GET_DEFAULTS) };
-}
-
-// --- query-option constructors ---------------------------------------------
-//
-// pico's seven option constructors (`~/zenoh-pico/src/api/api.c:442-462`,
-// declared `include/zenoh-pico/api/primitives.h:1021-1080`). All are UNGATED —
-// they sit outside every `#if` in both files — so a default build has all seven
-// and a drop-in must too.
-//
-// R311y296 exports them because they are the idiomatic way a pico program fills
-// `z_get_options_t`: `opts.consolidation = z_query_consolidation_none();` is the
-// documented form, and without these it fails to link. Six of the seven sit
-// squarely in the basic `z_get` flow — far more mainstream than the querier
-// family this round deliberately withholds — and this crate's own docs cite
-// `z_reply_keyexpr_default()` and `z_query_consolidation_default()` as the
-// authority for the defaults while not exporting them, which was incoherent.
-
-/// pico `z_query_target_default` (`api.c:442`) — `Z_QUERY_TARGET_DEFAULT`.
-#[no_mangle]
-pub extern "C" fn z_query_target_default() -> z_query_target_t {
-    Z_QUERY_TARGET_BEST_MATCHING
-}
-
-/// pico `z_reply_keyexpr_default` (`api.c:444`) — `Z_REPLY_KEYEXPR_DEFAULT`,
-/// which is `Z_REPLY_KEYEXPR_MATCHING_QUERY` (`api/constants.h:291`), NOT ANY.
-#[no_mangle]
-pub extern "C" fn z_reply_keyexpr_default() -> z_reply_keyexpr_t {
-    crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY
-}
-
-/// pico `z_query_consolidation_auto` (`api.c:446-448`).
-#[no_mangle]
-pub extern "C" fn z_query_consolidation_auto() -> z_query_consolidation_t {
-    z_query_consolidation_t {
-        mode: Z_CONSOLIDATION_MODE_AUTO,
-    }
-}
-
-/// pico `z_query_consolidation_latest` (`api.c:450-462` family).
-#[no_mangle]
-pub extern "C" fn z_query_consolidation_latest() -> z_query_consolidation_t {
-    z_query_consolidation_t {
-        mode: Z_CONSOLIDATION_MODE_LATEST,
-    }
-}
-
-/// pico `z_query_consolidation_monotonic`.
-#[no_mangle]
-pub extern "C" fn z_query_consolidation_monotonic() -> z_query_consolidation_t {
-    z_query_consolidation_t {
-        mode: Z_CONSOLIDATION_MODE_MONOTONIC,
-    }
-}
-
-/// pico `z_query_consolidation_none`.
-#[no_mangle]
-pub extern "C" fn z_query_consolidation_none() -> z_query_consolidation_t {
-    z_query_consolidation_t {
-        mode: Z_CONSOLIDATION_MODE_NONE,
-    }
-}
-
-/// pico `z_query_consolidation_default` (`api.c:462`) — an alias of
-/// [`z_query_consolidation_auto`], not of `_none`.
-#[no_mangle]
-pub extern "C" fn z_query_consolidation_default() -> z_query_consolidation_t {
-    z_query_consolidation_auto()
 }
 
 /// The effective timeout for a get, applying pico's `0 → default` rewrite
@@ -1727,6 +1538,13 @@ impl Getting<'_> {
     ) -> ZResult {
         let engine = source.engine;
         let asked_for = &source.asked_for;
+        // A get of any kind on a prepared session has no one to ask, and would end at once as one
+        // nobody answered: refused as a put on it is. One on a closed session, or one whose close
+        // has begun, is the engine's to refuse.
+        let refused = crate::pubsub::life_refusal(engine, Z_OK);
+        if refused != Z_OK {
+            return refused;
+        }
         let token = self.moved.token.take().map(TokenRef::shared);
         let mut request;
         // The set a snapshot is asked on: a query carries its own.
@@ -2143,209 +1961,6 @@ pub unsafe extern "C" fn z_reply_err(
         }
         _ => core::ptr::null(),
     })
-}
-
-/// Borrow an error reply's payload — the error blob (pico
-/// `z_reply_err_payload`): the payload of the reply's sample, which holds the error's as it holds
-/// its encoding.
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_payload(
-    reply_err: *const z_loaned_reply_err_t,
-) -> *const z_loaned_bytes_t {
-    guard_val(|| match reply_err_marshal(reply_err) {
-        Some(marshal) => crate::pubsub::z_sample_payload(marshal.sample.as_loaned()),
-        None => core::ptr::null(),
-    })
-}
-
-// --- R311y559: the OWNED reply-error family + the reply clone / replier id ---
-//
-// Every export below is a symbol the real `libzenohpico.so` defines and this
-// cdylib did not. `z_owned_reply_err_t` is 72 B MEASURED against the built
-// library's own headers.
-
-/// What a `z_owned_reply_err_t` takes: pico's 72 B on a 64-bit host, and on a 32-bit one the
-/// handle alone, which is never more than pico's struct there (`crate::abi::element_bytes`).
-const REPLY_ERR_BYTES: usize = crate::abi::element_bytes(72);
-
-/// pico `z_owned_reply_err_t` — `{ _z_value_t _val }`, 72 B measured on a 64-bit host.
-///
-/// The handle model, as everywhere else in this crate: this crate's boxed
-/// marshal in slot 0, inert padding to upstream's size. The padding is what a
-/// C program stack-allocates, so its width is ABI even though nothing reads it.
-#[repr(C)]
-pub struct z_owned_reply_err_t {
-    handle: *mut c_void,
-    _pad: [u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
-}
-
-/// Moved reply error (pico `z_moved_reply_err_t`).
-#[repr(C)]
-pub struct z_moved_reply_err_t {
-    _this: z_owned_reply_err_t,
-}
-
-const _: () = {
-    assert!(core::mem::size_of::<z_owned_reply_err_t>() == REPLY_ERR_BYTES);
-};
-
-/// The ENCODING of an error reply's value (pico `z_reply_err_encoding`).
-///
-/// Reads through the SAME `ReplyMarshal` both producers point at — see
-/// [`z_reply_err_loan`] for why the owned form loans its POINTEE rather than
-/// itself, which is what makes one accessor serve both. The encoding lives on
-/// the marshal's sample half because that is where the reply body's E-flag is
-/// decoded, so this and `z_sample_encoding` read one field rather than two.
-///
-/// # Safety
-/// `reply_err` must be null or a live loaned reply error.
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_encoding(
-    reply_err: *const z_loaned_reply_err_t,
-) -> *const crate::encoding::z_loaned_encoding_t {
-    guard_val(|| match reply_err_marshal(reply_err) {
-        Some(marshal) => crate::pubsub::z_sample_encoding(marshal.sample.as_loaned()),
-        None => core::ptr::null(),
-    })
-}
-
-/// An owned error reply of a loaned one (pico `z_reply_err_clone`): a copy of one lent to a
-/// callback, one owner more of one kept already (`clone_reply_marshal`).
-///
-/// # Safety
-/// `dst` must be valid and writable; `src` must be null or a live loaned reply
-/// error handed to a callback.
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_clone(
-    dst: *mut z_owned_reply_err_t,
-    src: *const z_loaned_reply_err_t,
-) -> ZResult {
-    // The WHOLE marshal, not just the error blob: the owned value answers `z_reply_err_payload`
-    // AND `z_reply_err_encoding` after the callback frame is gone, and both read the marshal.
-    // The reply and its error lend the one marshal, so the reply's keep keeps either.
-    crate::abi::element_copy_into(
-        dst.cast(),
-        src.cast(),
-        <z_owned_reply_err_t>::facts(),
-        <z_owned_reply_t>::keep_copy,
-    )
-}
-
-/// Borrow an owned reply error (pico `z_reply_err_loan`).
-///
-/// Hands back the POINTEE — the boxed `ReplyMarshal` — not the owned struct's
-/// own address, which is the same shape `z_reply_loan` and `z_sample_loan` take
-/// (`impl_boxed_element!`). It is load-bearing rather than stylistic: the OTHER
-/// producer of a `z_loaned_reply_err_t` is `z_reply_err(reply)`, which hands
-/// back the dispatcher's marshal, and an accessor cannot tell two different
-/// pointee types apart behind one C pointer type. Loaning the pointee makes
-/// both producers yield a `ReplyMarshal`, so `z_reply_err_payload` and
-/// `z_reply_err_encoding` are ONE reader each rather than two arms that could
-/// disagree — or, worse, one arm reading a `bool` field as a pointer.
-///
-/// # Safety
-/// `err` must be null or a valid owned reply error.
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_loan(
-    err: *const z_owned_reply_err_t,
-) -> *const z_loaned_reply_err_t {
-    guard_val(|| {
-        if err.is_null() {
-            return core::ptr::null();
-        }
-        (*err).handle as *const z_loaned_reply_err_t
-    })
-}
-
-/// Mutably borrow an owned reply error (pico `z_reply_err_loan_mut`).
-///
-/// # Safety
-/// As [`z_reply_err_loan`].
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_loan_mut(
-    err: *mut z_owned_reply_err_t,
-) -> *mut z_loaned_reply_err_t {
-    guard_val(|| {
-        if err.is_null() {
-            return core::ptr::null_mut();
-        }
-        (*err).handle as *mut z_loaned_reply_err_t
-    })
-}
-
-/// Move-cast an owned reply error (pico `z_reply_err_move`).
-///
-/// # Safety
-/// As [`z_reply_err_loan`].
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_move(
-    err: *mut z_owned_reply_err_t,
-) -> *mut z_moved_reply_err_t {
-    err as *mut z_moved_reply_err_t
-}
-
-/// Take an owned reply error out of a moved wrapper (pico
-/// `z_reply_err_take`).
-///
-/// # Safety
-/// Both pointers must be null or valid and writable.
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_take(
-    dst: *mut z_owned_reply_err_t,
-    src: *mut z_moved_reply_err_t,
-) {
-    crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_reply_err_t>::facts());
-}
-
-crate::abi::impl_type_facts!(
-    z_owned_reply_err_t,
-    Some(free_reply_marshal as unsafe fn(*mut c_void))
-);
-
-/// Release an owned reply error (pico `z_reply_err_drop`).
-///
-/// # Safety
-/// `err` must be null or a valid moved reply error this crate produced.
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_drop(err: *mut z_moved_reply_err_t) {
-    crate::abi::obj_drop(err.cast(), <z_owned_reply_err_t>::facts());
-}
-
-/// Escape a borrowed reply error into an owned one (pico
-/// `z_reply_err_take_from_loaned`).
-///
-/// A copy of an error lent to a callback, as `z_sample_take_from_loaned` makes and for the same
-/// reason: the loaned form is a dispatcher-owned marshal still borrowed by the frame around the
-/// callback. Of an error kept already, one owner more of it, which leaves `src` as it was.
-///
-/// # Safety
-/// `dst` must be valid and writable; `src` must be null or a live loaned reply
-/// error.
-#[no_mangle]
-pub unsafe extern "C" fn z_reply_err_take_from_loaned(
-    dst: *mut z_owned_reply_err_t,
-    src: *mut z_loaned_reply_err_t,
-) -> ZResult {
-    z_reply_err_clone(dst, src as *const z_loaned_reply_err_t)
-}
-
-/// Zero an owned reply error (pico `z_internal_reply_err_null`).
-///
-/// # Safety
-/// `err` must be null or valid and writable.
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_reply_err_null(err: *mut z_owned_reply_err_t) {
-    crate::abi::obj_null(err.cast(), <z_owned_reply_err_t>::facts());
-}
-
-/// `true` iff the owned reply error holds a live value (pico
-/// `z_internal_reply_err_check`).
-///
-/// # Safety
-/// `err` must be null or a valid owned reply error.
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_reply_err_check(err: *const z_owned_reply_err_t) -> bool {
-    crate::abi::obj_check(err.cast())
 }
 
 /// An owned reply of a loaned one (pico `z_reply_clone`): a copy of one lent to a callback, one

@@ -7943,6 +7943,26 @@ def own_parting(text: str, parted: dict[str, tuple[str, list[str]]]) -> dict[str
             if lane in bodies and f"${{{entry[0]}" in bodies[lane]}
 
 
+#: The planner's lane tables beside its parting, by the key of `tables` that names each, and the
+#: table `runci_plan.plan` reads where that key names none.
+_LANE_TABLES = (("commands", runci_plan.lane_commands), ("packages", lambda: runci_plan.LANE_PACKAGES),
+                ("tools", lambda: runci_plan.LANE_TOOLS), ("modules", lambda: runci_plan.LANE_MODULES))
+
+
+def own_tables(text: str, tables: dict) -> dict:
+    """`tables` with each lane table of the planner (`_LANE_TABLES`, its own where `tables` names
+    none) cut to the lanes the dispatch script `text` has. A tree only compared was dispatched
+    before the planner's tables were written, so a row of a lane it does not have is a lane added
+    since, of which it has nothing to judge, and not a stale row: `runci_plan.plan` refuses a row
+    whose lane the dispatch table no longer has, which is the judged tree's question alone."""
+    have = set(runci_plan.lanes(text))
+    out = dict(tables)
+    for key, default in _LANE_TABLES:
+        table = tables.get(key)
+        out[key] = {lane: row for lane, row in (default() if table is None else table).items() if lane in have}
+    return out
+
+
 def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None,
           judged: bool = True, only: set[str] | None = None) -> list[dict]:
     """G(rev): one entry per unit of the planner. `judged` is the tree a verdict is asked of: the
@@ -7981,6 +8001,10 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
     listing = parted if parted is not None else runci_plan.PARTED_LANES
     if not judged:
         listing = parted = own_parting(ctx.text, listing)
+        try:
+            tables = own_tables(ctx.text, tables)
+        except ValueError as err:
+            raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     listed = {lane: got for lane, (_, argv) in listing.items()
               if lane not in runci_plan.PRODUCT_PARTED and (got := _stored_parts(ctx.tree, argv)) is not None}
     # A lane parted by a product is listed from it, which bx keeps by what it is made of. Where no
@@ -10189,6 +10213,31 @@ def selftest() -> int:
         # Red if the judged tree's deaf lane is planned instead of refused.
         expect("a judged tree whose lane function never reads its part key is refused",
                "never reads its part key" in deaf, deaf)
+        # A lane the head adds with a row of a planner's table (a tool it asks), then a head that
+        # takes it away again while the table keeps its row.
+        added_tables = {"commands": {}, "packages": {}, "tools": {"N": ["fixture-tool"]}, "modules": {}, "parted": {}}
+        added = step({RUNCI: _RUNCI_FIXTURE + "run_layer N layer_c_app || overall=1\n",
+                      WORKFLOWS[0]: _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer N\n",
+                      lane_decl.DECL_PATH: _DECL_FIXTURE + '\n[[lane]]\nid = "N"\nfn = "layer_c_app"\nclass = "D"\n'})
+        added_head = [u["id"] for u in lanes(root, added[1], tables=added_tables)]
+        try:
+            added_base = [u["id"] for u in lanes(root, added[0], tables=added_tables, decls_from=added[1],
+                                                 judged=False)]
+        except DigestError as err:
+            added_base = [str(err)]
+        # Red if a compared tree is refused for a lane it does not have yet: every change that adds
+        # a lane with a row of a table could then never be planned against its base.
+        expect("a lane the head adds is planned there, and the base that has none of it yet is planned without it",
+               "N" in added_head and "N" not in added_base and "O" in added_base, (added_head, added_base))
+        removed = step({RUNCI: _RUNCI_FIXTURE, WORKFLOWS[0]: _CI_FIXTURE, lane_decl.DECL_PATH: _DECL_FIXTURE})
+        try:
+            lanes(root, removed[1], tables=added_tables)
+            stale = ""
+        except DigestError as err:
+            stale = str(err)
+        # Red if a judged tree that no longer has a lane is planned while a table keeps its row.
+        expect("a judged tree whose dispatch table no longer has a lane a table names is refused",
+               "no longer has: N" in stale, stale)
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-parts-") as kept:
             PARTS_STORE = Path(kept)
             runs = COUNTS["listed"]

@@ -31,26 +31,21 @@ use crate::session::{
     z_open_options_t, z_owned_session_t, z_subscriber_options_t,
 };
 
+use crate::lent_query::z_moved_closure_query_t;
 #[cfg(feature = "liveliness")]
 use crate::liveliness::{z_liveliness_token_options_t, z_owned_liveliness_token_t};
 #[cfg(feature = "queryable")]
-use crate::query::{z_moved_closure_query_t, z_owned_queryable_t, z_queryable_options_t};
+use crate::query::{z_owned_queryable_t, z_queryable_options_t};
 #[cfg(not(feature = "liveliness"))]
 use unbuilt::{z_liveliness_token_options_t, z_owned_liveliness_token_t};
 #[cfg(not(feature = "queryable"))]
-use unbuilt::{z_moved_closure_query_t, z_owned_queryable_t, z_queryable_options_t};
+use unbuilt::{z_owned_queryable_t, z_queryable_options_t};
 
 /// The types of a kind this build does not declare, which an element of that kind still points
 /// at: the layout of `zext_declaration_t` is the same in every build, and such an element is
 /// refused `ZEXT_ERR_UNSUPPORTED` before anything it points at is read.
 #[cfg(any(not(feature = "queryable"), not(feature = "liveliness")))]
 pub mod unbuilt {
-    /// A queryable's moved closure, in a build that declares no queryable.
-    #[cfg(not(feature = "queryable"))]
-    #[repr(C)]
-    pub struct z_moved_closure_query_t {
-        _opaque: [u8; 0],
-    }
     /// A queryable's options, in a build that declares no queryable.
     #[cfg(not(feature = "queryable"))]
     #[repr(C)]

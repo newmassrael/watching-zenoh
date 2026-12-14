@@ -74,12 +74,17 @@ so a Windows compile error of a release package is found on the change that make
 for x86 in the build a package ships, composed as `--build` composes the link (`dll_check_commands`),
 and holds the DLL and its import library to what `--build` refuses a package's for
 (`linked_findings`): an import of Visual Studio's C runtime, an import of an API set of the C runtime
-by a name the set does not export, a mapped path of the build or an
+by a name the set does not export, a DLL that does not take part in Control Flow Guard
+(`guard_findings`), a mapped path of the build or an
 internal name, and a name of the core in its strings, and the link's map to naming functions the
-list lays out, which `--build` orders its second link by. The native libraries a Linux host cannot
-compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side) are stood in for and their symbols
-left unresolved, so what is read is the DLL less their objects, which the Windows package job
-reads. Layer C1pd runs it. One verdict line each; exit 1 when any failed.
+list lays out, which `--build` orders its second link by. It holds the DLL's exports to what the
+package's headers declare, as the package test does, the headers read by this host's C preprocessor
+(`build_header_doors`), and does the same for each arm of a profile that has one zenoh-pico switch
+at 0 and declares other doors for it (`switch_arm_symbols`), a build no release profile is. The
+native libraries a Linux host cannot compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side)
+are stood in for and their symbols left unresolved, so what is read is the DLL less their objects,
+which the Windows package job reads. Layer C1pd runs it. One verdict line each; exit 1 when any
+failed.
 
 `--check` stages the texts a package ships that are its source's and no build's (zenoh-pico's
 headers, wz's headers, the configuration documents, the usage notes, the examples and the written
@@ -275,7 +280,11 @@ and prints every line its source states it prints (`expect-line:`, `expected_lin
 that arm (`package_examples`), a program of one session per process, which it runs as two processes
 on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two sessions in one
 process, which a session of one thread that dials cannot answer. It holds every DLL of the package
-to the imports and exports `--build` holds it to (`library_findings`). The check program holds the
+to the imports and exports `--build` holds it to (`library_findings`) and to Control Flow Guard
+(`guard_findings`), and the DLLs of each build to
+the package's headers as MSVC's preprocessor reads them for a program (`header_probe`): every
+function of the package's own API they declare is exported by one of them, and every name one exports
+is declared there (`header_export_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
 sample through it. Last, the no-heap reading of the release build (`no_heap_reading`): the DLL held
 to the imports a count can stand in front of (`allocator_import_findings`), then
@@ -341,6 +350,15 @@ on a finding.
   so neither the Linux library nor its symbol table shows it; the Windows link refuses every
   name its loaded objects leave unresolved, kept or not. Layer C1st runs it on the build of the
   package's profile and configuration it makes for the host.
+* The DLL takes part in Control Flow Guard as a DLL Visual Studio links with `/guard:cf` does: every
+  crate of it is compiled with the guard's checks (`-C control-flow-guard`, `crates/.cargo/capi-nostd.toml`),
+  which has the compiler hand the linker `/guard:cf` and the linker write the table of the functions
+  a call through a pointer may reach, and the C it links follows that flag
+  (`wz_cdylib_build::target_c_control_flow_guard`). The load configuration directory Visual Studio's
+  C runtime would define, which points the loader at that table, the guard's check and dispatch
+  pointers and the security cookie, is `wz-msvc-runtime`'s (`_load_config_used`). Every DLL of each
+  build, and every DLL `--dll-check-release` links, is read back (`guard_findings`): one without
+  GUARD_CF, without that directory or without the table refuses the package.
 * The DLL is linked with `/Brepro` (no clock reading in the image) and `/PDBALTPATH:%_PDB%` (the
   symbols are named by file name, not by the build machine's path), and every crate of it is
   compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
@@ -399,6 +417,7 @@ import io
 import json
 import os
 import pathlib
+import posixpath
 import queue
 import re
 import secrets
@@ -816,6 +835,30 @@ DERIVATION_INPUTS = ("deploy/wz-config.toml", "crates/wz-capi-pico/Cargo.toml", 
 SCN_CNT_UNINITIALIZED_DATA = 0x00000080
 SCN_MEM_DISCARDABLE = 0x02000000
 SCN_MEM_WRITE = 0x80000000
+# Control Flow Guard as a DLL linked with `/guard:cf` by Visual Studio's linker carries it
+# (`guard_findings`): the optional header's DllCharacteristics bit that has the loader take the image's
+# table of the functions an indirect call may reach, and on x86 the one that says the image states no
+# exception handler; the load configuration directory (the data directory of that index) that names
+# what the loader reads; and the bits of its GuardFlags that say the code was compiled with the checks
+# and the table is there.
+DLLCHARACTERISTICS_NO_SEH = 0x0400
+DLLCHARACTERISTICS_GUARD_CF = 0x4000
+LOAD_CONFIG_DIRECTORY = 10
+GUARD_CF_INSTRUMENTED = 0x00000100
+GUARD_CF_FUNCTION_TABLE_PRESENT = 0x00000400
+# The fields of the load configuration directory `guard_findings` reads, each (offset, width) in a
+# PE32+ image and in a PE32 one: `IMAGE_LOAD_CONFIG_DIRECTORY64` and `IMAGE_LOAD_CONFIG_DIRECTORY32`
+# of the Windows SDK's winnt.h.
+LOAD_CONFIG_FIELDS = {
+    "SecurityCookie": ((88, 8), (60, 4)),
+    "SEHandlerTable": ((96, 8), (64, 4)),
+    "SEHandlerCount": ((104, 8), (68, 4)),
+    "GuardCFCheckFunctionPointer": ((112, 8), (72, 4)),
+    "GuardCFDispatchFunctionPointer": ((120, 8), (76, 4)),
+    "GuardCFFunctionTable": ((128, 8), (80, 4)),
+    "GuardCFFunctionCount": ((136, 8), (84, 4)),
+    "GuardFlags": ((144, 4), (88, 4)),
+}
 # The DLLs the C library may import, compared without case as the loader compares them: the
 # system's own, by the names their importers give them (the system calls by DLL name, the C
 # runtime's heap, decimal reader and locale (wz-capi-pico `src/os/windows.rs`), and the string and stream
@@ -840,7 +883,15 @@ SYSTEM_IMPORTS = frozenset({
 # manager (the driver kit's `ntifs.h`), and the one way to move a socket from one completion port to
 # another (`FileReplaceCompletionInformation`), which Win32 has no form of: a library whose read task is a
 # team of threads moves a face's socket to its owner's port by it (wz-runtime-posix `owner-ports`).
-NAMED_SYSTEM_IMPORTS = {"ntdll.dll": frozenset({"NtSetInformationFile"})}
+# `NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`
+# are the I/O manager's calls that queue a packet to a completion port when an object is signalled,
+# which Win32 has no form of either: each session's port ends its dequeue at its instant by its timer
+# of high resolution through them, where the system's own wait would end at a tick (wz-runtime-posix
+# `windows/completion.rs`).
+NAMED_SYSTEM_IMPORTS = {"ntdll.dll": frozenset({
+    "NtSetInformationFile", "NtCreateWaitCompletionPacket", "NtAssociateWaitCompletionPacket",
+    "NtCancelWaitCompletionPacket",
+})}
 # What each API set of the C runtime among `SYSTEM_IMPORTS` exports, by DLL, and the source the
 # lists are read from (its `source`). The name an x86 import entry holds is not the name the loader
 # is told (wz-capi-pico `src/os/windows.rs` says how a C name becomes it), so a link the compiler
@@ -850,12 +901,14 @@ NAMED_SYSTEM_IMPORTS = {"ntdll.dll": frozenset({"NtSetInformationFile"})}
 APISET_EXPORTS = pathlib.Path(__file__).resolve().parent / "ucrt_apiset_exports.json"
 # The C runtime's names the library defines for itself and must not export: the memory functions
 # (`wcslen` among them), the heap, the string searches, the floating remainder, the stack probe, the floating-point marker,
-# the entry, the frame handler, the buffer security check's runtime and x86's 64-bit helpers.
+# the entry, the frame handler, the buffer security check's runtime, the load configuration and
+# Control Flow Guard's pointers, and x86's 64-bit helpers.
 RUNTIME_SYMBOLS = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "strlen", "wcslen", "strchr", "strstr", "malloc", "free",
     "realloc", "fmod", "fmodf",
     "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3",
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
+    "_load_config_used", "__guard_check_icall_fptr", "__guard_dispatch_icall_fptr",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
 })
 # The source of the C runtime the DLL links in Visual Studio's place (`wz-msvc-runtime`), each of its
@@ -928,6 +981,10 @@ ASAN_RUNTIME = {"x64": "clang_rt.asan_dynamic-x86_64.dll", "x86": "clang_rt.asan
 # Release program, with the C runtime's DLL, and a Debug one, with its debug DLL and no optimisation,
 # which loads the same library since that library links no C runtime of Visual Studio's.
 PROGRAM_CONFIGURATIONS = (("release", "/MD /O2"), ("debug", "/MDd /Od"))
+# The warnings a package's examples are compiled under, after their configuration's switches
+# (`example_switches`): every warning of level 4, each an error, as a customer builds them, so an
+# example that compiles with a warning fails here rather than in the customer's build.
+EXAMPLE_WARNINGS = "/W4 /WX"
 # The example a package of the single-threaded arm ships in place of the others, which pair two
 # sessions in one process: a session of that arm that dials waits in `z_open` for an answer the other
 # session of the same thread could never give, so it is one program run as two processes, in the
@@ -3375,6 +3432,77 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     return findings
 
 
+def guard_findings(image: bytes) -> list[str]:
+    """What keeps the DLL `image` from taking part in Control Flow Guard as a DLL Visual Studio links
+    with `/guard:cf` does, in a process whose program asks for it: no GUARD_CF in its DllCharacteristics,
+    so the loader lets an indirect call into it reach any byte; no load configuration directory, or
+    one too short to hold GuardFlags (`LOAD_CONFIG_FIELDS`); a security cookie, a check function
+    pointer, or on x64 a dispatch function pointer, that lies in no byte of the image, and a pointer
+    that holds no address of the image's code, which the call sites call until the loader writes
+    its own; GuardFlags without CF_INSTRUMENTED or CF_FUNCTION_TABLE_PRESENT; no table of the
+    functions an indirect call may reach, or an empty one; and on x86 an image that states exception
+    handlers (no NO_SEH) and names no table of its safe ones, which `/SAFESEH` requires. Empty for a
+    DLL that takes part (PE32 and PE32+ alike)."""
+    sections, directories = pe_directories(image)
+    opt = int.from_bytes(image[0x3C:0x40], "little") + 24
+    wide = int.from_bytes(image[opt:opt + 2], "little") == 0x20B
+    width = 8 if wide else 4
+    characteristics = int.from_bytes(image[opt + 70:opt + 72], "little")
+    base = int.from_bytes(image[opt + 24:opt + 32] if wide else image[opt + 28:opt + 32], "little")
+    end = base + int.from_bytes(image[opt + 56:opt + 60], "little")
+    code = [(row.rva, row.rva + max(row.size, row.stored)) for row in pe_facts.sections(image)
+            if row.flags & SCN_MEM_EXECUTE]
+    findings = []
+    if not characteristics & DLLCHARACTERISTICS_GUARD_CF:
+        findings.append("is not marked for Control Flow Guard (no GUARD_CF in its DllCharacteristics), so the "
+                        "loader lets an indirect call into it reach any of its bytes")
+    if LOAD_CONFIG_DIRECTORY >= len(directories) or directories[LOAD_CONFIG_DIRECTORY][0] == 0:
+        return findings + ["has no load configuration directory, which names Control Flow Guard's check, its "
+                           "table of the functions an indirect call may reach and the security cookie"]
+    at = pe_offset(sections, directories[LOAD_CONFIG_DIRECTORY][0])
+    size = int.from_bytes(image[at:at + 4], "little")
+    if at + size > len(image):
+        raise Refusal("not a PE image: its load configuration runs past the file")
+
+    def field(name: str) -> int | None:
+        offset, length = LOAD_CONFIG_FIELDS[name][0 if wide else 1]
+        return int.from_bytes(image[at + offset:at + offset + length], "little") if offset + length <= size else None
+
+    def in_image(address: int | None) -> bool:
+        return address is not None and base <= address < end
+
+    def holds_code(pointer: int | None) -> bool:
+        if not in_image(pointer):
+            return False
+        try:
+            slot = pe_offset(sections, pointer - base)
+        except Refusal:
+            return False
+        held = int.from_bytes(image[slot:slot + width], "little") - base
+        return any(start <= held < stop for start, stop in code)
+
+    flags = field("GuardFlags")
+    if flags is None:
+        return findings + [f"has a load configuration of {size} bytes, which ends before its GuardFlags"]
+    if not in_image(field("SecurityCookie")):
+        findings.append("names no security cookie of its own in its load configuration")
+    pointers = ("GuardCFCheckFunctionPointer", "GuardCFDispatchFunctionPointer") if wide else \
+        ("GuardCFCheckFunctionPointer",)
+    findings += [f"names no {name} in its load configuration that holds an address of its code"
+                 for name in pointers if not holds_code(field(name))]
+    wanted = GUARD_CF_INSTRUMENTED | GUARD_CF_FUNCTION_TABLE_PRESENT
+    if flags & wanted != wanted:
+        findings.append(f"has GuardFlags {flags:#x}, without CF_INSTRUMENTED and CF_FUNCTION_TABLE_PRESENT both")
+    if not in_image(field("GuardCFFunctionTable")) or not field("GuardCFFunctionCount"):
+        findings.append("names no table of the functions an indirect call may reach in its load configuration "
+                        "(GuardCFFunctionTable, GuardCFFunctionCount)")
+    if not wide and not characteristics & DLLCHARACTERISTICS_NO_SEH and (
+            not in_image(field("SEHandlerTable")) or not field("SEHandlerCount")):
+        findings.append("states exception handlers (no NO_SEH in its DllCharacteristics) and names no table of "
+                        "its safe ones (SEHandlerTable, SEHandlerCount), which /SAFESEH requires")
+    return findings
+
+
 def runtime_labels(source: str) -> dict[str, frozenset[str]]:
     """The C names the MSVC runtime's labels (`source`, `MSVC_RUNTIME_LABELS`) define, for each width
     (`ARCHES`): each `jump_label!` and each `.globl` of a `global_asm!` at the top of the file, under
@@ -4116,10 +4244,9 @@ def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pa
     symbol, so a fragment that turns off what an earlier statement needs is refused until it, or a
     later one, withdraws that statement too. Nothing stated is dropped in silence."""
     profile, path = given.id, given.path
-    base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
-    if wz_config.BASE_ABI.get(base) != "pico":
-        raise Refusal(f"profile {profile} is built through the {wz_config.BASE_ABI.get(base)} ABI; "
-                      "this package is the pico ABI's")
+    refused = profile_input.abi_refusal(given, "pico")
+    if refused:
+        raise Refusal(refused)
     for fragment in extra:
         if not fragment.is_file():
             raise Refusal(f"`{fragment}` is no fragment to merge after the profile {profile} (no such file)")
@@ -4592,6 +4719,17 @@ def renamed_away(naming: Naming) -> tuple[str, ...]:
     return () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
 
 
+def stage_headers(stage: pathlib.Path, naming: Naming, licensing: Licensing) -> None:
+    """The headers a package ships but its `config.h`, written under `stage`'s `include` in `naming`'s
+    names and with `licensing`'s licence tags: zenoh-pico's and wz's own (`EXT_HEADER`,
+    `SPI_HEADER`, the headers of `EXT_DIR`)."""
+    stage_pico_headers(PICO_TREE, stage / "include")
+    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing)
+    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing)
+    for src in sorted(EXT_DIR.glob("*.h")):
+        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing)
+
+
 def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
                        statement: dict | None) -> None:
     """The texts a package ships that are its source's and no build's, written under `stage` as
@@ -4601,11 +4739,7 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
     the build of `statement` carries (`build_examples`), every one of them where it is None.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
-    stage_pico_headers(PICO_TREE, stage / "include")
-    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing)
-    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing)
-    for src in sorted(EXT_DIR.glob("*.h")):
-        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing)
+    stage_headers(stage, naming, licensing)
     for rel, src in FIXED_FILES:
         copy(src, stage / rel)
     (stage / "README.md").write_text(
@@ -4780,7 +4914,14 @@ def check() -> int:
         print(f"  pico-package check: {finding}", file=sys.stderr)
     print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases on MSVC {MSVC_COMPILER} "
           f"and CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
-    return 1 if found or off_pin else 0
+    upstream = upstream_disagreement_findings(PICO_TREE)
+    for finding in upstream:
+        print(f"  pico-package check: {finding}", file=sys.stderr)
+    print(f"  pico-package check: zenoh-pico's {len(UPSTREAM_UNDEFINED) + len(UPSTREAM_UNDECLARED)} doors its "
+          f"headers and its library disagree on, its {len(UPSTREAM_SWITCHED_FAMILIES)} families they disagree on "
+          f"with a switch off, and its programs' {len(PROGRAM_HEADERS)} headers past its own, at the pinned tree: "
+          f"{'FAIL' if upstream else 'OK'}")
+    return 1 if found or off_pin or upstream else 0
 
 
 def rust_notice(stage: pathlib.Path, release: str) -> dict:
@@ -5177,10 +5318,12 @@ def dll_check_commands(features: list[str], env: dict[str, str], target: str, ta
 def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[str, ...]) -> list[str]:
     """What `build` refuses a package for in the DLL and the import library of the one library's link
     `linked`: an import or an export that keeps the DLL from loading on a machine without Visual
-    Studio (`library_findings`), a mapped path of the build or an internal name (`rule`), and a
-    name of the core (`shipped_names.core_name_findings`), the package's own words `own` apart.
-    Each finding names its file by its file name."""
-    out = [f"{linked.dll.name}: {finding}" for finding in library_findings(linked.dll.read_bytes())]
+    Studio (`library_findings`), what keeps it from taking part in Control Flow Guard
+    (`guard_findings`), a mapped path of the build or an internal name (`rule`), and a name of the
+    core (`shipped_names.core_name_findings`), the package's own words `own` apart. Each finding names
+    its file by its file name."""
+    image = linked.dll.read_bytes()
+    out = [f"{linked.dll.name}: {finding}" for finding in library_findings(image) + guard_findings(image)]
     for path in (linked.dll, linked.implib):
         out += shipped_names.path_findings(path, rule, path.parent)
         out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
@@ -5200,13 +5343,114 @@ def release_dll_checks() -> tuple[list[str], list[str]]:
     return list(RELEASE_PROFILES), list(RELEASE_DLL_CHECK_ARCHES)
 
 
+# The widths `--dll-check-release` links the switch arms of each release profile for
+# (`switch_arm_symbols`): which doors a switch leaves out is the headers' and the library's at either
+# width, and a width the release itself is linked for apart.
+SWITCH_ARM_ARCHES = ("x64",)
+# A line of a profile's header that a fragment merged after it states as the profile does.
+FRAGMENT_HEAD_RE = re.compile(r"#\s*(?:wz-preset|catalog|base):")
+
+
+def switch_arm_symbols(decl: dict, features: list[str], off: set[str]) -> list[tuple[str, tuple[str, ...]]]:
+    """The arms `--dll-check-release` holds a release library of `features` to besides its own
+    build: one for each capability of the library that a zenoh-pico switch (`Z_FEATURE_*`) maps to,
+    a `maps` row of the declaration's `upstream_switch`, while a header states one of its switches,
+    none of them being among `off` (`wz_config.header_off_switches`); each once, in the
+    declaration's order. An arm is the capability and the Kconfig symbols an arm without it sets n:
+    its own and that of every capability of the library that implies it, directly or through
+    another, so the arm is the library with the capability's switches at 0 and nothing that needs
+    them."""
+    caps = decl["caps"]
+
+    def implied(cid: str, seen: set[str]) -> set[str]:
+        for other in caps[cid].get("implies", []):
+            if other in caps and other not in seen:
+                seen.add(other)
+                implied(other, seen)
+        return seen
+
+    switches: dict[str, list[str]] = {}
+    for row in decl["switches"]:
+        cid = str(row.get("anchor", "")).removeprefix(wz_config.PICO_DROP_IN)
+        if (row.get("original") == "zenoh-pico" and row.get("class") == "maps"
+                and str(row.get("switch", "")).startswith("Z_FEATURE_") and cid in caps and cid in features):
+            switches.setdefault(cid, []).append(row["switch"])
+    arms = []
+    for cid, named in switches.items():
+        if set(named) <= off:
+            continue
+        needing = sorted(other for other in caps if other in features and cid in implied(other, set()))
+        arms.append((cid, tuple(caps[name]["kconfig"] for name in (cid, *needing))))
+    return arms
+
+
+# The arms of a release profile that no build is: the profile states a choice that holds the
+# capability on, so the resolver refuses the arm without it. By capability: the Kconfig symbol the
+# profile states `y` that does, and why. `arm_resolution` holds the rows both ways: an arm that does
+# not resolve with no row, a row whose arm resolves, and a row whose symbol the profile does not state
+# are each a finding.
+UNBUILDABLE_ARMS = {
+    "link-tcp": ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
+                 "the profile states the tls-empty-roots-refused policy, which only a build with a TLS link has, "
+                 "and the tls/ link dials over TCP"),
+    "peer": ("WZ_ROLE_PEER", "the profile's role is peer, and that role selects the capability"),
+}
+
+
+def arm_resolution(cid: str, profile_text: str, refused: str | None) -> tuple[str | None, str | None]:
+    """What the DLL check says of the arm without `cid` of the profile whose text is `profile_text`,
+    `refused` the resolver's words where it refused the arm and None where it resolved: the line it
+    says where the arm is no build (`UNBUILDABLE_ARMS`), and the finding where the table and the
+    resolver disagree. (None, None) for an arm that resolves and has no row."""
+    row = UNBUILDABLE_ARMS.get(cid)
+    if refused is None:
+        return None, (f"the arm without {cid} resolves, so the row of UNBUILDABLE_ARMS that says no build is it "
+                      "no longer holds" if row else None)
+    if row is None:
+        return None, f"the arm without {cid} does not resolve and no row of UNBUILDABLE_ARMS says why: {refused}"
+    symbol, why = row
+    if f"CONFIG_{symbol}=y" not in profile_text.splitlines():
+        return None, (f"the arm without {cid} does not resolve, and the profile does not state CONFIG_{symbol}=y, "
+                      f"which its row of UNBUILDABLE_ARMS gives as why: {refused}")
+    return f"not linked, no build is it: {why} (CONFIG_{symbol}=y)", None
+
+
+def arm_fragment(profile_text: str, symbols: tuple[str, ...]) -> str:
+    """The fragment merged after the profile whose text is `profile_text` that sets each of the
+    Kconfig symbols `symbols` n: the profile's own header lines (`FRAGMENT_HEAD_RE`), which a
+    fragment states as its profile does, and a line for each symbol."""
+    head = [line for line in profile_text.splitlines() if FRAGMENT_HEAD_RE.match(line)]
+    return "".join(f"{line}\n" for line in head) + "".join(f"CONFIG_{symbol}=n\n" for symbol in symbols)
+
+
+def dll_check_link(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
+                   ship_config: pathlib.Path, at: int, where: str) -> tuple[LinkedLibrary, pathlib.Path]:
+    """The files of the link `at` of `dll_check_commands` of the one library of `features` and `env`
+    for `target`, the `where` build, and the directory that holds its map (`linked_with`)."""
+    def link(directory: pathlib.Path) -> str:
+        _, cmd, link_env = dll_check_commands(features, env, target, target_root, ship_config,
+                                              directory / FIRST_LINK_MAP)[at]
+        return run(cmd, CRATES, {**os.environ, **link_env})
+    report, place = linked_with(link, (FIRST_LINK_MAP,), lambda made: dll_key(made, LIBRARY),
+                                target_root / DLL_CHECK_DIR / "first", secrets.token_hex(8))
+    return reported_link(report, LIBRARY, f"{where} build"), place
+
+
 def dll_check(profiles: list[str], arches: list[str]) -> int:
     """`--dll-check-release`: each link `dll_check_commands` composes of each registered profile
     of `profiles` for each width of `arches`, on any host the target's standard library is
     installed on, the DLL and its import library held to `linked_findings` under the ship rule of
-    the library's graph (`ship_rule`) and the default names' own words, each link with its verdict
-    line; 1 when any failed. A link that fails is refused (exit 2). The profile is resolved as
-    `build` resolves it, and an environment that states a limit or a policy is refused as there."""
+    the library's graph (`ship_rule`) and the default names' own words, and the DLL's exports to
+    what the package's headers declare (`header_export_findings`, the headers read by
+    `build_header_doors`). For each width of `SWITCH_ARM_ARCHES`, each arm of each profile
+    (`switch_arm_symbols`) whose headers declare other doors than the profile's is linked too and
+    its exports held to its headers: a door a switch leaves in the headers and out of the DLL, or
+    the reverse, is found in the build that has the switch off, which no release profile is. An arm
+    that no build is (`UNBUILDABLE_ARMS`, held to the resolver by `arm_resolution`), or is the build
+    of another check, is not linked, and says so; one that does not resolve with no row is a
+    failure. Each link has its verdict line, an arm's with the seconds its link took; 1 when any
+    failed. A link that fails is refused (exit 2). The profile is resolved as `build` resolves it, and an environment
+    that states a limit or a policy is refused as there."""
     stated = stated_in_environment(dict(os.environ))
     if stated:
         raise Refusal(f"the environment states {', '.join(stated)}; the package's build is its profile's "
@@ -5219,31 +5463,81 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
         target = ARCHES[arch][0]
         try:
             lib_crate = capi_library_build.library_crate(ROOT / "Cargo.toml", LIB_CRATE, target, LIBRARY)
-        except capi_library_build.Refusal as err:
+            platform = wz_config.platform_of_triple(decl, target)
+        except (capi_library_build.Refusal, ValueError) as err:
             raise Refusal(str(err)) from err
         target_root = pathlib.Path(lib_crate.metadata["target_directory"])
         ship_config, ship_check = ship_rule(((LIB_CRATE, lib_crate.metadata),), target,
                                             target_root / DLL_CHECK_DIR, (LIBRARY,))
+        released: dict[str, tuple[list[str], set[str]]] = {}
+        digests: set[str] = set()
         for name in profiles:
             plan = resolve_build(decl, "--profile", name)
             features = library_features(plan["features"], table)
+            with tempfile.TemporaryDirectory() as tmp:
+                declared, defined, switches = build_header_doors(decl, features, plan["env"], arch,
+                                                                 pathlib.Path(tmp))
+            released[name] = (features, declared)
+            digests.add(build_digest(plan))
             for at, (where, _) in enumerate(NOSTD_BUILDS):
-                def link(directory: pathlib.Path, at=at, features=features, stated=plan["env"], target=target,
-                         target_root=target_root, ship_config=ship_config) -> str:
-                    _, cmd, env = dll_check_commands(features, stated, target, target_root, ship_config,
-                                                     directory / FIRST_LINK_MAP)[at]
-                    return run(cmd, CRATES, {**os.environ, **env})
-                report, place = linked_with(link, (FIRST_LINK_MAP,), lambda made: dll_key(made, LIBRARY),
-                                            target_root / DLL_CHECK_DIR / "first", secrets.token_hex(8))
-                found = linked_findings(reported_link(report, LIBRARY, f"{where} build"), ship_check, own)
+                linked, place = dll_check_link(features, plan["env"], target, target_root, ship_config, at, where)
+                found = linked_findings(linked, ship_check, own)
                 try:
                     ordered_link(target, RUN_TEXT_LIST, place / FIRST_LINK_MAP, place)
                 except Refusal as err:
                     found.append(str(err))
+                found += header_export_findings(declared, defined,
+                                                {linked.dll.name: pe_exports(linked.dll.read_bytes())}, switches)
                 for finding in found:
                     print(f"  pico-dll-check: {finding}", file=sys.stderr)
                 failed += bool(found)
                 say(f"pico-dll-check: {name} {arch} {where}: {'FAIL' if found else 'OK'}")
+        if arch not in SWITCH_ARM_ARCHES:
+            continue
+        off = wz_config.header_off_switches(decl, platform)
+        for name in profiles:
+            features, base_declared = released[name]
+            profile_text = profile_input.registered(name).source.decode("utf-8")
+            for cid, symbols in switch_arm_symbols(decl, features, off):
+                label = f"{name} without {cid} {arch}"
+                with tempfile.TemporaryDirectory() as tmp:
+                    fragment = pathlib.Path(tmp) / f"{name}-without-{cid}.conf"
+                    fragment.write_text(arm_fragment(profile_text, symbols), encoding="utf-8")
+                    try:
+                        arm = resolve_profile(decl, name, (fragment,))
+                        refused = None
+                    except Refusal as err:
+                        refused = str(err)
+                    said, finding = arm_resolution(cid, profile_text, refused)
+                    if finding is not None:
+                        print(f"  pico-dll-check: {finding}", file=sys.stderr)
+                        failed += 1
+                        say(f"pico-dll-check: {label}: FAIL")
+                    if refused is not None:
+                        if said is not None:
+                            say(f"pico-dll-check: {label}: {said}")
+                        continue
+                    if build_digest(arm) in digests:
+                        say(f"pico-dll-check: {label}: not linked, it is the build of another check")
+                        continue
+                    digests.add(build_digest(arm))
+                    arm_features = library_features(arm["features"], table)
+                    declared, defined, switches = build_header_doors(decl, arm_features, arm["env"], arch,
+                                                                     pathlib.Path(tmp) / "headers")
+                if declared == base_declared:
+                    say(f"pico-dll-check: {label}: not linked, its headers declare what {name}'s do")
+                    continue
+                for at, (where, _) in enumerate(NOSTD_BUILDS):
+                    started = time.monotonic()
+                    linked, _ = dll_check_link(arm_features, arm["env"], target, target_root, ship_config, at,
+                                               where)
+                    found = header_export_findings(declared, defined,
+                                                   {linked.dll.name: pe_exports(linked.dll.read_bytes())}, switches)
+                    for finding in found:
+                        print(f"  pico-dll-check: {finding}", file=sys.stderr)
+                    failed += bool(found)
+                    say(f"pico-dll-check: {label} {where}: its headers declare what its DLL exports: "
+                        f"{'FAIL' if found else 'OK'} (linked in {round(time.monotonic() - started)} s)")
     return 1 if failed else 0
 
 
@@ -5378,11 +5672,13 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         without Visual Studio's C runtime is refused, and so is one whose export directory or
         import library names another file than the one it ships as, or, for the one library, whose
         version resource does (`resource_name_findings`: the split form's core keeps its link's
-        name, which its resource does not state)."""
+        name, which its resource does not state), and one that does not take part in Control Flow Guard
+        as a DLL linked with `/guard:cf` does (`guard_findings`)."""
         copy_library(linked, library, where, stage, symbols, named)
         dll = linked.dll
         file = dll_file(library, named)
-        findings = library_findings(dll.read_bytes(), package_imports(libraries, library, named))
+        findings = (library_findings(dll.read_bytes(), package_imports(libraries, library, named))
+                    + guard_findings(dll.read_bytes()))
         if findings:
             raise Refusal(f"the {where} build's {file} " + "; ".join(findings))
         shipped = (stage / shipped_dll(where, library, named), stage / where / "lib" / f"{library}.lib")
@@ -6230,6 +6526,13 @@ def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: path
     return f'{sanitized_cl(sanitizer, exe.parent / f"{exe.stem}-cl.pdb")} {args} {SANITIZED_LINK}'
 
 
+def example_switches(switches: str) -> str:
+    """The switches of `cl` an example of the package is compiled with in the configuration of
+    `switches` (`PROGRAM_CONFIGURATIONS`): those, then the warnings a customer builds it under
+    (`EXAMPLE_WARNINGS`)."""
+    return f"{switches} {EXAMPLE_WARNINGS}"
+
+
 def compile_program(vs: pathlib.Path, vcvars: str, package: pathlib.Path, where: str, src: pathlib.Path,
                     work: pathlib.Path, libraries: tuple[str, ...], sanitizer: str | None = None,
                     switches: str = "") -> pathlib.Path | None:
@@ -6267,6 +6570,467 @@ def layout_pins_hold(vs: pathlib.Path, vcvars: str, package: pathlib.Path, work:
     writes into it, so a compile is the verdict and there is nothing to link or run."""
     return run_cl(vs, vcvars, work, "layout-pins",
                   f'/I"{package / "include"}" /c "{LAYOUT_PINS}" /Fo:"{work / "pico_layout_pins.obj"}"')
+
+
+# The names of a package's own API, zenoh-pico's and wz's: a function its headers declare under one
+# is one a program may call, so a DLL of the package exports it. The headers declare zenoh-pico's
+# internal functions too (`_z_*`), which its macros name and a DLL exports only where they need one.
+HEADER_DOOR_PREFIXES = ("z_", "zp_", "ze_", "zext_")
+# What a C text writes before a parenthesis at file scope that declares no name of its own.
+NON_DECLARATORS = frozenset({"__declspec", "__attribute__", "_Alignas", "alignas", "_Static_assert",
+                             "static_assert", "__typeof__", "typeof", "sizeof", "_Alignof", "__alignof"})
+# A line marker of a preprocessed text, MSVC's (`#line 12 "C:\\dir\\file.h"`) or a GNU one
+# (`# 12 "/dir/file.h" 1`): the file the lines after it are written in.
+LINE_MARK_RE = re.compile(r'^\s*#\s*(?:line\s+)?\d+\s+"((?:\\.|[^"\\])*)"')
+C_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[A-Za-z_]\w*|\d[\w.]*|\S')
+C_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
+POINTER_DECLARATOR_RE = re.compile(r"\(\*[A-Za-z_]\w*\)")
+C_CLOSERS = {"(": ")", "[": "]", "{": "}"}
+
+
+# The headers past `zenoh-pico.h` that zenoh-pico's own programs include for a function they call,
+# which the package ships and a DLL of it exports for them: its throughput example sizes its payload
+# by the codec's `_z_zint_len` (`vendor/zenoh-pico/examples/unix/c11/z_pub_thr.c` @
+# `#include "zenoh-pico/protocol/codec.h"`; `crates/wz-capi-pico/src/codec.rs`).
+PROGRAM_HEADERS = ("zenoh-pico/protocol/codec.h",)
+# Where zenoh-pico's headers and its library disagree at the pinned version. The package's headers
+# are zenoh-pico's installed tree and its library answers zenoh-pico's, so it disagrees where
+# upstream does: a door upstream's headers declare and no build of upstream defines, which a
+# program links with neither, and one upstream defines and exports that no header of it declares,
+# which a program declares itself. Each row is (the file and the text that declares the door, the
+# file and the text that defines its family or the door), held to the pinned tree by `--check`
+# (`upstream_disagreement_findings`), so a row upstream no longer bears out is found.
+UPSTREAM_UNDEFINED = {
+    name: (("include/zenoh-pico/api/liveliness.h", "_Z_OWNED_FUNCTIONS_DEF(liveliness_token)"),
+           ("src/api/liveliness.c", "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL(_z_liveliness_token_t, liveliness_token"))
+    for name in ("z_liveliness_token_clone", "z_liveliness_token_take_from_loaned")
+} | {
+    "z_cancellation_token_take_from_loaned": (
+        ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_DEF(cancellation_token)"),
+        ("src/api/api.c", "_Z_OWNED_FUNCTIONS_RC_IMPL(cancellation_token)")),
+}
+UPSTREAM_UNDECLARED = {
+    "z_close_options_default": ("src/api/api.c", "void z_close_options_default(z_close_options_t *options)"),
+}
+# The families zenoh-pico's headers declare whatever a switch is and its library defines only with
+# the switch on: a program built against a build with it off names them and links with neither
+# upstream nor this library. Each row is the switches the definition stands under (all of them on,
+# `Z_FEATURE_UNSTABLE_API` by being defined and each other by being 1), the file and the text that
+# declares the family, the file and the text that defines it, which `--check` holds to stand under
+# each of the switches in the pinned tree (`upstream_disagreement_findings`), and the family's doors:
+# its prefix, its name, the doors of its own and those of its `_internal_` pair. A build whose
+# `config.h` has one of the switches off agrees with upstream there, and that is no finding
+# (`header_export_findings`); with all on, its DLL exports them.
+UPSTREAM_SWITCHED_FAMILIES = (
+    (("Z_FEATURE_MULTI_THREAD",),
+     ("include/zenoh-pico/system/common/platform.h", "_Z_OWNED_FUNCTIONS_SYSTEM_DEF(task)"),
+     ("src/system/common/platform.c", "_Z_OWNED_FUNCTIONS_SYSTEM_IMPL(_z_task_t, task)"),
+     "z", "task", ("drop", "loan", "loan_mut", "move", "take", "init", "join", "detach"), ("null",)),
+    (("Z_FEATURE_MULTI_THREAD",),
+     ("include/zenoh-pico/system/common/platform.h", "_Z_OWNED_FUNCTIONS_SYSTEM_DEF(mutex)"),
+     ("src/system/common/platform.c", "_Z_OWNED_FUNCTIONS_SYSTEM_IMPL(_z_mutex_t, mutex)"),
+     "z", "mutex", ("drop", "loan", "loan_mut", "move", "take", "init", "lock", "try_lock", "unlock"), ("null",)),
+    (("Z_FEATURE_MULTI_THREAD",),
+     ("include/zenoh-pico/system/common/platform.h", "_Z_OWNED_FUNCTIONS_SYSTEM_DEF(condvar)"),
+     ("src/system/common/platform.c", "_Z_OWNED_FUNCTIONS_SYSTEM_IMPL(_z_condvar_t, condvar)"),
+     "z", "condvar", ("drop", "loan", "loan_mut", "move", "take", "init", "signal", "wait", "wait_until"),
+     ("null",)),
+    (("Z_FEATURE_QUERY",),
+     ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_DEF(reply)"),
+     ("src/api/api.c", "_Z_OWNED_FUNCTIONS_VALUE_IMPL(_z_reply_t, reply,"),
+     "z", "reply", ("clone", "drop", "loan", "loan_mut", "move", "take", "take_from_loaned"), ("check", "null")),
+    (("Z_FEATURE_QUERY",),
+     ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_NO_COPY_NO_MOVE_DEF(querier)"),
+     ("src/api/api.c", "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL(_z_querier_t, querier,"),
+     "z", "querier", ("drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+    (("Z_FEATURE_QUERYABLE",),
+     ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_DEF(query)"),
+     ("src/api/api.c", "_Z_OWNED_FUNCTIONS_RC_IMPL(query)"),
+     "z", "query", ("clone", "drop", "loan", "loan_mut", "move", "take", "take_from_loaned"), ("check", "null")),
+    (("Z_FEATURE_QUERYABLE",),
+     ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_NO_COPY_NO_MOVE_DEF(queryable)"),
+     ("src/api/api.c", "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL(_z_queryable_t, queryable,"),
+     "z", "queryable", ("drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+    (("Z_FEATURE_LIVELINESS",),
+     ("include/zenoh-pico/api/liveliness.h", "_Z_OWNED_FUNCTIONS_DEF(liveliness_token)"),
+     ("src/api/liveliness.c", "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL(_z_liveliness_token_t, liveliness_token"),
+     "z", "liveliness_token", ("drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+    (("Z_FEATURE_UNSTABLE_API", "Z_FEATURE_QUERY"),
+     ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_DEF(cancellation_token)"),
+     ("src/api/api.c", "_Z_OWNED_FUNCTIONS_RC_IMPL(cancellation_token)"),
+     "z", "cancellation_token", ("clone", "drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+    (("Z_FEATURE_ADVANCED_PUBLICATION",),
+     ("include/zenoh-pico/api/advanced_publisher.h",
+      "_Z_OWNED_FUNCTIONS_NO_COPY_NO_TAKE_FROM_LOANED_DEF_PREFIX(ze, advanced_publisher)"),
+     ("src/api/advanced_publisher.c",
+      "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL_PREFIX(ze, _ze_advanced_publisher_t, advanced_publisher,"),
+     "ze", "advanced_publisher", ("drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+    (("Z_FEATURE_ADVANCED_SUBSCRIPTION",),
+     ("include/zenoh-pico/api/advanced_subscriber.h",
+      "_Z_OWNED_FUNCTIONS_NO_COPY_NO_TAKE_FROM_LOANED_DEF_PREFIX(ze, advanced_subscriber)"),
+     ("src/api/advanced_subscriber.c",
+      "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL_PREFIX(ze, _ze_advanced_subscriber_t, advanced_subscriber,"),
+     "ze", "advanced_subscriber", ("drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+    (("Z_FEATURE_ADVANCED_SUBSCRIPTION",),
+     ("include/zenoh-pico/api/advanced_subscriber.h",
+      "_Z_OWNED_FUNCTIONS_NO_COPY_NO_TAKE_FROM_LOANED_DEF_PREFIX(ze, sample_miss_listener)"),
+     ("src/api/advanced_subscriber.c",
+      "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL_PREFIX(ze, _ze_sample_miss_listener_t, sample_miss_listener,"),
+     "ze", "sample_miss_listener", ("drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+)
+# Each door of `UPSTREAM_SWITCHED_FAMILIES` by its name: the switches its definition stands under.
+UPSTREAM_SWITCHED = {
+    name: switches
+    for switches, _, _, prefix, family, own, internal in UPSTREAM_SWITCHED_FAMILIES
+    for name in (*(f"{prefix}_{family}_{door}" for door in own),
+                 *(f"{prefix}_internal_{family}_{door}" for door in internal))
+}
+# A `config.h` line that states a zenoh-pico switch, with its value where it gives one.
+SWITCH_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(Z_FEATURE_\w+)(?:[ \t]+(\S+))?", re.M)
+
+
+def config_switches(config_h: str) -> dict[str, bool]:
+    """Which zenoh-pico switches the `config.h` text `config_h` has on: one defined with no value
+    (`Z_FEATURE_UNSTABLE_API`) or with any value but 0. A switch it does not define is off, as a
+    `#if` and an `#ifdef` of it both read it."""
+    return {m.group(1): m.group(2) != "0" for m in SWITCH_DEFINE_RE.finditer(config_h)}
+
+
+def enclosing_guards(text: str, needle: str) -> list[str] | None:
+    """The conditional lines (`#if`, `#ifdef`, `#ifndef`) the first line of the C text `text` that
+    holds `needle` stands under, outermost first; one it stands in the `#else` or `#elif` arm of
+    is given as that arm's line. None where no line holds it."""
+    stack: list[str] = []
+    for line in text.splitlines():
+        word = line.strip()
+        if re.match(r"#\s*(?:if|ifdef|ifndef)\b", word):
+            stack.append(word)
+        elif re.match(r"#\s*(?:elif|else)\b", word) and stack:
+            stack[-1] = word
+        elif re.match(r"#\s*endif\b", word) and stack:
+            stack.pop()
+        elif needle in line:
+            return stack
+    return None
+
+
+def guards_switch(guard: str, switch: str) -> bool:
+    """Whether the conditional line `guard` holds what follows it to the switch `switch` being on:
+    `#ifdef` of it, `#if defined(...)` of it, or `#if` of it equal to 1."""
+    name = re.escape(switch)
+    return bool(re.match(rf"#\s*ifdef\s+{name}\b", guard) or re.match(rf"#\s*if\s+defined\s*\(?\s*{name}\b", guard)
+                or re.match(rf"#\s*if\s+{name}\s*==\s*1\b", guard))
+
+
+def header_probe(ext_header: str) -> str:
+    """The C file whose preprocessing is every declaration a program of a package reads: the headers
+    `CHECK_PROGRAM` includes, in its order, wz's own under the name `ext_header` the package gives it,
+    and after zenoh-pico's own those its programs include besides (`PROGRAM_HEADERS`)."""
+    return ("#include <zenoh-pico.h>\n" + "".join(f"#include <{header}>\n" for header in PROGRAM_HEADERS)
+            + f'#include "{ext_header}"\n#include "{SPI_HEADER.name}"\n')
+
+
+def upstream_disagreement_findings(tree: pathlib.Path) -> list[str]:
+    """Each row of `UPSTREAM_UNDEFINED`, `UPSTREAM_SWITCHED_FAMILIES` and `UPSTREAM_UNDECLARED` that
+    the zenoh-pico tree `tree` does not bear out, and each header of `PROGRAM_HEADERS` that none of
+    its programs includes: a door upstream declares is still declared by its text and named by no
+    source of its library, a family upstream declares whatever its switches are is still declared by
+    its text under none of them and defined by its text under each (`enclosing_guards`), and a door
+    upstream defines is still defined by its text and named by no header."""
+    def text(rel: str) -> str:
+        path = tree / rel
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+    def named_under(rel: str, name: str) -> bool:
+        word = re.compile(rf"\b{re.escape(name)}\b")
+        return any(word.search(path.read_text(encoding="utf-8", errors="replace"))
+                   for path in sorted((tree / rel).rglob("*")) if path.suffix in (".c", ".h") and path.is_file())
+
+    if not (tree / "include").is_dir():
+        return [f"{tree} holds no zenoh-pico tree to hold upstream's disagreements to"]
+    findings = []
+    for name, ((header, declares), (source, defines)) in sorted(UPSTREAM_UNDEFINED.items()):
+        if declares not in text(header):
+            findings.append(f"{header} no longer declares {name} by `{declares}`")
+        if defines not in text(source):
+            findings.append(f"{source} no longer defines the family of {name} by `{defines}`")
+        if named_under("src", name):
+            findings.append(f"a source of zenoh-pico names {name}, which upstream defined nowhere")
+    for switches, (header, declares), (source, defines), prefix, family, _, _ in UPSTREAM_SWITCHED_FAMILIES:
+        if declares not in text(header):
+            findings.append(f"{header} no longer declares the {prefix}_{family} family by `{declares}`")
+        else:
+            guards = enclosing_guards(text(header), declares) or []
+            if any(guards_switch(guard, switch) for guard in guards for switch in switches):
+                findings.append(f"{header} declares the {prefix}_{family} family under {', '.join(switches)} now")
+        guards = enclosing_guards(text(source), defines)
+        if guards is None:
+            findings.append(f"{source} no longer defines the {prefix}_{family} family by `{defines}`")
+        else:
+            for switch in switches:
+                if not any(guards_switch(guard, switch) for guard in guards):
+                    findings.append(f"{source} defines the {prefix}_{family} family by `{defines}` outside "
+                                    f"{switch} now")
+    for name, (source, defines) in sorted(UPSTREAM_UNDECLARED.items()):
+        if defines not in text(source):
+            findings.append(f"{source} no longer defines {name} by `{defines}`")
+        if named_under("include", name):
+            findings.append(f"a header of zenoh-pico names {name}, which upstream declared nowhere")
+    for header in PROGRAM_HEADERS:
+        if not any(f'#include "{header}"' in path.read_text(encoding="utf-8", errors="replace")
+                   for path in sorted((tree / "examples").rglob("*.c"))):
+            findings.append(f"no program of zenoh-pico includes {header} any more")
+    return findings
+
+
+def path_spelling(path: str) -> str:
+    """A path spelled one way whatever wrote it: `/` for `\\`, `.` and `..` folded and in lower
+    case, as Windows compares a path."""
+    return posixpath.normpath(path.replace("\\", "/")).lower()
+
+
+def marked_path(text: str) -> str:
+    """The file a line marker names (`text`, its quoted part, whose backslashes are escaped), as
+    `path_spelling` spells it."""
+    return path_spelling(re.sub(r"\\(.)", r"\1", text))
+
+
+def header_tokens(preprocessed: str, include: str) -> list[tuple[str, bool]]:
+    """The tokens of a preprocessed C text, each with whether the file it is written in lies under
+    the directory `include` (its line markers say which file), a pragma's apart: a directive line
+    and each `__pragma(...)` or `_Pragma(...)`, which declares nothing and ends no declaration."""
+    within = path_spelling(include).rstrip("/") + "/"
+    ours = False
+    tokens: list[tuple[str, bool]] = []
+    for line in preprocessed.splitlines():
+        mark = LINE_MARK_RE.match(line)
+        if mark:
+            ours = marked_path(mark.group(1)).startswith(within)
+        elif not line.lstrip().startswith("#"):
+            tokens += [(token, ours) for token in C_TOKEN_RE.findall(line)]
+    out: list[tuple[str, bool]] = []
+    at = 0
+    while at < len(tokens):
+        if tokens[at][0] in ("__pragma", "_Pragma") and at + 1 < len(tokens) and tokens[at + 1][0] == "(":
+            depth, at = 0, at + 1
+            while at < len(tokens):
+                depth += {"(": 1, ")": -1}.get(tokens[at][0], 0)
+                at += 1
+                if depth == 0:
+                    break
+            continue
+        out.append(tokens[at])
+        at += 1
+    return out
+
+
+def group_end(tokens: list[tuple[str, bool]], at: int) -> int:
+    """The index past the bracket that closes the one opening at `at`, brackets of every kind counted."""
+    depth = 0
+    while at < len(tokens):
+        token = tokens[at][0]
+        depth += 1 if token in C_CLOSERS else -1 if token in C_CLOSERS.values() else 0
+        at += 1
+        if depth == 0:
+            break
+    return at
+
+
+def collapsed_group(tokens: list[tuple[str, bool]], at: int, end: int) -> tuple[str, bool]:
+    """The bracket group of `tokens` from `at` to `end` as one element of a statement: its two
+    brackets (`()`, `[]`, `{}`), or, for a parenthesis that opens with `*`, the declarator of a
+    pointer to a function, `(*name)`, which declares `name` and is no parameter list."""
+    token, ours = tokens[at]
+    if token == "(" and at + 1 < end and tokens[at + 1][0] == "*":
+        named = next((inner for inner in tokens[at + 1:end] if C_IDENTIFIER_RE.fullmatch(inner[0])), None)
+        return (f"(*{named[0]})", named[1]) if named is not None else ("(*)", ours)
+    return token + C_CLOSERS[token], ours
+
+
+def declarator_before(statement: list[tuple[str, bool]]) -> tuple[str, bool] | None:
+    """The name a function definition's body follows: the statement so far, each bracket group one
+    element (`()`, `[]`, `{}`), ends with a name and its parameters, a trailing attribute apart;
+    None when it does not, so the brace opens a struct's body or an initializer."""
+    end = len(statement)
+    while end >= 2 and statement[end - 1][0] == "()" and statement[end - 2][0] in ("__attribute__", "__declspec"):
+        end -= 2
+    if end < 2 or statement[end - 1][0] != "()":
+        return None
+    name = statement[end - 2]
+    return name if C_IDENTIFIER_RE.fullmatch(name[0]) and name[0] not in NON_DECLARATORS else None
+
+
+def file_scope_names(statement: list[tuple[str, bool]]) -> tuple[list[tuple[str, bool]], list[tuple[str, bool]]]:
+    """What one declaration at file scope (`statement`, as `declarator_before` takes it) declares:
+    the names a program links from a library, and the functions it declares `static`, which are
+    the header's own. A function is a name followed by its parameters that no `=` precedes; a
+    variable the last name of an `extern` declaration of no function. A typedef declares neither."""
+    words = [token for token, _ in statement]
+    if "typedef" in words:
+        return [], []
+    functions = [statement[at] for at in range(len(statement) - 1)
+                 if statement[at + 1][0] == "()" and C_IDENTIFIER_RE.fullmatch(statement[at][0])
+                 and statement[at][0] not in NON_DECLARATORS and "=" not in words[:at]]
+    if "static" in words:
+        return [], functions
+    if functions or "extern" not in words:
+        return functions, []
+    names = [(element[0][2:-1], element[1]) if POINTER_DECLARATOR_RE.fullmatch(element[0]) else element
+             for element in statement
+             if C_IDENTIFIER_RE.fullmatch(element[0]) or POINTER_DECLARATOR_RE.fullmatch(element[0])]
+    return names[-1:], []
+
+
+def header_doors(preprocessed: str, include: str) -> tuple[set[str], set[str]]:
+    """What the headers under the directory `include` declare, read off a preprocessed text of them
+    (`header_tokens`): the functions and variables they declare with external linkage, which a
+    program links from a library, and the functions they define or declare `static`, which a
+    program compiles in. A file outside `include` (a system header) is not read."""
+    tokens = header_tokens(preprocessed, include)
+    declared: set[str] = set()
+    defined: set[str] = set()
+    statement: list[tuple[str, bool]] = []
+    at = 0
+    while at < len(tokens):
+        token, ours = tokens[at]
+        if token == ";":
+            linked, own = file_scope_names(statement)
+            declared |= {name for name, mine in linked if mine}
+            defined |= {name for name, mine in own if mine}
+            statement = []
+            at += 1
+        elif token in C_CLOSERS:
+            end = group_end(tokens, at)
+            name = declarator_before(statement) if token == "{" else None
+            if name is not None:
+                if name[1]:
+                    defined.add(name[0])
+                statement = []
+            else:
+                statement.append(collapsed_group(tokens, at, end))
+            at = end
+        else:
+            statement.append((token, ours))
+            at += 1
+    return declared, defined
+
+
+def header_export_findings(declared: set[str], defined: set[str], exports: dict[str, list[str]],
+                           switches: dict[str, bool]) -> list[str]:
+    """What keeps a package's headers and its DLLs of one build from being one surface (`declared`
+    and `defined` as `header_doors` reads them, `exports` the names each DLL of the build exports,
+    by its path in the package): a function of its own API (`HEADER_DOOR_PREFIXES`) the headers
+    declare that no DLL exports, which a program that calls it fails to link, and a name a DLL
+    exports that no header declares or defines, which no program is told of. The DLLs of a build are
+    one library, so a door either exports is the build's. Where upstream's own headers and library
+    disagree (`UPSTREAM_UNDEFINED`, `UPSTREAM_UNDECLARED`, and `UPSTREAM_SWITCHED` where the build's
+    `config.h` has one of the switches of the door off, `switches` as `config_switches` reads it)
+    the package agrees with upstream and that is no finding. No declaration at all is a finding: a
+    reader that stopped matching reads as headers that ask nothing."""
+    if not declared:
+        return ["its headers declare no function, so their reader no longer reads them"]
+    exported: dict[str, str] = {}
+    for dll, names in sorted(exports.items()):
+        for name in names:
+            exported.setdefault(name, dll)
+    upstream_off = {name for name, under in UPSTREAM_SWITCHED.items()
+                    if not all(switches.get(switch, False) for switch in under)}
+    findings = [f"its headers declare {name}, which no DLL of it exports: a program that calls it does not link"
+                for name in sorted(declared - defined - exported.keys() - UPSTREAM_UNDEFINED.keys() - upstream_off)
+                if name.startswith(HEADER_DOOR_PREFIXES)]
+    findings += [f"{dll} exports {name}, which no header of it declares"
+                 for name, dll in sorted(exported.items())
+                 if name not in declared | defined | UPSTREAM_UNDECLARED.keys()]
+    return findings
+
+
+def headers_preprocessed(vs: pathlib.Path, vcvars: str, package: pathlib.Path,
+                         work: pathlib.Path, ext_header: str) -> tuple[str | None, str]:
+    """What MSVC's preprocessor of the package's width reads of its headers as a program includes
+    them (`header_probe`), its line markers kept, so each declaration is read with the file it is
+    written in; None, with cl's words, when they do not preprocess."""
+    probe = work / "header_probe.c"
+    probe.write_text(header_probe(ext_header), encoding="utf-8")
+    out = work / "header_probe.i"
+    done, said = run_cl_said(vs, vcvars, work, "header-probe",
+                             f'/I"{package / "include"}" /P /Fi:"{out}" "{probe}"')
+    if not done or not out.is_file():
+        return None, " / ".join(line.strip() for line in said.splitlines() if line.strip())[:800]
+    return out.read_text(encoding="utf-8", errors="replace"), said
+
+
+# What MSVC's preprocessor of each width predefines that a package's headers test, and the macro a
+# program of a package is compiled with (`cl_bat`): what `host_header_doors` gives the C preprocessor
+# of a host without MSVC in their place. No header of a package compares `_MSC_VER` with a number,
+# which the selftest holds, so its presence alone is given.
+HOST_CPP_DEFINES = {
+    "x64": ("_WIN32", "_WIN64", "_M_X64", "_M_AMD64", "_MSC_VER", "ZENOH_WINDOWS"),
+    "x86": ("_WIN32", "_M_IX86", "_MSC_VER", "ZENOH_WINDOWS"),
+}
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]', re.M)
+
+
+def outside_headers(include: pathlib.Path) -> set[str]:
+    """The headers the headers under `include` include that no file under it is: the system's, and
+    those of the platforms other than Windows zenoh-pico's headers name. A name in quotes is looked
+    for beside the file that names it first, as a preprocessor looks for it; one in angle brackets
+    is not. A header is read past the UTF-8 byte order mark a package may ship it with, which would
+    hide an include on its first line."""
+    names: set[str] = set()
+    for path in sorted(include.rglob("*.h")):
+        for quote, name in INCLUDE_RE.findall(path.read_text(encoding="utf-8-sig", errors="replace")):
+            if not (include / name).is_file() and not (quote == '"' and (path.parent / name).is_file()):
+                names.add(name)
+    return names
+
+
+def host_cpp_command(include: pathlib.Path, outside: pathlib.Path, probe: pathlib.Path, arch: str) -> list[str]:
+    """The command `host_header_doors` preprocesses the probe `probe` with: this host's `cc`, with
+    no macro of its own predefined and no directory of its own searched, the package's headers
+    under `include`, the empty files of `outside` for what they include from outside it, and the
+    macros of `HOST_CPP_DEFINES` of the width `arch`, in the C standard a program of the package is
+    compiled in."""
+    return ["cc", "-E", "-undef", "-nostdinc", "-std=c11", "-I", str(include), "-isystem", str(outside),
+            *(f"-D{name}" for name in HOST_CPP_DEFINES[arch]), str(probe)]
+
+
+def host_header_doors(include: pathlib.Path, ext_header: str, arch: str,
+                      work: pathlib.Path) -> tuple[set[str], set[str]]:
+    """What the package headers under `include` declare and define (`header_doors`) as a program of
+    the width `arch` includes them (`header_probe`, wz's header under the name `ext_header`), read
+    by this host's C preprocessor (`host_cpp_command`) rather than MSVC's, each header of
+    `outside_headers` an empty file in `work`: what the headers declare of the package is read off
+    the package's own files alone, and a system header's text is not read. A host with no `cc`,
+    and headers that do not preprocess, are refused."""
+    if shutil.which("cc") is None:
+        raise Refusal("this host has no C preprocessor (`cc`) to read a package's headers with")
+    include = include.resolve()
+    outside = work / "outside"
+    outside.mkdir(parents=True, exist_ok=True)
+    for name in outside_headers(include):
+        (outside / name).parent.mkdir(parents=True, exist_ok=True)
+        (outside / name).write_text("", encoding="utf-8")
+    probe = work / "header_probe.c"
+    probe.write_text(header_probe(ext_header), encoding="utf-8")
+    done = subprocess.run(host_cpp_command(include, outside, probe, arch), capture_output=True,
+                          encoding="utf-8", errors="replace")
+    if done.returncode != 0:
+        said = " / ".join(line.strip() for line in done.stderr.splitlines() if line.strip())
+        raise Refusal(f"the package's headers do not preprocess: {said[:800]}")
+    return header_doors(done.stdout, str(include))
+
+
+def build_header_doors(decl: dict, features: list[str], env: dict[str, str], arch: str,
+                       work: pathlib.Path) -> tuple[set[str], set[str], dict[str, bool]]:
+    """What the headers of a package of the build of `features` and `env` for the width `arch`
+    declare and define, read on this host (`host_header_doors`), and the zenoh-pico switches its
+    `config.h` has on (`config_switches`): its headers in the default names (`stage_headers`) and
+    its `config.h` (`package_header`), staged under `work`."""
+    stage = work / "stage"
+    stage_headers(stage, Naming(), CHECK_LICENSING)
+    config_h = package_header(decl, features, env, arch)
+    (stage / "include" / "zenoh-pico" / "config.h").write_text(config_h, encoding="utf-8", newline="\n")
+    return (*host_header_doors(stage / "include", DEFAULT_EXT_HEADER, arch, work), config_switches(config_h))
 
 
 def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
@@ -6348,6 +7112,12 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
                 say(f"pico-package-test on Windows {arch}: {where} {file} imports and exports: "
                     f"{'FAIL' if findings else 'PASS'}")
                 image = (package / shipped_dll(where, library, named)).read_bytes()
+                unguarded = guard_findings(image)
+                for finding in unguarded:
+                    say(f"pico-package-test on Windows {arch}: {where} {file} {finding}")
+                failed += bool(unguarded)
+                say(f"pico-package-test on Windows {arch}: {where} {file} Control Flow Guard: "
+                    f"{'FAIL' if unguarded else 'PASS'}")
                 implib = (package / where / "lib" / f"{library}.lib").read_bytes()
                 misnamed = library_name_findings(image, implib, file)
                 if named is not None:
@@ -6357,6 +7127,24 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
                 failed += bool(misnamed)
                 say(f"pico-package-test on Windows {arch}: {where} {file} and lib/{library}.lib name "
                     f"{file}: {'FAIL' if misnamed else 'PASS'}")
+        headers_work = pathlib.Path(tmp) / "work-headers"
+        headers_work.mkdir()
+        include = package.resolve() / "include"
+        text, said = headers_preprocessed(vs, vcvars, package.resolve(), headers_work, header)
+        for where, _ in NOSTD_BUILDS:
+            if text is None:
+                found = [f"its headers do not preprocess: {said}"]
+            else:
+                declared, defined = header_doors(text, str(include))
+                found = header_export_findings(declared, defined, {
+                    shipped_dll(where, library, named): pe_exports((package / shipped_dll(where, library, named)).read_bytes())
+                    for library in libraries}, config_switches(
+                        (include / "zenoh-pico" / "config.h").read_text(encoding="utf-8", errors="replace")))
+            for finding in found:
+                say(f"pico-package-test on Windows {arch}: {where} {finding}")
+            failed += bool(found)
+            say(f"pico-package-test on Windows {arch}: {where} its headers declare what its DLLs export, and no "
+                f"more: {'FAIL' if found else 'PASS'}")
         if preset is not None:
             say(f"pico-package-test on Windows {arch}: the examples and {CHECK_PROGRAM.name}: not run, "
                 f"they call wz's own doors, which {preset}'s preset is built without")
@@ -6373,7 +7161,8 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
                  sanitizer: str | None = None, runtime: pathlib.Path | None = None) -> int:
     """How many of the package's programs, the examples and the check program, failed to compile,
     link or pass their run against each build's DLL, each compiled in every configuration of
-    `PROGRAM_CONFIGURATIONS`; compiled with `sanitizer` when one is named, each run then finding
+    `PROGRAM_CONFIGURATIONS`, an example under the warnings a customer builds it with
+    (`example_switches`); compiled with `sanitizer` when one is named, each run then finding
     the sanitizer's runtime in `runtime`."""
     failed = 0
     under = f" under {SANITIZER_NAMES[sanitizer]}" if sanitizer else ""
@@ -6383,13 +7172,13 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
         for configuration, switches in PROGRAM_CONFIGURATIONS:
             work = tmp / "-".join(["work", where, configuration, *([sanitizer] if sanitizer else [])])
             work.mkdir()
-            runs = [(src, stated_files(src)) for src in programs]
+            runs = [(src, stated_files(src), example_switches(switches)) for src in programs]
             # The check program as a program of this package includes wz's header by its name here.
             check = work / CHECK_PROGRAM.name
             copy_named(CHECK_PROGRAM, check, header)
-            runs.append((check, [statement["digest"], str(package / CATALOG_SAMPLE)]))
-            for src, args in runs:
-                exe = compile_program(vs, vcvars, package, where, src, work, libraries, sanitizer, switches)
+            runs.append((check, [statement["digest"], str(package / CATALOG_SAMPLE)], switches))
+            for src, args, compiled_with in runs:
+                exe = compile_program(vs, vcvars, package, where, src, work, libraries, sanitizer, compiled_with)
                 if exe is None:
                     verdict = "did not compile or link: FAIL"
                 elif src.name in PAIRED_EXAMPLES:
@@ -7003,6 +7792,14 @@ def selftest() -> int:
            [name for name, _ in PROGRAM_CONFIGURATIONS] == ["release", "debug"]
            and configured["release"].startswith('/MD /O2 /I"') and configured["debug"].startswith('/MDd /Od /I"')
            and all('"C:/p/release/lib/lib_a.lib"' in args.replace("\\", "/") for args in configured.values()))
+    examples = {name: program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
+                                   pathlib.Path(f"C:/w/{name}-a.exe"), ("lib_a",), switches=example_switches(switches))
+                for name, switches in PROGRAM_CONFIGURATIONS}
+    expect("an example is compiled in each configuration with every warning of level 4 an error, after "
+           "the configuration's switches, as a customer builds it; the check program is not",
+           examples["release"].startswith('/MD /O2 /W4 /WX /I"')
+           and examples["debug"].startswith('/MDd /Od /W4 /WX /I"')
+           and all("/W4" not in args and "/WX" not in args for args in configured.values()))
     sanitized_debug = program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
                                    pathlib.Path("C:/w/debug-a.exe"), ("lib_a",), "address", "/MDd /Od")
     expect("a sanitized program keeps its configuration's switches after the sanitizer's",
@@ -8640,10 +9437,16 @@ def selftest() -> int:
     # The C library's imports and exports: a DLL that would need Visual Studio's C runtime on the
     # machine that loads it, or that exports a name of the C runtime, is a finding.
     def pe_with_tables(imports: list[str], exports: list[str], delay: tuple[str, ...] = (),
-                       pe32: bool = False) -> bytes:
+                       pe32: bool = False, guarded: bool = True) -> bytes:
         """A PE image of one section at 0x1000 holding an import directory of `imports`, a delay-load
-        one of `delay` and an export directory of `exports`, where its optional header points."""
-        base, stored_at = 0x1000, 0x200
+        one of `delay` and an export directory of `exports`, where its optional header points. When
+        `guarded`, Control Flow Guard as a `/guard:cf` link leaves it: GUARD_CF (and on x86 NO_SEH, an
+        image of no exception handler) in its DllCharacteristics, and a load configuration of the
+        SDK's size laid out at winnt.h's offsets, written here by number and not by the reader's table,
+        that names the cookie, the check pointer (and on x64 the dispatch one), each holding the
+        address of a routine of a code section at 0x10000, and a table of two functions there."""
+        base, stored_at, code_at = 0x1000, 0x200, 0x10000
+        image_base, width = (0x10000000, 4) if pe32 else (0x180000000, 8)
         body = bytearray()
 
         def put(data: bytes) -> int:
@@ -8660,6 +9463,25 @@ def selftest() -> int:
         name_table = put(b"".join(n.to_bytes(4, "little") for n in export_names) or b"\0" * 4)
         export_dir = put(b"\0" * 24 + len(exports).to_bytes(4, "little") + b"\0" * 4
                          + name_table.to_bytes(4, "little") + b"\0" * 4)
+        load_config = (0, 0)
+        if guarded:
+            def va(rva: int) -> bytes:
+                return (image_base + rva).to_bytes(width, "little")
+
+            cookie = put(b"\0" * width)
+            check = put(va(code_at))
+            dispatch = put(va(code_at + 1))
+            table = put(code_at.to_bytes(4, "little") + (code_at + 16).to_bytes(4, "little"))
+            fields = bytearray(0xC0 if pe32 else 0x140)
+            fields[0:4] = len(fields).to_bytes(4, "little")
+            for (wide_at, narrow_at, value) in ((88, 60, va(cookie)), (112, 72, va(check)),
+                                                (120, 76, b"" if pe32 else va(dispatch)),
+                                                (128, 80, va(table)), (136, 84, (2).to_bytes(width, "little")),
+                                                (144, 88, (0x10500).to_bytes(4, "little"))):
+                at = narrow_at if pe32 else wide_at
+                fields[at:at + len(value)] = value
+            load_config = (put(bytes(fields)), len(fields))
+        assert len(body) < code_at - base
         first = 96 if pe32 else 112
         optional = bytearray(first + 16 * 8)
         optional[0:2] = (0x10B if pe32 else 0x20B).to_bytes(2, "little")
@@ -8667,14 +9489,27 @@ def selftest() -> int:
         optional[first - 4:first] = (16).to_bytes(4, "little")
         for index, address in ((0, export_dir), (1, import_dir), (13, delay_dir if delay else 0)):
             optional[first + 8 * index:first + 8 * index + 4] = address.to_bytes(4, "little")
+        code = b"\xc3" * 32
+        if guarded:
+            optional[24 if not pe32 else 28:32] = image_base.to_bytes(8 if not pe32 else 4, "little")
+            optional[56:60] = (code_at + 0x1000).to_bytes(4, "little")
+            optional[70:72] = (0x4000 | (0x0400 if pe32 else 0)).to_bytes(2, "little")
+            optional[first + 80:first + 88] = (load_config[0].to_bytes(4, "little")
+                                               + load_config[1].to_bytes(4, "little"))
         image = bytearray(b"MZ" + b"\0" * 0x3E)
         image[0x3C:0x40] = (0x40).to_bytes(4, "little")
-        image += (b"PE\0\0" + (0x014C if pe32 else 0x8664).to_bytes(2, "little") + (1).to_bytes(2, "little")
+        image += (b"PE\0\0" + (0x014C if pe32 else 0x8664).to_bytes(2, "little")
+                  + (2 if guarded else 1).to_bytes(2, "little")
                   + b"\0" * 12 + len(optional).to_bytes(2, "little") + b"\0" * 2 + bytes(optional))
         image += (b".rdata\0\0" + len(body).to_bytes(4, "little") + base.to_bytes(4, "little")
                   + len(body).to_bytes(4, "little") + stored_at.to_bytes(4, "little") + b"\0" * 12
                   + (0x40000040).to_bytes(4, "little"))
-        return bytes(image.ljust(stored_at, b"\0") + body)
+        if not guarded:
+            return bytes(image.ljust(stored_at, b"\0") + body)
+        image += (b".text\0\0\0" + len(code).to_bytes(4, "little") + code_at.to_bytes(4, "little")
+                  + len(code).to_bytes(4, "little") + (stored_at + len(body)).to_bytes(4, "little") + b"\0" * 12
+                  + (0x60000020).to_bytes(4, "little"))
+        return bytes(image.ljust(stored_at, b"\0") + body + code)
 
     system = ["KERNEL32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
               "bcryptprimitives.dll", "ADVAPI32.dll", "WS2_32.dll", "IPHLPAPI.DLL"]
@@ -8683,6 +9518,64 @@ def selftest() -> int:
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
     expect("a DLL that imports the system's DLLs alone, of any case, and exports the C ABI is no finding",
            library_findings(clean) == [])
+    # Control Flow Guard: a DLL as a `/guard:cf` link leaves it is no finding, at either width; one as
+    # the link without it leaves it (no GUARD_CF, no load configuration) is a finding of each.
+    expect(f"a DLL that takes part in Control Flow Guard is no finding, x64 and x86 "
+           f"({guard_findings(clean)}, {guard_findings(pe_with_tables(system, ['z_open'], pe32=True))})",
+           guard_findings(clean) == [] and guard_findings(pe_with_tables(system, ["z_open"], pe32=True)) == [])
+    for pe32 in (False, True):
+        unguarded = guard_findings(pe_with_tables(system, ["z_open"], pe32=pe32, guarded=False))
+        expect(f"a DLL linked without /guard:cf is a finding of its flag and of its load configuration, "
+               f"{'x86' if pe32 else 'x64'} ({unguarded})",
+               len(unguarded) == 2 and "GUARD_CF" in unguarded[0] and "load configuration" in unguarded[1])
+
+    def guard_patched(pe32: bool, what: str, value: int) -> list[str]:
+        """The findings of a guarded image with one thing changed: `characteristics` (the
+        DllCharacteristics), `directory` (the load configuration's data directory address), or a
+        field of `LOAD_CONFIG_FIELDS` (`Size` its first word), or the word the check pointer's slot
+        holds (`check slot`), written as `value`."""
+        image = bytearray(pe_with_tables(system, ["z_open"], pe32=pe32))
+        opt = 0x40 + 24
+        first = opt + (96 if pe32 else 112)
+        sections, directories = pe_directories(bytes(image))
+        at = pe_offset(sections, directories[LOAD_CONFIG_DIRECTORY][0])
+        base = int.from_bytes(image[opt + 28:opt + 32] if pe32 else image[opt + 24:opt + 32], "little")
+        if what == "characteristics":
+            where, length = opt + 70, 2
+        elif what == "directory":
+            where, length = first + 8 * LOAD_CONFIG_DIRECTORY, 4
+        elif what == "Size":
+            where, length = at, 4
+        elif what == "check slot":
+            pointer, _ = LOAD_CONFIG_FIELDS["GuardCFCheckFunctionPointer"][1 if pe32 else 0]
+            where = pe_offset(sections, int.from_bytes(image[at + pointer:at + pointer + (4 if pe32 else 8)],
+                                                       "little") - base)
+            length = 4 if pe32 else 8
+        else:
+            where, length = LOAD_CONFIG_FIELDS[what][1 if pe32 else 0]
+            where += at
+        image[where:where + length] = value.to_bytes(length, "little")
+        return guard_findings(bytes(image))
+
+    for pe32, what, value, word in (
+            (False, "characteristics", 0, "GUARD_CF"), (True, "characteristics", 0x0400, "GUARD_CF"),
+            (False, "directory", 0, "no load configuration"), (True, "directory", 0, "no load configuration"),
+            (False, "Size", 0x40, "ends before its GuardFlags"), (True, "Size", 0x40, "ends before its GuardFlags"),
+            (False, "SecurityCookie", 0, "security cookie"), (True, "SecurityCookie", 0, "security cookie"),
+            (False, "GuardCFCheckFunctionPointer", 0, "GuardCFCheckFunctionPointer"),
+            (True, "GuardCFCheckFunctionPointer", 0, "GuardCFCheckFunctionPointer"),
+            (False, "check slot", 0, "GuardCFCheckFunctionPointer"),
+            (True, "check slot", 0x10000000 + 0x1000, "GuardCFCheckFunctionPointer"),
+            (False, "GuardCFDispatchFunctionPointer", 0, "GuardCFDispatchFunctionPointer"),
+            (False, "GuardFlags", 0x100, "CF_FUNCTION_TABLE_PRESENT"), (True, "GuardFlags", 0x400, "CF_INSTRUMENTED"),
+            (False, "GuardCFFunctionCount", 0, "GuardCFFunctionTable"),
+            (True, "GuardCFFunctionTable", 0, "GuardCFFunctionTable"),
+            (True, "characteristics", 0x4000, "/SAFESEH")):
+        found = guard_patched(pe32, what, value)
+        expect(f"a {'x86' if pe32 else 'x64'} DLL whose {what} is {value:#x} is one finding that says {word} "
+               f"({found})", len(found) == 1 and word in found[0])
+    expect("x86 has no dispatch pointer, so its load configuration names none and is no finding",
+           guard_patched(True, "GuardCFDispatchFunctionPointer", 0) == [])
     # The DLL check (`--dll-check-release`, Layer C1pd): the DLL a Linux host links, held to what a
     # package's DLL is refused for. A log module in the core's name among its strings, as a change of
     # the tree once compiled into the library, is a finding; the library's own names are not.
@@ -8703,6 +9596,10 @@ def selftest() -> int:
         linked.dll.write_bytes(pe_with_tables(system + ["VCRUNTIME140.dll"], ["z_open"]))
         expect("a DLL the Linux host links that imports Visual Studio's C runtime is a finding",
                len(linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)) == 1)
+        linked.dll.write_bytes(pe_with_tables(system, ["z_open"], guarded=False))
+        unguarded = linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)
+        expect(f"a DLL the Linux host links without Control Flow Guard is a finding of the DLL ({unguarded})",
+               len(unguarded) == 2 and all(finding.startswith(f"{linked.dll.name}: ") for finding in unguarded))
     ship = pathlib.Path("/t/ship.toml")
     links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
                                pathlib.Path("/t"), ship, pathlib.Path("/t/x.map"))
@@ -8915,11 +9812,16 @@ def selftest() -> int:
         found = allocator_import_findings(pe_with_functions(counted_imports + extra, delay))
         expect(f"a DLL that imports {label} is one finding that names it ({found})",
                len(found) == 1 and word in found[0])
-    # The one function of `ntdll.dll` a library whose read task is a team imports, and no other of it.
+    # The functions of `ntdll.dll` a library imports, the one that moves a socket's completion port and
+    # those that tie a port's timer to it, and no other of it.
     for pe32 in (False, True):
         moved = pe_with_functions([("ntdll.dll", ["NtSetInformationFile"])], pe32=pe32)
         expect(f"a DLL that imports the call that moves a socket's completion port is no finding (pe32 {pe32}, "
                f"{library_findings(moved)})", library_findings(moved) == [])
+        timed = pe_with_functions([("ntdll.dll", ["NtCreateWaitCompletionPacket", "NtAssociateWaitCompletionPacket",
+                                                   "NtCancelWaitCompletionPacket"])], pe32=pe32)
+        expect(f"a DLL that imports the calls that tie a port's timer to it is no finding (pe32 {pe32}, "
+               f"{library_findings(timed)})", library_findings(timed) == [])
     for label, early, delay, word in (
             ("another function of it", ["NtSetInformationFile", "NtClose"], [], "NtClose"),
             ("a function of it by ordinal", [9], [], "by ordinal"),
@@ -9037,6 +9939,301 @@ def selftest() -> int:
            and len(mt_reasons) == 1 and mt_reasons[0] < len(mt_lines) - 1
            and "2 allocation(s) of 64 byte(s)" in mt_lines[mt_reasons[0]]
            and mt_lines[-1].strip().startswith("no-heap-ratchet: FAIL, 2 family(ies): 1 held, 1 failed"))
+
+    # The package's headers read off a preprocessed text of them: MSVC's markers, escapes and all, and
+    # a GNU one; a system header's declarations are not the package's.
+    preprocessed = "\n".join((
+        '#line 1 "C:\\\\t\\\\probe.c"',
+        '#line 1 "C:\\\\t\\\\package\\\\include\\\\zenoh-pico.h"',
+        '#line 1 "C:\\\\Kits\\\\um\\\\winsock2.h"',
+        "__declspec(dllimport) int __stdcall WSAStartup(unsigned short v, void *d);",
+        "__pragma(pack(push, 8))",
+        '#line 40 "C:\\\\t\\\\package\\\\include\\\\zenoh-pico/api/primitives.h"',
+        "z_result_t z_open(z_owned_session_t *zs, z_moved_config_t *config,",
+        "                  const z_open_options_t *options);",
+        "#pragma warning(disable: 4200)",
+        "typedef void (*z_closure_drop_callback_t)(void *context);",
+        "typedef struct { void (*call)(void *arg, void *context); void *context; } z_owned_closure_hello_t;",
+        "extern const z_owned_encoding_t ZP_ENCODING_TEXT_PLAIN;",
+        "extern void (*zp_hook)(int);",
+        "void (*zp_slot)(int);",
+        "static inline z_locality_t z_locality_default(void) { return Z_LOCALITY_ANY; }",
+        "inline void __asm__(char *instruction) { (void)(instruction); }",
+        "z_moved_hello_t *z_hello_move(z_owned_hello_t *x); void z_hello_drop(z_moved_hello_t *x);",
+        '_Static_assert(sizeof(int) == 4, "int is four bytes");',
+        "struct __declspec(align(16)) z_aligned { int a; };",
+        "typedef struct __declspec(align(16)) { int b; } z_aligned_t;",
+        "static z_result_t _z_kept(int x);",
+        'const char *z_text = "{(;";',
+        '#line 12 "C:\\\\t\\\\package\\\\include\\\\zext/../zext/session.h"',
+        "__declspec(dllimport) z_result_t __cdecl zext_session_step(const z_loaned_session_t *s, int *out);",
+        "void _z_pending_clear(void *p);",
+        '#line 3 "C:\\\\t\\\\probe.c"',
+        "int z_probe_own(void);",
+    ))
+    declared, defined = header_doors(preprocessed, "c:\\t\\Package\\include")
+    expect("the headers' declarations are read with the files they are written in, a system header's apart",
+           declared == {"z_open", "ZP_ENCODING_TEXT_PLAIN", "zp_hook", "z_hello_move", "z_hello_drop",
+                        "zext_session_step", "_z_pending_clear"}
+           and defined == {"z_locality_default", "__asm__", "_z_kept"})
+    gnu = '# 1 "/w/package/include/zenoh-pico.h" 1\nint z_close(void);\n# 2 "/usr/include/stdio.h" 1\nint printf(const char *f, ...);\n'
+    expect("a GNU line marker places a declaration as an MSVC one does",
+           header_doors(gnu, "/w/package/include") == ({"z_close"}, set()))
+    expect("a marker that names another directory reads nothing",
+           header_doors(gnu, "/w/other/include") == (set(), set()))
+    exports = {"release/bin/l.dll": ["z_open", "z_hello_move", "_z_pending_clear", "zext_session_step",
+                                     "ZP_ENCODING_TEXT_PLAIN", "zp_hook"]}
+    expect("headers and DLLs that agree are no finding, a door either DLL of a build exports being the build's",
+           header_export_findings(declared, defined, {**exports, "release/bin/e.dll": ["z_hello_drop"]}, {}) == [])
+    expect("a door the headers declare and no DLL exports is a finding, an internal function of pico's is not",
+           header_export_findings(declared | {"_z_unexported"}, defined, exports, {})
+           == ["its headers declare z_hello_drop, which no DLL of it exports: a program that calls it does not link"])
+    expect("a name a DLL exports that no header declares is a finding, one a header defines is not",
+           header_export_findings(declared, defined, {"release/bin/l.dll": [
+               *exports["release/bin/l.dll"], "z_hello_drop", "z_whatami_to_view_string", "z_locality_default"]}, {})
+           == ["release/bin/l.dll exports z_whatami_to_view_string, which no header of it declares"])
+    expect("headers read as declaring nothing are a finding, whatever the DLLs export",
+           header_export_findings(set(), defined, exports, {}) != [])
+    expect("the probe includes what the check program includes, wz's header by the package's name, and "
+           "the headers zenoh-pico's programs include past its own",
+           header_probe("checked_ext.h")
+           == ('#include <zenoh-pico.h>\n#include <zenoh-pico/protocol/codec.h>\n#include "checked_ext.h"\n'
+               '#include "zext_spi.h"\n')
+           and all(f"#include {name}" in CHECK_PROGRAM.read_text(encoding="utf-8")
+                   for name in ("<zenoh-pico.h>", '"zext.h"', '"zext_spi.h"')))
+    expect("a door upstream declares and defines nowhere, and one it exports and declares nowhere, are "
+           "upstream's own and no finding; a door of wz's is",
+           header_export_findings(declared | {"z_liveliness_token_clone", "zext_unexported"}, defined, {
+               "release/bin/l.dll": [*exports["release/bin/l.dll"], "z_close_options_default", "_z_unheard"],
+               "release/bin/e.dll": ["z_hello_drop"]}, {})
+           == ["its headers declare zext_unexported, which no DLL of it exports: a program that calls it does not link",
+               "release/bin/l.dll exports _z_unheard, which no header of it declares"])
+    switched = declared | {"z_mutex_init", "z_reply_drop", "z_cancellation_token_drop"}
+    unlinked = "which no DLL of it exports: a program that calls it does not link"
+    for switches, missing in (
+            ({}, []),
+            ({"Z_FEATURE_QUERY": True}, ["z_reply_drop"]),
+            ({"Z_FEATURE_QUERY": True, "Z_FEATURE_UNSTABLE_API": True, "Z_FEATURE_MULTI_THREAD": False},
+             ["z_cancellation_token_drop", "z_reply_drop"]),
+            ({"Z_FEATURE_QUERY": False, "Z_FEATURE_UNSTABLE_API": True, "Z_FEATURE_MULTI_THREAD": True},
+             ["z_mutex_init"])):
+        found = header_export_findings(switched, defined, {**exports, "release/bin/e.dll": ["z_hello_drop"]}, switches)
+        expect(f"a door upstream defines under switches is upstream's own where the build has one of them off, "
+               f"and a finding where it has all on ({switches}: {found})",
+               found == [f"its headers declare {name}, {unlinked}" for name in missing])
+    expect("a config.h states a switch on by defining it with no value or with one other than 0",
+           config_switches("#define Z_FEATURE_UNSTABLE_API\n#define Z_FEATURE_QUERY 1\n"
+                           "#define Z_FEATURE_MULTI_THREAD 0\n#define ZEXT_FEATURE_X 1\n")
+           == {"Z_FEATURE_UNSTABLE_API": True, "Z_FEATURE_QUERY": True, "Z_FEATURE_MULTI_THREAD": False})
+    guarded = ("#ifndef H\n#if Z_FEATURE_A == 1\n#ifdef Z_FEATURE_B\nint inner;\n#endif\n#else\nint other;\n"
+               "#endif\nint outer;\n#endif\n")
+    expect("a line is read under the conditionals it stands in, an #else arm as that arm, none past its #endif",
+           enclosing_guards(guarded, "inner") == ["#ifndef H", "#if Z_FEATURE_A == 1", "#ifdef Z_FEATURE_B"]
+           and enclosing_guards(guarded, "other") == ["#ifndef H", "#else"]
+           and enclosing_guards(guarded, "outer") == ["#ifndef H"]
+           and enclosing_guards(guarded, "absent") is None)
+    expect("a conditional holds a line to a switch being on by #ifdef, #if defined or #if == 1 of it alone",
+           guards_switch("#ifdef Z_FEATURE_B", "Z_FEATURE_B") and guards_switch("#if Z_FEATURE_A == 1", "Z_FEATURE_A")
+           and guards_switch("#if defined(Z_FEATURE_A)", "Z_FEATURE_A")
+           and not guards_switch("#if Z_FEATURE_A == 0", "Z_FEATURE_A")
+           and not guards_switch("#if Z_FEATURE_AB == 1", "Z_FEATURE_A") and not guards_switch("#else", "Z_FEATURE_A"))
+    # The headers of a package read on a host without MSVC (`host_header_doors`), as the DLL check
+    # reads them: what they include from outside the package is empty, and the width's macros stand.
+    with tempfile.TemporaryDirectory() as tmp:
+        include = pathlib.Path(tmp) / "include"
+        (include / "zenoh-pico" / "system").mkdir(parents=True)
+        (include / "zenoh-pico.h").write_text('#include "zenoh-pico/api.h"\n#include <stdint.h>\n'
+                                              '#include "zenoh_generic_platform.h"\n', encoding="utf-8")
+        (include / "zenoh-pico" / "api.h").write_text('#include "zenoh-pico/system/windows.h"\n#include "local.h"\n'
+                                                      '#include "marked.h"\n'
+                                                      '#include "zenoh-pico/config.h"\n#if Z_FEATURE_SCOUTING == 1\n'
+                                                      'void z_scout(void);\n#endif\n#if defined(_WIN64)\n'
+                                                      'int z_wide(void);\n#endif\nint z_open(void);\n',
+                                                      encoding="utf-8")
+        (include / "zenoh-pico" / "local.h").write_text("static inline int z_local(void) { return 0; }\n",
+                                                        encoding="utf-8")
+        (include / "zenoh-pico" / "config.h").write_text("#define Z_FEATURE_SCOUTING 0\n", encoding="utf-8")
+        # A header of zenoh-pico's outside ASCII is shipped with the UTF-8 byte order mark before its
+        # first line, which may be an include.
+        (include / "zenoh-pico" / "marked.h").write_text("\ufeff#include <marked_system.h>\n/* \u0142 */\n"
+                                                         "int z_marked(void);\n", encoding="utf-8")
+        (include / "zenoh-pico" / "system" / "windows.h").write_text("#include <windows.h>\nint printf(void);\n",
+                                                                     encoding="utf-8")
+        for name in (*PROGRAM_HEADERS, "checked_ext.h", SPI_HEADER.name):
+            (include / name).parent.mkdir(parents=True, exist_ok=True)
+            (include / name).write_text("", encoding="utf-8")
+        expect("the headers a package's headers include from outside it are the system's and the other "
+               "platforms', a name in quotes found beside the file that names it and one in angle brackets not",
+               outside_headers(include) == {"stdint.h", "zenoh_generic_platform.h", "windows.h", "marked_system.h"})
+        try:
+            read = {arch: host_header_doors(include, "checked_ext.h", arch, pathlib.Path(tmp) / arch)
+                    for arch in HOST_CPP_DEFINES}
+        except Refusal as err:
+            read = {}
+            expect(f"a package's headers are read on this host: {err}", False)
+        expect(f"the host reads what the headers declare under their switches and each width's macros, an "
+               f"empty system header and a static function of a header apart ({read})",
+               read == {"x64": ({"z_open", "z_wide", "printf", "z_marked"}, {"z_local"}),
+                        "x86": ({"z_open", "printf", "z_marked"}, {"z_local"})})
+    expect("a width a package is made for is a width the host reads its headers for",
+           set(HOST_CPP_DEFINES) == set(ARCHES))
+    compared = [str(path) for path in sorted([*(PICO_TREE / "include").rglob("*.h"), *EXT_HEADER.parent.rglob("*.h")])
+                if re.search(r"_MSC_VER\s*[<>=!]", path.read_text(encoding="utf-8", errors="replace"))]
+    expect(f"no header a package ships compares _MSC_VER with a number, so the host gives its presence "
+           f"alone ({compared})", compared == [])
+    # The arms of a release library the DLL check links, each a zenoh-pico switch at 0.
+    arm_decl = {"caps": {"a": {"kconfig": "WZ_CAP_A", "implies": []},
+                         "b": {"kconfig": "WZ_CAP_B", "implies": ["a"]},
+                         "c": {"kconfig": "WZ_CAP_C", "implies": ["b"]},
+                         "d": {"kconfig": "WZ_CAP_D", "implies": []},
+                         "x": {"kconfig": "WZ_CAP_X", "implies": ["a"]}},
+                "switches": [
+                    {"original": "zenoh-pico", "switch": "Z_FEATURE_A", "class": "maps", "anchor": "wz-capi-pico/a"},
+                    {"original": "zenoh-pico", "switch": "Z_FEATURE_A_TOO", "class": "maps",
+                     "anchor": "wz-capi-pico/a"},
+                    {"original": "zenoh-pico", "switch": "Z_FEATURE_D", "class": "maps", "anchor": "wz-capi-pico/d"},
+                    {"original": "zenoh-pico", "switch": "Z_FEATURE_C", "class": "maps", "anchor": "wz-capi-pico/c"},
+                    {"original": "zenoh-pico", "switch": "Z_FEATURE_B", "class": "always", "anchor": "wz-capi-pico/b"},
+                    {"original": "zenoh-pico", "switch": "BATCH_UNICAST_SIZE", "class": "maps", "anchor": "limit:B"},
+                    {"original": "zenoh-c", "switch": "Z_FEATURE_A", "class": "maps", "anchor": "wz-capi-c/a"}]}
+    expect("an arm is a capability of the library a zenoh-pico switch maps to, once, with every capability of "
+           "the library that implies it; one the library has not, one whose switches a header leaves at 0, "
+           "and a row of another class or original are none",
+           switch_arm_symbols(arm_decl, ["a", "b", "c"], {"Z_FEATURE_C"})
+           == [("a", ("WZ_CAP_A", "WZ_CAP_B", "WZ_CAP_C"))])
+    expect("a capability with one switch a header states is an arm",
+           switch_arm_symbols(arm_decl, ["a", "b", "c"], {"Z_FEATURE_A"})
+           == [("a", ("WZ_CAP_A", "WZ_CAP_B", "WZ_CAP_C")), ("c", ("WZ_CAP_C",))])
+    expect("an arm's fragment states its profile's header lines and each symbol n, and nothing else of it",
+           arm_fragment("# wz-preset: 1\n# catalog: 2\n# base: zenoh-pico\n#\n# words\nCONFIG_WZ_CAP_Q=y\n",
+                        ("WZ_CAP_A", "WZ_CAP_B"))
+           == "# wz-preset: 1\n# catalog: 2\n# base: zenoh-pico\nCONFIG_WZ_CAP_A=n\nCONFIG_WZ_CAP_B=n\n")
+    peer_profile = "# base: zenoh-pico\nCONFIG_WZ_ROLE_PEER=y\n"
+    said, finding = arm_resolution("peer", peer_profile, "WZ_CAP_PEER was assigned the value 'n' but got the value 'y'")
+    expect(f"an arm no build is, by a row whose symbol the profile states, is said and no finding ({said}, {finding})",
+           said is not None and "role is peer" in said and "CONFIG_WZ_ROLE_PEER=y" in said and finding is None)
+    for cid, text, refused, word in (
+            ("scout", peer_profile, "refused", "no row of UNBUILDABLE_ARMS says why"),
+            ("peer", "# base: zenoh-pico\nCONFIG_WZ_ROLE_CLIENT=y\n", "refused", "does not state CONFIG_WZ_ROLE_PEER=y"),
+            ("peer", peer_profile, None, "no longer holds")):
+        said, finding = arm_resolution(cid, text, refused)
+        expect(f"an arm the table and the resolver disagree on is a finding that says how ({word}: {finding})",
+               said is None and finding is not None and word in finding)
+    expect("an arm that resolves and has no row is neither said nor a finding",
+           arm_resolution("scout", peer_profile, None) == (None, None))
+    if wz_config.kconfiglib_module() is not None:
+        # Every arm of every release profile resolves or is a row of UNBUILDABLE_ARMS the profile bears
+        # out, read without a link, so a profile or a table that moves is found where it moves.
+        resolve_decl = wz_config.load_decl()
+        resolve_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+        resolve_off = wz_config.header_off_switches(
+            resolve_decl, wz_config.platform_of_triple(resolve_decl, ARCHES[SWITCH_ARM_ARCHES[0]][0]))
+        unbuilt: set[str] = set()
+        for release in RELEASE_PROFILES:
+            release_text = profile_input.registered(release).source.decode("utf-8")
+            release_features = library_features(resolve_profile(resolve_decl, release)["features"], resolve_table)
+            for cid, symbols in switch_arm_symbols(resolve_decl, release_features, resolve_off):
+                with tempfile.TemporaryDirectory() as tmp:
+                    fragment = pathlib.Path(tmp) / "arm.conf"
+                    fragment.write_text(arm_fragment(release_text, symbols), encoding="utf-8")
+                    try:
+                        resolve_profile(resolve_decl, release, (fragment,))
+                        refused = None
+                    except Refusal as err:
+                        refused = str(err)
+                        unbuilt.add(cid)
+                said, finding = arm_resolution(cid, release_text, refused)
+                expect(f"the arm of {release} without {cid} resolves or no build is it, as a row says: {finding}",
+                       finding is None)
+        expect(f"each row of UNBUILDABLE_ARMS is an arm of a release profile that does not resolve ({sorted(unbuilt)})",
+               set(UNBUILDABLE_ARMS) <= unbuilt)
+        # The release library without scouting, its headers read as the DLL check reads them, held to
+        # a DLL that ties the hello family to the scouting switch and leaves z_whatami_to_view_string
+        # out of it: zenoh-pico declares the family whatever the switch and that door only under it.
+        arm_decl = wz_config.load_decl()
+        release = RELEASE_PROFILES[0]
+        arm_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+        arms = dict(switch_arm_symbols(
+            arm_decl, library_features(resolve_profile(arm_decl, release)["features"], arm_table),
+            wz_config.header_off_switches(arm_decl, wz_config.platform_of_triple(arm_decl, ARCHES["x64"][0]))))
+        expect(f"scouting is an arm of the release library ({sorted(arms)})", "scout" in arms)
+        hello = ("z_closure_hello", "z_closure_hello_call", "z_closure_hello_drop", "z_closure_hello_loan",
+                 "z_closure_hello_move", "z_closure_hello_take", "z_hello_clone", "z_hello_drop", "z_hello_loan",
+                 "z_hello_loan_mut", "z_hello_move", "z_hello_take", "z_hello_take_from_loaned",
+                 "z_internal_closure_hello_check", "z_internal_closure_hello_null", "z_internal_hello_check",
+                 "z_internal_hello_null")
+        with tempfile.TemporaryDirectory() as tmp:
+            declared, defined, switches = set(), set(), {}
+            fragment = pathlib.Path(tmp) / "without-scout.conf"
+            fragment.write_text(arm_fragment(profile_input.registered(release).source.decode("utf-8"),
+                                             arms.get("scout", ())), encoding="utf-8")
+            try:
+                arm = resolve_profile(arm_decl, release, (fragment,))
+                declared, defined, switches = build_header_doors(
+                    arm_decl, library_features(arm["features"], arm_table), arm["env"], "x64",
+                    pathlib.Path(tmp) / "headers")
+            except Refusal as err:
+                expect(f"the release library without scouting resolves and its headers are read: {err}", False)
+        exported = declared - defined - UPSTREAM_UNDEFINED.keys()
+        found = header_export_findings(declared, defined,
+                                       {"bin/l.dll": sorted((exported - set(hello)) | {"z_whatami_to_view_string"})},
+                                       switches)
+        expect(f"the release library without scouting whose DLL ties the hello family to the switch and "
+               f"exports z_whatami_to_view_string is a finding for each of the 18 ({found})",
+               found == [*(f"its headers declare {name}, which no DLL of it exports: a program that calls it "
+                           "does not link" for name in hello),
+                         "bin/l.dll exports z_whatami_to_view_string, which no header of it declares"])
+        expect("the release library without scouting whose DLL exports what its headers declare is no finding",
+               header_export_findings(declared, defined, {"bin/l.dll": sorted(exported)}, switches) == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        rows = {**UPSTREAM_UNDEFINED, **{name: (None, row) for name, row in UPSTREAM_UNDECLARED.items()}}
+        # A switched family's definition first: an upstream-undefined door of the same family names its
+        # text again, unguarded, and the guards read are those of the text's first line.
+        for switches, (header, declares), (source, defines), _, _, _, _ in UPSTREAM_SWITCHED_FAMILIES:
+            for rel, written in ((header, declares + "\n"),
+                                 (source, "".join(f"#if {switch} == 1\n" for switch in switches) + defines + "\n"
+                                  + "#endif\n" * len(switches))):
+                (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+                with (tree / rel).open("a", encoding="utf-8") as sink:
+                    sink.write(written)
+        for name, (declares, defines) in rows.items():
+            for rel, written in filter(None, (declares, defines)):
+                (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+                with (tree / rel).open("a", encoding="utf-8") as sink:
+                    sink.write(written + "\n")
+        (tree / "examples").mkdir()
+        (tree / "examples" / "thr.c").write_text('#include "zenoh-pico/protocol/codec.h"\n', encoding="utf-8")
+        expect(f"a zenoh-pico tree that bears out every disagreement and program header is no finding "
+               f"({upstream_disagreement_findings(tree)})",
+               upstream_disagreement_findings(tree) == [])
+        platform_c = tree / "src" / "system" / "common" / "platform.c"
+        kept_platform = platform_c.read_text(encoding="utf-8")
+        platform_c.write_text(kept_platform.replace("#if Z_FEATURE_MULTI_THREAD == 1\n", "", 1), encoding="utf-8")
+        found = upstream_disagreement_findings(tree)
+        expect(f"a family upstream came to define outside its switch is a finding by its source ({found})",
+               found == ["src/system/common/platform.c defines the z_task family by "
+                         "`_Z_OWNED_FUNCTIONS_SYSTEM_IMPL(_z_task_t, task)` outside Z_FEATURE_MULTI_THREAD now"])
+        platform_c.write_text(kept_platform, encoding="utf-8")
+        platform_h = tree / "include" / "zenoh-pico" / "system" / "common" / "platform.h"
+        kept_header = platform_h.read_text(encoding="utf-8")
+        platform_h.write_text("#if Z_FEATURE_MULTI_THREAD == 1\n" + kept_header + "#endif\n", encoding="utf-8")
+        found = upstream_disagreement_findings(tree)
+        expect(f"a family upstream came to declare under its switch is a finding by its header ({found})",
+               len(found) == 3 and all(" declares the z_" in line and "under Z_FEATURE_MULTI_THREAD now" in line
+                                       for line in found))
+        platform_h.write_text(kept_header, encoding="utf-8")
+        (tree / "include" / "zenoh-pico" / "api" / "close.h").write_text(
+            "void z_close_options_default(z_close_options_t *options);\n", encoding="utf-8")
+        (tree / "src" / "api" / "clone.c").write_text("z_result_t z_liveliness_token_clone(void);\n", encoding="utf-8")
+        (tree / "examples" / "thr.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+        expect("a door upstream came to declare or define, and a program header no program includes, are findings",
+               upstream_disagreement_findings(tree) == [
+                   "a source of zenoh-pico names z_liveliness_token_clone, which upstream defined nowhere",
+                   "a header of zenoh-pico names z_close_options_default, which upstream declared nowhere",
+                   "no program of zenoh-pico includes zenoh-pico/protocol/codec.h any more"])
+        expect("a directory with no zenoh-pico tree is a finding, not a pass",
+               upstream_disagreement_findings(tree / "absent") != [])
 
     def pe_exported(*names: str) -> list[str]:
         """The exports of a DLL that exports `names`, as `pe_exports` reads them back."""

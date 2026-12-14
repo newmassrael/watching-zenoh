@@ -752,7 +752,7 @@ static void on_sample(z_loaned_sample_t *sample, void *arg) {
     z_mutex_lock(z_mutex_loan_mut(&heard.lock));
     if (strcmp(text, "probe") == 0) {
         heard.probes++;
-    } else if (sscanf(text, "seq-%d", &seq) == 1) {
+    } else if (ex_number_after(text, "seq-", ':', &seq)) {
         if (seq != heard.next) heard.in_order = 0;
         heard.next = seq + 1;
         heard.count++;

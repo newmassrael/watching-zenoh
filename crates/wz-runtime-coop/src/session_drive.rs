@@ -737,6 +737,14 @@ pub enum LinksRefused {
         /// The bytes asked for.
         bytes: usize,
     },
+    /// The system made none of what the stack's waits are made of: on Windows, the session's
+    /// completion port, or the timer of high resolution its waits end at, which Windows 10 1803
+    /// and later make.
+    #[cfg(windows)]
+    NoWait {
+        /// The system's code.
+        code: u32,
+    },
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,
@@ -2326,7 +2334,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// Where the receive buffers of the multicast groups the stack joins from now on come from,
     /// for the session the groups serve
     /// ([`CountKind::Groups`](crate::link_cells::CountKind::Groups)): a table the session lent, one buffer for each group it may join, which a group joined
-    /// claims and gives back when it is left, a group that finds every one held being
+    /// claims and its table has again as the group's transport is dropped, a group that finds
+    /// every one held being
     /// [`LinkOpenError::Exhausted`]; or the length of each group's buffer of its own, the
     /// session's group batch. The default ignores it, as a stack that joins no group does; a
     /// stack never given one gives a joined group the transport's own buffer.

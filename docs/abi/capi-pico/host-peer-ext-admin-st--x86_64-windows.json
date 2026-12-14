@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 98,
+ "revision": 99,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -3249,7 +3249,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 98",
+  "ZEXT_ABI_REVISION": "= 99",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",

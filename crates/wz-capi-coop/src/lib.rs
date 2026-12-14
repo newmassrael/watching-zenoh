@@ -511,7 +511,7 @@ pub use engine::SessionPhase;
 pub use engine::{
     AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
     CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
-    HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead,
+    HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life,
     LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
     OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session, SessionCompression,
     SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion,

@@ -343,7 +343,8 @@ struct Slot {
     /// [`HELD`], [`READY`], [`MARKED`], [`UNSKIPPED`] and [`LANDED`], with the port's lock held.
     bits: AtomicU8,
     /// Whether the port skips a completion in place: set where the port associated the socket with
-    /// the skip (`InPlace::Skipped`). Where it did not, such a completion queues its packet all the
+    /// the skip (`InPlace::Skipped`), and again by each move of the socket to another port, which
+    /// takes the skip off and gives it again where the system allows. Where it did not, such a completion queues its packet all the
     /// same, and an operation is done only once that packet is dequeued ([`LANDED`]).
     skips: AtomicBool,
     /// Whether a cancelled operation did not complete within [`SETTLE_MS`]: it may still write
@@ -602,7 +603,9 @@ impl Slot {
     fn settle(&self, bound_ms: u32) -> bool {
         // An operation stands only on a socket a port holds.
         if let Some(port) = self.port() {
-            port.wait_for(bound_ms, |_| self.done_in());
+            port.wait_for(u64::from(bound_ms).saturating_mul(1_000), |_| {
+                self.done_in()
+            });
         }
         self.done()
     }
@@ -1220,10 +1223,10 @@ impl Ready {
 }
 
 impl Port {
-    /// A port of its own; `None` where the system makes none.
-    pub(crate) fn made() -> Option<Arc<Self>> {
-        let port = CompletionPort::new().ok()?;
-        Some(Arc::new(Self {
+    /// A port of its own: the system's code where it makes none (`CompletionPort::new`).
+    pub(crate) fn made() -> Result<Arc<Self>, u32> {
+        let port = CompletionPort::new()?;
+        Ok(Arc::new(Self {
             port,
             state: wz_host_sync::Mutex::new(Ready {
                 wake: false,
@@ -1466,16 +1469,17 @@ impl Port {
         f(&mut self.state.lock())
     }
 
-    /// Wait up to `timeout_ms` for `found` to answer yes of what the port knows: at once when it
+    /// Wait up to `timeout_us` for `found` to answer yes of what the port knows: at once when it
     /// does already. The thread dequeues the port while no other does, and sleeps on the port's
     /// condition while one does, so each completion is marked on its slot by whichever thread took
     /// it. A wait of no time still takes what is queued. The time is read on the performance
-    /// counter, as the session's timers are, and the system's timer may end a dequeue before it has
-    /// passed there, by part of a tick: the wait then dequeues again for what is left, so a wait
-    /// that found nothing has lasted the time it was asked for on the clock the session reads.
-    pub(crate) fn wait_for(&self, timeout_ms: u32, found: impl Fn(&Ready) -> bool) {
-        let deadline = wz_host_sync::monotonic_ns()
-            .saturating_add(u64::from(timeout_ms).saturating_mul(1_000_000));
+    /// counter, as the session's timers are, and the port's timer ends the dequeue at it
+    /// (`CompletionPort::dequeue_until`); one that ends before it there dequeues again for what
+    /// is left, so a wait that found nothing has lasted the time it was asked for on the clock the
+    /// session reads.
+    pub(crate) fn wait_for(&self, timeout_us: u64, found: impl Fn(&Ready) -> bool) {
+        let deadline =
+            wz_host_sync::monotonic_ns().saturating_add(timeout_us.saturating_mul(1_000));
         let mut first = true;
         let mut state = self.state.lock();
         loop {
@@ -1498,9 +1502,7 @@ impl Port {
             state.dequeuing = true;
             drop(state);
             let mut entries = [OVERLAPPED_ENTRY::default(); DEQUEUED];
-            // Below the system's "for ever".
-            let left_ms = u32::try_from(left_ms).unwrap_or(u32::MAX).min(u32::MAX - 1);
-            let taken = self.port.dequeue(&mut entries, left_ms);
+            let taken = self.port.dequeue_until(&mut entries, deadline);
             state = self.state.lock();
             state.dequeuing = false;
             self.mark_taken(&mut state, taken);
@@ -1646,24 +1648,33 @@ fn move_socket(slot: &'static Slot, to: Option<&'static Port>, leaving: Option<&
         _ => return false,
     }
     let socket = slot.socket.load(Ordering::Relaxed);
-    if target
+    let was = if slot.skips.load(Ordering::Relaxed) {
+        InPlace::Skipped
+    } else {
+        InPlace::Queued
+    };
+    let Ok(in_place) = target
         .port
-        .take_over(socket, slot.key.load(Ordering::Relaxed))
-        .is_err()
-    {
+        .take_over(socket, slot.key.load(Ordering::Relaxed), was)
+    else {
         // What stood was ended: the next wait on the port it stays on looks at it again.
         from.mark(slot);
         return false;
-    }
+    };
+    // Nothing stands on the socket, so no receive is posted before the slot reads the skip the
+    // move left on it.
+    let skips = in_place == InPlace::Skipped;
+    slot.skips.store(skips, Ordering::Relaxed);
     let away = match to {
         None => ptr::null_mut(),
         Some(_) => ptr::from_ref(target).cast_mut(),
     };
-    // What the slot knows of its port (held, landed, the skip) goes with it. Moved with the lock of
-    // the port it leaves held, which a dequeue of that port marks its slots under, so none of it
-    // marks the socket once moved.
+    // What the slot knows of its port (held, landed) goes with it, the skip as the move left it.
+    // Moved with the lock of the port it leaves held, which a dequeue of that port marks its slots
+    // under, so none of it marks the socket once moved.
     from.with_state(|_| {
         slot.set(READY, false);
+        slot.set(UNSKIPPED, !skips);
         slot.away.store(away, Ordering::Release);
     });
     // Its first read on the new port is made at once, which posts what stands there next.
@@ -1763,7 +1774,7 @@ impl OwnerSet {
             .position(|taken| !taken.swap(true, Ordering::AcqRel))?;
         let port = OWNERS.get(place).and_then(|owner| match owner.get() {
             Some(port) => Some(port),
-            None => Port::made().map(|port| owner.get_or_init(|| port)),
+            None => Port::made().ok().map(|port| owner.get_or_init(|| port)),
         });
         let Some(port) = port else {
             if let Some(taken) = OWNERS_TAKEN.get(place) {
@@ -1841,7 +1852,7 @@ impl wz_runtime_coop::session_drive::ReadySet for OwnerSet {
             slot.owner_room.load(Ordering::Relaxed)
         });
         let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
-        port.wait_for(timeout_ms, |state| {
+        port.wait_for(u64::from(timeout_ms).saturating_mul(1_000), |state| {
             port.ready(state, WAKE_KEY)
                 || any_held(&self.held().lock(), |slot| port.ready_slot(state, slot))
         });
@@ -1973,14 +1984,14 @@ mod tests {
     }
 
     /// A port that keeps `slots` slots.
-    fn port_keeping(slots: usize) -> Arc<Port> {
+    pub(super) fn port_keeping(slots: usize) -> Arc<Port> {
         let port = Port::made().expect("a port");
         port.keep_slots(slots).expect("the system has the pages");
         port
     }
 
     /// A datagram socket bound to the loopback, and the address it is bound to.
-    fn bound_datagram_socket() -> (ws::SOCKET, SocketAddr) {
+    pub(super) fn bound_datagram_socket() -> (ws::SOCKET, SocketAddr) {
         let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let socket = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a socket");
         let local = RawAddr::of(at);
@@ -2000,7 +2011,7 @@ mod tests {
     }
 
     /// Send one datagram to `to` from `sender`.
-    fn send_from(sender: ws::SOCKET, to: SocketAddr) {
+    pub(super) fn send_from(sender: ws::SOCKET, to: SocketAddr) {
         let dest = RawAddr::of(to);
         // SAFETY: the bytes and `dest` are live for the call, lengths match.
         let sent = unsafe { ws::sendto(sender, b"one".as_ptr(), 3, 0, dest.as_ptr(), dest.size()) };
@@ -2013,7 +2024,7 @@ mod tests {
             port.held_key(socket)
                 .is_some_and(|key| port.ready(state, key))
         };
-        port.wait_for(timeout_ms, ready);
+        port.wait_for(u64::from(timeout_ms).saturating_mul(1_000), ready);
         port.with_state(|state| ready(state))
     }
 
@@ -2342,7 +2353,7 @@ mod tests {
     /// A datagram socket bound to the loopback, held by a session's port: the port, the socket's
     /// standing side, the socket and the address it is bound to, and an owner's set.
     #[cfg(feature = "owner-ports")]
-    fn session_with_a_set() -> (Arc<Port>, Posted, ws::SOCKET, SocketAddr, OwnerSet) {
+    pub(super) fn session_with_a_set() -> (Arc<Port>, Posted, ws::SOCKET, SocketAddr, OwnerSet) {
         let (socket, bound) = bound_datagram_socket();
         let posted = Posted::datagram(socket);
         let port = port_keeping(4);
@@ -2353,7 +2364,7 @@ mod tests {
 
     /// Send one datagram to `to` from a socket made for it, closed after.
     #[cfg(feature = "owner-ports")]
-    fn send_to(to: SocketAddr) {
+    pub(super) fn send_to(to: SocketAddr) {
         let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let sender = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a sender");
         send_from(sender, to);
@@ -2558,12 +2569,152 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "the wake ended it"
         );
-        port.wait_for(50, |state| port.ready(state, WAKE_KEY));
+        port.wait_for(50_000, |state| port.ready(state, WAKE_KEY));
         assert!(
             !port.with_state(|state| port.ready(state, WAKE_KEY)),
             "the session's wait is not woken"
         );
         assert!(posted.end());
+        close(socket);
+    }
+}
+
+/// What the system's completion port does with a socket's completions, on the host's own sockets:
+/// whether a receive done in the call queues its packet, on a socket given the skip of a
+/// completion in place, and on one moved to another port. The host's port and sockets are the
+/// subject, which no simulated transport stands in for.
+#[cfg(test)]
+mod host_completion_tests {
+    use super::tests::{bound_datagram_socket, port_keeping, send_from};
+    #[cfg(feature = "owner-ports")]
+    use super::tests::{send_to, session_with_a_set};
+    use super::*;
+    use core::net::Ipv4Addr;
+
+    /// A receive posted on a datagram socket with a datagram queued completes in the call, and on a
+    /// socket the port skips a completion in place for it queues no packet: each packet the slot is
+    /// owed is paid once, so once the port is dequeued nothing is owed, and the slot is free once
+    /// its socket goes. CONTROL: the datagram is queued before the read. Turned red by a receive
+    /// that completes in the call and queues its packet all the same on a datagram socket given
+    /// the skip, paid at the call (`Slot::post_read`) and again at its dequeue, which wraps the
+    /// count below zero.
+    #[test]
+    fn a_datagram_receive_that_completes_in_the_call_is_paid_once() {
+        let (socket, at) = bound_datagram_socket();
+        let posted = Posted::datagram(socket);
+        let port = port_keeping(4);
+        assert!(port.hold(socket), "the port holds the socket");
+        let slot = posted.slot().expect("held");
+        let (sender, _) = bound_datagram_socket();
+        send_from(sender, at);
+        assert!(
+            super::super::poll_readable(socket, 1_000),
+            "CONTROL: the datagram is queued"
+        );
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which completes in the call or is ended below.
+        let got = unsafe { posted.read(&mut buf) };
+        // Takes every packet queued for the slot: the hold's mark and any of the receive.
+        port.wait_for(200_000, |_| false);
+        assert_eq!(
+            slot.owed.load(Ordering::SeqCst),
+            0,
+            "every packet the slot was owed was paid, once (skipped {}, read {got:?})",
+            slot.skips.load(Ordering::Relaxed)
+        );
+        assert!(posted.end(), "nothing is left standing");
+        assert_eq!(
+            slot.life.load(Ordering::SeqCst),
+            FREE,
+            "free once its socket went"
+        );
+        close(sender);
+        close(socket);
+    }
+
+    /// A receive posted on a connected stream with bytes queued completes in the call, and on a
+    /// socket the port skips a completion in place for it queues no packet: each packet the slot is
+    /// owed is paid once, so once the port is dequeued nothing is owed, and the slot is free once
+    /// its socket goes. CONTROL: the bytes are queued before the read. Turned red by a stream
+    /// receive that completes in the call and queues its packet all the same on a socket given the
+    /// skip, paid at the call (`Slot::post_read`) and again at its dequeue, which wraps the count
+    /// below zero.
+    #[test]
+    fn a_stream_receive_that_completes_in_the_call_is_paid_once() {
+        use std::io::Write;
+        use std::os::windows::io::AsRawSocket;
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
+        let mut far = std::net::TcpStream::connect(listener.local_addr().expect("its address"))
+            .expect("a connection");
+        let (near, _) = listener.accept().expect("the connection accepted");
+        let socket = near.as_raw_socket() as ws::SOCKET;
+        let posted = Posted::stream(socket);
+        let port = port_keeping(4);
+        assert!(port.hold(socket), "the port holds the socket");
+        let slot = posted.slot().expect("held");
+        far.write_all(b"one").expect("the bytes sent");
+        assert!(
+            super::super::poll_readable(socket, 1_000),
+            "CONTROL: the bytes are queued"
+        );
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which completes in the call or is ended below.
+        let got = unsafe { posted.read(&mut buf) };
+        // Takes every packet queued for the slot: the hold's mark and any of the receive.
+        port.wait_for(200_000, |_| false);
+        assert_eq!(
+            slot.owed.load(Ordering::SeqCst),
+            0,
+            "every packet the slot was owed was paid, once (skipped {}, read {got:?})",
+            slot.skips.load(Ordering::Relaxed)
+        );
+        assert!(posted.end(), "nothing is left standing");
+        assert_eq!(
+            slot.life.load(Ordering::SeqCst),
+            FREE,
+            "free once its socket went"
+        );
+        drop(near);
+    }
+
+    /// A receive done in the call on a socket moved to an owner's port is paid once: the move gives
+    /// the socket the skip of a completion in place again, and the slot reads what the move left,
+    /// so a receive done in the call is paid once whichever it is, and once both ports are
+    /// dequeued nothing is owed. CONTROL: the set holds the socket, and the datagram is queued before the read.
+    /// Turned red by a move that leaves the skip off the socket (`CompletionPort::take_over` not
+    /// giving it again) while the slot still reads it as given (`Slot::skips`), so the receive is
+    /// paid at the call and again at its dequeue, which wraps the count below zero.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_receive_done_in_the_call_after_a_move_is_paid_once() {
+        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        let (port, posted, socket, bound, set) = session_with_a_set();
+        let slot = posted.slot().expect("held");
+        assert!(
+            set.hold(WaitOn::Socket(socket), 5, false),
+            "CONTROL: the set holds the socket"
+        );
+        send_to(bound);
+        assert!(
+            super::super::poll_readable(socket, 1_000),
+            "CONTROL: the datagram is queued"
+        );
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which completes in the call or is ended below.
+        let got = unsafe { posted.read(&mut buf) };
+        // Takes every packet queued for the slot on either port, for their whole time: the hold's
+        // mark, the move's and any of the receive. The set's own wait would end at once, as the
+        // read keeps the socket ready.
+        set.port.wait_for(200_000, |_| false);
+        port.wait_for(200_000, |_| false);
+        assert_eq!(
+            slot.owed.load(Ordering::SeqCst),
+            0,
+            "every packet the slot was owed was paid, once (skipped {}, read {got:?})",
+            slot.skips.load(Ordering::Relaxed)
+        );
+        set.let_go(WaitOn::Socket(socket));
+        assert!(posted.end(), "nothing is left standing");
         close(socket);
     }
 }

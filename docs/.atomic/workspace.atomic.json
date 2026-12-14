@@ -11524,6 +11524,231 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5894": {
+      "decision_summary": "A face dialled from a program's thread is asked at once: the dial rings the read's wake, so a short lease is not lost to an idle wait; a multilink cookie and a cookie's region name are written into buffers that hold them. Defect fixes; the wake costs pdef +32 B and api +16 B (dial_face), ship -912 B.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: the dial rings the read's wake; tests read short leases and keep-alives on the world's clock. crates/wz-session-core: the multilink cookie is minted into a buffer that holds it, and a cookie's region name is written at its length."
+      ],
+      "verification_bullets": [
+        "Size verdict 14ecd52900 against bfa2e5beed: nostd +0, pdef +32, api +16, ship -912; the growth is the dial_face closure's wake ring, the fix itself. Merge 64ae201fb6 resolves engine.rs keeping RequestLeg::excludes, which holds main's test-only refusal check, so no image code differs from the measured tip; wz-capi-coop check, 12 named tests and clippy pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5895": {
+      "decision_summary": "A profile without udp/ listen makes the DLL refuse a udp/ listen with -102, as pico does; the example's udp pair now runs only where the build listens on udp/, and a carried profile its build would refuse is refused where it is carried. WZ_PICO_PROFILE_FILE lets the Windows program run take one carried profile.",
+      "changes_bullets": [
+        "crates/wz-capi-pico examples transports.c gated on the udp listen capability; scripts/lib profile_input.abi_refusal, the one header and ABI check that carry, the Windows program run and the package resolve call; pico_upstream_windows_run takes WZ_PICO_PROFILE_FILE."
+      ],
+      "verification_bullets": [
+        "pc3-win, package-multi profile: before the gate (ae86e0f9ad) transports.c FAIL at line 158, udp listener rc -102; after it (abf43fefcd) 8 checks 0 failures, release and debug. profile_input selftest 0 failures, pico_upstream_windows_run selftest 93/93, pico_windows_package selftest and check OK. No Rust changed; no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5896": {
+      "decision_summary": "A Windows timed wait under a tick ends at its time: the completion port's wait is bounded by a high-resolution wait packet, imported at link time from ntdll, so a 1 ms look no longer rounds to the 15.6 ms system tick. The residue is the timer itself (its handles, arm and drop): ship +1200 B, the other images 0.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix windows completion port with a wait packet timer and raw-dylib ntdll imports; scripts/lib pico_windows_package names the three imports with their reason."
+      ],
+      "verification_bullets": [
+        "pc3-win: red 0acdbaf3c3 FAIL; green 7a1b74e73a five posix tests PASS, a 300 us wait medians about 0.53 ms, the pico test PASS. e6e246e2f3 Windows check and clippy clean, package selftest and check OK. Size against 0000017cd9: nostd 0, pdef 0, api 0, ship +1200."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5897": {
+      "decision_summary": "A start the close overtook is refused as closed: zext_session_start takes the hold, then reads whether the close began and, if it did, gives the hold back and answers Closed. The read after the take is what the fix needs; ship +32 B, the other images 0.",
+      "changes_bullets": [
+        "crates/wz-capi-pico session start_held_links reads the close after its hold is taken; test a_start_the_close_overtook_is_refused_as_closed."
+      ],
+      "verification_bullets": [
+        "Red 82d9f785c8: the test FAILED, Ok against Err(Closed). Green fa99385260: wz-capi-coop 2 ran, wz-capi-pico session_task_door 5 ran, clippy clean. Size against 570e7db7cb: nostd 0, pdef 0, api 0, ship +32 (the one read and branch the fix adds)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5898": {
+      "decision_summary": "The host ceiling's owed rows move to the doors the pair of PDBs show they belong to, and a group's next member is read one row a face, so the walk no longer copies the table. Images: nostd 0, pdef -352, api -352, ship -816.",
+      "changes_bullets": [
+        "docs/size/steps size-steps 7.5 names the run its door pair was read from; the WR rows move owed bytes to door_bytes; crates/wz-session-core face_table reads a group's next member one row a face; a test reads the members in the order they came."
+      ],
+      "verification_bullets": [
+        "Red: with >= changed to > the new test fails (ran=1). Green: wz-session-core face_table a_faces_ ran=5, wz-capi-coop every_reader_reads_the_members_in_the_order_they_came ran=1; clippy clean on both crates. Size 1d58d20b52 against 36516d8279: nostd 0, pdef -352, api -352, ship -816."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows code size of next_group_member is read from the release PDB of the hosted run after this lands; WR-3 moves down by what it shrank."
+      ]
+    },
+    "Round 5899": {
+      "decision_summary": "The capi-c test helper group_endpoint is gated as its callers are, so the crate's tests build on Windows, where no caller is compiled.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/session/coop_engine.rs: the test helper's cfg matches its callers'."
+      ],
+      "verification_bullets": [
+        "pc3-win: before it, cargo test -p wz-capi-c --lib refuses to build, error: function group_endpoint is never used; with it the tests build and run (65 ok; 11 fail on the posted read count, a separate defect under diagnosis). Test-only cfg; no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz-capi-c Windows: 11 tests fail on the posted read slot count (posted.rs debug_assert, owed below 0); its cause is being diagnosed on pc3-win."
+      ]
+    },
+    "Round 5900": {
+      "decision_summary": "A session not started or whose close began refuses every write and get as pico does: one door check, life_refusal, reads the session's life once (closed or closing, links held) and each write and get door calls it. Residue nostd +32, api +48 (pdef 0, ship -64): the one check each door needs.",
+      "changes_bullets": [
+        "crates/wz-capi-pico pubsub and get call life_refusal; docs/design triage of the parity-surface gaps; session-core gates the lent Declare's alias take by its callers; tests for prepared and closing sessions; docs/abi/pending prepared-session-writes."
+      ],
+      "verification_bullets": [
+        "Red 92d60736b6: two pico tests FAILED (0 vs -24; (0,0) vs (-103,-73)). Green e28430d4aa: pico 3 named tests, coop 4, clippy clean. Size against fa99385260: nostd +32, pdef 0, api +48, ship -64. Merge eeffb58133 takes main's form of the alias-take gate (the same fix landed as c41551d8df); session-core diff to main empty; clippy session-core two forms, capi-port, capi-coop clean; pico 3 ran=3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5901": {
+      "decision_summary": "The headers declare what the DLL exports in every build: families zenoh-pico switches by a build option keep its switch rows, and the doors zenoh-pico declares in every build (hello, the error reply, closures, query readers, consolidation and target constructors) are exported in every build, each a short tail into a shared body; a type nothing in the build makes copies through one refusing body. Residue nostd +78, pdef +64, api 0, ship 0: the price of the headers and the DLL agreeing.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: always-built lent_query, lent_reply, query_values and sample_miss doors; abi element_copy_none; scripts/lib pico_windows_package switch rows and unbuildable arms; ship_image links the profile alone."
+      ],
+      "verification_bullets": [
+        "pc3-win C1pd (--dll-check-release) on 570b56e582: every arm OK, the unbuildable ones named with their reason. 5125ed6830: tests ran=5 in the no-scout no-query form and 4 in the default form, clippy clean, ship_image selftest red then green on the switch-arm hand-over. Size against bfa2e5beed: nostd +78, pdef +64, api 0, ship 0. Merge 3e7076d738 resolves only pico_windows_package.py; 1c391100b1 moves the binding-facts test to the simulated world (ran=1, clippy clean); test-only, no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5902": {
+      "decision_summary": "The C examples compile as a customer builds them, with /W4 /WX: one number reader over strtol, end and range checked and told the character the sender puts after the number, replaces sscanf, and the environment is read through getenv_s under MSVC.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/examples/c example_number.h and the examples that read numbers or the environment; the Windows package test compiles the examples with /W4 /WX."
+      ],
+      "verification_bullets": [
+        "pc3-win package run: red d2acc935cc, C4996 on sscanf in batching.c:48 and own_transport.c:755 under /WX; the first fix 50dde79e15 compiled but own_transport counted 0 of 24 burst puts (its sender ends the number with ':'); green 886e0cba76, exit 0, 36 PASS, no C4996; merge a9c6c92283 (transports.c keeps the udp-listen gate and ex_env) again exit 0, 36 PASS. No Rust changed; no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5903": {
+      "decision_summary": "A session's tables and groups are lent in the build's one cell flag; a heap kind's groups are lent no buffer by type, so the lent arm is gone where tables are on use; the threaded claim is one exchange, and the zero fill of a lent place moves from advanced to heap. All four images shrink.",
+      "changes_bullets": [
+        "crates/wz-session-core byte_cells, runtime_cell, driver_loop; crates/wz-runtime-coop group_transport, app_link, ip_stack, raweth_group; crates/wz-runtime-posix multicast; crates/wz-capi-coop host_group, engine; size steps move the zero fill."
+      ],
+      "verification_bullets": [
+        "Red: with NoneLent an ordinary struct, a_heap_kinds_groups_are_lent_no_buffer failed (7 vs 6). Green a723ea4959: runtime-coop 8/8, capi-coop 2/2, session-core 93 lib and 4 doc tests; clippy clean in eleven forms; model check passes. Merge cb23ebc12d: capi-coop 2/2, runtime-coop 8/8, clippy clean. 81dd6b1cc3 gives the two threaded-claim test modules their system-layer rows (the subject is the claim racing the give-back on real threads). Size against ebe201d898: nostd -320, pdef -448, api -608, ship -892."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5904": {
+      "decision_summary": "The C door's publisher link gate opens through a door of its own, link-history-gate, off by default, so a build that takes no link history carries none of it.",
+      "changes_bullets": [
+        "crates/wz-capi-c advanced, sized, lib, header and Cargo feature; deploy Kconfig and wz-config rows; conformance statement vectors; docs/abi/pending c-publisher-link-history; a non-default test leg for the gate tests."
+      ],
+      "verification_bullets": [
+        "wz-capi-c advanced::tests::link_gates with link-history-gate on pass in the new leg. Size against ba02cfd210: nostd 0, pdef 0, api 0, ship 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5905": {
+      "decision_summary": "The Windows DLL carries Control Flow Guard as an MSVC /guard:cf DLL does: the C runtime the DLL links in Visual Studio's place defines the load configuration (cookie, CFG check and dispatch pointers, the linker's guard tables, the x86 safe exception handler table), Rust is compiled with control-flow-guard checks from the one Windows config every DLL path reads, and the DLL's C (Mbed TLS and its shim) takes /guard:cf from the same decision. The package build refuses a DLL without GUARD_CF, a load configuration or its CFG table. Residue ship +13760 (0.8%): the guard calls at indirect call sites and the table of functions they may reach; the other images do not change.",
+      "changes_bullets": [
+        "crates/wz-msvc-runtime load_config and its symbols; crates/.cargo/capi-nostd.toml Windows rustflags; crates/wz-cdylib-build target_c_control_flow_guard; crates/wz-tls-mbedtls C flags; scripts/lib/pico_windows_package.py guard_findings in the release check, the build and the test, with selftest."
+      ],
+      "verification_bullets": [
+        "pc3-win --dll-check-release: red 1ae2448799 (check only) FAIL on all four arms, x64 and x86, multi and single thread: no GUARD_CF, no load configuration directory; green 6f62d53d62 OK on all four. load_config tests pin the winnt.h offsets (2/2), guard tests 2/2, clippy clean for both Windows triples. Size against ebe201d898: nostd 0, pdef 0, api 0, ship +13760. Merge 8c1cac40f6 resolves only the package module's docstring (both sentences kept); its selftest and check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Deterministic link (two builds in different target directories byte-identical) is not in this item: it needs two full links per arm and an audit of the PDB GUID and the C objects' paths."
+      ]
+    },
+    "Round 5906": {
+      "decision_summary": "The vacated-entities test asks the zext write doors only where a build has them, so a build without publication-options or publish-retry builds its tests without an unused mutation.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/vacated_entities.rs: the base doors and the zext doors are chained, the zext ones under their features."
+      ],
+      "verification_bullets": [
+        "Size against bfdc490f84: nostd 0, pdef 0, api 0, ship 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5907": {
+      "decision_summary": "Moving a socket to an owner's completion port takes the port's skip-on-success setting off the socket; the slot still read the skip as on, so a receive done in the call was paid in place and again by its queued packet, and the slot's owed count went below zero. The move now sets the skip again, through the same body association uses, and reports what it left; the one place that moves a socket writes that result to the slot, so the slot reads one truth. If the system refuses the setting the slot reads Queued and pays at dequeue: either way once.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix/src/windows/posted.rs: CompletionPort::take_over returns the in-place state the move left; move_socket writes it to the slot; the socket tests (a stream receive done in the call, a moved receive, a datagram) in their own module host_completion_tests with a system-layer row: the host's completion port and sockets are their subject."
+      ],
+      "verification_bullets": [
+        "pc3-win, wz-runtime-posix owner-ports: red 893eebb8ad, a_receive_done_in_the_call_after_a_move_is_paid_once left 4294967295 right 0; green 9e05d2d9ad, all three pass. wz-capi-c session::coop_engine (79 together, where the owed assert first showed): 78 pass, the owed assert and its follow-on failures gone; the one left, a quic dial timing test (16 to 28 ms, the 15.6 ms tick), belongs to the Windows wait-tick item. Size against 721a0b4c25: nostd 0, pdef 0, api 0, ship 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz-capi-c quic::quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram fails on Windows at the 15.6 ms tick; the timed-waiter item (1 ms waits) carries it."
+      ]
+    },
+    "Round 5908": {
+      "decision_summary": "A Windows wait with a deadline and a pause no longer round to the 15.6 ms tick: each thread holds one high-resolution waitable timer, a timed wait arms it to its deadline before it marks itself waiting, and a wake sets the waiter's timer due now, so no wake is lost. The tick-bound paths (the timed WaitOnAddress in milliseconds, Sleep, the per-call timer) are gone; only the untimed WaitOnAddress paired with WakeByAddress stays. The timers are kept when a session opens and a thread starts, so a wait itself does not fail. Residue ship +936: the timed waiter itself (run_made, wait, taken_with, keep_timed_waits, wake_timed).",
+      "changes_bullets": [
+        "crates/wz-host-sync/src/windows.rs: timed waiters, one timer per thread, wake by setting it due now, kept at open and thread start; sleep_us one out-of-line body; wz-capi-coop sleep_us calls it."
+      ],
+      "verification_bullets": [
+        "pc3-win: red 5d8fe95df8 FAIL, green e16712d010 PASS on the timed-wait tests; bfff1525c9 nine wz-host-sync tests pass, the two due-now wake tests among them. Merge cfbaff267d (with main bb1800dfc5): wz-capi-c session::coop_engine 79 pass, quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram among them (it failed at 16 to 28 ms dials before). 862aa11169 gives the host-sync Windows tests their system-layer clock row (the host's high-resolution timer is their subject). Size 247ddd70a7 against 20ed0441c0: nostd 0, pdef 0, api 0, ship +936."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
@@ -12542,6 +12767,11 @@
     "debt-peer-redial-behind-a-router-feature": {
       "status": "deprecated",
       "reason": "CLOSED (c7 integration round): re-dialling a configured connect list is base behaviour of routing-peer (loop_peers, PeerRetryDue, the peers machine), not of router-connect-reconcile, which keeps only the reconcile channel; the rendered cadence (connect_retry) is the one every peer loop runs. Witness: a_configured_endpoint_is_dialled_again_until_its_listener_comes_up without router-connect-reconcile."
+    },
+    "debt-perf-reserve-cell-drops-its-map": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-14): the reserve cell of the performance matrix drops the mapping lines its probe prints. Under PERF_RESERVE_MAP=1 scripts/host-bench/perf_probe.c prints the listener's and the first dialler's map at open, but Matrix.reserve in scripts/host-bench/perf_matrix.py keeps only reserve_figures and puts no reserve_map_* in the cell, and there is no link-time step for the listener. The message cells carry reserve_map_client/server since 3370709cce, which rewrote 728ec968ee for them and left the reserve cell out. Closed by a round that decides whether the reserve cell keeps the map (listener as server, first dialler as client) and, if it does, prints the map after the open figures are read so reading the map does not enter vsz_kib_open/commit_kib_open."
     },
     "debt-pf-5": {
       "status": "deprecated",
