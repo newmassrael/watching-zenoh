@@ -1455,6 +1455,11 @@ pub enum FanoutError {
     /// face, and the retry ends with the pass; a face offered the publish earlier in the pass may
     /// have taken it.
     RetriedChain,
+    /// The publish stated an admission retry, and no link had room for it on any of its passes: it
+    /// left on no link, no group and no subscriber of the session took it, and the session is
+    /// kept. One that any of them took is answered as sent, whatever the others did.
+    #[cfg(feature = "admission-retry")]
+    RetrySpent,
     /// The engine was built without the Push, so it writes no publish at all: the answer an
     /// engine gives that leaves the publishes of [`crate::SessionApi`] to their provided
     /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
@@ -3724,10 +3729,7 @@ mod tests {
         use wz_session_core::query_parts::QueryAsk;
 
         let one = LinkRestriction::only([1]).expect("one slot");
-        let retry = AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
-        };
+        let retry = AdmissionRetry::new(2, 5_000).expect("a further pass");
         assert_eq!(
             StatementNotHonoured::of_publish(&PublishOptions::put()),
             Ok(())

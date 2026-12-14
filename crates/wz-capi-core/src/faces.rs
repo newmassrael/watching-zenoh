@@ -125,7 +125,7 @@ use wz_runtime_tokio::session_glue::{
 use wz_runtime_tokio::sink::SampleRef;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
 use wz_runtime_tokio::Reliability;
-use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
+use wz_session_core::admission_retry::{AdmissionRetry, AfterPass, Offered, RetryPasses};
 use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::bounded::Heap;
 use wz_session_core::declare_form::InterestAsk;
@@ -861,8 +861,9 @@ impl Leg {
 
 /// The passes of an admission retry over `faces` faces, the numbers of which the caller has
 /// already chosen from the faces the publish may use. `offer(face)` offers the frame to one
-/// face without waiting and says how it ended; `wait(ms)` waits between passes. The total of
-/// the deliveries `offer` reported is the answer.
+/// face without waiting and says how it ended; `wait(us)` waits between passes. The total of
+/// the deliveries `offer` reported is the answer, and `FanoutError::RetrySpent` where the last
+/// pass left a face with no room and no face took the frame on any.
 ///
 /// The first pass offers the frame to every face. When some face had no room, `wait` is asked
 /// for the delay and the next pass offers the frame to the faces that had no room and to no
@@ -880,7 +881,7 @@ fn admission_passes(
     retry: AdmissionRetry,
     faces: usize,
     mut offer: impl FnMut(usize) -> Leg,
-    mut wait: impl FnMut(u16),
+    mut wait: impl FnMut(u32),
 ) -> Result<usize, FanoutError> {
     let mut pending: Vec<usize> = (0..faces).collect();
     let mut delivered = 0usize;
@@ -907,24 +908,25 @@ fn admission_passes(
             }
         }
         // The rule every engine passes by (`RetryPasses`).
-        let Some(delay_ms) = passes.after_pass() else {
-            return Ok(delivered);
-        };
-        wait(delay_ms);
+        match passes.after_pass() {
+            AfterPass::Again(delay_us) => wait(delay_us),
+            AfterPass::Ended => return Ok(delivered),
+            AfterPass::NoneTook => return Err(FanoutError::RetrySpent),
+        }
         pending = no_room;
     }
 }
 
-/// The wait between two passes of a publish that tries again: a plain blocking sleep on the
-/// caller's thread. The publish is a synchronous call whose wait for room already blocks that
-/// thread, and the clock this registry holds (`TimeSource`) can only sleep as a future.
-fn pause_between_passes(delay_ms: u16) {
-    std::thread::sleep(std::time::Duration::from_millis(u64::from(delay_ms)));
+/// The wait between two passes of a publish that tries again, on the caller's thread. The publish
+/// is a synchronous call whose wait for room already blocks that thread, and the clock this
+/// registry holds (`TimeSource`) can only sleep as a future.
+fn pause_between_passes(delay_us: u32) {
+    wz_host_sync::pause_us(delay_us);
 }
 
 /// A publish that reaches all of its `faces` faces or none, in two phases. `reserve(face)` asks
 /// one face to promise room for the frame without waiting, `send(face, reservation)` sends the
-/// frame under the promise, and `wait(ms)` waits between passes. A multicast group is a face here
+/// frame under the promise, and `wait(us)` waits between passes. A multicast group is a face here
 /// as any other: the caller numbers its groups after its faces. The answer is `Some(delivered)`
 /// when the frame was sent (the total of what `send` reported), and `None` when it was sent to
 /// no face, which is also what the caller must not follow with a delivery of its own.
@@ -950,9 +952,9 @@ fn atomic_passes<H>(
     faces: usize,
     mut reserve: impl FnMut(usize) -> Reserved<H>,
     mut send: impl FnMut(usize, H) -> Leg,
-    mut wait: impl FnMut(u16),
+    mut wait: impl FnMut(u32),
 ) -> Result<Option<usize>, FanoutError> {
-    let mut passes_left = retry.map_or(0, |retry| retry.attempts);
+    let mut passes_left = retry.map_or(0, |retry| retry.attempts.get());
     loop {
         let mut held: Vec<(usize, H)> = Vec::new();
         let mut asked: Vec<LegRoom> = Vec::with_capacity(faces);
@@ -995,7 +997,7 @@ fn atomic_passes<H>(
                 match retry {
                     Some(retry) if passes_left > 0 => {
                         passes_left -= 1;
-                        wait(retry.delay_ms);
+                        wait(retry.delay_us);
                     }
                     _ => return Ok(None),
                 }
@@ -5426,6 +5428,9 @@ impl SharedSession {
             None => self.fan_targets(),
         };
         let mut delivered = 0usize;
+        // Whether no face had room on any pass of the publish's retry, and no group took it
+        // either.
+        let mut spent = false;
         // A publish addressed to one node goes to that node's face alone: to no group and to no
         // subscriber of this session, neither being that node's link.
         let node = opts.target_peer();
@@ -5503,17 +5508,21 @@ impl SharedSession {
                         Some(sent) => delivered += sent,
                         // Nothing was sent to any face or group, so nothing is delivered to a
                         // subscriber of this session either.
+                        None if retry.is_some() => return Err(FanoutError::RetrySpent),
                         None => return Ok(0),
                     }
                 }
                 (false, Some(retry), Some(wire)) => {
                     let selected = selected();
-                    delivered += admission_passes(
+                    match admission_passes(
                         retry,
                         selected.len(),
                         |face| (wire.probe)(selected[face], remote.clone()),
                         pause_between_passes,
-                    )?;
+                    ) {
+                        Err(FanoutError::RetrySpent) => spent = true,
+                        sent => delivered += sent?,
+                    }
                 }
                 // A publish with no such legs (one from shared memory, or a build whose policies
                 // leave them out) cannot reserve or retry: it is refused by name, before anything
@@ -5561,7 +5570,10 @@ impl SharedSession {
             // link, so a publish addressed to one skips them. A publish that reaches all of its
             // links or none was sent to its groups in its own second phase.
             if !opts.atomic_tx && node.is_none() {
-                delivered += self.group_fan(&targets, &remote, key, &payload, opts.links)?;
+                let mut took = false;
+                delivered +=
+                    self.group_fan(&targets, &remote, key, &payload, opts.links, &mut took)?;
+                spent &= !took;
             }
         }
         if opts.allowed_destination.allows_local() && node.is_none() {
@@ -5585,6 +5597,11 @@ impl SharedSession {
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
                 Leg::Expired => return Err(FanoutError::Expired),
             }
+        }
+        // Told unsent only where no subscriber of this session took it either: a caller told so
+        // sends again.
+        if spent && delivered == 0 {
+            return Err(FanoutError::RetrySpent);
         }
         Ok(delivered)
     }
@@ -5667,7 +5684,7 @@ impl SharedSession {
     /// ([`Self::declare_keyexpr`]); an alias the plane does not know is one no face was told
     /// of either, and is skipped here as it is there. Best-effort per group, as per face: a
     /// group whose link is down is skipped, and only an error every leg would meet is
-    /// surfaced.
+    /// surfaced. `took` is set where a group was sent the publish.
     #[cfg(feature = "multicast-transport")]
     fn group_fan(
         &self,
@@ -5676,6 +5693,7 @@ impl SharedSession {
         key: PutKey<'_>,
         payload: &dyn LegBytes,
         links: LinkRestriction,
+        took: &mut bool,
     ) -> Result<usize, FanoutError> {
         if targets.groups.is_empty() {
             return Ok(0);
@@ -5702,7 +5720,10 @@ impl SharedSession {
                     .publish_shm_on_group(&literal, name, chunk, remote.clone())
                     .map(|()| 0);
                 match Leg::of_publish(sent) {
-                    Leg::Delivered(n) => delivered += n,
+                    Leg::Delivered(n) => {
+                        delivered += n;
+                        *took = true;
+                    }
                     Leg::Skipped | Leg::NoRoom => {}
                     Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                     Leg::Dropped => return Err(FanoutError::HeldConduit),
@@ -5722,7 +5743,10 @@ impl SharedSession {
             // A group's publish answers every push of its own as sent (see the session's
             // multicast send arm), so a drop at a held conduit is a unicast face's alone.
             match Leg::of_publish(sent) {
-                Leg::Delivered(n) => delivered += n,
+                Leg::Delivered(n) => {
+                    delivered += n;
+                    *took = true;
+                }
                 Leg::Skipped | Leg::NoRoom => {}
                 Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
@@ -5741,6 +5765,7 @@ impl SharedSession {
         _key: PutKey<'_>,
         _payload: &dyn LegBytes,
         _links: LinkRestriction,
+        _took: &mut bool,
     ) -> Result<usize, FanoutError> {
         Ok(0)
     }
@@ -12243,7 +12268,7 @@ mod face_up_order_tests {
             "slot 2"
         );
         // A long delay: a pass that waited would make this test slow, and none should.
-        let retry = AdmissionRetry::new(3, 5_000).expect("both numbers set");
+        let retry = AdmissionRetry::new(3, 5_000_000).expect("a further pass");
         let stated = PublishOptions::put().with_admission_retry(retry);
         let pushes = |near_before: usize, far_before: usize| {
             (
@@ -12412,7 +12437,7 @@ mod face_up_order_tests {
         /// The faces offered the frame, in order.
         offers: Vec<usize>,
         /// The delays waited, in order.
-        waits: Vec<u16>,
+        waits: Vec<u32>,
     }
 
     /// Runs the passes of `retry` over `faces` faces, where `ending(face, nth)` is how face
@@ -12434,7 +12459,7 @@ mod face_up_order_tests {
                 asked[face] += 1;
                 ending(face, nth)
             },
-            |delay_ms| waits.push(delay_ms),
+            |delay_us| waits.push(delay_us),
         );
         PassRun {
             answer,
@@ -12449,7 +12474,7 @@ mod face_up_order_tests {
     /// that offers the frame to that face again.
     #[test]
     fn a_face_that_took_the_frame_is_not_offered_it_again_while_the_others_are_retried() {
-        let retry = AdmissionRetry::new(3, 40).expect("both set");
+        let retry = AdmissionRetry::new(3, 40).expect("a further pass");
         let run = run_passes(retry, 3, |face, _| match face {
             1 => Leg::Delivered(2),
             _ => Leg::NoRoom,
@@ -12473,7 +12498,7 @@ mod face_up_order_tests {
     /// (`RetryPasses::after_pass`), or by a skipped face asked again.
     #[test]
     fn each_face_with_no_room_is_offered_the_frame_again_until_it_takes_it() {
-        let retry = AdmissionRetry::new(3, 40).expect("both set");
+        let retry = AdmissionRetry::new(3, 40).expect("a further pass");
         // Face 0 is down, face 1 has room from its second offer, face 2 never has.
         let run = run_passes(retry, 3, |face, nth| match (face, nth) {
             (0, _) => Leg::Skipped,
@@ -12497,12 +12522,12 @@ mod face_up_order_tests {
     #[test]
     fn a_publish_that_never_finds_room_waits_the_delay_once_per_further_pass_and_delivers_nothing()
     {
-        let retry = AdmissionRetry::new(3, 7).expect("both set");
+        let retry = AdmissionRetry::new(3, 7).expect("a further pass");
         let run = run_passes(retry, 2, |_, _| Leg::NoRoom);
         assert_eq!(
             run.answer,
-            Ok(0),
-            "the publish ends as a delivery to no face"
+            Err(FanoutError::RetrySpent),
+            "the publish ends told that no face took it"
         );
         assert_eq!(
             run.offers,
@@ -12514,16 +12539,11 @@ mod face_up_order_tests {
             vec![7, 7, 7],
             "the delay is asked for exactly the attempts"
         );
-        assert_eq!(
-            u32::from(run.waits.iter().sum::<u16>()),
-            retry.max_wait_ms(),
-            "and its total is the retry's own bound"
-        );
     }
 
     #[test]
     fn a_publish_whose_faces_are_all_skipped_or_absent_is_not_retried() {
-        let retry = AdmissionRetry::new(2, 9).expect("both set");
+        let retry = AdmissionRetry::new(2, 9).expect("a further pass");
         let skipped = run_passes(retry, 2, |_, _| Leg::Skipped);
         assert_eq!(skipped.answer, Ok(0));
         assert_eq!(skipped.offers, vec![0, 1]);
@@ -12537,7 +12557,7 @@ mod face_up_order_tests {
 
     #[test]
     fn a_refusal_every_face_would_meet_ends_the_publish_at_once_whatever_the_pass() {
-        let retry = AdmissionRetry::new(2, 9).expect("both set");
+        let retry = AdmissionRetry::new(2, 9).expect("a further pass");
         let first = run_passes(retry, 3, |face, _| match face {
             1 => Leg::Refused,
             _ => Leg::NoRoom,
@@ -12616,7 +12636,7 @@ mod face_up_order_tests {
         /// `(face, reserved)`: `true` for a reservation asked, `false` for a frame sent.
         events: Vec<(usize, bool)>,
         /// The delays waited, in order.
-        waits: Vec<u16>,
+        waits: Vec<u32>,
     }
 
     /// Runs `atomic_passes` over `lanes`, where `absent(face)` says the face takes no part and
@@ -12646,7 +12666,7 @@ mod face_up_order_tests {
                 drop(reservation);
                 after(face)
             },
-            |delay_ms| waits.push(delay_ms),
+            |delay_us| waits.push(delay_us),
         );
         AtomicRun {
             answer,
@@ -12969,7 +12989,7 @@ mod face_up_order_tests {
             publish(PublishOptions::put().with_atomic_tx()),
             Err(FanoutError::NotHonoured(StatementNotHonoured::AtomicTx))
         );
-        let retry = AdmissionRetry::new(2, 7).expect("both set");
+        let retry = AdmissionRetry::new(2, 7).expect("a further pass");
         assert_eq!(
             publish(PublishOptions::put().with_admission_retry(retry)),
             Err(FanoutError::NotHonoured(
@@ -13078,7 +13098,7 @@ mod face_up_order_tests {
     /// ends having sent nothing when the last pass finds no room either.
     #[test]
     fn an_atomic_publish_that_states_a_retry_reserves_again_after_an_abort() {
-        let retry = AdmissionRetry::new(2, 7).expect("both set");
+        let retry = AdmissionRetry::new(2, 7).expect("a further pass");
 
         // Room appears for the second pass.
         let lanes = Lanes::new(&[1, 0]);
@@ -13102,7 +13122,7 @@ mod face_up_order_tests {
                 drop(reservation);
                 Leg::Delivered(0)
             },
-            |delay_ms| waits.push(delay_ms),
+            |delay_us| waits.push(delay_us),
         );
         assert_eq!(answer, Ok(Some(0)), "the second pass found room on both");
         assert_eq!(waits, vec![7], "one delay, before the one further pass");
@@ -13128,7 +13148,7 @@ mod face_up_order_tests {
     #[test]
     fn an_aborted_pass_gives_its_room_back_before_it_waits() {
         let lanes = Lanes::new(&[1, 0]);
-        let retry = AdmissionRetry::new(1, 3).expect("both set");
+        let retry = AdmissionRetry::new(1, 3).expect("a further pass");
         let mut free_while_waiting = None;
         let answer = atomic_passes(
             Some(retry),

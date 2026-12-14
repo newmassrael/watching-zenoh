@@ -327,6 +327,10 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
 /// The moved closure is consumed on EVERY path including the failure ones —
 /// pico's ownership transfer is unconditional once the call is made, so an
 /// early return that skipped the release would leak the caller's context.
+///
+/// A publisher whose settings say it takes none (`crate::publisher_settings`,
+/// `ZEXT_QOS_MATCHING`) refuses it with `ZEXT_ERR_POLICY_OFF`, the closure let go as any refusal
+/// lets it, and the background door refuses it alike.
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_declare_matching_listener(
     publisher: *const z_loaned_publisher_t,
@@ -334,6 +338,15 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
     guarded(|| {
+        #[cfg(feature = "publisher-settings")]
+        if crate::pubsub::publisher_at(publisher.cast()).is_some_and(|at| !at.takes_matching()) {
+            // Declared on no filter: the slot and the closure are left as every refusal leaves
+            // them, and a call with no closure keeps its own code.
+            return match declare_on_filter(None, publisher.cast(), listener, callback) {
+                Z_ERR_NULL => Z_ERR_NULL,
+                _ => crate::result::ZEXT_ERR_POLICY_OFF,
+            };
+        }
         declare_on_filter(
             publisher_filter(publisher),
             publisher.cast(),

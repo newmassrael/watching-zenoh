@@ -608,7 +608,7 @@ entity-change = ["wz-session-core/entity-change", "wz-capi-port/entity-change"]
 # Carried out on a build that listens, its faces' legs sent apart or under the session's lock; a
 # build that does not listen, a build without it and a session whose policy is off refuse a
 # stated retry by name.
-admission-retry = ["wz-session-core/publish-statements"]
+admission-retry = ["wz-session-core/publish-statements", "wz-capi-port/admission-retry"]
 # `atomic-tx`: a publish that states the all-or-none form (policy `multi-route-atomic-tx`), as the
 # tokio engine carries it out: every face the publish reaches is asked to promise room for the
 # whole of its frame chain without waiting, under the hold its sends are made under (the face's

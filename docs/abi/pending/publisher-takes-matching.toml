@@ -1,0 +1,8 @@
+summary = '''
+`zext_publisher_settings_t` gains `is_matching` (`ZEXT_QOS_MATCHING`) in a byte that was reserved:
+whether a matching listener may be declared on the publisher. A publisher is declared with it set; a
+change that clears it makes `z_publisher_declare_matching_listener` and its background form refuse the
+publisher with `ZEXT_ERR_POLICY_OFF`, the closure let go of and no listener declared, until a change
+sets it again. The listeners declared before stay and are told of each change.
+'''
+change = "addition"

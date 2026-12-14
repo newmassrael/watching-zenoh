@@ -791,10 +791,7 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
                 .is_ok(),
             "a set is carried"
         );
-        let retry = AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
-        };
+        let retry = AdmissionRetry::new(2, 5_000).expect("a further pass");
         for (stated, named) in [
             (
                 remote().with_links(one_link()).with_admission_retry(retry),
@@ -1425,10 +1422,7 @@ fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
         let engine = sim.open_ip(sim.config());
 
         let remote = || PublishOptions::put().with_locality(Locality::Remote);
-        let retry = AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
-        };
+        let retry = AdmissionRetry::new(2, 5_000).expect("a further pass");
         for (stated, named) in [
             (remote().with_links(one_link()), StatementNotHonoured::Links),
             (
