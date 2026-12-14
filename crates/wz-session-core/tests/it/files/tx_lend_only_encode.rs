@@ -27,8 +27,13 @@
 //! (`HANDSHAKE_CHAIN_MAX`) and writes where it does not.
 //!
 //! Compiles empty without the lend-only profile and the three message codecs,
-//! so no other leg of this crate's suite counts it.
+//! so no other leg of this crate's suite counts it, and without `alloc`, whose
+//! heap encoders (`encode_init`, `encode_open`, `encode_close`) are what the
+//! lend-only ones are held to. The slot profile's encoders are the same code with
+//! or without `alloc` (`session-fixed-storage` picks their storage), so a slot
+//! leg with `alloc` holds them.
 #![cfg(all(
+    feature = "alloc",
     feature = "tx-lend-only",
     feature = "codec-init-body",
     feature = "codec-open-body",

@@ -485,6 +485,7 @@ alloc = [
     "sce-portable-bytes/alloc",
     "dep:hashbrown",
     "dep:foldhash",
+    "dep:zeroize",
     "zeroize/alloc",
     "dep:wz-heap",
     "wz-keyexpr-match/alloc",
@@ -2200,11 +2201,10 @@ keccak = { version = "0.1", default-features = false, optional = true }
 # (we use the block API), so default-features are off.
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"], optional = true }
 #
-# The key wrapper (`Zeroizing<[u8; N]>` on the slot profile, `Zeroizing<Vec<u8>>` on the
-# heap profile). Its `alloc` feature declares `extern crate alloc`, so only the `alloc`
-# feature of THIS crate turns it on (`zeroize/alloc`); the slot profile uses the array
-# form, which needs none.
-zeroize = { version = "1", default-features = false }
+# The heap profile's key wrapper (`Zeroizing<Vec<u8>>`), so the `alloc` feature of THIS crate
+# is what links it (`dep:zeroize`, `zeroize/alloc`). The slot profile's key is an array held in
+# the key, which wipes itself (`signing_key::KeyBlock`), and links none.
+zeroize = { version = "1", default-features = false, optional = true }
 # no-alloc backing store for the application-layer registries. When the
 # `alloc` feature is off (MCU no-heap profile, §2.3) `BoundedVec<T, N>`
 # (src/bounded.rs) wraps `heapless::Vec<T, N>`; when on it wraps
