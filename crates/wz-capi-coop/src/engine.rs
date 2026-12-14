@@ -19992,9 +19992,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(feature = "link-report")]
                             if let (Some(reported), Some((link, node))) = (reported.as_ref(), named)
                             {
+                                // A leg the one-lock form wrote in this hold is final here; one
+                                // written after the take is settled at its write.
+                                #[cfg(wz_one_lock)]
+                                let written_here = !after.contains(at);
+                                #[cfg(not(wz_one_lock))]
+                                let written_here = true;
                                 // Taken by a link that ended within the send, which is noted in
                                 // the hold; a leg written after the take owes nothing here yet.
-                                if !gated && send.cut.get().owes(at) {
+                                if !gated && written_here && send.cut.get().owes(at) {
                                     reported.note_face_aborted(at, link, node.as_ref());
                                 } else {
                                     let outcome = if gated {
@@ -20110,6 +20116,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut from = 0;
             while let Some(at) = planned.next_owed(from) {
                 from = at.saturating_add(1);
+                // A leg the one-lock form wrote in the hold was reported there, once.
+                #[cfg(wz_one_lock)]
+                if !after.contains(at) {
+                    continue;
+                }
                 #[cfg(feature = "interceptors")]
                 let gated = send.answered.get().owes(at);
                 #[cfg(not(feature = "interceptors"))]
