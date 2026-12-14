@@ -461,8 +461,11 @@ from the peers, under its id, the entity then hearing its session alone (zenoh-p
 an entity to no peer: `vendor/zenoh-pico/src/net/primitives.c` @
 `if (_z_locality_allows_remote(allowed_origin)) {`), and one that admits them again declares it
 under the same id. In a build without `local-subscriber` (subscriber) or `local-queryable`
-(queryable) an origin admitting the session's own traffic is `ZEXT_ERR_UNSUPPORTED`, as the field
-is absent from the upstream options there.
+(queryable) `Z_LOCALITY_SESSION_LOCAL` is `ZEXT_ERR_UNSUPPORTED`, since nothing would reach the
+entity, and `Z_LOCALITY_ANY` is the peers' traffic alone, read back as `Z_LOCALITY_REMOTE`:
+zenoh-pico gives every entity of such a build that origin
+(`vendor/zenoh-pico/src/api/api.c` @ `z_locality_t allowed_origin = z_locality_default();`), and
+only the peers' traffic reaches it.
 
 **The engine.** The cooperative engine carries the change out
 (`wz_capi_port::SessionApi::change_entity`, `wz-capi-coop`'s `entity-change`); an engine
