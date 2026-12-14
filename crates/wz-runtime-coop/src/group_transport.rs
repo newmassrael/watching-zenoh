@@ -1284,28 +1284,13 @@ impl<const N: usize> JoinedPorts<N> {
         group: &wz_session_core::group_locator::UdpGroup,
         apart: bool,
     ) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
-        let endpoint = group.endpoint().as_bytes();
-        let named = group.group().port();
-        let mut shared = false;
-        let mut free = false;
-        let places: &core::cell::Cell<[JoinedPort]> = &self.0;
-        for place in places.as_slice_of_cells() {
-            let joined = place.get();
-            if joined.len == 0 {
-                free = true;
-            } else if joined.endpoint() == endpoint {
-                return Ok(Some(joined.port));
-            } else {
-                shared |= joined.port == named;
-            }
+        // The one place of a session that joins one group is read in the opener that asks, which
+        // knows what it asks; a longer table by one body for every count, which no count unrolls.
+        if N == 1 {
+            port_of_in(&self.0, group, apart)
+        } else {
+            port_of_many(&self.0, group, apart)
         }
-        if shared && named != 0 && !apart {
-            return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
-        }
-        if !free {
-            return Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted);
-        }
-        Ok(None)
     }
 
     /// Whether a group of `group`'s address and non-zero port is kept on another interface than
@@ -1315,21 +1300,7 @@ impl<const N: usize> JoinedPorts<N> {
         &self,
         group: &wz_session_core::group_locator::UdpGroup,
     ) -> bool {
-        if group.group().port() == 0 {
-            return false;
-        }
-        let places: &core::cell::Cell<[JoinedPort]> = &self.0;
-        places.as_slice_of_cells().iter().any(|place| {
-            let joined = place.get();
-            core::str::from_utf8(joined.endpoint())
-                .ok()
-                .and_then(|text| wz_session_core::group_locator::parse_group_locator(text).ok())
-                .is_some_and(|kept| {
-                    kept.udp().is_some_and(|kept| {
-                        kept.group() == group.group() && kept.iface() != group.iface()
-                    })
-                })
-        })
+        on_another_interface_in(&self.0, group)
     }
 
     /// Keep `port` as the one `group` was joined on, at its first join ([`Self::port_of`], which
@@ -1339,8 +1310,73 @@ impl<const N: usize> JoinedPorts<N> {
     }
 }
 
-// The keep reads the table as places of no stated count: one body for every table, which no count
-// unrolls. The lookup stays in the opener of a group that asks it, which knows what it asks.
+// The bodies below read the table as places of no stated count: one body for every table, which no
+// count unrolls.
+
+/// [`JoinedPorts::port_of`] over `places`.
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+#[inline(always)]
+fn port_of_in(
+    places: &core::cell::Cell<[JoinedPort]>,
+    group: &wz_session_core::group_locator::UdpGroup,
+    apart: bool,
+) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
+    let endpoint = group.endpoint().as_bytes();
+    let named = group.group().port();
+    let mut shared = false;
+    let mut free = false;
+    for place in places.as_slice_of_cells() {
+        let joined = place.get();
+        if joined.len == 0 {
+            free = true;
+        } else if joined.endpoint() == endpoint {
+            return Ok(Some(joined.port));
+        } else {
+            shared |= joined.port == named;
+        }
+    }
+    if shared && named != 0 && !apart {
+        return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
+    }
+    if !free {
+        return Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted);
+    }
+    Ok(None)
+}
+
+/// [`port_of_in`] out of line.
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+#[inline(never)]
+fn port_of_many(
+    places: &core::cell::Cell<[JoinedPort]>,
+    group: &wz_session_core::group_locator::UdpGroup,
+    apart: bool,
+) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
+    port_of_in(places, group, apart)
+}
+
+/// [`JoinedPorts::joined_on_another_interface`] over `places`.
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+#[inline(never)]
+fn on_another_interface_in(
+    places: &core::cell::Cell<[JoinedPort]>,
+    group: &wz_session_core::group_locator::UdpGroup,
+) -> bool {
+    if group.group().port() == 0 {
+        return false;
+    }
+    places.as_slice_of_cells().iter().any(|place| {
+        let joined = place.get();
+        core::str::from_utf8(joined.endpoint())
+            .ok()
+            .and_then(|text| wz_session_core::group_locator::parse_group_locator(text).ok())
+            .is_some_and(|kept| {
+                kept.udp().is_some_and(|kept| {
+                    kept.group() == group.group() && kept.iface() != group.iface()
+                })
+            })
+    })
+}
 
 /// [`JoinedPorts::keep`] over `places`.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
