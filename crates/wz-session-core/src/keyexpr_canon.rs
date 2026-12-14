@@ -1069,29 +1069,51 @@ impl core::error::Error for OutboundKeyexprError {
 ///     Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
 /// ));
 /// ```
+// Out of line: what makes a refusal's text is laid out here and not at each caller.
 #[cfg(feature = "storage-profile")]
+#[inline(never)]
 pub fn check_outbound_keyexpr_pico_safe(input: &str) -> Result<(), OutboundKeyexprError> {
-    if is_plain_canon(input) {
+    if is_outbound_pico_safe(input) {
         return Ok(());
     }
     outbound_walked(input)
 }
 
+/// Whether [`check_outbound_keyexpr_pico_safe`] answers `Ok` for `input`: the same verdict for a
+/// caller that tells no one why, with no refusal's text made to be dropped.
+// Out of line: every door and the tables ask it.
+#[cfg(feature = "storage-profile")]
+#[inline(never)]
+pub fn is_outbound_pico_safe(input: &str) -> bool {
+    is_plain_canon(input) || matches!(offending_chunk(input), Ok(None))
+}
+
 /// [`check_outbound_keyexpr_pico_safe`] as the pass answers it, for any text.
 #[cfg(feature = "storage-profile")]
 fn outbound_walked(input: &str) -> Result<(), OutboundKeyexprError> {
+    match offending_chunk(input).map_err(OutboundKeyexprError::NotCanonical)? {
+        Some(offending) => Err(OutboundKeyexprError::PicoBugThreeFamily {
+            keyexpr: diagnostic_text(input),
+            offending_chunk: diagnostic_text(offending),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The chunk of `input` zenoh-pico's rewrite aborts on, or the refusal of a text not in canon
+/// form.
+// Out of line: the check that quotes its refusal and the one that answers yes or no walk the text
+// through this one body.
+#[cfg(feature = "storage-profile")]
+#[inline(never)]
+fn offending_chunk(input: &str) -> Result<Option<&'static str>, KeyexprCanonError> {
     // The structural verdict and the abort shape are read in one walk of the text. The verdict
     // comes first: the wire emit path uses the raw suffix verbatim (R300 NARROW scope; pre-emit
     // canonization is the R299 carry #3 architectural decision), so no canonical form is built
     // and the check allocates nothing.
-    let walked =
-        verdict_walk(input, KeyexprDialect::Pico).map_err(OutboundKeyexprError::NotCanonical)?;
-    match walked.pico_abort {
-        PicoAbortWatch::Aborts(offending) => Err(OutboundKeyexprError::PicoBugThreeFamily {
-            keyexpr: diagnostic_text(input),
-            offending_chunk: diagnostic_text(offending),
-        }),
-        PicoAbortWatch::Open { .. } | PicoAbortWatch::Safe => Ok(()),
+    match verdict_walk(input, KeyexprDialect::Pico)?.pico_abort {
+        PicoAbortWatch::Aborts(offending) => Ok(Some(offending)),
+        PicoAbortWatch::Open { .. } | PicoAbortWatch::Safe => Ok(None),
     }
 }
 
@@ -2665,6 +2687,12 @@ mod tests {
             assert_eq!(
                 check_outbound_keyexpr_pico_safe(text),
                 outbound_walked(text),
+                "{text:?}"
+            );
+            #[cfg(feature = "storage-profile")]
+            assert_eq!(
+                is_outbound_pico_safe(text),
+                outbound_walked(text).is_ok(),
                 "{text:?}"
             );
             if taken {

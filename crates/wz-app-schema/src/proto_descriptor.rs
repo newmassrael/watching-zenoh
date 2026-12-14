@@ -450,7 +450,7 @@ type Refused = Box<ProtoDiagnostic>;
 /// The refusal of a file of the set for the sentence its pieces are.
 macro_rules! refusal {
     ($reader:expr, $file:expr, $($pieces:tt)+) => {
-        ::wz_session_core::pieces_call!(Reader::refuse, ($reader, $file), [] $($pieces)+)
+        ::wz_session_core::pieces_call!(Reader::refuse, ($reader, $file), [] [] $($pieces)+)
     };
 }
 
@@ -493,9 +493,9 @@ impl<'d> Reader<'d> {
     /// The refusal of the file at `file`, a place the walk over the set took from the set.
     #[cold]
     #[inline(never)]
-    fn refuse(&self, file: usize, reason: &[Piece<'_>]) -> Refused {
+    fn refuse(&self, file: usize, text: &str, stated: &[Piece<'_>]) -> Refused {
         let name = self.files.get(file).map_or("", |f| f.name);
-        Box::new(ProtoDiagnostic::in_file(name, text_of(reason)))
+        Box::new(ProtoDiagnostic::in_file(name, text_of(text, stated)))
     }
 
     fn syntax_of(&self, file: usize) -> Syntax {

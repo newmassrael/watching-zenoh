@@ -1242,7 +1242,9 @@ mod under_way {
     /// persistence (`group_link_times` not reading `OpenPersistence::listen`), by one joined
     /// again at the redial (the row's life given `LinkRole::Taken`, or a refusal read as a loss),
     /// by a pace counted anew at each refusal, whose bound would never pass, and by one never
-    /// joined again (`GroupFace::life_input` holding back a refused join as one under way).
+    /// joined again (`GroupFace::life_input` holding back a refused join as one under way). Where
+    /// the session plans no link beside its group, turned red too by a refused join that keeps its
+    /// row of the stack's links (`GroupTx::close_link` passing over a link never opened).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_refused_after_the_open_is_joined_again_at_the_opens_pace() {
@@ -1318,7 +1320,9 @@ mod under_way {
     /// deadline (`group_link_times` or the dial's deadline not read for a group), by one given up
     /// and never joined again (`DirectIo::give_up_dial` with no group arm, whose answer the
     /// life keeps waiting on), and by a late report built into a session (`GroupPump::give_up`
-    /// keeping the join).
+    /// keeping the join). Where the session plans no link beside its group, turned red too by a
+    /// join given up whose send half keeps its row of the stack's links (`GroupPump::give_up`
+    /// closing no link).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_under_way_past_the_open_timeout_is_joined_again_at_the_opens_pace() {

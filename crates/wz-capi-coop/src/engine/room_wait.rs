@@ -16,7 +16,7 @@ use wz_session_core::tx_deadline::PushDeadline;
 
 /// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
-#[cfg(all(wz_send_legs, not(wz_one_link)))]
+#[cfg(all(wz_send_legs, wz_send_waits, not(wz_one_link)))]
 const NAMED_SENDER: u64 = 1 << 63;
 
 /// The one name of every send of a session its program drives (`Session::program_sender`):
@@ -71,11 +71,12 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`):
 /// upstream drops a droppable message only once that deadline passes, never at a link's first
 /// want of room. The wait is spent once over the faces it is made for, so the face whose chain
-/// went furthest names the extension. Where one thread runs one link, the link waits in place
-/// within the message's own deadline instead (`Session::on_dial`).
-#[cfg(all(wz_send_waits, not(wz_one_link)))]
+/// went furthest names the extension. Where one thread runs one link, and where every send ends in
+/// its call (`wz_in_place`), the link waits in place within the message's own deadline instead
+/// (`Session::on_dial`): what is left here is whether a face's link took the message.
+#[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 pub(super) struct SendWait {
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     droppable: bool,
     /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
@@ -85,8 +86,10 @@ pub(super) struct SendWait {
     #[cfg(wz_promises)]
     turned: core::cell::Cell<bool>,
     /// The most fragments that left of a chain a face's link keeps for the send.
+    #[cfg(wz_send_waits)]
     sent: core::cell::Cell<usize>,
     /// Whether something of the message left on a face since the wait last read it.
+    #[cfg(wz_send_waits)]
     left: core::cell::Cell<bool>,
     /// Whether a face's link took the message on any pass.
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
@@ -96,20 +99,23 @@ pub(super) struct SendWait {
     whole: bool,
 }
 
-#[cfg(all(wz_send_waits, not(wz_one_link)))]
+#[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 impl SendWait {
     /// The wait of a message that may be dropped when `droppable`.
+    #[cfg(any(wz_send_waits, feature = "push", all(feature = "query", wz_send_lock)))]
     pub(super) const fn of(droppable: bool) -> Self {
-        #[cfg(not(feature = "push"))]
+        #[cfg(any(not(feature = "push"), all(wz_in_place, wz_send_lock)))]
         let _ = droppable;
         Self {
-            #[cfg(feature = "push")]
+            #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
             #[cfg(wz_promises)]
             to_end: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
             turned: core::cell::Cell::new(false),
+            #[cfg(wz_send_waits)]
             sent: core::cell::Cell::new(0),
+            #[cfg(wz_send_waits)]
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
@@ -178,6 +184,7 @@ impl SendWait {
 
     /// Whether the wait turned into one to the end since its deadline was last read, so the pass
     /// that turned it is not its last, nor that deadline its own.
+    #[cfg(wz_send_waits)]
     fn turned_to_the_end(&self) -> bool {
         #[cfg(wz_promises)]
         {
@@ -188,7 +195,7 @@ impl SendWait {
     }
 
     /// Whether the message may be dropped.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     pub(super) const fn droppable(&self) -> bool {
         self.droppable
     }
@@ -197,7 +204,7 @@ impl SendWait {
     /// fragments left (`SessionLinkActions::kept_chain_sent`), where it kept `before` of it
     /// ahead of the send, `None` where it keeps none: fragments of the message left on that face
     /// where the chain is longer than it was.
-    #[cfg(wz_send_legs)]
+    #[cfg(all(wz_send_legs, wz_send_waits))]
     pub(super) fn kept(&self, before: Option<usize>, after: Option<usize>) {
         if let Some(sent) = after {
             self.sent.set(self.sent.get().max(sent));
@@ -212,7 +219,7 @@ impl SendWait {
     /// a link that had no room: a link that took the leg is something of the message leaving, one
     /// with no room is where the chain went on or did not, and one that took nothing, being down
     /// or refusing the send, gives the window nothing back.
-    #[cfg(all(wz_send_legs, any(test, not(wz_dial_alone))))]
+    #[cfg(all(wz_send_legs, wz_send_waits, any(test, not(wz_dial_alone))))]
     pub(super) fn answered(
         &self,
         fate: LegFate,
@@ -227,6 +234,15 @@ impl SendWait {
             }
             LegFate::NoRoom => self.kept(before, after()),
             LegFate::TookNothing => {}
+        }
+    }
+
+    /// What a face's link made of a send of the message that waited for its room in place
+    /// (`LegFate`): whether it took it.
+    #[cfg(all(wz_send_legs, wz_in_place, not(wz_dial_alone)))]
+    pub(super) fn made(&self, fate: LegFate) {
+        if fate == LegFate::Took {
+            self.took.set(true);
         }
     }
 
@@ -272,6 +288,7 @@ impl SendWait {
     }
 
     /// Whether something of the message left since the last reading, which this one ends.
+    #[cfg(wz_send_waits)]
     fn take_left(&self) -> bool {
         self.left.replace(false)
     }
@@ -279,6 +296,7 @@ impl SendWait {
     /// The message's deadline under the session's queue `conf` and lease `lease_ms`, before any
     /// of its wait is spent or any fragment of it left: a blocking message's whole wait bounded by
     /// the lease, its no-progress window as `conf` names it.
+    #[cfg(wz_send_waits)]
     fn deadline(&self, conf: &TxQueueConf, lease_ms: u64) -> PushDeadline {
         #[cfg(wz_promises)]
         self.turned.set(false);
@@ -871,7 +889,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// below it (`Self::write_leg_on`). The session's reader, which waits for no room and does not
     /// come back, names none; a session its program drives names every send alike
     /// (`Self::program_sender`).
-    #[cfg(all(wz_send_legs, not(wz_one_link)))]
+    #[cfg(all(wz_send_legs, wz_send_waits, not(wz_one_link)))]
     pub(super) fn chain_sender(&self) -> u64 {
         if let Some(program) = self.program_sender() {
             return program;
@@ -906,6 +924,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// thread would wait on the program, which no call of such a session does (`zext/session.h`,
     /// THE DRIVE OF A SESSION): what such a link cannot take now is held up to its bound by the
     /// link itself and refused past it.
+    ///
+    /// Where every send ends in its call (`wz_in_place`) each waits there, the reader's among them.
     #[cfg(wz_room_asks)]
     pub(super) fn waits_for_no_room(&self) -> bool {
         self.program_drives() || self.reads_here()
@@ -1012,8 +1032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(wz_send_legs)]
-#[cfg(all(test, not(wz_one_link)))]
+#[cfg(all(test, wz_send_waits, wz_send_legs, not(wz_one_link)))]
 mod tests {
     use super::{LegFate, SendWait, Spending};
     use wz_session_core::limits::SessionLimits;

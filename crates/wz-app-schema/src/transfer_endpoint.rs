@@ -97,7 +97,7 @@ use core::ptr::addr_of_mut;
 use wz_session_core::transfer_procedure::PeerState;
 
 use crate::transfer_message::{
-    self, AbortReason, Class, Message, NoMessage, Numbers, OfferResult, Role, To, TransferPlan,
+    self, AbortReason, Class, Message, NoMessage, OfferResult, Role, To, TransferPlan,
 };
 use crate::transfer_options::{fit, Fit};
 
@@ -442,6 +442,28 @@ enum Quiet {
     Over,
 }
 
+/// A message an endpoint hears.
+// One value every handler of one is handed: what each reads of it stays where it is.
+struct Heard<'m> {
+    message: Message<'m>,
+    /// The node that put it, when the caller knows.
+    from: Option<Node>,
+    now_ms: u64,
+}
+
+/// What an endpoint says of a transfer in the result of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Says {
+    /// Nothing: the message has no result.
+    Nothing,
+    /// It is taken, there, or given up, as it was asked.
+    Accepted,
+    /// Its message is not there.
+    NotHeld,
+    /// It is not taken, for this, and what is asked of its sender.
+    Refused(Refusal),
+}
+
 impl<'s, 'w> Endpoint<'s, 'w> {
     /// An endpoint of `plan`'s protocol, in `storage`: [`Self::fit`], then [`Self::new_in`].
     pub fn new(
@@ -497,10 +519,6 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         receivers.fill_with(|| None);
         places.fill_with(PlaceSlot::default);
         let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
-        let quiet = match options.continues || options.lease_ms == 0 {
-            true => Quiet::Over,
-            false => Quiet::Unbegun,
-        };
         // Every field named, so a field added to the endpoint and not written here does not compile.
         let _every_field = |endpoint: &Self| {
             let Self {
@@ -527,6 +545,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         unsafe {
             addr_of_mut!((*at).plan).write(plan);
             addr_of_mut!((*at).options).write(options);
+            // Read where they are written, so the options are copied in one piece.
+            let options = &(*at).options;
+            let quiet = match options.continues || options.lease_ms == 0 {
+                true => Quiet::Over,
+                false => Quiet::Unbegun,
+            };
             addr_of_mut!((*at).messages).write(messages);
             addr_of_mut!((*at).receivers).write(receivers);
             addr_of_mut!((*at).places).write(places);
@@ -563,15 +587,20 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         now_ms: u64,
     ) -> Result<(), NoMessage> {
         self.tell_time(now_ms);
-        let mut message = Message::NONE;
-        transfer_message::read_into(&self.plan, channel, payload, &mut message)?;
+        let mut heard = Heard {
+            message: Message::NONE,
+            from,
+            now_ms,
+        };
+        let message = &mut heard.message;
+        transfer_message::read_into(&self.plan, channel, payload, message)?;
         let version = message.role(Role::Version);
         if message.class == Class::Piece && (version.is_none() || version == self.plan.version) {
-            if self.is_for_me(&message) {
-                self.take_piece(&message, from, now_ms);
+            if self.is_for_me(&heard.message) {
+                self.take_piece(&heard);
             }
         } else {
-            self.hear(&message, from, now_ms);
+            self.hear(&heard);
         }
         Ok(())
     }
@@ -592,15 +621,16 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             && (for_all || self.is_mine(message, Role::Receiver) != Some(false))
     }
 
-    /// Take `message`, which is no piece of this version of the protocol.
+    /// Take what was `heard`, which is no piece of this version of the protocol.
     #[inline(never)]
-    fn hear(&mut self, message: &Message<'_>, from: Option<Node>, now_ms: u64) {
+    fn hear(&mut self, heard: &Heard<'_>) {
+        let message = &heard.message;
         let sends = self.is_mine(message, Role::Sender);
         let for_me = self.is_for_me(message);
         let version = message.role(Role::Version);
         if version.is_some() && version != self.plan.version {
             if for_me {
-                self.other_version(message, now_ms);
+                self.other_version(heard);
             }
             return;
         }
@@ -609,19 +639,15 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             Class::Answer | Class::EndAnswer | Class::Abort
         );
         // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
-        if answers
-            && sends != Some(false)
-            && self.hears()
-            && self.receiver_says(message, from, now_ms)
-        {
+        if answers && sends != Some(false) && self.hears() && self.receiver_says(heard) {
             return;
         }
         match message.class {
-            Class::Offer if for_me => self.offered(message, from, now_ms),
-            Class::End if for_me => self.asked_for_end(message, from, now_ms),
+            Class::Offer if for_me => self.offered(heard),
+            Class::End if for_me => self.asked_for_end(heard),
             // It names this node its sender, and a node never hears its own puts.
-            Class::Abort if sends == Some(true) => self.aborted_unknown(message, from),
-            Class::Abort if for_me => self.sender_aborted(message, from, now_ms),
+            Class::Abort if sends == Some(true) => self.aborted_unknown(heard),
+            Class::Abort if for_me => self.sender_aborted(heard),
             _ => {}
         }
     }
@@ -742,22 +768,29 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// Write `owed` into `out`.
     #[inline]
-    fn write(&self, owed: Owed, out: &mut [u8]) -> Option<Written> {
-        let mut numbers = Numbers::NONE;
+    fn write(&mut self, owed: Owed, out: &mut [u8]) -> Option<Written> {
         let mut chunk: &[u8] = &[];
+        // What is sent keeps its numbers, so each of its samples is written from where they stay.
         let (class, node, numbers) = match owed {
             Owed::Reply => {
                 let reply = self.replies[0].as_ref()?;
                 (reply.class, reply.node, &reply.numbers)
             }
             Owed::Said(of, class) => {
-                let node = self.say(of, class, &mut numbers)?;
-                (class, Some(node), &numbers)
+                let receiver = self.receivers.held(of)?;
+                let message = self.messages.held_mut(receiver.message())?;
+                let node = message.say(receiver, class);
+                (class, Some(node), message.numbers())
             }
             Owed::Piece(at, to) => {
-                let (next, node) = self.say_piece(at, to, &mut numbers)?;
-                chunk = next;
-                (Class::Piece, node, &numbers)
+                let message = self.messages.held_mut(at)?;
+                let receiver = to.and_then(|of| self.receivers.held(of));
+                chunk = message.say_piece(receiver)?;
+                (
+                    Class::Piece,
+                    receiver.map(ReceiverSlot::node),
+                    message.numbers(),
+                )
             }
         };
         let header = transfer_message::write(&self.plan, class, numbers, out)?;

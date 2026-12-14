@@ -1202,10 +1202,11 @@ fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() 
 // The link is a stream to a stand-in listening on TCP, as a link that fills is: a datagram socket
 // takes each datagram whole, and a stream link keeps what its stream did not take, so the session
 // waits for room within `wait_before_close` rather than inside a write. Every build with a read
-// task beside the program's calls runs them, each of whose blocking sends waits for its room with
-// nothing held: one that takes faces past the dial role's (each face's send place apart, or every
-// face under the session's one lock) and one that dials alone.
-#[cfg(all(feature = "threads", wz_held_waits))]
+// task beside the program's calls and a blocking send that waits for its room with nothing held
+// runs them: one that takes faces past the dial role's (each face's send place apart, or every
+// face under the session's one lock) and one that dials alone. A build whose every send ends in
+// its call waits for room under the send lock, which `tests::ends_in_the_call` holds.
+#[cfg(all(feature = "threads", wz_held_waits, not(wz_in_place)))]
 mod stalled_link {
     use std::cell::RefCell;
     #[cfg(feature = "listen")]

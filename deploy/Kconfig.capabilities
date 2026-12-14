@@ -143,7 +143,7 @@ config WZ_CAP_LINK_HISTORY_GATE
 	select WZ_CAP_CONNECTIVITY
 	select WZ_CAP_LINK_PEER
 	help
-	  Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query of that link's node or the wait has passed.
+	  Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends, where no other link reaches the node; a second link to it has the history asked again and drops nothing. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query that came over it or the wait has passed, while another link to the same node takes each of them.
 	  Exported by: pico.
 
 config WZ_CAP_ADVANCED_NODE_CLOCK
@@ -538,6 +538,7 @@ config WZ_CAP_PUBLICATION_TARGETS
 	bool "publication-targets"
 	default n
 	select WZ_CAP_PUBLICATION_OPTIONS
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
 	  Exported by: pico.
@@ -818,6 +819,7 @@ config WZ_CAP_APP_TRANSPORT
 	bool "app-transport"
 	default n
 	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors).
 	  Exported by: pico, c.
@@ -1159,6 +1161,7 @@ config WZ_CAP_INTEREST_ANSWER
 	default n
 	select WZ_CAP_PEER
 	select WZ_CAP_INTEREST_FUTURE
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  The answering end of a peer's Interest on a unicast face: the session's declarations the Interest reaches and its DeclareFinal, and for a future Interest the ones declared later, kept current (wz-own). Off, a peer's Interest on a unicast face is not answered, as zenoh-pico's unicast session does, and a new peer is told the session's declarations once, ended by the DeclareFinal of interest 0.
 	  Exported by: pico, c.
@@ -1295,8 +1298,16 @@ config WZ_CAP_FACE_SEND_PLACES
 	bool "face-send-places"
 	default n
 	select WZ_CAP_PEER
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either.
+	  Exported by: pico.
+
+config WZ_CAP_READER_NEVER_WAITS
+	bool "reader-never-waits"
+	default n
+	help
+	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies.
 	  Exported by: pico.
 
 config WZ_CAP_WINDOW_JOINS

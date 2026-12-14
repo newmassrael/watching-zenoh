@@ -164,6 +164,12 @@ impl Cell {
             (1u64 << self.width) - 1
         }
     }
+
+    /// Whether it is a cell of a layout's field and holds `value`.
+    #[inline]
+    pub const fn holds(self, value: u64) -> bool {
+        value <= self.max_value() && (self.field as usize) < MAX_FIELDS
+    }
 }
 
 /// The places of one kind of message.

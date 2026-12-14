@@ -349,17 +349,16 @@ fn ask_history(sim: &Sim, engine: &EngineHold<IpEngine>, router: &StandIn) {
     sim.rest(engine);
 }
 
-/// The gate is the node's, so a node of two links has one for both, whichever link came or went:
-/// a second link to a node whose history was answered closes both until the history is answered
-/// again over either; a link that goes while another reaches the node leaves the gate as it
-/// stands, open or closed, the first up among them; and the last link's going lets go of it, so
-/// the node's next link is closed anew. The link that comes up while the history is being
-/// answered is `link_gate::publishers`' own test, as nothing steps the session in a callback.
-/// The CONTROL is the first router, sent every put. Turned red by a gate kept for each link, one a
-/// link that goes takes with it while another stands (`history_gates::link_down`), or one left
-/// behind by the last.
+/// Each link has its own gate, so a second link to a node whose history was answered takes none
+/// of the puts until the history is answered over it, and the first link, which stood already,
+/// takes each of them all the while; a link that goes takes its own gate with it and no other; and
+/// the node's next link is closed anew. The link whose history is being answered as another comes
+/// up is `link_gate::publishers`' own test, as nothing steps the session in a callback. The
+/// CONTROL is the first router, sent every put. Turned red by a gate kept for each node, closed
+/// for every link of it by the one that comes up (`PublisherGates::link_up`) or opened for every
+/// one by an answer over another (`PublisherGates::history_began`).
 #[test]
-fn a_node_of_two_links_has_one_gate_whichever_of_them_came_or_went() {
+fn a_second_link_to_a_node_is_closed_alone_until_its_history_is_answered_over_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let first = sim.stand_in(CatchAll::None);
@@ -389,22 +388,29 @@ fn a_node_of_two_links_has_one_gate_whichever_of_them_came_or_went() {
         put_sent(engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, engine, [&first, &one, &two]),
-            [1, 0, 0],
-            "seed {seed:#x}: the second link closed the node's gate"
+            [1, 1, 0],
+            "seed {seed:#x}: the second link is closed, the link that stood is not"
+        );
+        ask_history(&sim, engine, &one);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &one, &two]),
+            [1, 1, 0],
+            "seed {seed:#x}: an answer over the first link opens the first alone"
         );
         ask_history(&sim, engine, &two);
         put_sent(engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, engine, [&first, &one, &two]),
             [1, 1, 1],
-            "seed {seed:#x}: answered over either, it opens for both"
+            "seed {seed:#x}: answered over the second, it opens"
         );
         leave(&sim, engine, &one, 2);
         put_sent(engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, engine, [&first, &two]),
             [1, 1],
-            "seed {seed:#x}: the first up went and left the gate open"
+            "seed {seed:#x}: the first went and left the second open"
         );
 
         attach(&sim, engine, (&three, FOURTH_AT), 3);
@@ -413,7 +419,7 @@ fn a_node_of_two_links_has_one_gate_whichever_of_them_came_or_went() {
         assert_eq!(
             pushes_after_a_barrier(&sim, engine, [&first, &three]),
             [1, 0],
-            "seed {seed:#x}: the one before it went and left the gate closed"
+            "seed {seed:#x}: the one before it went and left the new one closed"
         );
         sim.advance_ms(u64::from(WAIT_MS));
         put_sent(engine, filter);
