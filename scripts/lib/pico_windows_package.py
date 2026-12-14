@@ -284,7 +284,8 @@ package asks of the system after a session opens through the slots of that DLL's
 table, held to import from every DLL of the package (`unnamed_libraries`), run in its two roles, and
 its families of the package's threading arm judged against their rows of
 `deploy/no_heap_ratchet.json` as Layer C1nh judges the Linux reading: the split form against the
-rows of the one library, its two DLLs in one count.
+rows of the one library, its two DLLs in one count. A family of a capability the package's build
+statement states off is no path of that package and is not asked (`families_the_build_lacks`).
 
 `--test ZIP --sanitizer address` runs the same programs compiled with MSVC's AddressSanitizer
 (`/fsanitize=address`, `program_args`), in each configuration, against the DLL as it ships, which
@@ -6408,7 +6409,8 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     then `NO_HEAP_PROGRAM` compiled against the package, held to import from every library of it
     (`unnamed_libraries`), so the one count of its process is of them all, and run in its two
     roles, each appending its family's line to a reading, and the families of the package's
-    threading arm judged against their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not
+    threading arm judged against their rows (`no_heap_ratchet_gate`, `--check --arm`), a family the
+    package is built without the capability of left out (`families_the_build_lacks`), a row not
     filled yet failing as NOT-MEASURED fails Layer C1nh. A form of two libraries is judged against
     the rows of the one library: what the two ask together is held to what the one may. The program
     includes wz's header by the name `header` the package gives it, as the check program does."""
@@ -6446,11 +6448,40 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     text = reading.read_text(encoding="utf-8", errors="replace") if reading.is_file() else ""
     only = no_heap_ratchet_gate.program_arm_families(NO_HEAP_PROGRAM.read_text(encoding="utf-8"), multi)
     table = (ROOT / no_heap_ratchet_gate.TABLE).read_text(encoding="utf-8")
-    status = no_heap_ratchet_gate.check(text, table, None, only)
+    lacked = families_the_build_lacks(text, table, only, statement)
+    for family, capability in sorted(lacked.items()):
+        say(f"{said}: {family}: not asked, the package is built without {capability}")
+    status = no_heap_ratchet_gate.check(without_families(text, set(lacked)), table, None, only - set(lacked))
     say(f"{said}: {'PASS' if status == 0 else 'FAIL'}")
     if status != 0:
         no_heap_sites(exe, env, work, said)
     return 0 if status == 0 else 1
+
+
+def families_the_build_lacks(reading: str, table: str, only: set[str], statement: object) -> dict[str, str]:
+    """The families of `only` that `reading` prints not-built and the build has no capability for,
+    each with that capability: one the ratchet `table` says the family measures
+    (`no_heap_ratchet_gate.load_capabilities`) and the package's build `statement` states off. Such
+    a family is none of the package's paths, whatever profile it is built from; one printed not-built
+    of a build that has every capability it measures is not here, so it fails as not measured."""
+    found, _ = no_heap_ratchet_gate.parse_reading(reading)
+    rows = no_heap_ratchet_gate.load_capabilities(table)
+    out: dict[str, str] = {}
+    for family in sorted(only):
+        if family not in found or found[family].built:
+            continue
+        for capability in sorted(cid for cid, row in rows.items() if family in row.families):
+            if not statement_capability(statement, capability):
+                out[family] = capability
+                break
+    return out
+
+
+def without_families(reading: str, families: set[str]) -> str:
+    """`reading` less the lines of `families`."""
+    return "".join(line for line in reading.splitlines(keepends=True)
+                   if line.split()[:1] != [no_heap_ratchet_gate.PREFIX] or line.split()[1:2] == []
+                   or line.split()[1] not in families)
 
 
 # What `NO_HEAP_PROGRAM` prints of each allocation it counted when `WZ_NO_HEAP_SITES` asks.
@@ -8940,6 +8971,25 @@ def selftest() -> int:
     expect(f"the no-heap program counts and refuses the names this script holds a DLL to ({held_lists})",
            held_lists == {"counted": COUNTED_ALLOCATORS, "uncounted": UNCOUNTED_ALLOCATORS,
                           "resolvers": DYNAMIC_RESOLVERS})
+
+    # A package of any profile is asked the families it has: the log's where its build carries a sink.
+    ratchet_table = (ROOT / no_heap_ratchet_gate.TABLE).read_text(encoding="utf-8")
+    single_families = no_heap_ratchet_gate.program_arm_families(no_heap_source, False)
+    log_family = "nostd-log-subscriber"
+    zeros = "".join(f"no-heap: {family} allocs=0 bytes=0 rounds=50 windows=1 max_allocs=0 grown=0\n"
+                    for family in sorted(single_families - {log_family}))
+    no_log_line = f"no-heap: {log_family} not-built\n"
+    silent, logging = built_statement(["query"]), built_statement(["query", "log-sink"])
+    expect("the log's family of a package built without log-sink is not asked of it, and no other is left out",
+           log_family in single_families
+           and families_the_build_lacks(zeros + no_log_line, ratchet_table, single_families, silent)
+           == {log_family: "log-sink"}
+           and without_families(zeros + no_log_line, {log_family}) == zeros
+           and without_families(zeros + no_log_line, set()) == zeros + no_log_line)
+    expect("a family printed not-built of a build that has its capability, or of none it lacks, is still asked",
+           families_the_build_lacks(zeros + no_log_line, ratchet_table, single_families, logging) == {}
+           and families_the_build_lacks("no-heap: nostd-put not-built\n", ratchet_table, single_families, silent) == {}
+           and families_the_build_lacks(zeros, ratchet_table, single_families, silent) == {})
 
     def pe_exported(*names: str) -> list[str]:
         """The exports of a DLL that exports `names`, as `pe_exports` reads them back."""
