@@ -958,6 +958,14 @@ config WZ_CAP_LINK_DISPATCH
 	  A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks.
 	  Exported by: pico.
 
+config WZ_CAP_TASK_ATTRIBUTES
+	bool "task-attributes"
+	default n
+	select WZ_CAP_SESSION_STEP
+	help
+	  The attributes of the threads the library starts for a session's tasks (its read task, each path's receive, lease and dispatch tasks), stated task by task as the session task doors key them (zext_session_task_set_attributes, zext_task_attributes_t): the bytes of a thread's stack, the CPUs it may run on and its priority under the host's time-sharing scheduler or POSIX's first-in-first-out or round-robin policy, each the host's default where it is not stated. An attribute the host has no form of or does not take is refused, by the door where it can be judged before a thread is made and by the task's start otherwise, never left unset.
+	  Exported by: pico.
+
 config WZ_CAP_RX_CALLBACK_OFFLOAD
 	bool "rx-callback-offload"
 	default n

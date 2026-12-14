@@ -124,9 +124,9 @@ pub use declare_request::{
 };
 pub use deliveries::DeferredLetGo;
 pub use drive::{
-    BesideNext, BesideTurns, CalledFromReadTask, DriveHandle, DrivenOwner, DrivenRun,
-    DrivenSession, DrivenTurn, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
-    TransmitHoldRefused,
+    AttributeRefusal, BesideNext, BesideTurns, CalledFromReadTask, DriveHandle, DrivenOwner,
+    DrivenRun, DrivenSession, DrivenTurn, ReadTaskStartRefused, SessionClosed, SessionDrive,
+    StepRefused, TransmitHoldRefused,
 };
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};

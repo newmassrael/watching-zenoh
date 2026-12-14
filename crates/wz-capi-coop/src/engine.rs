@@ -3094,6 +3094,10 @@ pub struct Session<
     /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
     #[cfg(feature = "threads")]
     reader_ended: os::Condvar,
+    /// What the program stated of the read task's threads (`Session::set_read_task_attributes`),
+    /// read at each start of the task: every thread of it is started with them.
+    #[cfg(feature = "task-attributes")]
+    read_attributes: os::Mutex<os::ThreadAttributes>,
     /// Whether the session's config names a group, each joined at the open or the open refused
     /// (`Groups::join_groups`): a session that joined none writes a put on no group's row and
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
@@ -7138,6 +7142,36 @@ pub enum ProgramTaskRefused {
     /// The session is prepared and not started ([`Session::hold_links_to_start`]): the task
     /// stays armed, and runs once the session is started.
     NotStarted,
+}
+
+/// Why attributes stated of a session's task were not kept (`Session::set_read_task_attributes`,
+/// `Session::set_path_task_attributes`): nothing of the task's changed.
+#[cfg(feature = "task-attributes")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskAttributesRefused {
+    /// The session runs no task of that place.
+    NoTask,
+    /// The host does not take an attribute stated, as far as it tells before a thread is made.
+    Refused(os::AttributeRefused),
+}
+
+/// What a start of a session's task answers for a thread the host did not start with the
+/// attributes stated of it.
+#[cfg(feature = "task-attributes")]
+fn start_refusal(refused: os::AttributeRefused) -> ReadTaskStartRefused {
+    use wz_capi_port::AttributeRefusal;
+    match refused {
+        os::AttributeRefused::NoThread => ReadTaskStartRefused::NoThread,
+        os::AttributeRefused::Unsupported => {
+            ReadTaskStartRefused::AttributesRefused(AttributeRefusal::Unsupported)
+        }
+        os::AttributeRefused::OutOfRange => {
+            ReadTaskStartRefused::AttributesRefused(AttributeRefusal::OutOfRange)
+        }
+        os::AttributeRefused::NotPermitted => {
+            ReadTaskStartRefused::AttributesRefused(AttributeRefusal::NotPermitted)
+        }
+    }
 }
 
 /// What the read task's thread runs, handed to whatever makes the thread: a hold of the engine,
@@ -15567,6 +15601,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_run).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
+            #[cfg(feature = "task-attributes")]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).read_attributes)),
+                |attributes| attributes.write(os::ThreadAttributes::HOST),
+            );
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(wz_pushes_apart)]
             push::published::PublishedRows::init_at(NonNull::new_unchecked(addr_of_mut!(
@@ -15720,6 +15759,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_run: _,
                 #[cfg(feature = "threads")]
                     reader_ended: _,
+                #[cfg(feature = "task-attributes")]
+                    read_attributes: _,
                 deliveries: _,
                 #[cfg(wz_pushes_apart)]
                     published: _,
@@ -21281,10 +21322,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         #[cfg(not(feature = "read-team"))] spawn: impl FnOnce(
             ReaderBody<L, C, Abi>,
-        ) -> Option<(JoinHandle, ThreadId)>,
+        ) -> Result<
+            (JoinHandle, ThreadId),
+            ReadTaskStartRefused,
+        >,
         #[cfg(feature = "read-team")] mut spawn: impl FnMut(
             ReaderBody<L, C, Abi>,
-        ) -> Option<(JoinHandle, ThreadId)>,
+        ) -> Result<
+            (JoinHandle, ThreadId),
+            ReadTaskStartRefused,
+        >,
     ) -> Result<(), ReadTaskStartRefused> {
         let mut reader = lock(&self.reader);
         if let Some(task) = reader.as_ref() {
@@ -21306,8 +21353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Read under the reader's lock, which every stop moves the run under too.
         let run = self.reader_run.load(Ordering::Acquire);
-        let (thread, id) =
-            spawn(ReaderBody { engine, run }).ok_or(ReadTaskStartRefused::NoThread)?;
+        let (thread, id) = spawn(ReaderBody { engine, run })?;
         // Where the stack makes readiness sets the faces go to the process's owners as each link
         // is up, and the task is the seat alone, which serves the ports and the session's own entry
         // (`owners`); elsewhere the rest of a team of reads that lead and follow each other.
@@ -21332,14 +21378,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "read-team")]
         let (team, short) = {
             let mut team: Team = [const { None }; TEAM_PLACES];
-            let mut short = false;
+            let mut short = None;
             for member in team.iter_mut().take(members) {
-                *member = self
-                    .hold()
-                    .and_then(|engine| spawn(ReaderBody { engine, run }));
-                if member.is_none() {
-                    short = true;
-                    break;
+                match self.hold().map(|engine| spawn(ReaderBody { engine, run })) {
+                    Some(Ok(started)) => *member = Some(started),
+                    Some(Err(refused)) => {
+                        short = Some(refused);
+                        break;
+                    }
+                    None => {
+                        short = Some(ReadTaskStartRefused::NoThread);
+                        break;
+                    }
                 }
             }
             (team, short)
@@ -21352,18 +21402,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         // The threads made already are stopped by the run they were made in, as any stop ends it.
         #[cfg(feature = "read-team")]
-        if short {
+        if let Some(refused) = short {
             drop(reader);
             let _ = self.stop_reader();
-            return Err(ReadTaskStartRefused::NoThread);
+            return Err(refused);
         }
         // Each path's tasks start with the read task, each on a thread of its own, in the same
         // run, so the stop that ends the one ends the others.
         #[cfg(feature = "link-tasks")]
-        if !self.start_path_tasks(run) {
+        if let Err(refused) = self.start_path_tasks(run) {
             drop(reader);
             let _ = self.stop_reader();
-            return Err(ReadTaskStartRefused::NoThread);
+            return Err(refused);
         }
         Ok(())
     }
@@ -23332,10 +23382,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every session's read threads are one role: the process numbers them in the order the
         // sessions start them.
         static READ_TASK: os::ThreadRole = os::ThreadRole::new("zext-read");
+        #[cfg(feature = "task-attributes")]
+        let attributes = *lock(&self.read_attributes);
         self.start_reader(|body| {
             let caller = wz_platform::caller_span::CallerSpan::current();
-            os::spawn_as(&READ_TASK, move || caller.in_scope(|| body.run()))
+            let run = move || caller.in_scope(|| body.run());
+            #[cfg(feature = "task-attributes")]
+            {
+                os::spawn_attributed(Some(&READ_TASK), &attributes, run).map_err(start_refusal)
+            }
+            #[cfg(not(feature = "task-attributes"))]
+            {
+                os::spawn_as(&READ_TASK, run).ok_or(ReadTaskStartRefused::NoThread)
+            }
         })
+    }
+
+    /// State the attributes of every thread the read task is started on from its next start: its
+    /// stack, its CPUs and its priority (`os::ThreadAttributes`), each the host's default where it
+    /// is not stated. What the host does not take, as far as it tells before a thread is made, is
+    /// refused here with nothing changed; what it refuses as a thread sets it on itself, its start.
+    /// A task of the program's thread is the program's to place, so this reaches none.
+    #[cfg(feature = "task-attributes")]
+    pub fn set_read_task_attributes(
+        &self,
+        attributes: os::ThreadAttributes,
+    ) -> Result<(), TaskAttributesRefused> {
+        attributes.check().map_err(TaskAttributesRefused::Refused)?;
+        *lock(&self.read_attributes) = attributes;
+        Ok(())
     }
 
     /// The session's [`SessionDrive::start_read_task`].
@@ -23412,6 +23487,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn seat_holds(&self) -> usize {
         self.seat_holds.load(Ordering::SeqCst)
+    }
+
+    /// The system's number of the first thread of the session's read task, where the library's
+    /// runs: what a test reads the thread's attributes by.
+    #[cfg(all(test, feature = "task-attributes"))]
+    pub(crate) fn read_task_thread(&self) -> Option<usize> {
+        match lock(&self.reader).as_ref() {
+            Some(ReadTask::Own { id, .. }) => Some(id.word()),
+            _ => None,
+        }
     }
 
     /// How many threads the session's read task holds of its own: its first and the rest of its
@@ -25422,6 +25507,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-tasks")]
     pub fn cancel_path_task(&self, task: usize) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().cancel_path_task(task)
+    }
+
+    /// [`Session::set_read_task_attributes`].
+    #[cfg(feature = "task-attributes")]
+    pub fn set_read_task_attributes(
+        &self,
+        attributes: os::ThreadAttributes,
+    ) -> Result<(), TaskAttributesRefused> {
+        self.engine_ref().set_read_task_attributes(attributes)
+    }
+
+    /// State the attributes of the thread the session's path task `task` is started on, as
+    /// [`Self::set_read_task_attributes`] states the read task's.
+    #[cfg(all(feature = "task-attributes", feature = "link-tasks"))]
+    pub fn set_path_task_attributes(
+        &self,
+        task: usize,
+        attributes: os::ThreadAttributes,
+    ) -> Result<(), TaskAttributesRefused> {
+        self.engine_ref().set_path_task_attributes(task, attributes)
     }
 
     /// [`SessionDrive::read_task_is_running`].

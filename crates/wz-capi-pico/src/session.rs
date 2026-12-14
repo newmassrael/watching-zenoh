@@ -6411,6 +6411,16 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
+        // What the program stated of the task's threads and the host did not take
+        // (`task-attributes`): an attribute it has no form of, a value it does not take, or one
+        // refused to the process, the task's thread then not started.
+        Err(ReadTaskStartRefused::AttributesRefused(refused)) => match refused {
+            wz_capi_port::AttributeRefusal::Unsupported => crate::result::ZEXT_ERR_UNSUPPORTED,
+            wz_capi_port::AttributeRefusal::OutOfRange => crate::result::Z_EINVAL,
+            wz_capi_port::AttributeRefusal::NotPermitted => {
+                crate::result::Z_ERR_FAILED_TO_SPAWN_TASK
+            }
+        },
     }
 }
 

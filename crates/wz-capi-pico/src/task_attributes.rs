@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The attributes of the threads the library starts for a session's tasks (`zext.h`,
+//! `zext_session_task_set_attributes`), keyed as the session task doors key a task: the bytes of a
+//! thread's stack, the CPUs it may run on and its priority under a scheduling policy, each the
+//! host's default where it is not stated.
+//!
+//! A program that places its threads itself arms a task and runs it on a thread of its own
+//! (`session_task`); one that lets the library start them states here what each is started with.
+//! The attributes of the read task reach every thread of it (a team's too), those of a path's task
+//! the thread of that task, from the task's next start. What the host does not take is a refusal,
+//! never an attribute left unset: the door refuses what can be judged before a thread is made, and
+//! the start (`zp_start_read_task`, an open that starts the task) refuses what the host refuses as
+//! the thread sets it on itself, the task then not running.
+
+use wz_capi_coop::{
+    AttributeRefused, SchedulingPolicy, TaskAttributesRefused, ThreadAttributes, ThreadPriority,
+};
+
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::session::{session_handle, z_loaned_session_t};
+use crate::session_task::{task_of, Task};
+
+/// A scheduling policy of `zext_task_attributes_t`.
+pub type zext_task_policy_t = u8;
+/// The host's time-sharing scheduler, the level on its own scale: the thread's nice value on Linux
+/// and Android (-20 the highest, 19 the lowest), a level `SetThreadPriority` takes on Windows (-15,
+/// -2 to 2, 15).
+pub const ZEXT_TASK_POLICY_SYSTEM: zext_task_policy_t = 0;
+/// First in, first out at a fixed level (POSIX's `SCHED_FIFO`).
+pub const ZEXT_TASK_POLICY_FIFO: zext_task_policy_t = 1;
+/// Round robin at a fixed level (POSIX's `SCHED_RR`).
+pub const ZEXT_TASK_POLICY_ROUND_ROBIN: zext_task_policy_t = 2;
+
+/// What a program states of the thread a task of a session is started on, sized by the program
+/// (`crate::sized_in`). Zero is the host's default for each member.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct zext_task_attributes_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The bytes of the thread's stack, 0 for the host's default.
+    pub stack_bytes: u64,
+    /// The CPUs the thread may run on, bit `n` CPU `n`, 0 for those its maker may run on.
+    pub affinity: u64,
+    /// The thread's level under `policy`, read where `priority_stated` is 1.
+    pub priority: i32,
+    /// The policy `priority` is of (`ZEXT_TASK_POLICY_*`).
+    pub policy: zext_task_policy_t,
+    /// 1: the thread runs at `priority` under `policy`; 0: at its maker's.
+    pub priority_stated: u8,
+    /// Zero.
+    pub reserved: [u8; 2],
+}
+
+// SAFETY: `#[repr(C)]`, its first field `struct_size`, and all-zero bytes the host's default for
+// every member.
+unsafe impl crate::sized_in::SizedIn for zext_task_attributes_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The attributes `raw` states, or the code a malformed struct is refused with: `Z_EINVAL` for a
+/// policy the header names not or a priority stated otherwise than by 0 or 1, a policy or a level
+/// given with no priority stated, or a stack past the target's addresses; `ZEXT_ERR_UNSUPPORTED`
+/// for reserved bytes set.
+fn attributes_of(raw: &zext_task_attributes_t) -> Result<ThreadAttributes, ZResult> {
+    if raw.reserved != [0; 2] || raw.reserved_size.iter().any(|&byte| byte != 0) {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    let stack_bytes = usize::try_from(raw.stack_bytes).map_err(|_| Z_EINVAL)?;
+    let policy = match raw.policy {
+        ZEXT_TASK_POLICY_SYSTEM => SchedulingPolicy::System,
+        ZEXT_TASK_POLICY_FIFO => SchedulingPolicy::Fifo,
+        ZEXT_TASK_POLICY_ROUND_ROBIN => SchedulingPolicy::RoundRobin,
+        _ => return Err(Z_EINVAL),
+    };
+    let priority = match raw.priority_stated {
+        0 if raw.policy == ZEXT_TASK_POLICY_SYSTEM && raw.priority == 0 => None,
+        1 => Some(ThreadPriority {
+            policy,
+            level: raw.priority,
+        }),
+        _ => return Err(Z_EINVAL),
+    };
+    Ok(ThreadAttributes {
+        stack_bytes,
+        affinity: raw.affinity,
+        priority,
+    })
+}
+
+/// The code an attribute the host does not take is refused with: `ZEXT_ERR_UNSUPPORTED` for one
+/// it has no form of, `Z_EINVAL` for a value it does not take, and zenoh-pico's code of a task not
+/// started for one refused to the process or a host that gives no thread.
+pub(crate) fn refusal_code(refused: AttributeRefused) -> ZResult {
+    match refused {
+        AttributeRefused::Unsupported => ZEXT_ERR_UNSUPPORTED,
+        AttributeRefused::OutOfRange => Z_EINVAL,
+        AttributeRefused::NotPermitted | AttributeRefused::NoThread => {
+            crate::result::Z_ERR_FAILED_TO_SPAWN_TASK
+        }
+    }
+}
+
+/// State what `session`'s task `index` is started on from its next start: `attributes`, read no
+/// further than its `struct_size`. `Z_OK`; `Z_ERR_NULL` for a NULL session or attributes;
+/// `Z_EINVAL` for an index past the count, a malformed struct, or a value the host does not take;
+/// `ZEXT_ERR_UNSUPPORTED` for an attribute the host has no form of, or on the tokio engine. A
+/// refused call changes nothing.
+///
+/// # Safety
+/// `session` is a loaned session of this library, or null; `attributes` is null or points at a
+/// `zext_task_attributes_t` whose `struct_size` bytes are readable.
+#[no_mangle]
+pub unsafe extern "C" fn zext_session_task_set_attributes(
+    session: *const z_loaned_session_t,
+    index: usize,
+    attributes: *const zext_task_attributes_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        let Some(handle) = session_handle(session) else {
+            return Z_ERR_NULL;
+        };
+        // SAFETY: the caller's: null, or a struct of `struct_size` readable bytes.
+        let attributes = match unsafe { crate::sized_in::read_in(attributes) }
+            .and_then(|raw| attributes_of(&raw))
+        {
+            Ok(attributes) => attributes,
+            Err(code) => return code,
+        };
+        let kept = match task_of(handle, index) {
+            Ok(Task::Read) => handle.drive.set_read_task_attributes(attributes),
+            #[cfg(feature = "link-tasks")]
+            Ok(Task::Path(path)) => handle.drive.set_path_task_attributes(path, attributes),
+            Err(code) => return code,
+        };
+        match kept {
+            Ok(()) => Z_OK,
+            Err(TaskAttributesRefused::NoTask) => Z_EINVAL,
+            Err(TaskAttributesRefused::Refused(refused)) => refusal_code(refused),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The struct of this build, every member at its host default.
+    const HOST: zext_task_attributes_t = zext_task_attributes_t {
+        struct_size: core::mem::size_of::<zext_task_attributes_t>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+        stack_bytes: 0,
+        affinity: 0,
+        priority: 0,
+        policy: ZEXT_TASK_POLICY_SYSTEM,
+        priority_stated: 0,
+        reserved: [0; 2],
+    };
+
+    /// The struct is laid as the header declares it. Turned red by a member moved or resized.
+    #[test]
+    fn the_struct_is_laid_as_the_header_declares_it() {
+        use core::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(zext_task_attributes_t, stack_bytes), 8);
+        assert_eq!(offset_of!(zext_task_attributes_t, affinity), 16);
+        assert_eq!(offset_of!(zext_task_attributes_t, priority), 24);
+        assert_eq!(offset_of!(zext_task_attributes_t, policy), 28);
+        assert_eq!(offset_of!(zext_task_attributes_t, priority_stated), 29);
+        assert_eq!(size_of::<zext_task_attributes_t>(), 32);
+    }
+
+    /// Each member is read as stated, zero the host's default. Turned red by a member read as
+    /// another, a priority read where it is not stated, or a policy mapped to another.
+    #[test]
+    fn the_members_are_read_as_stated() {
+        assert_eq!(attributes_of(&HOST), Ok(ThreadAttributes::HOST));
+        let stated = zext_task_attributes_t {
+            stack_bytes: 1 << 20,
+            affinity: 0b10,
+            priority: 7,
+            policy: ZEXT_TASK_POLICY_ROUND_ROBIN,
+            priority_stated: 1,
+            ..HOST
+        };
+        assert_eq!(
+            attributes_of(&stated),
+            Ok(ThreadAttributes {
+                stack_bytes: 1 << 20,
+                affinity: 0b10,
+                priority: Some(ThreadPriority {
+                    policy: SchedulingPolicy::RoundRobin,
+                    level: 7,
+                }),
+            })
+        );
+        for (policy, expected) in [
+            (ZEXT_TASK_POLICY_SYSTEM, SchedulingPolicy::System),
+            (ZEXT_TASK_POLICY_FIFO, SchedulingPolicy::Fifo),
+        ] {
+            let raw = zext_task_attributes_t {
+                policy,
+                priority_stated: 1,
+                ..HOST
+            };
+            assert_eq!(
+                attributes_of(&raw).map(|read| read.priority.map(|priority| priority.policy)),
+                Ok(Some(expected))
+            );
+        }
+    }
+
+    /// A malformed struct is refused by its code. Turned red by a member let through that the
+    /// header does not name, or reserved bytes ignored.
+    #[test]
+    fn a_malformed_struct_is_refused_by_its_code() {
+        for (raw, code, why) in [
+            (
+                zext_task_attributes_t {
+                    policy: 3,
+                    priority_stated: 1,
+                    ..HOST
+                },
+                Z_EINVAL,
+                "a policy the header does not name",
+            ),
+            (
+                zext_task_attributes_t {
+                    priority_stated: 2,
+                    ..HOST
+                },
+                Z_EINVAL,
+                "a priority stated by 2",
+            ),
+            (
+                zext_task_attributes_t {
+                    policy: ZEXT_TASK_POLICY_FIFO,
+                    ..HOST
+                },
+                Z_EINVAL,
+                "a policy with no priority",
+            ),
+            (
+                zext_task_attributes_t {
+                    priority: 5,
+                    ..HOST
+                },
+                Z_EINVAL,
+                "a level with no priority",
+            ),
+            (
+                zext_task_attributes_t {
+                    reserved: [0, 1],
+                    ..HOST
+                },
+                ZEXT_ERR_UNSUPPORTED,
+                "reserved bytes set",
+            ),
+        ] {
+            assert_eq!(attributes_of(&raw), Err(code), "{why}");
+        }
+    }
+
+    /// Each refusal of the host answers its code. Turned red by a refusal answered as another.
+    #[test]
+    fn each_refusal_answers_its_code() {
+        assert_eq!(
+            refusal_code(AttributeRefused::Unsupported),
+            ZEXT_ERR_UNSUPPORTED
+        );
+        assert_eq!(refusal_code(AttributeRefused::OutOfRange), Z_EINVAL);
+        assert_eq!(refusal_code(AttributeRefused::NotPermitted), -121);
+        assert_eq!(refusal_code(AttributeRefused::NoThread), -121);
+    }
+
+    /// The door refuses a NULL session and NULL attributes before anything is kept, and keeps
+    /// the size rule of a sized struct. Turned red by a door that reads past a NULL, or past the
+    /// program's `struct_size`.
+    #[test]
+    fn a_null_argument_is_refused_and_the_size_rule_holds() {
+        // SAFETY: null is the case the door handles itself; the struct is this frame's.
+        unsafe {
+            assert_eq!(
+                zext_session_task_set_attributes(core::ptr::null(), 0, &HOST),
+                Z_ERR_NULL
+            );
+        }
+        crate::sized_in::the_size_rule_holds(&HOST, Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            unsafe { crate::sized_in::read_in(at) }
+                .and_then(|raw| attributes_of(&raw))
+                .map_or_else(|code| code, |_| Z_OK)
+        });
+    }
+}

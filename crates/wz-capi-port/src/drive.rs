@@ -33,6 +33,20 @@ pub enum ReadTaskStartRefused {
     /// (`vendor/zenoh-pico/src/system/unix/system.c` @ `_Z_CHECK_SYS_ERR(pthread_create(task, attr, fun, arg));`),
     /// and a session opened to start it is not opened.
     NoThread,
+    /// The host did not start a thread of the task with the attributes the program stated of it
+    /// (its stack, its CPUs, its priority): the task is not running, as with `NoThread`.
+    AttributesRefused(AttributeRefusal),
+}
+
+/// Why the host did not take an attribute stated of a task's thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeRefusal {
+    /// The host has no form of it.
+    Unsupported,
+    /// A value the host does not take.
+    OutOfRange,
+    /// The host refused it to the process, which lacks the privilege for it.
+    NotPermitted,
 }
 
 impl From<CalledFromReadTask> for ReadTaskStartRefused {

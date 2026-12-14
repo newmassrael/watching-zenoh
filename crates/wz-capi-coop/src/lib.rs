@@ -505,6 +505,8 @@ pub use engine::ProgramTaskRefused;
 /// Why the process's runtime variable refused an open ([`OpenError::RuntimeVariable`]).
 #[cfg(wz_owners)]
 pub use engine::RuntimeVariableRefused;
+#[cfg(feature = "task-attributes")]
+pub use engine::TaskAttributesRefused;
 pub use engine::{
     AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
     CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
@@ -523,6 +525,9 @@ pub use engine::{EngineHandle, RowClaim, RowsRefused};
 /// A turn of the keep-alives of a session that sends them beside the read, and why one was not made.
 #[cfg(feature = "lease-beside-read")]
 pub use engine::{LeaseTurn, LeaseTurnRefused};
+/// What a program states of a thread the engine makes for a session's task.
+#[cfg(feature = "task-attributes")]
+pub use wz_platform::os::{AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadPriority};
 /// Why the session's runtime had no task for a link or a group ([`OpenError::NoTask`]).
 pub use wz_runtime_core::error::SpawnRefusal;
 

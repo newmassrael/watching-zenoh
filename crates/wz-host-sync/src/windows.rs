@@ -126,6 +126,34 @@ pub(crate) unsafe fn spawn(arg: *mut c_void) -> Option<(Thread, usize)> {
     Some((handle, id as usize))
 }
 
+/// [`spawn`] on a stack of `stack_bytes` reserved, the host's default for 0.
+///
+/// # Safety
+/// As [`spawn`].
+#[cfg(feature = "thread-attributes")]
+pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option<(Thread, usize)> {
+    use windows_sys::Win32::System::Threading::STACK_SIZE_PARAM_IS_A_RESERVATION;
+
+    let flags = if stack_bytes == 0 {
+        0
+    } else {
+        STACK_SIZE_PARAM_IS_A_RESERVATION
+    };
+    let mut id = 0u32;
+    let handle = CreateThread(
+        core::ptr::null(),
+        stack_bytes,
+        Some(entry),
+        arg.cast_const(),
+        flags,
+        &mut id,
+    );
+    if handle.is_null() {
+        return None;
+    }
+    Some((handle, id as usize))
+}
+
 pub(crate) fn current_thread() -> usize {
     // SAFETY: no argument; any thread.
     unsafe { GetCurrentThreadId() as usize }

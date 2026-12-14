@@ -261,6 +261,12 @@ concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
 # name of the thread that started it, as zenoh-pico's tasks do, and the library links no name of a
 # role. Only a build with threads beside the program's calls starts any, so it asks for `threads`.
 thread-names = ["threads", "wz-platform/thread-names"]
+# `task-attributes`: the threads the engine starts for a session's tasks (its read task, a team's
+# threads, each path's tasks) started with what the program states of each
+# (`Session::set_read_task_attributes`, `Session::set_path_task_attributes`): its stack, its CPUs
+# and its priority (`wz-platform`'s `thread-attributes`), read at the task's next start, and a
+# start refused for an attribute the host does not take.
+task-attributes = ["threads", "wz-platform/thread-attributes"]
 # `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
 # chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
 # fragment left unread while no chain buffer is free), lent to the link's receive for each step.

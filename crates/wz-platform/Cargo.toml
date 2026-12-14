@@ -54,6 +54,10 @@ image-stand-in = ["critical-section/std"]
 # The host's threads of a role named by it (`wz-host-sync`'s `thread-names`); an image's thread
 # is named by nothing whatever is named, as the image's call that starts one takes no name.
 thread-names = ["wz-host-sync/thread-names"]
+# A thread of the host started with the attributes a program states of it (`wz-host-sync`'s
+# `thread-attributes`): its stack, its CPUs and its priority. An image's kernel starts a thread by
+# the image's call, which takes none, so an image's build refuses any stated.
+thread-attributes = ["wz-host-sync/thread-attributes"]
 # The tracing span current where a session's work crosses onto another thread or task rides across
 # with it (`caller_span`), as upstream's `tracing-instrument` makes its runtime's spawns carry it.
 # Both engines cross through the same carrier, so the facade crate `zenoh` turns it on here with

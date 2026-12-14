@@ -34,7 +34,7 @@ const READ_TASK: &core::ffi::CStr = c"read";
 
 /// A task of a session, by its place in the doors' count.
 #[derive(Clone, Copy)]
-enum Task {
+pub(crate) enum Task {
     /// The read task, the first.
     Read,
     /// The receive task of the session's path task `n`, after the read task.
@@ -65,7 +65,7 @@ fn path_tasks(_: &PicoSessionHandle) -> usize {
 }
 
 /// The session's task `index`: the task for one it runs, else the code its door answers.
-fn task_of(handle: &PicoSessionHandle, index: usize) -> Result<Task, ZResult> {
+pub(crate) fn task_of(handle: &PicoSessionHandle, index: usize) -> Result<Task, ZResult> {
     match task_count(handle) {
         None => Err(ZEXT_ERR_UNSUPPORTED),
         Some(count) if index >= count => Err(Z_EINVAL),

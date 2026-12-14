@@ -41,8 +41,11 @@ use super::keep_alive_judge::OnLease;
 use super::{
     lock, ClockSource, CoopLinks, EngineCallbacks, FaceWires, ProgramTaskRefused, Session, Timing,
 };
+#[cfg(feature = "task-attributes")]
+use super::{start_refusal, TaskAttributesRefused};
 use crate::arena::MAX_FACE_SETS;
 use crate::atomic::{AtomicU8, AtomicUsize, Ordering};
+use wz_capi_port::ReadTaskStartRefused;
 
 // A path's receive task owns the faces of its links, which only a build whose threads own faces
 // gives.
@@ -185,6 +188,10 @@ struct PathHeld {
     /// A dispatch task's lane.
     #[cfg(feature = "link-dispatch")]
     dispatch: Option<DispatchHeld>,
+    /// What the program stated of the thread the library starts the task on
+    /// (`Session::set_path_task_attributes`), read at each start of it.
+    #[cfg(feature = "task-attributes")]
+    attributes: os::ThreadAttributes,
 }
 
 /// Who runs a path's task, in which run of read tasks.
@@ -402,9 +409,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Make the library's threads of the path tasks of the run `run` that no thread of the
-    /// program's is armed for: `false` where the host gave no thread to one, the threads made
-    /// already left to the stop the caller makes.
-    pub(super) fn start_path_tasks(&self, run: usize) -> bool {
+    /// program's is armed for, each with the attributes stated of it: the refusal of the first the
+    /// host gave no thread to, or did not start as stated, the threads made already left to the
+    /// stop the caller makes.
+    pub(super) fn start_path_tasks(&self, run: usize) -> Result<(), ReadTaskStartRefused> {
         for door in 0..self.path_task_count() {
             let Some((index, task)) = self
                 .task_at(door)
@@ -418,22 +426,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(wz_owners)]
             if index < self.paths.reads && self.path_set(&mut held.read).is_none() {
-                return false;
+                return Err(ReadTaskStartRefused::NoThread);
             }
             let Some(engine) = self.hold() else {
-                return true;
+                return Ok(());
             };
             // The task runs in the tracing span current where the read task is started, as the
             // read task's threads do.
             let caller = wz_platform::caller_span::CallerSpan::current();
-            let Some((thread, _)) =
-                os::spawn(move || caller.in_scope(|| engine.run_task(index, run)))
-            else {
-                return false;
-            };
+            let body = move || caller.in_scope(|| engine.run_task(index, run));
+            #[cfg(feature = "task-attributes")]
+            let started = os::spawn_attributed(None, &held.attributes, body).map_err(start_refusal);
+            #[cfg(not(feature = "task-attributes"))]
+            let started = os::spawn(body).ok_or(ReadTaskStartRefused::NoThread);
+            let (thread, _) = started?;
             held.run = Some(PathRun::Own(thread));
         }
-        true
+        Ok(())
+    }
+
+    /// State the attributes of the thread the library starts the session's path task `door` on,
+    /// from its next start, as the read task's are stated (`Session::set_read_task_attributes`):
+    /// [`TaskAttributesRefused::NoTask`] for a door past the tasks the session runs.
+    #[cfg(feature = "task-attributes")]
+    pub(crate) fn set_path_task_attributes(
+        &self,
+        door: usize,
+        attributes: os::ThreadAttributes,
+    ) -> Result<(), TaskAttributesRefused> {
+        let task = self
+            .task_at(door)
+            .and_then(|index| self.paths.tasks.get(index))
+            .ok_or(TaskAttributesRefused::NoTask)?;
+        attributes.check().map_err(TaskAttributesRefused::Refused)?;
+        lock(&task.held).attributes = attributes;
+        Ok(())
     }
 
     /// Stop the path tasks of the run `stopped`, which the caller ended, of every run with

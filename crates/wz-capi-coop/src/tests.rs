@@ -5340,7 +5340,7 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     assert_eq!(
-        engine.start_reader(|_| None),
+        engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)),
         Err(ReadTaskStartRefused::NoThread)
     );
     assert!(!SessionDrive::read_task_is_running(&*engine));
@@ -5374,13 +5374,14 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     let refused = engine.start_reader(|body| {
         asked += 1;
         if asked > 1 {
-            return None;
+            return Err(ReadTaskStartRefused::NoThread);
         }
         let ended = ended.clone();
         wz_platform::os::spawn(move || {
             body.run();
             ended.store(true, Ordering::SeqCst);
         })
+        .ok_or(ReadTaskStartRefused::NoThread)
     });
     assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
     assert_eq!(asked, 2, "CONTROL: the start asked a second thread");
@@ -5392,6 +5393,85 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     assert!(!SessionDrive::is_closed(&*engine), "the session stays open");
     SessionDrive::start_read_task(&*engine).expect("a team once the system gives its threads");
     assert!(SessionDrive::read_task_is_running(&*engine));
+    SessionDrive::close(&*engine);
+}
+
+/// The read task's threads are started with what the program stated of them, from the next start:
+/// the CPU stated is the only one the thread runs on, and a value the host does not take is
+/// refused when it is stated, the attributes stated before kept. CONTROL: the test's thread may
+/// run on more than one CPU, so a thread left at its maker's runs on more. Turned red by
+/// attributes never handed to the spawn (`Session::start_read_task`), a refusal that changes
+/// what is kept (`Session::set_read_task_attributes`), or one let through.
+#[cfg(all(feature = "task-attributes", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_read_task_starts_with_the_attributes_stated_of_it() {
+    use crate::ThreadPriority;
+    use crate::{AttributeRefused, SchedulingPolicy, TaskAttributesRefused, ThreadAttributes};
+
+    /// The first 64 CPUs `thread` may run on.
+    fn cpus_of(thread: libc::pthread_t) -> u64 {
+        // SAFETY: a zeroed set is a valid one, which the call writes.
+        let mut set: libc::cpu_set_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live thread's handle and a set of the size passed.
+        let read = unsafe {
+            libc::pthread_getaffinity_np(thread, core::mem::size_of::<libc::cpu_set_t>(), &mut set)
+        };
+        assert_eq!(read, 0, "the thread's CPUs are read");
+        // SAFETY: a set the call wrote.
+        (0..64usize)
+            .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) })
+            .fold(0, |mask, cpu| mask | (1 << cpu))
+    }
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    // SAFETY: the calling thread's own handle.
+    let here = cpus_of(unsafe { libc::pthread_self() });
+    assert!(
+        here.count_ones() > 1,
+        "CONTROL: the test may run on more than one CPU"
+    );
+    let one = 1u64 << here.trailing_zeros();
+    let stated = ThreadAttributes {
+        affinity: one,
+        ..ThreadAttributes::HOST
+    };
+    engine
+        .set_read_task_attributes(stated)
+        .expect("a CPU the test runs on");
+    let refused = ThreadAttributes {
+        priority: Some(ThreadPriority {
+            policy: SchedulingPolicy::System,
+            level: 40,
+        }),
+        ..ThreadAttributes::HOST
+    };
+    assert_eq!(
+        engine.set_read_task_attributes(refused),
+        Err(TaskAttributesRefused::Refused(AttributeRefused::OutOfRange))
+    );
+    SessionDrive::start_read_task(&*engine).expect("the host takes the CPU stated");
+    let thread = engine
+        .read_task_thread()
+        .expect("the library's read task runs");
+    assert_eq!(
+        cpus_of(thread as libc::pthread_t),
+        one,
+        "the read task runs on the CPU stated"
+    );
+    SessionDrive::stop_read_task(&*engine).expect("stopped from the test's thread");
+    engine
+        .set_read_task_attributes(ThreadAttributes::HOST)
+        .expect("nothing stated is always taken");
+    SessionDrive::start_read_task(&*engine).expect("a read task at the host's defaults");
+    let thread = engine
+        .read_task_thread()
+        .expect("the library's read task runs");
+    assert_eq!(
+        cpus_of(thread as libc::pthread_t),
+        here,
+        "a later start reads what is stated then"
+    );
     SessionDrive::close(&*engine);
 }
 
@@ -5408,7 +5488,7 @@ fn starting_the_read_task_makes_nothing_of_the_heap_of_its_own() {
     let engine = open(&router);
     let mut refused = None;
     let allocations = redial_heap::counted(|| {
-        refused = Some(engine.start_reader(|_| None));
+        refused = Some(engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)));
     });
     assert_eq!(refused, Some(Err(ReadTaskStartRefused::NoThread)));
     assert_eq!(

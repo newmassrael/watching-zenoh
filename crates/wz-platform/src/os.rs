@@ -251,6 +251,13 @@ mod kernel {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct ThreadId(usize);
 
+    impl ThreadId {
+        /// The identity as a word, as [`current_word`] answers it on the thread.
+        pub const fn word(self) -> usize {
+            self.0
+        }
+    }
+
     /// The calling thread's identity.
     pub fn current() -> ThreadId {
         // SAFETY: the image's contract (module doc): no argument, any thread.
@@ -321,6 +328,26 @@ mod kernel {
         body: impl FnOnce() + Send + 'static,
     ) -> Option<(JoinHandle, ThreadId)> {
         spawn(body)
+    }
+
+    /// What a program states of a thread the library starts (`wz_host_sync::attributes`).
+    #[cfg(feature = "thread-attributes")]
+    pub use wz_host_sync::attributes::{
+        AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadPriority,
+    };
+
+    /// [`spawn`] with `attributes`: an image's kernel starts a thread by the image's call, which
+    /// takes none, so any attribute stated is refused as one the host has no form of.
+    #[cfg(feature = "thread-attributes")]
+    pub fn spawn_attributed(
+        _role: Option<&'static ThreadRole>,
+        attributes: &ThreadAttributes,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
+        if !attributes.is_host() {
+            return Err(AttributeRefused::Unsupported);
+        }
+        spawn(body).ok_or(AttributeRefused::NoThread)
     }
 
     /// Sleep the calling thread for `ms` milliseconds.
@@ -621,6 +648,14 @@ mod sys {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct ThreadId(usize);
 
+    impl ThreadId {
+        /// The identity as a word, as [`current_word`] answers it on the thread: on a POSIX host
+        /// its `pthread_t`, on Windows its thread id.
+        pub const fn word(self) -> usize {
+            self.0
+        }
+    }
+
     /// The calling thread's identity.
     pub fn current() -> ThreadId {
         ThreadId(wz_host_sync::current_thread())
@@ -669,6 +704,24 @@ mod sys {
         body: impl FnOnce() + Send + 'static,
     ) -> Option<(JoinHandle, ThreadId)> {
         wz_host_sync::spawn_as(role, body).map(started)
+    }
+
+    /// What a program states of a thread the library starts (`wz_host_sync::attributes`).
+    #[cfg(feature = "thread-attributes")]
+    pub use wz_host_sync::attributes::{
+        AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadPriority,
+    };
+
+    /// [`spawn`] with `attributes` (`wz_host_sync::spawn_attributed`), named by `role` where one
+    /// is given: the thread once it set on itself what is stated, or the refusal of the first
+    /// attribute the host did not take, `body` then dropped unrun.
+    #[cfg(feature = "thread-attributes")]
+    pub fn spawn_attributed(
+        role: Option<&'static ThreadRole>,
+        attributes: &ThreadAttributes,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
+        wz_host_sync::spawn_attributed(role, attributes, body).map(started)
     }
 
     fn started(thread: wz_host_sync::Thread) -> (JoinHandle, ThreadId) {
