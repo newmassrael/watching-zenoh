@@ -144,13 +144,6 @@ impl RingLend {
         }
     }
 
-    /// Count a frame written and committed in one call of its link's ring
-    /// (`TxRoute::send_on_ring`), as a frame claimed and sent is counted.
-    #[cfg(wz_rest_puts)]
-    pub(super) fn count_whole(&mut self) {
-        self.frames.slot_frames = self.frames.slot_frames.wrapping_add(1);
-    }
-
     /// Count a window's batch whose record its link no longer holds: lost with the link. Only a
     /// window's batch outlives the call that opened it, so only its count says so.
     fn count_lost(&mut self) {

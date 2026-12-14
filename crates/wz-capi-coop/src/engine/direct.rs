@@ -15180,49 +15180,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })))
     }
 
-    /// `leg` on the one face `reached` names, under a try of its send place and before any pass is
-    /// made of the put's faces: whether it sent the leg. `false`, with nothing sent, for a put to
-    /// more faces or none, while a send stands in line for a face's room or the session's reader
-    /// owes the face's link answers, which a put may not pass, and where the face's place is
-    /// another's, holds no link or holds one the take that read `reached` did not find up: the
-    /// passes answer each (`Self::walk_lent_legs`).
-    #[cfg(wz_rest_puts)]
-    #[inline(always)]
-    pub(super) fn on_one_face(
-        &self,
-        reached: &DroppedOn,
-        leg: impl FnOnce(&LinkSessionOf<C, L>) -> bool,
-    ) -> bool {
-        #[cfg(wz_behind_waiters)]
-        if self.rooms.any_lined() {
-            return false;
-        }
-        let Some((at, face)) = reached
-            .only()
-            .and_then(|at| self.direct.get(at).map(|face| (at, face)))
-        else {
-            return false;
-        };
-        // What the reader owes the link goes first, as `Self::passes_over` says.
-        #[cfg(all(wz_behind_waiters, wz_owes_answers))]
-        if self.owes_of(face) {
-            return false;
-        }
-        // SAFETY: as `Self::face_leg`'s: `leg` reaches the send part by a shared borrow alone,
-        // which ends before the hold does.
-        let Lend::Lent(mut send) = (unsafe { face.site.try_hold_send() }) else {
-            return false;
-        };
-        // Read with the place held, as `Self::face_leg` reads it.
-        if !face.reached_by(reached, at) {
-            return false;
-        }
-        // Let go of before the send, so the mark is cleared under the hold.
-        #[cfg(wz_put_marks)]
-        let _put = PutOnRow::enter(&face.put_holds);
-        send.tx().and_then(|tx| tx.wire()).is_some_and(leg)
-    }
-
     /// The send place of `row`, a face's or a group's, at place `at`, held for one leg of a
     /// publish: waited for, but for a `droppable` one, whose place is tried, and while another
     /// holder has it the row is passed over or the place waited for as the queue profile says
@@ -16023,24 +15980,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             past_owes |= self.told_owes(past);
         }
         (asked, agreed, past_owes)
-    }
-
-    /// Stand the face at place `at` as one whose link the reader owes a refused Request's Final
-    /// (`owing`), or as one owed nothing, as a test stands it there.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owes_answers,
-        wz_behind_waiters,
-        wz_rest_puts
-    ))]
-    pub(crate) fn stand_owing(&self, at: usize, owing: bool) {
-        let word = if owing { owed::OwesMark::KEPT_FINAL } else { 0 };
-        self.direct
-            .get(at)
-            .expect("the place holds a face")
-            .owes
-            .replace(word);
     }
 
     /// Whether each row of the session's face table rests (`ReadHalf::marks`), the dial role's

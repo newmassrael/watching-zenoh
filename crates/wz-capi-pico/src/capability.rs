@@ -38,9 +38,6 @@ macro_rules! built {
     ("rest-puts") => {
         wz_capi_coop::CARRIES_REST_PUTS
     };
-    ("window-joins") => {
-        wz_capi_coop::CARRIES_WINDOW_JOINS
-    };
     ($name:tt) => {
         cfg!(feature = $name)
     };
@@ -111,10 +108,7 @@ mod tests {
     /// row answered from `cfg!(feature = ...)`, which is false in every build.
     #[test]
     fn a_held_capability_answers_what_the_engine_says_of_its_build() {
-        for (name, built) in [
-            ("rest-puts", wz_capi_coop::CARRIES_REST_PUTS),
-            ("window-joins", wz_capi_coop::CARRIES_WINDOW_JOINS),
-        ] {
+        for (name, built) in [("rest-puts", wz_capi_coop::CARRIES_REST_PUTS)] {
             let row = NAMED
                 .iter()
                 .find(|&&(_, named, _)| named == name)

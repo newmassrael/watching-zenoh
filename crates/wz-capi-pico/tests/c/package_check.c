@@ -24,8 +24,8 @@
  * 4. A set of links is the slots it names (zext_link_set_from_slots): the dialled link's slot 0
  *    and the first group's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
  *    as it was.
- * 5. A capability held where the build is (rest-puts, window-joins: no switch of its own) is
- *    answered by zext_capability_present as the package's header states it by ZEXT_FEATURE_*.
+ * 5. A capability held where the build is (rest-puts: no switch of its own) is answered by
+ *    zext_capability_present as the package's header states it by ZEXT_FEATURE_*.
  * 6. The QoS and locality defaults are zenoh-pico's: the library's default priority and
  *    reliability, what it writes into each options struct a program defaults (the congestion
  *    control of a put and of a request, the priority, express, the reliability and, in a build
@@ -516,9 +516,6 @@ int main(int argc, char **argv) {
     CHECK(zext_capability_present(ZEXT_CAP_REST_PUTS) == (ZEXT_FEATURE_REST_PUTS == 1),
           "the library answers rest-puts %d and its header states %d",
           (int)zext_capability_present(ZEXT_CAP_REST_PUTS), (int)ZEXT_FEATURE_REST_PUTS);
-    CHECK(zext_capability_present(ZEXT_CAP_WINDOW_JOINS) == (ZEXT_FEATURE_WINDOW_JOINS == 1),
-          "the library answers window-joins %d and its header states %d",
-          (int)zext_capability_present(ZEXT_CAP_WINDOW_JOINS), (int)ZEXT_FEATURE_WINDOW_JOINS);
 #else
     NOT_RUN("the held capabilities' answers: not run, the build has no capability query");
 #endif

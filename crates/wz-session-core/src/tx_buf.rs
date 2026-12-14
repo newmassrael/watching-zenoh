@@ -109,18 +109,6 @@ pub trait TxBuf {
     fn reserve_rest(&mut self) -> Option<&mut [u8]> {
         None
     }
-
-    /// Lay a message into the room the buffer has left, where its bytes stay: `lay` fills the room
-    /// from its front and answers where the message ends in it, which the buffer then holds, or
-    /// `None` for a message the room does not hold. Whether it was laid: here never, as a buffer
-    /// that hands out none of its storage has no room to lay in, and `lay` is not called.
-    fn lay_rest(&mut self, lay: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool
-    where
-        Self: Sized,
-    {
-        let _ = lay;
-        false
-    }
 }
 
 #[cfg(feature = "alloc")]
@@ -656,27 +644,6 @@ impl TxBuf for EncodeBuf<'_> {
             To::Probe(probe) => probe.reserve_rest(),
         }
     }
-
-    // A slice hands over its storage past its length, and holds what the message took of it: the
-    // room is proven once, by the one who lays the whole message, and nothing is staged or
-    // copied. Every other buffer lays nothing, and the message is written to it as before.
-    #[inline(always)]
-    fn lay_rest(&mut self, lay: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool {
-        let To::Slice { storage, len } = &mut self.to else {
-            return false;
-        };
-        let Some(room) = storage.get_mut(**len..) else {
-            return false;
-        };
-        let room_len = room.len();
-        match lay(room) {
-            Some(end) if end <= room_len => {
-                **len = len.saturating_add(end);
-                true
-            }
-            _ => false,
-        }
-    }
 }
 
 #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
@@ -1059,12 +1026,6 @@ impl<B: TxBuf> TxSink<'_, B> {
     /// or all of a message refused part way. A position at or past the sink's changes nothing.
     pub fn rewind_to(&mut self, position: usize) {
         self.buf.truncate(self.start.saturating_add(position));
-    }
-
-    /// Lay a message into the room the buffer has left ([`TxBuf::lay_rest`]): whether it was.
-    /// The sink's position counts what was laid.
-    pub fn lay_rest(&mut self, lay: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool {
-        self.buf.lay_rest(lay)
     }
 }
 
@@ -1594,41 +1555,6 @@ mod tests {
             assert_eq!(rest.len(), 2);
         }
         assert_eq!(slot.len(), 3);
-    }
-
-    /// A message laid in a slot's rest is kept where it was laid, past what the slot holds, as far
-    /// as its layer says it ends; a layer that refuses, or answers an end past the room, keeps
-    /// nothing; a count lays nothing and does not call the layer. Turned red by a lay that writes
-    /// in front of the slot's end, keeps more or less than the layer's end, or keeps a refused one.
-    #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-    #[test]
-    fn a_lay_in_the_rest_keeps_what_the_message_took() {
-        let mut storage = [0u8; 8];
-        let mut slot = SliceTxBuf::new(&mut storage[..6]);
-        {
-            let mut buf = EncodeBuf::from(&mut slot);
-            buf.append_byte(1).unwrap();
-            let laid = buf.lay_rest(|room| {
-                assert_eq!(room.len(), 5, "the room is what the slot has left");
-                room[..3].copy_from_slice(&[7, 8, 9]);
-                Some(3)
-            });
-            assert!(laid);
-            assert_eq!(buf.as_slice(), &[1, 7, 8, 9]);
-            assert!(!buf.lay_rest(|room| {
-                room[0] = 5;
-                None
-            }));
-            assert!(!buf.lay_rest(|room| Some(room.len() + 1)));
-            assert_eq!(
-                buf.as_slice(),
-                &[1, 7, 8, 9],
-                "nothing of a refused lay is kept"
-            );
-        }
-        let mut count = CountTxBuf::new();
-        assert!(!EncodeBuf::from(&mut count).lay_rest(|_| panic!("a count hands out no room")));
-        assert_eq!(count.len(), 0);
     }
 
     /// A handle handed on writes the buffer it was made over, and the count is a buffer of the
