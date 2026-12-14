@@ -182,7 +182,7 @@ use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
 use wz_session_core::close_reason::CloseReason;
-use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
+use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::face_send::Holder;
@@ -8748,50 +8748,37 @@ fn abi_names<'a>(wire: &'a WireKey, keyexpr: &'a str) -> (ExprId, Option<&'a str
     }
 }
 
-/// `f` on the key `keyexpr` of a get as the link of `actions` names it: by the link's key-wire
-/// form, and as the ABI made it, `abi` ([`abi_names`]), for a link of the declared form.
-#[cfg(all(feature = "key-wire-forms", feature = "query"))]
-fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
-    actions: &LinkActions<C, D>,
-    keyexpr: &str,
-    abi: (ExprId, Option<&str>),
-    f: impl FnOnce(ExprId, Option<&str>) -> U,
-) -> U {
-    let (mapping_id, suffix) = get_names_on_link(actions, keyexpr, abi);
-    f(mapping_id, suffix)
-}
-
-/// The id and the rest a get's key `keyexpr` goes by on the link of `actions`, `abi` for a link
-/// of the declared form. Out of line, as each key-wire choice is: the gets that name a key on a
-/// link call this one body, not each a copy of the choice.
-#[cfg(all(feature = "key-wire-forms", feature = "query"))]
+/// The id and the rest the key `keyexpr` goes by on the link of `actions`, by the link's key-wire
+/// form: `own`, as the session names it, for a link of the declared form (`key-wire-forms`). What
+/// a get, an Interest of a filter and one of a liveliness subscriber name their key by, whose
+/// names are the caller's; a key held as a [`NamedKey`] goes by `key_on_link`. Out of line, as
+/// each key-wire choice is: whoever names a key on a link calls this one body, not each a copy of
+/// the choice.
+#[cfg(feature = "key-wire-forms")]
 #[inline(never)]
-fn get_names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+fn names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     keyexpr: &'k str,
-    abi: (ExprId, Option<&'k str>),
+    own: (ExprId, Option<&'k str>),
 ) -> (ExprId, Option<&'k str>) {
     use wz_session_core::shared_key_ids::KeyWire;
-    // Read from the choice itself, not from the wire key `wz_capi_port::wire_on_link` makes of
-    // it, whose names borrow that key: the rest the choice gives is the tail of `keyexpr` the
-    // wire key would cut, and a rest of none is the entry naming the whole key.
     match actions.key_wire_on_link(keyexpr) {
-        KeyWire::Declared => abi,
+        KeyWire::Declared => own,
         KeyWire::Literal | KeyWire::Shared { id: 0, .. } => (0, Some(keyexpr)),
+        // A rest of none is the entry that names the whole key.
         KeyWire::Shared { id, suffix } => (id, suffix.filter(|rest| !rest.is_empty())),
     }
 }
 
-/// A build without the shared key ids names a get's key on every link as the ABI made it.
-#[cfg(all(not(feature = "key-wire-forms"), feature = "query"))]
+/// A build without the shared key ids names a key on every link as the session names it.
+#[cfg(not(feature = "key-wire-forms"))]
 #[inline(always)]
-fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
+fn names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     _actions: &LinkActions<C, D>,
-    _keyexpr: &str,
-    abi: (ExprId, Option<&str>),
-    f: impl FnOnce(ExprId, Option<&str>) -> U,
-) -> U {
-    f(abi.0, abi.1)
+    _keyexpr: &'k str,
+    own: (ExprId, Option<&'k str>),
+) -> (ExprId, Option<&'k str>) {
+    own
 }
 
 /// Send `send` to the peer of the face whose record holds `wire`: through the held face's wire
@@ -8871,23 +8858,6 @@ fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
     }
 }
 
-/// `wire` as the link of `actions` names the key `keyexpr`: the link's key-wire form decides,
-/// and the declared form keeps `wire` as the ABI made it (`key-wire-forms`). Only a liveliness
-/// subscriber's Interest names its key by the ABI's form still, beside a get
-/// (`get_key_on_link`).
-#[cfg(all(feature = "key-wire-forms", feature = "liveliness"))]
-#[inline(never)]
-fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-    keyexpr: &str,
-    wire: &'w WireKey,
-) -> wz_capi_port::LinkKey<'w> {
-    match wz_capi_port::wire_on_link(actions.key_wire_on_link(keyexpr)) {
-        Some(linked) => wz_capi_port::LinkKey::Made(linked),
-        None => wz_capi_port::LinkKey::Lent(wire),
-    }
-}
-
 /// `key` as the link of `actions` names it: the link's key-wire form decides, and the declared
 /// form keeps `key` as the session names it (`key-wire-forms`).
 #[cfg(feature = "key-wire-forms")]
@@ -8954,59 +8924,14 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     key
 }
 
-/// A build without the shared key ids names every key on every link as the ABI made it.
-#[cfg(all(not(feature = "key-wire-forms"), feature = "liveliness"))]
-#[inline(always)]
-fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
-    _actions: &LinkActions<C, D>,
-    _keyexpr: &str,
-    wire: &'w WireKey,
-) -> wz_capi_port::LinkKey<'w> {
-    wz_capi_port::LinkKey::Lent(wire)
-}
-
-/// How the link of `actions` names the key `keyexpr` of an Interest that asks aggregated as
-/// `aggregate` says: by the link's key-wire form, as `on_link` names the key of a put or a
-/// declaration; `None` for a link of the declared form, which names it as the Interest's row does
-/// (`key-wire-forms`).
-#[cfg(feature = "key-wire-forms")]
-#[inline(never)]
-fn interest_on_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-    keyexpr: &str,
-    aggregate: bool,
-) -> Option<InterestForm> {
-    // The link's form reads only whether the Interest aggregates; the rest is the link's own.
-    let asked = InterestForm {
-        mapping_id: 0,
-        suffix: None,
-        aggregate,
-    };
-    wz_capi_port::interest_on_link(actions.key_wire_on_link(keyexpr), keyexpr, &asked)
-}
-
-/// A build without the shared key ids names the key of every Interest as its row does.
-#[cfg(not(feature = "key-wire-forms"))]
-#[inline(always)]
-fn interest_on_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    _actions: &LinkActions<C, D>,
-    _keyexpr: &str,
-    _aggregate: bool,
-) -> Option<InterestForm> {
-    None
-}
-
 /// Send `interest` open over `actions`, for what is declared now and what is declared later,
 /// naming its key as the link's key-wire form says: whether the link took it.
 fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
     interest: FilterInterest<'_>,
     actions: &LinkActions<C, D>,
 ) -> bool {
-    let linked = interest_on_link(actions, interest.key, interest.aggregate);
-    let (mapping_id, suffix) = match &linked {
-        Some(form) => (form.mapping_id, form.suffix.as_deref()),
-        None => (interest.mapping_id, interest.suffix),
-    };
+    let own = (interest.mapping_id, interest.suffix);
+    let (mapping_id, suffix) = names_on_link(actions, interest.key, own);
     actions
         .send_interest_kinds(
             u64::from(interest.id),
@@ -9725,33 +9650,27 @@ impl GetSend<'_> {
         actions: &LinkActions<C, D>,
     ) -> bool {
         let rid = self.rid.get();
-        get_key_on_link(
-            actions,
-            self.keyexpr,
-            self.abi.get(),
-            |mapping_id, suffix| match self.request {
-                Some(query) => wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix)
-                    .is_some_and(|key| {
-                        let parts = wz_session_core::query_parts::GetParts { rid, key, query };
-                        #[cfg(feature = "transport-shm")]
-                        if let Some(sent) = self
-                            .shm
-                            .and_then(|buffer| Self::send_shm(actions, parts, buffer))
-                        {
-                            return self.took(sent);
-                        }
-                        self.took(actions.send_get_parts(parts))
-                    }),
-                #[cfg(feature = "liveliness-get")]
-                None => self.took(actions.send_interest_liveliness_get(
-                    u64::from(rid),
-                    mapping_id,
-                    suffix,
-                )),
-                #[cfg(not(feature = "liveliness-get"))]
-                None => false,
-            },
-        )
+        let (mapping_id, suffix) = names_on_link(actions, self.keyexpr, self.abi.get());
+        match self.request {
+            Some(query) => wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix)
+                .is_some_and(|key| {
+                    let parts = wz_session_core::query_parts::GetParts { rid, key, query };
+                    #[cfg(feature = "transport-shm")]
+                    if let Some(sent) = self
+                        .shm
+                        .and_then(|buffer| Self::send_shm(actions, parts, buffer))
+                    {
+                        return self.took(sent);
+                    }
+                    self.took(actions.send_get_parts(parts))
+                }),
+            #[cfg(feature = "liveliness-get")]
+            None => {
+                self.took(actions.send_interest_liveliness_get(u64::from(rid), mapping_id, suffix))
+            }
+            #[cfg(not(feature = "liveliness-get"))]
+            None => false,
+        }
     }
 }
 

@@ -21,7 +21,7 @@
 
 use super::DynSink;
 use super::LinkActions;
-use wz_capi_port::{SubId, WireKey};
+use wz_capi_port::SubId;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::session_tables::WireForm;
 
@@ -49,9 +49,11 @@ pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
     form: WireForm<'_>,
     history: bool,
 ) -> bool {
-    let named = WireKey::aliased_tail(form.mapping, form.suffix.len());
-    let wire = super::on_link(actions, keyexpr, &named);
-    let (mapping_id, suffix) = wire.names_in(keyexpr);
+    let own = (
+        form.mapping,
+        Some(form.suffix).filter(|rest| !rest.is_empty()),
+    );
+    let (mapping_id, suffix) = super::names_on_link(actions, keyexpr, own);
     actions
         .send_interest_liveliness_subscriber(u64::from(id), history, mapping_id, suffix)
         .is_ok()

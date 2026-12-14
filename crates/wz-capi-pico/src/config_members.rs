@@ -26,11 +26,11 @@
 
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
+use wz_session_core::json5_rows::{after_member, next_member, open_object, Refused};
 
 use crate::config::{
     ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_DEFAULT, Z_CONFIG_MODE_KEY,
 };
-use crate::config_policy::{after_member, next_member, open_object, Refused};
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
 /// pico `Z_CONFIG_MULTICAST_SCOUTING_KEY` (`config.h.in`): whether the open scouts for a peer.
