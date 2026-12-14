@@ -291,6 +291,40 @@ pub struct CellValues {
 /// The words of the cell's parts, in the order [`CellValues`] holds them, as a refusal names them.
 const CELL_PARTS: [&str; 3] = ["kind", "result", "sender"];
 
+/// Why a value stated of one part of the message cell takes no bits of the cell's field.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PartRefused {
+    /// The cell names no such part.
+    Unnamed,
+    /// The part is derived from the node's address.
+    Derived,
+    /// The value is above `max`, the largest a node states in the part.
+    DoesNotFit { max: u64 },
+}
+
+/// The bits of the cell field's logical value that `value`, stated of the part `at` of `field`
+/// (the index the cell names it by), takes, and the value it puts there: the one rule by which
+/// the sender writes a stated part and the receiver expects one.
+// Out of line: the sender and the receiver share this body rather than each holding a copy.
+#[inline(never)]
+pub(crate) fn cell_part_bits(
+    field: &Field,
+    at: Option<usize>,
+    value: u64,
+) -> Result<(u64, u64), PartRefused> {
+    let Some(rule) = at.and_then(|at| field.parts.get(at)) else {
+        return Err(PartRefused::Unnamed);
+    };
+    if rule.derive.is_some() {
+        return Err(PartRefused::Derived);
+    }
+    let max = rule.largest();
+    if value > max {
+        return Err(PartRefused::DoesNotFit { max });
+    }
+    Ok((rule.max_value() << rule.lsb, value << rule.lsb))
+}
+
 /// A frame the sender built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Protected {
@@ -677,17 +711,14 @@ impl Stamp {
             let Some(value) = value else {
                 continue;
             };
-            let Some(rule) = at.and_then(|at| field.parts.get(at)) else {
-                return Err(SendError::NoCellPart { part });
-            };
-            if rule.derive.is_some() {
-                return Err(SendError::CellPartDerived { part });
-            }
-            let max = rule.largest();
-            if value > max {
-                return Err(SendError::CellValueDoesNotFit { part, value, max });
-            }
-            logical = (logical & !(rule.max_value() << rule.lsb)) | (value << rule.lsb);
+            let (clear, set) = cell_part_bits(field, at, value).map_err(|why| match why {
+                PartRefused::Unnamed => SendError::NoCellPart { part },
+                PartRefused::Derived => SendError::CellPartDerived { part },
+                PartRefused::DoesNotFit { max } => {
+                    SendError::CellValueDoesNotFit { part, value, max }
+                }
+            })?;
+            logical = (logical & !clear) | set;
         }
         Ok(Some((spec.field, logical ^ field.xor)))
     }
