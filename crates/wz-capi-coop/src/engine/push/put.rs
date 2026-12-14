@@ -448,7 +448,7 @@ pub(in crate::engine) struct LinkLeg<'a> {
     /// asked how it names the key, and each is sent the head.
     pub(in crate::engine) planned: bool,
     /// The caller's report of the put's sends, link by link, which each face's send of the leg
-    /// settles by the face's place (`Self::settle`); `None` for a put that states none.
+    /// settles by the face's place (`Self::settle_on`); `None` for a put that states none.
     #[cfg(wz_write_reports)]
     pub(in crate::engine) report: Option<&'a link_report::ReportedLegs<'a>>,
 }
@@ -497,7 +497,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
         sender: u64,
     ) -> LegSent {
         let sent = self.send_to(actions, how, sender);
-        self.settle(at, &sent);
+        self.settle_on(at, sent.fate, &sent.outcome, actions);
         sent
     }
 
@@ -510,11 +510,24 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
 }
 
 impl LinkLeg<'_> {
-    /// Settle the face at place `at` in the put's report as its send `sent` came to
-    /// ([`Self::settle_fate`]).
-    #[cfg(all(wz_send_lock, wz_write_reports))]
-    fn settle(&self, at: usize, sent: &LegSent) {
-        self.settle_fate(at, sent.fate, &sent.outcome);
+    /// Settle the face at place `at` in the put's report as what the link of `actions` made of
+    /// its send, which came to `fate` and answered `outcome`: a send the link took nothing of
+    /// with its sends closed was cut off by the link's end, as a get's leg is read
+    /// (`link_report::ReportedLegs::settle_aborted`), and any other as [`Self::settle_fate`].
+    #[cfg(wz_write_reports)]
+    fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        at: usize,
+        fate: LegFate,
+        outcome: &Result<usize, FanoutError>,
+        actions: &LinkActions<C, D>,
+    ) {
+        match self.report {
+            Some(report) if fate == LegFate::TookNothing && !actions.sends_open() => {
+                report.settle_aborted(at);
+            }
+            _ => self.settle_fate(at, fate, outcome),
+        }
     }
 
     /// Settle the face at place `at` in the put's report as what its link made of the send
@@ -3093,7 +3106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let mut sent = Ok(0);
                     let fate = self.send_alone(leg, alone, how, sender, &mut sent);
                     #[cfg(wz_write_reports)]
-                    leg.settle_fate(at, fate, &sent);
+                    leg.settle_on(at, fate, &sent, &alone.actions);
                     wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
                     if fate == LegFate::NoRoom {
                         no_room.insert(at);

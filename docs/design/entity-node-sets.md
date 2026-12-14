@@ -206,9 +206,10 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
 - `reason` (the byte at offset 3, `zext_send_reason_t`) says why a send came
   to its outcome where the engine judged it, and is `NONE` everywhere else:
   `ABORTED` for a face decided on a live link whose link ended before or as its
-  send was written (a get's face its walk found ended under the send, a get's
-  or a write's face whose plan's or leg's write found no link,
-  `ReportedLegs::note_face_aborted`, `settle_aborted`), and `NO_PEER` for a
+  send was written: a get's or a write's face whose link took nothing of the
+  send with its sends closed (`GetSend::cut`, `LinkLeg::settle_on`), in a
+  client's session as in a peer's, or whose plan's or leg's write found no link
+  (`ReportedLegs::note_face_aborted`, `settle_aborted`); and `NO_PEER` for a
   write's group whose table held no member as its take read it
   (`keep_no_member`). No value is made for a send whose acceptance is
   uncertain: no write of the engine learns that a stream took part of a send,

@@ -9426,6 +9426,15 @@ struct GetSend<'a> {
     /// descriptor of.
     #[cfg(feature = "transport-shm")]
     shm: InShm<'a>,
+    /// Whether the link of the face sent to last took nothing of the request with its sends
+    /// closed, or held no link by a plan's write: what that face's `Self::told` notes in `cut`.
+    #[cfg(feature = "link-report")]
+    cut_now: core::cell::Cell<bool>,
+    /// The places of the faces whose link's end cut their leg off, whatever the session makes of
+    /// such a face (`Self::ended` holds those it passes over): what the get's report tells of
+    /// them (`link_report::LinkReason::Aborted`).
+    #[cfg(feature = "link-report")]
+    cut: core::cell::Cell<registry::LinkLegs>,
 }
 
 #[cfg(feature = "query")]
@@ -9440,10 +9449,17 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         #[cfg(feature = "declaration-refusal-excludes")]
         self.left_now
             .set(took != FaceTook::Sent && replay::ended_stream(actions));
+        #[cfg(feature = "link-report")]
+        self.cut_now
+            .set(took != FaceTook::Sent && !actions.sends_open());
         took == FaceTook::Sent
     }
 
     fn told(&self, at: usize, took: bool) {
+        #[cfg(feature = "link-report")]
+        if self.cut_now.replace(false) && !took {
+            note_owed(&self.cut, at);
+        }
         let ended = self.ended_now.replace(false);
         #[cfg(feature = "declaration-refusal-excludes")]
         if self.left_now.replace(false) && !took {
@@ -9469,6 +9485,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     #[cfg(any(wz_plans, any(wz_one_lock, wz_send_lock)))]
     fn told_no_link(&self, at: usize) {
         self.ended_now.set(self.passes_ended.get());
+        #[cfg(feature = "link-report")]
+        self.cut_now.set(true);
         <Self as SendTo<C, D>>::told(self, at, false);
     }
 }
@@ -9792,6 +9810,10 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::Cell::new(registry::LinkLegs::NONE),
+        #[cfg(feature = "link-report")]
+        cut_now: core::cell::Cell::new(false),
+        #[cfg(feature = "link-report")]
+        cut: core::cell::Cell::new(registry::LinkLegs::NONE),
         #[cfg(feature = "declaration-refusal-excludes")]
         left_now: core::cell::Cell::new(false),
         #[cfg(feature = "declaration-refusal-excludes")]
@@ -9843,6 +9865,10 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(registry::LinkLegs::NONE),
+            #[cfg(feature = "link-report")]
+            cut_now: core::cell::Cell::new(false),
+            #[cfg(feature = "link-report")]
+            cut: core::cell::Cell::new(registry::LinkLegs::NONE),
             #[cfg(feature = "declaration-refusal-excludes")]
             left_now: core::cell::Cell::new(false),
             #[cfg(feature = "declaration-refusal-excludes")]
@@ -9884,6 +9910,10 @@ fn a_gets_answered_column_keeps_each_note() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::Cell::new(registry::LinkLegs::NONE),
+        #[cfg(feature = "link-report")]
+        cut_now: core::cell::Cell::new(false),
+        #[cfg(feature = "link-report")]
+        cut: core::cell::Cell::new(registry::LinkLegs::NONE),
         #[cfg(feature = "declaration-refusal-excludes")]
         left_now: core::cell::Cell::new(false),
         #[cfg(feature = "declaration-refusal-excludes")]
@@ -19692,6 +19722,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(registry::LinkLegs::NONE),
+            #[cfg(feature = "link-report")]
+            cut_now: core::cell::Cell::new(false),
+            #[cfg(feature = "link-report")]
+            cut: core::cell::Cell::new(registry::LinkLegs::NONE),
             #[cfg(feature = "declaration-refusal-excludes")]
             left_now: core::cell::Cell::new(false),
             #[cfg(feature = "declaration-refusal-excludes")]
@@ -19983,7 +20017,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                         link_report::LinkOutcome::Dropped,
                                     ),
                                     // Its link ended under the send the walk decided for it.
-                                    Some(_) if send.ended.get().owes(at) => {
+                                    Some(_) if send.cut.get().owes(at) => {
                                         reported.note_face_aborted(at, link, node.as_ref());
                                     }
                                     Some(_) => reported.note_face(
@@ -20065,7 +20099,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // link's egress gate, taken, passed over with its link gone, or refused by its link.
         #[cfg(all(feature = "link-report", feature = "threads"))]
         if let Some(reported) = &reported {
-            let link_ended = send.ended.get();
+            let link_cut = send.cut.get();
             let mut from = 0;
             while let Some(at) = planned.next_owed(from) {
                 from = at.saturating_add(1);
@@ -20074,7 +20108,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "interceptors"))]
                 let gated = false;
                 // Decided on a link that ended before the plan's write reached it.
-                if !gated && !took.owes(at) && link_ended.owes(at) {
+                if !gated && !took.owes(at) && link_cut.owes(at) {
                     reported.settle_aborted(at);
                     continue;
                 }

@@ -470,10 +470,14 @@ fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_orde
 }
 
 /// A report of a publish's sends, each entry's slot, node and outcome, in the order the engine
-/// noted them, and whether it notes a group once for each member.
+/// noted them, whether it notes a group once for each member, and each reason told, by entry.
 #[cfg(feature = "link-report")]
 #[derive(Debug, Default)]
-struct Noted(Mutex<Vec<NotedSend>>, bool);
+struct Noted(
+    Mutex<Vec<NotedSend>>,
+    bool,
+    Mutex<Vec<(usize, wz_session_core::link_report::LinkReason)>>,
+);
 
 /// One entry of a [`Noted`] report: the link's slot, the node at its far end and the outcome.
 #[cfg(feature = "link-report")]
@@ -504,6 +508,10 @@ impl wz_session_core::link_report::LinkReport for Noted {
 
     fn by_member(&self) -> bool {
         self.1
+    }
+
+    fn tell_reason(&self, entry: usize, reason: wz_session_core::link_report::LinkReason) {
+        self.2.lock().unwrap().push((entry, reason));
     }
 }
 
@@ -564,7 +572,7 @@ fn a_publish_that_falls_back_reports_each_member_of_its_group_where_asked() {
     use wz_session_core::link_report::LinkOutcome;
     let world = world();
     world.cut();
-    let by_member = Noted(Mutex::default(), true);
+    let by_member = Noted(Mutex::default(), true, Mutex::default());
     world
         .sender
         .publish_on_wire_all(
@@ -601,4 +609,63 @@ fn a_publish_that_falls_back_reports_each_member_of_its_group_where_asked() {
                 .iter()
                 .any(|p| p == b"members")
         });
+}
+
+/// A put on the groups, one of which holds no member, reports that group's send told that no
+/// member was there, whether the report notes a group once or by its members; the group that holds
+/// a member is told no reason. The sender joins the first group, which a member of its own joins
+/// too, and the second, which no other session joins. The CONTROL is the member hearing the put.
+/// Turned red by a take that marks no group empty (`note_group_members`, `keep_no_member`) or
+/// a group's leg that tells no reason (`note_group`).
+#[cfg(feature = "link-report")]
+#[test]
+fn a_put_on_a_group_with_no_member_is_reported_no_peer() {
+    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    let turns = Turns::new(SEED);
+    let net = Arc::new(Net::default());
+    let of_first = open(&turns, &net, OF_FIRST, config(OF_FIRST, &[], &[], &[FIRST]));
+    let sender = open(
+        &turns,
+        &net,
+        SENDER,
+        config(SENDER, &[], &[], &[FIRST, SECOND]),
+    );
+    let at_first = subscribe(&of_first);
+    turns.until("the sender to list the first group's member", || {
+        groups_listing(&sender, OF_FIRST) == 1
+    });
+    for (by_member, tag) in [(false, "once"), (true, "by-member")] {
+        let report = Noted(Mutex::default(), by_member, Mutex::default());
+        sender
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                tag.as_bytes(),
+                &PublishOptions::put().with_link_report(&report),
+            )
+            .expect("a put the groups carry");
+        let noted = report.0.lock().unwrap().clone();
+        assert_eq!(noted.len(), 2, "{tag}: an entry for each group: {noted:?}");
+        assert!(
+            noted.iter().all(|entry| entry.2 == LinkOutcome::Sent),
+            "{tag}: both groups sent: {noted:?}"
+        );
+        // The first group's entry, by its member where the report asks, and then the second's,
+        // which its leg notes by the group's slot alone.
+        assert_eq!(
+            (noted[0].1, noted[1].1),
+            (by_member.then(|| SessionZid::from([OF_FIRST; 4])), None),
+            "{tag}: {noted:?}"
+        );
+        assert_eq!(
+            *report.2.lock().unwrap(),
+            vec![(1, LinkReason::NoPeer)],
+            "{tag}: the group with no member alone is told so: {noted:?}"
+        );
+        turns.until("CONTROL: the member to hear the put", || {
+            take(&at_first)
+                .iter()
+                .any(|payload| payload == tag.as_bytes())
+        });
+    }
 }

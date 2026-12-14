@@ -86,6 +86,7 @@ pub(super) type Noted = (
 pub(super) struct Reported {
     room: usize,
     noted: Mutex<(Vec<Noted>, usize)>,
+    reasons: Mutex<Vec<(usize, wz_session_core::link_report::LinkReason)>>,
 }
 
 #[cfg(feature = "link-report")]
@@ -94,7 +95,13 @@ impl Reported {
         Self {
             room,
             noted: Mutex::new((Vec::new(), 0)),
+            reasons: Mutex::default(),
         }
+    }
+
+    /// Each reason told, by the entry it was told to, in the order it was.
+    pub(super) fn reasons(&self) -> Vec<(usize, wz_session_core::link_report::LinkReason)> {
+        self.reasons.lock().unwrap().clone()
     }
 
     /// The entries noted, in the order they were.
@@ -129,6 +136,10 @@ impl wz_session_core::link_report::LinkReport for Reported {
         if let Some(noted) = self.noted.lock().unwrap().0.get_mut(entry) {
             noted.2 = outcome;
         }
+    }
+
+    fn tell_reason(&self, entry: usize, reason: wz_session_core::link_report::LinkReason) {
+        self.reasons.lock().unwrap().push((entry, reason));
     }
 }
 
@@ -2048,6 +2059,56 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
             } else {
                 assert!(key.is_ok(), "{whatami:?}: the key is declared: {key:?}");
             }
+        });
+    }
+}
+
+/// A get's send that its link's end cut off is noted in its report as no route and told so, in a
+/// peer's session, which passes over the face, and a client's, which is refused on it alike: the
+/// link's writer is lost (`Sim::lose_writes_to`), the first get's write is dropped, which closes
+/// the face's gate, and the second get's leg finds the link's sends closed, noted where the get is
+/// written in its hold and settled where it is written after it. The CONTROL is the first get, its
+/// send taken and told no reason. Turned red by a leg whose cut-off send is noted or settled as any
+/// other (`GetSend::cut` left unread, or unwritten for a client's face), which tells no reason.
+#[cfg(feature = "link-report")]
+#[test]
+fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
+    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, engine) = opened(
+                &sim,
+                CoopConfig {
+                    whatami,
+                    ..sim.config()
+                },
+                Command::Silence,
+            );
+            sim.lose_writes_to(STAND_IN_AT);
+            let first = Reported::with_room(2);
+            let opts: QueryOptionsOf<'_> = remote_get();
+            let (issued, _first) = ask(&engine, "demo/c/a", &opts.with_link_report(&first), None);
+            assert_eq!(issued, Ok(1), "CONTROL: {whatami:?}: the first get's leg");
+            assert_eq!(
+                (
+                    first.entries().iter().map(|e| e.2).collect::<Vec<_>>(),
+                    first.reasons()
+                ),
+                (vec![LinkOutcome::Sent], vec![]),
+                "CONTROL: {whatami:?}: the first get's send taken, no reason"
+            );
+            let second = Reported::with_room(2);
+            let opts: QueryOptionsOf<'_> = remote_get();
+            let _ = ask(&engine, "demo/c/b", &opts.with_link_report(&second), None);
+            assert_eq!(
+                (
+                    second.entries().iter().map(|e| e.2).collect::<Vec<_>>(),
+                    second.reasons()
+                ),
+                (vec![LinkOutcome::NoRoute], vec![(0, LinkReason::Aborted)]),
+                "{whatami:?}: the second get's send, cut off by its link's end"
+            );
         });
     }
 }

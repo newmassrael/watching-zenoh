@@ -1239,6 +1239,77 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
     });
 }
 
+/// A put's send that its link's end cut off is settled in its report as no route and told so: the
+/// link's writer is lost (`Sim::lose_writes_to`), the first put's write is dropped, which closes
+/// the face's gate once a step wrote it, and the second put's leg finds the link's sends closed. The
+/// CONTROL is the first
+/// put, sent and told no reason. Turned red by a leg that settles a send its link took nothing of
+/// with its sends closed as any other (`LinkLeg::settle_on`), which tells no reason.
+#[cfg(wz_write_reports)]
+#[test]
+fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
+    use std::sync::Mutex;
+    use wz_session_core::link_report::{LinkOutcome, LinkReason, LinkReport};
+
+    /// The outcomes of a put's sends, in the order the engine noted them, and each reason told.
+    #[derive(Debug, Default)]
+    struct Told(Mutex<Vec<(LinkOutcome, Option<LinkReason>)>>);
+
+    impl LinkReport for Told {
+        fn note(
+            &self,
+            _slot: Option<wz_session_core::link_restriction::LinkSlot>,
+            _node: Option<&wz_session_core::session_zid::SessionZid>,
+            outcome: LinkOutcome,
+        ) -> Option<usize> {
+            let mut noted = self.0.lock().unwrap();
+            noted.push((outcome, None));
+            Some(noted.len() - 1)
+        }
+
+        fn settle(&self, entry: usize, outcome: LinkOutcome) {
+            self.0.lock().unwrap()[entry].0 = outcome;
+        }
+
+        fn tell_reason(&self, entry: usize, reason: LinkReason) {
+            self.0.lock().unwrap()[entry].1 = Some(reason);
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.rest(&engine);
+        sim.lose_writes_to(super::sim::STAND_IN_AT);
+        let put = |report: &Told| {
+            engine.publish_on_wire_all(
+                "demo/c/x",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put().with_link_report(report),
+            )
+        };
+        let first = Told::default();
+        let _ = put(&first);
+        // The write leaves the link at the session's step, whose drop closes the face's gate.
+        sim.rest(&engine);
+        assert_eq!(
+            first.0.lock().unwrap().as_slice(),
+            [(LinkOutcome::Sent, None)],
+            "CONTROL: seed {seed:#x}: the first put's write, which finds the writer gone"
+        );
+        let second = Told::default();
+        let _ = put(&second);
+        assert_eq!(
+            second.0.lock().unwrap().as_slice(),
+            [(LinkOutcome::NoRoute, Some(LinkReason::Aborted))],
+            "seed {seed:#x}: the second put's send, cut off by its link's end"
+        );
+    });
+}
+
 /// How often a put looked its write filter's row up since the open.
 fn filter_rows(engine: &IpEngine) -> usize {
     engine.filter_rows()
