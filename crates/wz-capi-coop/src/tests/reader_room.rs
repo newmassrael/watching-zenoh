@@ -1295,7 +1295,7 @@ fn an_aggregate_whose_subscribers_went_while_its_answer_waits_is_not_told() {
 /// one it waited behind ends, does not tell it again, though its walk meets the subscriber held
 /// when it was read. CONTROL: the answer it waited behind ends. Turned red by an Interest taken
 /// from the rows that keep it owed answered off what its walk meets alone, not what its kept row
-/// holds as told (`TableViewMut::link_interest_untold` read only for an answer going on).
+/// holds as told (`InterestSide::answer_owed` handing its answer no word of the row's).
 #[cfg(all(feature = "listen", feature = "interest-answer"))]
 #[test]
 fn an_aggregate_kept_owed_and_told_meanwhile_is_told_once() {
