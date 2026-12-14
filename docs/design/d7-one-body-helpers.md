@@ -593,8 +593,10 @@ Dropped, not on the branch:
   layout's 370 B; `write_walked` over the transmit sink 210 B and over `dyn SceSink<Error =
   CodecError>` 342 B with `put_run`'s copy 150 B; `ExtEntryWire::write_printed_in` over the
   transmit sink 405 B. So the step is the whole target, judged as one replacement: the Init, the
-  Open, its head, its held chain and its bound, the Close, the fragment head and the frame head
-  laid out over `Layout` (`store_tx`, in turn where a buffer hands out no window); the Scout,
+  Open, its head, its held chain and its bound, the Close and the fragment head laid out over
+  `Layout` (`store_tx`, in turn where a buffer hands out no window); the frame head stays main's
+  one body, `frame_head::lay_frame_head` over its direct `HeadSink`, which a put at rest shares
+  with `begin_frame`; the Scout,
   a named key's head and the `ext_keyexpr` body laid out over a window of the layout; and a
   layout in turn handed its buffer as `InTurnSink`, one method, not as the codec's sink.
 - **G3, the interest and the response final from `*Parts`**: not coded. Its ceiling is the one
